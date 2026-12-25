@@ -21,6 +21,7 @@ use project_work::ModuleProjectWork;
 mod recovery;
 mod route_policy;
 mod settings;
+mod waiting_modules;
 mod widening;
 
 /// Settings reads and user-layer edit plans are served together.
@@ -1767,22 +1768,16 @@ impl ControlHandler {
         };
         let prepared = match edits {
             Some((base, edits)) => runtime.prepare_control_edits(base, edits).await?,
+            None if kind == PlanKind::Change => {
+                let view = self.plan_changed_files(runtime).await?;
+                return Ok(ConfigControlResponse::Plan { view });
+            }
             None => {
-                if kind == PlanKind::Change {
-                    // What an update wrote needs no approval, so it must not
-                    // be in this plan.
-                    let taken = runtime.on_blocking(|owner| owner.adopt_standard_entries());
-                    if let Err(error) = taken.await {
-                        tracing::info!(code = %error.code, detail = %error.detail, "entries of a release can't be taken over");
-                    }
-                }
-                let prepared = runtime.prepare_capture(kind).await?;
+                let prepared = runtime.prepare_capture_beside(kind, None).await?;
                 // Preparing a plan can record observations that delivery reads.
                 runtime.notify_delivery_changed();
                 if kind == PlanKind::Stamp {
                     let prepared = self.describe_plan_programs(&runtime, prepared).await?;
-                    runtime.judge_installation(prepared).await?
-                } else if kind == PlanKind::Change {
                     runtime.judge_installation(prepared).await?
                 } else {
                     prepared

@@ -229,6 +229,12 @@ and immutable baseline. No module process is started.
 - `plan-refused-schedule.json`: refuse the schedule `0 3 * * 8` for `/cleanup`.
   The refusal row carries `value_invalid`, the pointer, and the plain-words
   problem: `must be a valid schedule: day-of-week must be between 0 and 7`.
+- `plan-waiting-module.json`: `config.plan` for the changed files of two modules
+  while one of them is off. The plan has only the running module's change.
+  `waiting_modules` names the other one with its files, the reason and a sentence.
+- `plan-nothing-to-approve.json`: the same when only the module that is off has a
+  changed file. `nothing_to_approve` is true, and the service keeps no plan.
+  Show the sentences and offer no approval.
 - `plan-get.json`: the identical pending view, retrieved by digest.
 - `plan-discard.json`: dropping that pending plan without applying it.
 - `plan-base-changed.json`: `config_changed_since_review` because a touched

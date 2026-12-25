@@ -53,7 +53,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 nkeys = "=0.4.5"
 serde_json = "1"
 sha2 = "0.10"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.29" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.30" }
 # The sentences about the main computer, which `ck` says too.
 subc-control = { path = "../subc-control", version = "0.52.23" }
 subc-os = { path = "../subc-os", version = "0.1.92" }
@@ -75,6 +75,7 @@ tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-config = { path = "../subc-config", version = "0.2.18" }
 subc-core = { path = "../subc-core", version = "0.25.40", features = ["test-support"] }
 subc-daemon = { path = "../subc-daemon", version = "0.74.0", features = ["test-support"] }
+subc-control = { path = "../subc-control", version = "0.52.23" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.6" }
 subc-transport = { path = "../subc-transport", version = "0.20.3" }
 tracing = "0.1"

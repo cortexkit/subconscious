@@ -46,7 +46,7 @@ impl SystemUpgradeBackend {
             }
             OwnLines::Written => {}
         }
-        match control.approve_files(None) {
+        match control.approve_files(None, &[]) {
             Approval::Nothing | Approval::Approved { .. } => None,
             Approval::Waits | Approval::Refused(_) => Some(
                 "Some settings of this update wait for your approval. Look at them in Alfonso: Settings, Settings protection."

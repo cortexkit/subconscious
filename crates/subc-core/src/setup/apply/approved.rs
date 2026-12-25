@@ -225,11 +225,18 @@ impl SetupBackend {
             .module_control
             .clone()
             .ok_or("setup has no module-control session")?;
-        let approval = control.approve_files(Some(&question(
-            &added,
-            &removed,
-            work.proxy.as_ref().map(|proxy| proxy.address.as_str()),
-        )));
+        let own = starts
+            .iter()
+            .filter_map(|start| start.component?.module_id())
+            .collect::<Vec<_>>();
+        let approval = control.approve_files(
+            Some(&question(
+                &added,
+                &removed,
+                work.proxy.as_ref().map(|proxy| proxy.address.as_str()),
+            )),
+            &own,
+        );
         let approved = match approval {
             Approval::Refused(reason) => {
                 self.active_part = None;

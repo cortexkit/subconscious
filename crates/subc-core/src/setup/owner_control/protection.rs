@@ -96,6 +96,9 @@ fn protection(status: &Value) -> Option<Protection> {
 
 /// Whether the plan would change anything that is in force.
 fn changes_something(view: &Value) -> bool {
+    if view["nothing_to_approve"] == true {
+        return false;
+    }
     let holds = |value: &Value| match value {
         Value::Array(rows) => !rows.is_empty(),
         Value::Object(rows) => !rows.is_empty(),
@@ -123,6 +126,26 @@ fn not_standard(rows: &Value) -> Vec<String> {
         }
     }
     reasons
+}
+
+/// Why what a step wrote for `own` modules would have no effect: the service
+/// leaves the changed settings of a module that doesn't run out of its plan. An
+/// older service refuses such a plan itself.
+fn own_settings_wait(view: &Value, own: &[&str]) -> Option<String> {
+    view["waiting_modules"]
+        .as_array()?
+        .iter()
+        .find(|row| {
+            row["module_id"]
+                .as_str()
+                .is_some_and(|module| own.contains(&module))
+        })
+        .map(|row| {
+            let why = row["message"].as_str().unwrap_or(
+                "A module that this is about doesn't run, so its changed settings wait.",
+            );
+            format!("{why} Run the same command again then.")
+        })
 }
 
 fn has_code(rows: &Value, code: &str) -> bool {
@@ -278,8 +301,12 @@ impl Client {
     }
 
     /// Plan what the settings files hold now. `None` when that is approved
-    /// already.
-    async fn plan_files(&mut self, modules: &[&str]) -> Result<Option<Value>, String> {
+    /// already. An error if settings of `own` modules would have to wait.
+    async fn plan_files(
+        &mut self,
+        modules: &[&str],
+        own: &[&str],
+    ) -> Result<Option<Value>, String> {
         let started = Instant::now();
         loop {
             let request = ConfigControlRequest::Plan {
@@ -289,6 +316,10 @@ impl Client {
             match self.request(request, PLAN_TIMEOUT).await {
                 Ok(reply) => {
                     let view = &reply["view"];
+                    if let Some(why) = own_settings_wait(view, own) {
+                        self.discard(&view["digest"].clone()).await;
+                        return Err(why);
+                    }
                     let entries = &view["plan"]["changeset"]["launch_manifests"];
                     if !modules.is_empty()
                         && !modules.iter().any(|module| entries.get(module).is_some())
@@ -309,10 +340,15 @@ impl Client {
         }
     }
 
-    async fn apply_files(&mut self, modules: &[&str], asking: &mut impl FnMut()) -> Approval {
+    async fn apply_files(
+        &mut self,
+        modules: &[&str],
+        own: &[&str],
+        asking: &mut impl FnMut(),
+    ) -> Approval {
         let mut plans = 0;
         loop {
-            let digest = match self.plan_files(modules).await {
+            let digest = match self.plan_files(modules, own).await {
                 Ok(Some(digest)) => digest,
                 Ok(None) => return Approval::Nothing,
                 Err(error) => return Approval::Refused(error),
@@ -399,7 +435,7 @@ impl ModuleControl {
             let Ok(client) = session.settings_client().await else {
                 return false;
             };
-            match client.plan_files(&[]).await {
+            match client.plan_files(&[], &[]).await {
                 Ok(Some(digest)) => {
                     client.discard(&digest).await;
                     true
@@ -421,7 +457,7 @@ impl ModuleControl {
         {
             return Err(refused);
         }
-        let text = match self.approve_entries(None, modules) {
+        let text = match self.approve_entries(None, modules, modules) {
             Approval::Nothing | Approval::Approved { .. } => {
                 return Ok(serde_json::json!({
                     "added": [], "removed": [], "changed_pending_reload": [],
@@ -440,14 +476,16 @@ impl ModuleControl {
 
     /// Bring what the settings files hold now into force. `question` tells the
     /// person what "Verify it's you" is about. It is announced only if there is
-    /// something to approve.
-    pub(in crate::setup) fn approve_files(&self, question: Option<&str>) -> Approval {
-        self.approve_entries(question, &[])
+    /// something to approve. `own` names the modules that the caller wrote
+    /// something for. If one of them doesn't run, its settings can't come into
+    /// force, and that isn't a success.
+    pub(in crate::setup) fn approve_files(&self, question: Option<&str>, own: &[&str]) -> Approval {
+        self.approve_entries(question, &[], own)
     }
 
     /// The same if one of `modules` has a new entry in the files, or whatever
     /// they hold if it's empty.
-    fn approve_entries(&self, question: Option<&str>, modules: &[&str]) -> Approval {
+    fn approve_entries(&self, question: Option<&str>, modules: &[&str], own: &[&str]) -> Approval {
         use super::super::presentation;
 
         let mut session = self.session.lock().expect("module control state");
@@ -460,7 +498,7 @@ impl ModuleControl {
                 Err(error) => return Approval::Refused(error),
             };
             client
-                .apply_files(modules, &mut || {
+                .apply_files(modules, own, &mut || {
                     if let Some(question) = question {
                         presentation::prompt(question);
                         announced = true;

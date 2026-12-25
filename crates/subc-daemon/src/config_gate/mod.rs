@@ -401,6 +401,26 @@ struct PendingPlan {
 }
 
 impl PendingPlan {
+    /// Whether a person would find nothing in the plan. A file that was saved
+    /// again with the same content is a changed input, and a settings file even
+    /// has a row then, but it's no change.
+    fn changes_nothing(&self, approved: &GateSnapshot) -> bool {
+        let changes = &self.view.plan.changeset;
+        let same_settings = |key: &InputKey| {
+            matches!(key, InputKey::Daemon | InputKey::Layer { .. })
+                && approved.inputs.get(key).map(|input| &input.value)
+                    == self.snapshot.inputs.get(key).map(|input| &input.value)
+        };
+        self.changed.iter().all(same_settings)
+            && changes.fields.is_empty()
+            && changes.affected_projects.is_empty()
+            && changes
+                .policy_changes
+                .iter()
+                .all(|row| row["kind"] == "layer_file" && row["old"] == row["new"])
+            && changes.launch_manifests.is_empty()
+    }
+
     fn targets(&self) -> Result<BTreeSet<Tuple>> {
         let targets = targets::checked(&self.view.plan)?;
         // Approving more provider declarations for a development build does
@@ -1213,7 +1233,7 @@ impl ConfigGate {
                     }
                 }
                 for key in observed.inputs.keys().cloned().collect::<Vec<_>>() {
-                    if matches!(&key, InputKey::Layer { module, .. } if capture.held_user.contains(module))
+                    if matches!(&key, InputKey::Layer { module, .. } if capture.held_user.contains(module) || capture.not_running.contains(module))
                     {
                         if let Some(input) = previous.inputs.get(&key) {
                             observed.inputs.insert(key, input.clone());

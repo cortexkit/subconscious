@@ -1939,13 +1939,14 @@ impl RuntimeOwner {
     /// launch selection happen before any plan, approval or generation is
     /// written. A proposal neither approves nor records the refused plan.
     pub fn prepare(&self, kind: PlanKind) -> Result<PreparedPlan> {
-        self.prepare_inner(kind, None)
+        self.prepare_inner(kind, None, None)
     }
 
     fn prepare_inner(
         &self,
         kind: PlanKind,
         registry: Option<(u64, Result<super::project_registry::RegistryBatch>)>,
+        running: Option<&BTreeSet<String>>,
     ) -> Result<PreparedPlan> {
         let mut state = self.lock()?;
         Self::check_authority(
@@ -1980,6 +1981,23 @@ impl RuntimeOwner {
         if let Some(hook) = self.prepare_capture_hook.lock().unwrap().take() {
             hook();
         }
+        // Without protection the files count as they are, so none can wait.
+        let not_running: BTreeSet<String> = match running {
+            Some(running)
+                if kind == PlanKind::Change
+                    && !state.recovery_exit_hold
+                    && state.store.status().state == StoreState::Stamped =>
+            {
+                Self::declarations(&mut state)?
+                    .into_keys()
+                    .filter(|module| {
+                        module != super::daemon_settings::DAEMON_SETTINGS_MODULE
+                            && !running.contains(module)
+                    })
+                    .collect()
+            }
+            _ => BTreeSet::new(),
+        };
         let (mut project_capture, observed) = if let Some((enumeration, revisions)) = registry {
             let declarations = Self::declarations(&mut state)?;
             if !declarations
@@ -1993,6 +2011,7 @@ impl RuntimeOwner {
                 state.store.replace_registry_membership(Ok(enumeration))?;
             }
             let mut project_plan = CapturePlan::default();
+            project_plan.context.not_running = not_running;
             let body = state.store.body()?;
             let approved = super::GateSnapshot::from_store(&body.approved)?;
             let roots = revisions
@@ -2012,7 +2031,10 @@ impl RuntimeOwner {
                 body,
                 &approved,
                 &declarations,
-                &project_plan.context.held_user,
+                project_plan
+                    .context
+                    .held_user
+                    .union(&project_plan.context.not_running),
             );
             let captured = self
                 .capturer
@@ -2028,6 +2050,28 @@ impl RuntimeOwner {
             state.store.observe(observed.to_store()?)?;
             state.observed_snapshot = Some(observed);
             (Some(project_plan), captured)
+        } else if !not_running.is_empty() {
+            let declarations = Self::declarations(&mut state)?;
+            let body = state.store.body()?;
+            let approved = super::GateSnapshot::from_store(&body.approved)?;
+            let previous = body
+                .observed
+                .as_ref()
+                .map(super::GateSnapshot::from_store)
+                .transpose()?
+                .unwrap_or_else(|| approved.clone());
+            let held =
+                capture_plan::retained_user_files(body, &approved, &declarations, &not_running);
+            let captured = self
+                .capturer
+                .capture_with_retained_user(&declarations, None, held)?;
+            let mut plan = CapturePlan::default();
+            plan.context.not_running = not_running;
+            let mut observed = captured.proposal_snapshot(&approved);
+            plan.leave_out_user_files(&self.capturer, &previous, &captured, &mut observed);
+            state.store.observe(observed.to_store()?)?;
+            state.observed_snapshot = Some(observed);
+            (Some(plan), captured)
         } else if kind == PlanKind::Stamp {
             let declarations = Self::declarations(&mut state)?;
             let captured = self.capturer.capture_stamp(&declarations)?;
@@ -2415,6 +2459,7 @@ impl RuntimeOwner {
             }
         }
         let mut project_context = None;
+        let mut waiting_modules = Vec::new();
         let mut project_skips = std::mem::take(&mut prepared.candidate.stamp_skipped);
         let mut edit_registry = BTreeMap::new();
         let mut file_summary = Vec::new();
@@ -2435,8 +2480,10 @@ impl RuntimeOwner {
                 witnesses,
                 skipped,
                 files,
+                waiting,
                 ..
             } = projects;
+            waiting_modules = waiting;
             if prepared.edits.is_some() {
                 for (module, authority) in &context.authority {
                     edit_registry.insert(module.clone(), authority.revision_digest()?);
@@ -2631,6 +2678,19 @@ impl RuntimeOwner {
             },
         )?;
         view.skipped = project_skips;
+        view.waiting_modules = waiting_modules;
+        let approved = super::GateSnapshot::from_store(&store.loaded_admission_state().1.approved)?;
+        if !view.waiting_modules.is_empty()
+            && gate
+                .plans
+                .get(&view.digest)
+                .is_some_and(|plan| plan.changes_nothing(&approved))
+        {
+            // Nobody can be asked about an empty plan, so none may be applied.
+            gate.expire_plan(&view.digest);
+            view.nothing_to_approve = true;
+            return Ok(view);
+        }
         view.programs = programs.approved;
         view.program_changes = programs.changes;
         if let Some(standard) = standard {
@@ -2669,6 +2729,7 @@ impl RuntimeOwner {
             plan.settings_users = prepared.settings_users;
             plan.program_module = programs.module;
             plan.view.skipped.clone_from(&view.skipped);
+            plan.view.waiting_modules.clone_from(&view.waiting_modules);
             plan.view.programs.clone_from(&view.programs);
             plan.view.standard = view.standard;
             plan.view.not_standard.clone_from(&view.not_standard);

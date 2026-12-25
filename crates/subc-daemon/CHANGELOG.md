@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.74.1
+
+- Changed settings can be approved on this computer while another module is off. Until now, one module that was off, stopped or failed, and whose settings file had changed, made every `config.plan` fail with `module_review_unavailable`. The plan now goes on without that module's files, also when such a file has a mistake. They stay as they were approved last, and the change can be approved once the module runs. `waiting_modules` in the answer names each of these modules with its files and a sentence. If nothing else changed, the answer has `nothing_to_approve`, and nobody is asked. A module that runs and refuses its settings still stops the plan.
+
 ## 0.74.0
 
 - Shared settings live on after a new approval key. A computer that joined after the old key was removed refused the values that this key had signed, so it could miss a spending limit without a word. The new operation `config.fleet_renew` prepares exactly these values as new records for the app: the person checks them, signs them with the new key, and every computer takes them. The value itself can't change on the way, and an edit that the person makes at the same time wins.

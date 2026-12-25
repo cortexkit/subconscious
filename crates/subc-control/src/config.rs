@@ -473,6 +473,51 @@ pub struct ConfigPlanView {
     /// Inputs skipped while reading layer files do not block the plan or enter its digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<ConfigPlanRefusal>,
+    /// Modules that don't run and whose settings files have changed. This plan
+    /// leaves those files out, because nobody can check them now: the approved
+    /// content stays in force, and a later plan finds the change again. For
+    /// display only, and not part of the approval digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_modules: Vec<ConfigWaitingModule>,
+    /// Set when nothing has changed but the files that `waiting_modules` names.
+    /// The service keeps no such plan, so its digest can't be applied. When it's
+    /// absent, look at the plan's changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nothing_to_approve: bool,
+}
+
+/// A module whose changed settings files a plan leaves out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigWaitingModule {
+    pub module_id: String,
+    /// The module's name for a person.
+    pub name: String,
+    /// Why it can't check its settings: `off`, `stopped`, `failed`, `starting`,
+    /// or `not_running` where the service doesn't know more. More can follow.
+    pub state: String,
+    /// The changed files that are left out.
+    pub files: Vec<std::path::PathBuf>,
+    /// The same as one sentence for a person.
+    pub message: String,
+}
+
+impl ConfigWaitingModule {
+    pub fn new(
+        module_id: impl Into<String>,
+        name: impl Into<String>,
+        state: impl Into<String>,
+        files: Vec<std::path::PathBuf>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            module_id: module_id.into(),
+            name: name.into(),
+            state: state.into(),
+            files,
+            message: message.into(),
+        }
+    }
 }
 
 // These two stay declared here although `subc-config` has the same ones: they
@@ -567,6 +612,8 @@ impl ConfigPlanView {
             not_standard: Vec::new(),
             safety_level: None,
             module_set: None,
+            waiting_modules: Vec::new(),
+            nothing_to_approve: false,
         })
     }
 }

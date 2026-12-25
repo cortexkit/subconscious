@@ -444,6 +444,64 @@ async fn config_plan_stamped_workspace_edit_shadowed_by_all_readers_binds_write_
     );
 }
 
+/// A project's file waits for its module like the person's own file does.
+#[tokio::test]
+async fn config_waiting_module_keeps_its_project_files_out_of_the_plan() {
+    let rig = CaptureRig::with_declaration_and_sibling(
+        true,
+        RootIoPool::new().unwrap(),
+        true,
+        true,
+        |_| {},
+    );
+    let project = root(&rig.project_scratch, "project");
+    rig.set_projects(vec![member("P", None, &[&project])]);
+    write_layer(&project, 9);
+    let left_out = project.join(".cortexkit/b.jsonc");
+    std::fs::write(&left_out, br#"{"limit":8}"#).unwrap();
+    let mut handler = status_handler(&rig);
+    for module in ["a", "b"] {
+        let accepts = ConfigReviewReply::new(vec![], vec![]);
+        handler
+            .config_review_test_replies
+            .insert(module.into(), accepts);
+    }
+    let b = handler.config_review_test_replies.remove("b").unwrap();
+    let ask = json!({"op":"config.plan"});
+    let view = successful_plan_view(&handler, ask.clone()).await;
+    let modules = |view: &Value| -> Vec<String> {
+        let fields = view["plan"]["changeset"]["fields"].as_array().unwrap();
+        let mut modules: Vec<_> = fields
+            .iter()
+            .map(|field| field["module_id"].as_str().unwrap().to_owned())
+            .collect();
+        modules.dedup();
+        modules
+    };
+    assert_eq!(modules(&view), ["a"]);
+    assert_eq!(view["waiting_modules"][0]["module_id"], "b");
+    assert_eq!(view["waiting_modules"][0]["files"], json!([left_out]));
+    let plan = serde_json::from_value(view).unwrap();
+    rig.apply(&plan).await.unwrap();
+    let stored = |module: &str| {
+        let state = rig.owner.lock().unwrap();
+        let (_, body) = state.store.loaded_admission_state();
+        let delivery = body.generations[&body.last_generation].delivery.as_ref();
+        let views = &delivery.unwrap().project_views;
+        views.get(module).and_then(|views| views.get("P")).cloned()
+    };
+    assert_eq!(stored("a").unwrap().effective["limit"], 9);
+    assert!(stored("b").is_none_or(|view| view.effective["limit"] == 1));
+
+    let view = successful_plan_view(&handler, ask.clone()).await;
+    assert_eq!(view["nothing_to_approve"], true);
+    assert_eq!(view["waiting_modules"][0]["files"], json!([left_out]));
+    handler.config_review_test_replies.insert("b".into(), b);
+    let view = successful_plan_view(&handler, ask).await;
+    assert_eq!(modules(&view), ["b"]);
+    assert!(view.get("waiting_modules").is_none());
+}
+
 async fn config_status(handler: &ControlHandler) -> serde_json::Value {
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let ctx = RouteCtx {

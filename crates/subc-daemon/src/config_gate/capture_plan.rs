@@ -6,7 +6,7 @@ use std::{
 };
 
 use subc_config::{Digest, InputState, Layer, Plan, RecordedValue, Schema};
-use subc_control::config::{ConfigPlanRefusal, ConfigPlanView};
+use subc_control::config::{ConfigPlanRefusal, ConfigPlanView, ConfigWaitingModule};
 use subc_protocol::config::{ConfigLayer, ConfigLayerSnapshot, ConfigStatus, ConfigView};
 
 use crate::config_store::{
@@ -374,6 +374,21 @@ impl ModuleRoots {
 
     pub fn holds_user(&self) -> bool {
         !self.skipped.is_empty()
+    }
+
+    /// The files of projects and workspaces that aren't the approved ones.
+    fn changed_files(&self, approved: &GateSnapshot) -> Vec<PathBuf> {
+        self.physical
+            .iter()
+            .filter(|(path, digest)| {
+                file_input((*digest).clone()).state
+                    != approved
+                        .inputs
+                        .get(&file_key(&self.revision.module, path))
+                        .map_or(InputState::Absent, |input| input.state.clone())
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     pub fn observe(
@@ -839,6 +854,9 @@ pub(super) fn build_review(
 pub(super) struct ProjectCapture {
     pub authority: BTreeMap<String, CaptureAuthority>,
     pub held_user: BTreeSet<String>,
+    /// Modules that nobody could ask when the plan was made. Their files count
+    /// as the approved ones, also if a module starts before the plan is applied.
+    pub not_running: BTreeSet<String>,
     pub witnesses: GateSnapshot,
     pub edit_observations: GateSnapshot,
 }
@@ -851,6 +869,8 @@ pub(super) struct CapturePlan {
     pub files: Vec<ProjectFileApproval>,
     pub skipped: Vec<ConfigPlanRefusal>,
     pub refusals: Vec<ConfigPlanRefusal>,
+    /// Modules that can't check their changed files because they don't run.
+    pub waiting: Vec<ConfigWaitingModule>,
     /// Changed fields of project tuples an unstamped plan writes without asking
     /// the module to review them; the daemon computes them from the before
     /// and after views so the person still sees what changes.
@@ -858,6 +878,54 @@ pub(super) struct CapturePlan {
 }
 
 impl CapturePlan {
+    /// Name `files` as left out. Whoever knows the modules adds the words.
+    fn leave_out(&mut self, module: &str, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        match self.waiting.iter_mut().find(|row| row.module_id == module) {
+            Some(row) => row.files.extend(files),
+            None => self
+                .waiting
+                .push(ConfigWaitingModule::new(module, "", "", files, "")),
+        }
+    }
+
+    /// `captured` holds the approved user files of the modules that don't run.
+    /// Record what is on disk instead, so that the change stays a pending one,
+    /// and name the files that differ. A file that can't be used is left out,
+    /// too: nobody has to repair it before the others can be approved.
+    pub(super) fn leave_out_user_files(
+        &mut self,
+        capturer: &super::capture::ConfigCapturer,
+        previous: &GateSnapshot,
+        captured: &CapturedConfiguration,
+        observed: &mut GateSnapshot,
+    ) {
+        for module in self.context.not_running.clone() {
+            let Some(approved) = captured.modules.get(&module) else {
+                continue;
+            };
+            let path = &approved.file.path;
+            if CapturedFile::open(path).is_ok_and(|live| live.bytes == approved.file.bytes) {
+                continue;
+            }
+            let key = InputKey::Layer {
+                module: module.clone(),
+                path: path.to_string_lossy().into_owned(),
+            };
+            let live = capturer
+                .capture_module(&module, &approved.declaration, CapturedFile::open)
+                .ok()
+                .map(|(_, input)| input)
+                .or_else(|| previous.inputs.get(&key).cloned());
+            if let Some(input) = live {
+                observed.inputs.insert(key, input);
+            }
+            self.leave_out(&module, vec![path.clone()]);
+        }
+    }
+
     pub fn refused_view(
         &self,
         incarnation: &str,
@@ -878,15 +946,16 @@ impl CapturePlan {
         .map_err(GateError::invalid)?;
         view.refusals.clone_from(&self.refusals);
         view.skipped.clone_from(&self.skipped);
+        view.waiting_modules.clone_from(&self.waiting);
         Ok(view)
     }
 }
 
-pub(super) fn retained_user_files(
+pub(super) fn retained_user_files<'a>(
     body: &StoreBody,
     approved: &GateSnapshot,
     declarations: &BTreeMap<String, subc_protocol::config::ConfigDeclareRequest>,
-    held_user: &BTreeSet<String>,
+    held_user: impl IntoIterator<Item = &'a String>,
 ) -> BTreeMap<PathBuf, CapturedFile> {
     let mut files = BTreeMap::new();
     for module in held_user {
@@ -938,11 +1007,13 @@ pub(super) fn capture_projects(
         .transpose()?
         .unwrap_or_else(|| approved.clone());
     observed.carry_project_inputs(&previous);
+    plan.leave_out_user_files(capturer, &previous, captured, &mut observed);
     for (module, roots) in roots {
         let Some(module_capture) = captured.modules.get(module) else {
             continue;
         };
-        if roots.holds_user() {
+        let runs = !plan.context.not_running.contains(module);
+        if roots.holds_user() && runs {
             let path = &module_capture.file.path;
             let key = InputKey::Layer {
                 module: module.clone(),
@@ -965,6 +1036,10 @@ pub(super) fn capture_projects(
             }
         }
         roots.observe(approved, &mut observed, &mut plan.skipped);
+        if !runs {
+            plan.leave_out(module, roots.changed_files(approved));
+            continue;
+        }
         if let Some(authority) = roots.review(
             body,
             approved,

@@ -20,8 +20,8 @@ pub use subc_control::config::{
     ConfigProgramChange, ConfigProgramCheck, ConfigProgramOrigin, ConfigProgramSigner,
     ConfigProgramVerdict, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
     ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote,
-    ConfigSettingsLayer, ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest,
-    FleetRecordState, SafetyLevel,
+    ConfigSettingsLayer, ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWaitingModule,
+    ConfigWatchEvent, Digest, FleetRecordState, SafetyLevel,
 };
 use tokio::{sync::Semaphore, time::Instant};
 

@@ -98,9 +98,23 @@ impl RuntimeOwner {
         Ok(Some(current))
     }
 
+    #[cfg(test)]
     pub(crate) async fn prepare_capture(self: &Arc<Self>, kind: PlanKind) -> Result<PreparedPlan> {
+        self.prepare_capture_beside(kind, None).await
+    }
+
+    /// Prepare a plan for what the files hold. A plan for changes leaves out the
+    /// files of modules that aren't in `running`: a module checks its settings
+    /// itself, and nobody else can. `None` leaves nothing out.
+    pub(crate) async fn prepare_capture_beside(
+        self: &Arc<Self>,
+        kind: PlanKind,
+        running: Option<BTreeSet<String>>,
+    ) -> Result<PreparedPlan> {
         if kind != PlanKind::Change || !self.project_capture_enabled {
-            return self.on_blocking(move |owner| owner.prepare(kind)).await;
+            return self
+                .on_blocking(move |owner| owner.prepare_inner(kind, None, running.as_ref()))
+                .await;
         }
         let registry = self
             .on_blocking(|owner| {
@@ -122,11 +136,15 @@ impl RuntimeOwner {
             .await?;
         let Some((base_revision, scopes)) = registry.filter(|(_, scopes)| !scopes.is_empty())
         else {
-            return self.on_blocking(move |owner| owner.prepare(kind)).await;
+            return self
+                .on_blocking(move |owner| owner.prepare_inner(kind, None, running.as_ref()))
+                .await;
         };
         let batch = self.capturer.projects.capture_batch(&scopes).await;
-        self.on_blocking(move |owner| owner.prepare_inner(kind, Some((base_revision, batch))))
-            .await
+        self.on_blocking(move |owner| {
+            owner.prepare_inner(kind, Some((base_revision, batch)), running.as_ref())
+        })
+        .await
     }
 
     pub(crate) async fn recheck_capture_apply(
@@ -180,8 +198,12 @@ impl RuntimeOwner {
         let declarations = Self::declarations(state)?;
         let body = state.store.body()?;
         let approved = super::super::GateSnapshot::from_store(&body.approved)?;
-        let held =
-            capture_plan::retained_user_files(body, &approved, &declarations, &projects.held_user);
+        let held = capture_plan::retained_user_files(
+            body,
+            &approved,
+            &declarations,
+            projects.held_user.union(&projects.not_running),
+        );
         self.capturer
             .capture_with_retained_user(&declarations, Some(modules), held)
     }
@@ -214,6 +236,15 @@ impl RuntimeOwner {
 }
 
 impl PreparedPlan {
+    /// The modules whose changed files this plan leaves out.
+    pub(crate) fn waiting_modules_mut(
+        &mut self,
+    ) -> &mut [subc_control::config::ConfigWaitingModule] {
+        self.project_capture
+            .as_mut()
+            .map_or(&mut [], |capture| &mut capture.waiting)
+    }
+
     pub(crate) fn refuse_project_review(&mut self, tuple: &Tuple, reply: &ConfigReviewReply) {
         if let Some(plan) = &mut self.project_capture {
             let paths: BTreeSet<_> = reply

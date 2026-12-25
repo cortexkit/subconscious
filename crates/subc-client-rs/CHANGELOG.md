@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.30
+
+- Export `ConfigWaitingModule`, the row in the new member `waiting_modules` of `ConfigPlanView`: a module that isn't running, whose changed settings wait. `ConfigPlanView` also has `nothing_to_approve` for a plan in which nothing else changed. Offer no approval for it.
+
 ## 0.52.29
 
 - A dead connection is also noticed when opening a route gets no answer in time, also while the next call is already waiting or a subscription such as `catalog_watch` is running. The next call then runs on a new connection. Before, every call waited out its whole time. A module that is only slow doesn't cost the connection.

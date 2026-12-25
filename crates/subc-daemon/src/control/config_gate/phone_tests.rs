@@ -35,6 +35,8 @@ mod one_card_tests;
 mod pending_settings_tests;
 #[path = "plan_texts_card_tests.rs"]
 mod plan_texts_card_tests;
+#[path = "waiting_modules_tests.rs"]
+mod waiting_modules_tests;
 
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {

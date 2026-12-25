@@ -66,6 +66,15 @@ fn plan(fields: Value) -> (Value, FrameType, Value) {
     )
 }
 
+/// A plan that leaves out the changed settings of a module that is off.
+fn plan_without(module: &str, entries: Value) -> (Value, FrameType, Value) {
+    let mut exchange = plan(entries);
+    exchange.2["view"]["waiting_modules"] = json!([{"module_id": module, "name": "Example",
+        "state": "off", "files": ["/home/example/.config/cortexkit/example.jsonc"],
+        "message": "Example is off, so its changed settings wait until it runs again."}]);
+    exchange
+}
+
 fn apply(ty: FrameType, reply: Value) -> (Value, FrameType, Value) {
     (json!({"op": "config.apply", "digest": DIGEST}), ty, reply)
 }
@@ -232,13 +241,45 @@ fn approve(exchanges: Script) -> Approval {
     against(exchanges, |connection| {
         ModuleControl::new(Some(connection), "ck setup")
             .unwrap()
-            .approve_files(None)
+            .approve_files(None, &["broca"])
     })
 }
 
 #[test]
 fn files_that_hold_nothing_new_need_no_question() {
     assert_eq!(approve(vec![plan(json!({}))]), Approval::Nothing);
+}
+
+#[test]
+fn a_module_that_is_off_and_has_nothing_to_do_with_the_step_holds_nothing_up() {
+    let entries = json!({"aft": {}});
+    assert_eq!(
+        approve(vec![plan_without("occipital", entries), applied()]),
+        Approval::Approved {
+            restart_required: false
+        }
+    );
+    // The service keeps no such plan, whatever rows it has.
+    let mut nothing = plan_without("occipital", json!({}));
+    nothing.2["view"]["nothing_to_approve"] = json!(true);
+    nothing.2["view"]["plan"]["changeset"]["policy_changes"] = json!([{"kind": "layer_file"}]);
+    assert_eq!(approve(vec![nothing]), Approval::Nothing);
+    let waits = against(vec![plan_without("occipital", json!({}))], |connection| {
+        ModuleControl::new(Some(connection), "ck upgrade")
+            .unwrap()
+            .files_wait()
+    });
+    assert!(!waits, "an update can bring its own lines into force");
+}
+
+#[test]
+fn a_step_whose_own_module_is_off_is_no_success() {
+    for entries in [json!({}), json!({"aft": {}})] {
+        assert_eq!(
+            approve(vec![plan_without("broca", entries), discard()]),
+            Approval::Refused("Example is off, so its changed settings wait until it runs again. Run the same command again then.".into())
+        );
+    }
 }
 
 #[test]

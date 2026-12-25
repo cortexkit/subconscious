@@ -6,6 +6,9 @@ and its custom domain are unchanged.
 
 Do not deploy from this checkout; the operator deploys.
 
+`/privacy`, `/terms` and `/support` are the files in `src/pages/`. A change of the privacy
+policy or the terms needs the operator's approval of the text and a new date on the page.
+
 The component table in `src/components.ts` accepts an optional `withheldReleases`
 map from exact release tags to one-line reasons. Use it to keep a known unsuitable
 release out of the public index without blocking future releases: rebuilds log

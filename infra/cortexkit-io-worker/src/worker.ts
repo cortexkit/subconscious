@@ -3,6 +3,9 @@ import type { Env } from "./env";
 import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
 import { KV_REFUSALS, loadIndexBundle } from "./rebuild";
+import privacy from "./pages/privacy.html";
+import support from "./pages/support.html";
+import terms from "./pages/terms.html";
 
 export { RebuildCoordinator } from "./coordinator";
 
@@ -16,6 +19,9 @@ const PATHS: Record<string, { file: string; type: string }> = {
   "/install/win": { file: "install.ps1", type: "text/plain; charset=utf-8" },
   "/install.ps1": { file: "install.ps1", type: "text/plain; charset=utf-8" },
 };
+
+// Apple, Google and our own apps link to these addresses, so they stay as they are.
+const PAGES: Record<string, string> = { "/privacy": privacy, "/terms": terms, "/support": support };
 
 const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 
@@ -66,6 +72,9 @@ export default {
       });
     }
 
+    const page = PAGES[path];
+    if (page) return servePage(request.method, page);
+
     return handleInstall(path);
   },
 
@@ -73,6 +82,21 @@ export default {
     await requestRebuild(env, "cron");
   },
 } satisfies ExportedHandler<Env>;
+
+function servePage(method: string, html: string): Response {
+  if (method !== "GET" && method !== "HEAD") {
+    return new Response("method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
+  return new Response(method === "HEAD" ? null : html, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      // The pages load nothing and run nothing.
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
 
 async function handleInstall(path: string): Promise<Response> {
   if (path === "") {

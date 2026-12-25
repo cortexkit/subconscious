@@ -366,12 +366,16 @@ fn keep_busy(many: &Many, stop: &Arc<AtomicBool>) -> Vec<std::thread::JoinHandle
         .collect()
 }
 
+/// macOS names a process only after its launcher has become the module, which is
+/// a moment after the module counts as running.
+fn runs(module: &SupervisedModule) -> bool {
+    let status = module.status().unwrap();
+    status.state == ModuleState::Running && status.pid.is_some()
+}
+
 async fn all_run(many: &Many, supervised: &[SupervisedModule]) {
     let result = tokio::time::timeout(Duration::from_secs(60), async {
-        while !supervised
-            .iter()
-            .all(|module| module.state().unwrap() == ModuleState::Running)
-        {
+        while !supervised.iter().all(runs) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -381,7 +385,7 @@ async fn all_run(many: &Many, supervised: &[SupervisedModule]) {
         "not every module started: {:?}",
         supervised
             .iter()
-            .filter(|module| module.state().unwrap() != ModuleState::Running)
+            .filter(|module| !runs(module))
             .map(|module| (
                 module.module_id().to_owned(),
                 module.state(),
@@ -480,12 +484,7 @@ async fn config_many_modules_protection_goes_on_under_load_and_every_module_is_r
     let supervised = start_all(&many, &supervisor).await;
     let before: Vec<_> = supervised
         .iter()
-        .map(|module| {
-            let status = module.status().unwrap();
-            status
-                .pid
-                .unwrap_or_else(|| panic!("{status:?}; {:?}", module.terminal_history()))
-        })
+        .map(|module| module.status().unwrap().pid.unwrap())
         .collect();
     let stop = Arc::new(AtomicBool::new(false));
     let load = keep_busy(&many, &stop);

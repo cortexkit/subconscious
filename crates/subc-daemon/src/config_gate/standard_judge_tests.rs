@@ -311,7 +311,11 @@ impl Computer {
         record.complete_image_proof(proven);
         let mut state = owner.lock().unwrap();
         let spawn = delivery::spawn_for_test(&mut state, module, record, None);
-        state.delivery.track_mark(&spawn);
+        if runs_others_code {
+            // The others have no release list evidence here, so their mark would
+            // be ruled out where a real one stays.
+            state.delivery.track_mark(&spawn);
+        }
         state.delivery.run_for_test(connection, spawn);
     }
 }

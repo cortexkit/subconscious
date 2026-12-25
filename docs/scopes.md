@@ -971,6 +971,11 @@ How a reader holding something bound to `(owner, ref, scope_epoch)` decides, in 
 1. `live` with the same `scope_epoch`: use it.
 2. `live` with a different `scope_epoch`: a new session under a reused ref. Refuse by name; the
    old binding is dead.
+   One reader goes on instead: a model runner that keeps a session for the scope's owner. If the
+   epoch is a later one, and the scope's flow, run and agent are those of its session, it opens
+   the session's further routes under it. The owner gives a session's ref only to that session, and
+   raises the epoch when, for example, a refused move brings the session back. The rule is in the
+   contract of the runner role (`cortexkit-role-llm-runner`, §9).
 3. `ended`, or `not_live` with `owner_synced: true`: refuse by name, and the binding is dead. An
    owner's first sync of an incarnation is its full set, so a ref missing from it is ended even if
    its tombstone was lost to a restart or evicted.

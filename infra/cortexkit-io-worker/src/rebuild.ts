@@ -26,6 +26,8 @@ import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
+/** The list that a rebuild made while the public one was held. */
+export const KV_NEXT_BUNDLE = "index.next.bundle";
 
 export interface RebuildStorage {
   get(key: string): Promise<unknown>;
@@ -135,9 +137,11 @@ export async function rebuild(
   // Body and signature are one KV value so the two public URLs cannot be
   // read torn against independent cache/propagation clocks.
   const bundle = canonicalize({ body: canonical, sig: signature });
-  await env.RELEASE_INDEX.put(KV_BUNDLE, bundle);
+  const held = isListHeld(env);
+  const key = held ? KV_NEXT_BUNDLE : KV_BUNDLE;
+  await env.RELEASE_INDEX.put(key, bundle);
 
-  const got = await env.RELEASE_INDEX.get(KV_BUNDLE);
+  const got = await env.RELEASE_INDEX.get(key);
   if (got !== bundle) {
     console.error("read-your-write mismatch after index bundle put");
     return { ok: false, error: "index_read_your_write_failed" };
@@ -157,7 +161,7 @@ export async function rebuild(
     return { ok: false, error: "index_sign_verify_failed" };
   }
   // The index is already served from the bundle even if the remaining KV writes fail.
-  onPublished?.(doc.generated_at_ms);
+  if (!held) onPublished?.(doc.generated_at_ms);
   await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
   await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
   await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
@@ -635,10 +639,15 @@ export function parseIndexBundle(raw: string): IndexBundle | null {
   }
 }
 
+export function isListHeld(env: Env): boolean {
+  return env.HOLD_LIST === "1";
+}
+
 export async function loadIndexBundle(
   env: Env,
+  key: typeof KV_BUNDLE | typeof KV_NEXT_BUNDLE = KV_BUNDLE,
 ): Promise<{ ok: true; body: string; sig: string } | { ok: false; reason: "missing" | "inconsistent" }> {
-  const raw = await env.RELEASE_INDEX.get(KV_BUNDLE);
+  const raw = await env.RELEASE_INDEX.get(key);
   if (raw === null) return { ok: false, reason: "missing" };
   const parsed = parseIndexBundle(raw);
   if (!parsed) return { ok: false, reason: "inconsistent" };

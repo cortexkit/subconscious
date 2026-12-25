@@ -92,6 +92,22 @@ Daily rebuild at `0 4 * * *` (04:00 UTC), in addition to the webhook and
 sources queue the same single-flight coordinator; reingest starts immediately,
 while webhook and cron requests use a 30-second debounce.
 
+## Publishing several components together
+
+A rebuild publishes after each of its runs, so while a large release is being
+checked, the public list has only a part of it. A new CortexKit whose vault isn't
+listed yet can't be installed. To publish everything at once:
+
+1. `npx wrangler deploy --var HOLD_LIST:1`. From then on a rebuild makes and
+   signs the next list and leaves the public one as it is. `/releases/v1/health`
+   says `"held": true`.
+2. Publish the releases. The webhook starts the rebuilds. `refusals.json` names
+   what the next list lacks.
+3. Install from the next list: `CK_RELEASE_INDEX_URL=https://cortexkit.io/releases/v1/next/index.json`.
+   It answers only while the list is held, and it has the real signature.
+4. `npx wrangler deploy`, then `POST /releases/v1/reingest`. Every archive is
+   remembered, so one run publishes the whole list.
+
 ## Incremental rebuilds
 
 A verified ZIP is stored in the coordinator's Durable Object storage before the

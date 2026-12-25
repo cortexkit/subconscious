@@ -4,7 +4,7 @@ import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
 import { indexResponse } from "./index-response";
 import { serveKeyList } from "./key-list";
-import { KV_REFUSALS, loadIndexBundle } from "./rebuild";
+import { isListHeld, KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, loadIndexBundle } from "./rebuild";
 import privacy from "./pages/privacy.html";
 import support from "./pages/support.html";
 import terms from "./pages/terms.html";
@@ -47,6 +47,11 @@ export default {
     }
     if (path === "/releases/v1/index.json.sig" && request.method === "GET") {
       return serveIndex(env, "sig");
+    }
+    // Only while the public list is held, so that an old next list isn't offered later.
+    if (isListHeld(env) && request.method === "GET") {
+      if (path === "/releases/v1/next/index.json") return serveIndex(env, "json", KV_NEXT_BUNDLE);
+      if (path === "/releases/v1/next/index.json.sig") return serveIndex(env, "sig", KV_NEXT_BUNDLE);
     }
     if (path === "/releases/v1/health") {
       return serveHealth(request.method, env);
@@ -127,8 +132,12 @@ async function handleInstall(path: string): Promise<Response> {
   });
 }
 
-async function serveIndex(env: Env, view: "json" | "sig"): Promise<Response> {
-  const loaded = await loadIndexBundle(env);
+async function serveIndex(
+  env: Env,
+  view: "json" | "sig",
+  key: typeof KV_BUNDLE | typeof KV_NEXT_BUNDLE = KV_BUNDLE,
+): Promise<Response> {
+  const loaded = await loadIndexBundle(env, key);
   if (!loaded.ok && loaded.reason === "missing") {
     return new Response(JSON.stringify({ error: "index_not_built" }), {
       status: 404,

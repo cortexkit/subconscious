@@ -7,6 +7,12 @@ export interface Env {
   GITHUB_APP_ID: string;
   GITHUB_APP_INSTALLATION_ID: string;
   GITHUB_APP_PRIVATE_KEY: string;
+  /**
+   * `"1"` while several components are being released together: a rebuild then
+   * makes the next list, and the public one stays as it is. Set for one deploy
+   * with `wrangler deploy --var HOLD_LIST:1`, never in wrangler.toml.
+   */
+  HOLD_LIST?: string;
 }
 
 export type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

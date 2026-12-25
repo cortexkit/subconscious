@@ -71,10 +71,12 @@ async function rebuildFixtures(
     capture?: FakeGitHubCapture;
     wrapFetch?: (fetchFn: FetchFn) => FetchFn;
     expectResult?: RebuildResult;
+    held?: boolean;
+    onPublished?: (generatedAtMs: number) => void;
   } = {},
 ) {
-  const { capture = { apiAuth: [] }, wrapFetch, expectResult = { ok: true }, ...rebuildOptions } = options;
-  const e = testEnv();
+  const { capture = { apiAuth: [] }, wrapFetch, expectResult = { ok: true }, held = false, onPublished, ...rebuildOptions } = options;
+  const e: Env = held ? { ...testEnv(), HOLD_LIST: "1" } : testEnv();
   const blobs: Record<string, string | Uint8Array<ArrayBuffer>> = {};
   const repos: Record<string, GitHubRelease[]> = {};
   for (const fixture of fixtures) {
@@ -112,7 +114,7 @@ async function rebuildFixtures(
   const result = await rebuild(
     e,
     wrapFetch ? wrapFetch(github) : github,
-    undefined,
+    onPublished,
     rebuildOptions,
   );
   expect(result).toMatchObject(expectResult);
@@ -1578,6 +1580,44 @@ describe("rebuild", () => {
     expect(refusals).toEqual([
       expect.objectContaining({ component: "aft", asset: "release-manifest.json", reason: "formats_malformed" }),
     ]);
+  });
+
+  it("makes the next list while the public one is held, and publishes it in one run afterwards", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const zips = ["ck-aft-darwin-arm64.zip", "ck-aft-linux-x64.zip"];
+    const body = new TextEncoder().encode(ABC);
+    const old = { repository, tag: "v0.9.0", zips: [] };
+    const released = { repository, tag: "v1.0.0", zips, zipBodies: Object.fromEntries(zips.map((zip) => [zip, body])) };
+    const list = async (e: Env, name: string) => worker.fetch(new Request(`https://cortexkit.io/releases/v1/${name}`), e);
+    const holding: Env = { ...testEnv(), HOLD_LIST: "1" };
+    const before = await rebuildFixtures([old], { storage });
+
+    // One archive per run, as for a large release.
+    const published: number[] = [];
+    for (const continuation of [true, undefined]) {
+      const held = await rebuildFixtures([released], {
+        storage, held: true, maxNewArchiveBytes: ABC.length, onPublished: (at) => published.push(at),
+      });
+      expect(held.result).toEqual(continuation ? { ok: true, continuation } : { ok: true });
+      expect(held.body).toBe(before.body);
+    }
+    expect(published).toEqual([]);
+    expect(await (await list(holding, "index.json")).text()).toBe(before.body);
+
+    const next = await list(holding, "next/index.json");
+    const signed = await next.text();
+    expect(JSON.parse(signed).components.aft.release).toBe("v1.0.0");
+    const signature = await (await list(holding, "next/index.json.sig")).text();
+    expect(signature).toBe(next.headers.get("X-CortexKit-Signature-Ed25519"));
+    expect(await verifyIndex(testEnv().RELEASE_INDEX_SIGNING_KEY, new TextEncoder().encode(signed), signature)).toBe(true);
+
+    expect((await list(testEnv(), "next/index.json")).status).toBe(404);
+    const capture: FakeGitHubCapture = { apiAuth: [], downloads: [] };
+    const lifted = await rebuildFixtures([released], { storage, capture, maxNewArchiveBytes: ABC.length });
+    expect(lifted.result).toEqual({ ok: true });
+    expect(lifted.doc.components).toEqual(JSON.parse(signed).components);
+    expect(capture.downloads?.filter((d) => d.url.endsWith(".zip"))).toEqual([]);
   });
 
   it("serves 503 index_inconsistent when the bundle signature does not verify the body", async () => {

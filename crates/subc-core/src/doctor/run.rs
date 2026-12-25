@@ -723,6 +723,7 @@ fn pass(
         },
         running_modules,
         module_names,
+        service_process,
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
         // in flight while the local checks below run. Local log files belong to
@@ -739,6 +740,7 @@ fn pass(
             module_checks::offline(logs),
             None,
             BTreeMap::new(),
+            None,
         )
     };
     findings.extend(daemon_findings);
@@ -827,6 +829,15 @@ fn pass(
             .map(|(id, subject)| (*id, subject.as_str())),
     );
     findings.extend(service_findings);
+    // The service answers the checks above, which costs it processor time. If it
+    // was busy meanwhile, measure again now that they have ended.
+    if let Some((pid, start_time_ms)) = service_process.filter(|_| was_busy(&findings)) {
+        findings.retain(|finding| {
+            !["daemon.resources", "daemon.cpu_high"].contains(&finding.id.as_str())
+        });
+        let sample = stack_checks::sample_cpu(host.as_ref(), pid, start_time_ms);
+        findings.extend(stack_checks::resources(sample));
+    }
     Finding::sort(&mut findings);
     Pass {
         findings,
@@ -855,6 +866,7 @@ fn online(
     ModuleFindings,
     Option<usize>,
     BTreeMap<String, String>,
+    Option<(u32, u64)>,
 ) {
     let log_host = host.clone();
     let list = launch_rpc(limits.budget(Budget::List), {
@@ -886,6 +898,7 @@ fn online(
     let mut module_findings = Vec::new();
     let mut first_loss = None;
     let mut cpu = None;
+    let mut service_process = None;
     let mut unmeasured = "no resource row";
     let mut running = None;
     let modules = match check_rpc(list.receive()) {
@@ -898,6 +911,7 @@ fn online(
             );
             if let Some(row) = list.daemon {
                 let host = host.clone();
+                service_process = Some((row.pid, row.start_time_ms));
                 cpu = Some(launch(
                     Instant::now() + limits.budget(Budget::Cpu),
                     move || stack_checks::sample_cpu(host.as_ref(), row.pid, row.start_time_ms),
@@ -994,7 +1008,23 @@ fn online(
         .into_iter()
         .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
         .collect();
-    (cpu_findings(cpu, unmeasured), module, running, names)
+    (
+        cpu_findings(cpu, unmeasured),
+        module,
+        running,
+        names,
+        service_process,
+    )
+}
+
+/// Whether the service used more than half a core while the checks ran.
+fn was_busy(findings: &[Finding]) -> bool {
+    findings.iter().any(|finding| {
+        finding.id == "daemon.resources"
+            && finding.evidence["cores"]
+                .as_f64()
+                .is_some_and(|cores| cores > 0.5)
+    })
 }
 
 fn unrecognized_modules(

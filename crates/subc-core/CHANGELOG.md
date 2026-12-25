@@ -18,6 +18,8 @@
 - macOS: CortexKit needs macOS 15 or newer. On an older one, the install script, `ck setup` and `ck upgrade` say so before they download or change anything, and how to go on. It is also said by `ck upgrade --check` and `--dry-run`, by the update report, and in the streams that apps read, with the code `macos_too_old`. If the version can't be read, setup and updates go on and note it in their log. `ck upgrade --undo` and `ck setup --uninstall` work on every macOS.
 - macOS: `ck doctor` warns when macOS is older than 15.
 - macOS: the apps of the service and of the menu say that they need macOS 15.
+- An update that you didn't confirm says so, and nothing else. With an older service it could say that the update couldn't start and to try again later.
+- `ck doctor` no longer reports its own checks as load of the CortexKit service. If the service was busy while they ran, doctor measures again afterwards.
 
 ## 0.25.36
 

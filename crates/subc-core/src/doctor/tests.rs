@@ -59,6 +59,9 @@ struct Fixture {
     process_changed: bool,
     epoch_step: bool,
     sampled_cpu: std::sync::atomic::AtomicBool,
+    /// The milliseconds that the service has used at each reading; the last stays.
+    cpu_used: Vec<u64>,
+    cpu_reads: AtomicUsize,
     cpu_gate: Option<Arc<Gate>>,
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
@@ -114,6 +117,8 @@ impl Fixture {
             process_changed: false,
             epoch_step: false,
             sampled_cpu: std::sync::atomic::AtomicBool::new(false),
+            cpu_used: vec![0],
+            cpu_reads: AtomicUsize::new(0),
             cpu_gate: None,
             install_gate: None,
             disk_gate: None,
@@ -274,7 +279,9 @@ impl DoctorHost for Fixture {
     }
 
     fn resource_usage(&self, _: u32) -> Option<ResourceUsage> {
-        Some(usage(0, 0, 8))
+        let read = self.cpu_reads.fetch_add(1, Ordering::Relaxed);
+        let used = self.cpu_used[read.min(self.cpu_used.len() - 1)];
+        Some(usage(used, 0, 8))
     }
 
     fn wait_for_cpu_sample(&self) {
@@ -1310,6 +1317,35 @@ fn cpu_does_not_measure_a_changed_pid_or_absent_row() {
         finding(&result, "daemon.resources").evidence["reason"],
         "no resource row"
     );
+}
+
+/// The checks themselves make the service work, which is no fault of it.
+#[test]
+fn cpu_is_measured_again_after_the_checks_if_they_kept_the_service_busy() {
+    for (cpu_used, still_busy) in [
+        (vec![0, 60_000], false),
+        (vec![0, 60_000, 60_000, 120_000], true),
+    ] {
+        let mut host = Fixture::new("doctor-cpu-again");
+        host.cpu_used = cpu_used;
+        host.set_daemon(FakeDaemon {
+            resource_row: true,
+            ..FakeDaemon::default()
+        });
+        let result = execute(host);
+        let count = |id| {
+            result
+                .document
+                .findings
+                .iter()
+                .filter(|row| row.id == id)
+                .count()
+        };
+        assert_eq!(count("daemon.resources"), 1);
+        assert_eq!(count("daemon.cpu_high"), usize::from(still_busy));
+        let used = &finding(&result, "daemon.resources").evidence["cpu_ms"];
+        assert_eq!(used, if still_busy { 60_000 } else { 0 });
+    }
 }
 
 #[test]

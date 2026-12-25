@@ -10,6 +10,8 @@
 - Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
 - Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.2). Shipped builds don't have the feature.
 - With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.2).
+- Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.11.9).
+- `ck doctor` also checks the databases of parts that aren't running, for example after a crash (`cortexkit-doctor` 0.7.4). A part does so once it's built with that version, too.
 
 ## 0.25.38
 

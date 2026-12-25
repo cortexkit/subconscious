@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.9
+
+- Linux: a local MCP server with limited access can't read keys from the system's key memory any more (`cortexkit-sandbox` 0.3.10). On a computer where the vault has a password, the key of an open vault lies there.
+
 ## 0.11.8
 
 - The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.

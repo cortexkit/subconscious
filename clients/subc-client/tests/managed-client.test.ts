@@ -2110,48 +2110,6 @@ describe("managed routes after a service restart", () => {
   });
 });
 
-describe("restoring the cached routes", () => {
-  test("a refused restore keeps the route that a call is opening meanwhile", async () => {
-    const { connFile } = tempConnectionFile();
-    const stats = newStats();
-    const answers: Parameters<NonNullable<FakeDaemonOptions["onRouteOpen"]>>[1][] = [];
-    const daemon = await startFakeDaemon({
-      stats,
-      // The test answers the first three; a fourth would be the second route that must not come.
-      onRouteOpen: (_moduleId, answer) => { if (answers.push(answer) > 3) void answer(); },
-    });
-    writeConnectionFile(connFile, daemon.port);
-    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF });
-    const REFUSAL = { code: "unknown_module", message: "no such module" };
-    try {
-      // A refused call leaves an entry without a route in the cache.
-      const first = rejectionOf(client.call("m", "echo", { n: 1 }));
-      await waitFor(() => answers.length === 1, "the first route.open");
-      await answers[0]!(REFUSAL);
-      expect(await first).toMatchObject({ code: "unknown_module" });
-
-      const restored = client["reopenCachedRoutes"]();
-      await waitFor(() => answers.length === 2, "the restore's route.open");
-      const call = client.call<unknown>("m", "echo", { n: 2 });
-      await waitFor(() => answers.length === 3, "the call's route.open");
-      await answers[1]!(REFUSAL);
-      await restored;
-      await answers[2]!();
-      expect(await call).toEqual({ method: "echo", params: { n: 2 } });
-
-      expect(await client.call<unknown>("m", "echo", { n: 3 })).toEqual({ method: "echo", params: { n: 3 } });
-      expect(stats.routeOpens).toBe(3);
-      expect(client["liveRoutes"].size).toBe(1);
-      await client.closeManagedRoute({ kind: "management_surface", module_id: "m" }, IDENTITY);
-      await waitFor(() => stats.goodbyes.length === 1, "the route to be closed");
-      expect(stats.goodbyes).toEqual([41]);
-      expect(client["liveRoutes"].size).toBe(0);
-    } finally {
-      client.close();
-    }
-  });
-});
-
 describe("a route.open without an answer", () => {
   const FAST = { reconnectBackoff: BACKOFF, timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40 };
 

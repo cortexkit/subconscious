@@ -340,7 +340,7 @@ export interface RequestOptions {
 }
 
 export interface ManagedCallOptions extends RequestOptions {
-  /** Scope for the cached route and its reconnect reopens. The caller must be the scope's owner or a listed carrier; use a daemon advertising scopes/v1. Each owner/ref/epoch has a separate cache entry. */
+  /** Scope for the cached route, also when a later call opens it again after a reconnect. The caller must be the scope's owner or a listed carrier; use a daemon advertising scopes/v1. Each owner/ref/epoch has a separate cache entry. */
   scope?: RouteScope;
   /** Overrides the per-client identity used for route.open before this call. */
   identity?: BindIdentity;
@@ -348,7 +348,7 @@ export interface ManagedCallOptions extends RequestOptions {
   targetKind?: ManagedRouteKind;
   /** Optional override for the consumer identity; by default the SUBC_MODULE_ID environment variable and the process's launch nonce (see `launchNonce`) are used when both are non-empty; a refused launch-nonce descriptor counts as no nonce. Set null to send route.open without consumer_identity. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** Reverse-request handlers used by the managed route and all of its reconnect reopens. */
+  /** Reverse-request handlers used by the managed route, also when a later call opens it again after a reconnect. */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -2357,7 +2357,6 @@ export class SubcClient {
           throw new SubcError("client closed");
         }
         this.replaceConnection(opened);
-        await this.reopenCachedRoutes();
         return;
       } catch (err) {
         if (!isConsumerReconnectTransient(err) || attempt >= this.opts.reconnectBackoff.maxAttempts) {
@@ -2399,39 +2398,6 @@ export class SubcClient {
     this.nextCorr = 1n;
     this.closeReasonSupport = undefined;
     void this.readLoop(opened.sock, this.generation);
-  }
-
-  private async reopenCachedRoutes(): Promise<void> {
-    const routeKeys = [...this.routes.keys()];
-    for (const key of routeKeys) {
-      const cached = this.routes.get(key);
-      if (cached) cached.handle = null;
-    }
-    for (const key of routeKeys) {
-      const cached = this.routes.get(key);
-      // A call that is opening the route does it itself, on its own deadline.
-      if (!cached || cached.closed || cached.opening || cached.endReason !== undefined) continue;
-      try {
-        const handle = await this.routeOpen(cached.target, cached.identity, {
-          scope: cached.scope,
-          consumerIdentity: cached.consumerIdentity ?? (hasClaimBinding() ? undefined : null),
-          reverseRequests: cached.reverseRequests,
-        });
-        if (cached.closed) {
-          this.liveRoutes.delete(handle.channel);
-          this.sendRouteGoodbye(handle);
-          continue;
-        }
-        cached.handle = handle;
-      } catch (error) {
-        if (isRouteOpenRefusal(error)) {
-          // A call may have started its own opening of this route in the meantime.
-          if (!cached.opening) this.routes.delete(key);
-          continue;
-        }
-        throw error;
-      }
-    }
   }
 
   // A request timeout carries the local socket port and (channel, corr) so a
@@ -2849,8 +2815,9 @@ export class SubcClient {
     // if the cache had dropped it, the next call would open a second route and
     // closeManagedRoute would not find the first.
     for (const [key, cached] of this.routes) {
-      if (cached.opening) cached.handle = null;
-      else if (cached.endReason === undefined) this.routes.delete(key);
+      // The next connection may use the same channel number for another route.
+      if (cached.opening || cached.endReason !== undefined) cached.handle = null;
+      else this.routes.delete(key);
     }
     for (const [key, pending] of this.pending) {
       this.rejectPending(key, pending, pending.handle ? routeError : err);
@@ -2964,15 +2931,6 @@ export function isConsumerReconnectTransient(err: unknown): boolean {
 
   const code = errorCode(err);
   return code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE" || code === "ETIMEDOUT" || code === "ENOENT";
-}
-
-/**
- * A coded SubcError came from a complete wire Error frame, so the connection
- * survived long enough to refuse only this route. An uncoded SubcError can mean
- * the socket or protocol exchange failed mid-open and must still fail reconnect.
- */
-function isRouteOpenRefusal(err: unknown): err is SubcError & { code: string } {
-  return err instanceof SubcError && typeof err.code === "string";
 }
 
 /**

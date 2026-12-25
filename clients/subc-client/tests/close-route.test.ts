@@ -172,6 +172,12 @@ for (const reason of ["scope_ended", "scope_carrier_removed", "scope_delegation_
       expect(daemon.state.routeOpens).toBe(2);
       expect(await rejectionOf(client.call("aft", "echo", {}, { scope }))).toMatchObject({ closeReason: reason });
       expect(daemon.state.routeOpens).toBe(2);
+      // On the new connection the old channel number means another route, whose
+      // close must not permit the ended scope again.
+      await daemon.send(lifecyclePush("restart", [channel]));
+      // This reply arrives after the push, so the push has been handled.
+      await client.call("aft", "echo", {});
+      expect(await rejectionOf(client.call("aft", "echo", {}, { scope }))).toMatchObject({ closeReason: reason });
     } finally { client.close(); }
   });
 }

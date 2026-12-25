@@ -144,11 +144,13 @@ non-negative integer (zero is valid); invalid selectors fail locally before I/O.
 Managed routes are cached separately by target, bind and consumer identities,
 reverse capabilities, and the whole scope selector (owner, ref, epoch). Scoped
 and unscoped calls never share a route, nor do different scopes or daemon
-incarnations. Reconnect opens a fresh handle under the same selector.
+incarnations. A reconnect opens no routes: the next managed call opens a fresh
+one under its selector. Handles from `routeOpen()` and subscriptions end with the
+connection, so open those again yourself.
 `scope_not_synced` and `scope_changed` refusals retain the managed path's retries
 within the caller's deadline. A scope-revocation close (such as `scope_ended` or
-`scope_carrier_removed`) is terminal: neither a later managed call nor a
-reconnect automatically reopens that cache entry. Use a new selector for a new
+`scope_carrier_removed`) is terminal: no later managed call reopens that cache
+entry, not even after a reconnect. Use a new selector for a new
 session; reload and restart close reasons still permit reopens.
 
 ### Tool provider calls

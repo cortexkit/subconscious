@@ -24,15 +24,15 @@ async fn ask(
 }
 
 async fn rig() -> Fixture {
-    let mut fixture = Fixture::build_with_extra_settings(
-        false,
-        false,
-        Some(json!({
-            "limit":{"type":"integer","description":"Limit","default":1},
-            "other":{"type":"integer","description":"Other","default":1}
-        })),
-    )
-    .await;
+    rig_with(json!({
+        "limit":{"type":"integer","description":"Limit","default":1},
+        "other":{"type":"integer","description":"Other","default":1}
+    }))
+    .await
+}
+
+async fn rig_with(settings: serde_json::Value) -> Fixture {
+    let mut fixture = Fixture::build_with_extra_settings(false, false, Some(settings)).await;
     std::fs::write(file(&fixture, "a"), b"{\"limit\":1}").unwrap();
     let handler = Arc::get_mut(&mut fixture.handler).unwrap();
     for module in ["a", "b"] {
@@ -53,6 +53,14 @@ fn file(fixture: &Fixture, module: &str) -> std::path::PathBuf {
 }
 
 async fn plan_edit(fixture: &Fixture, module: &str, limit: i64) -> subc_config::Digest {
+    plan_edits(fixture, module, [("/limit".to_owned(), json!(limit))]).await
+}
+
+async fn plan_edits(
+    fixture: &Fixture,
+    module: &str,
+    settings: impl IntoIterator<Item = (String, serde_json::Value)>,
+) -> subc_config::Digest {
     let shown = ask(
         fixture,
         ConfigControlRequest::Show {
@@ -66,15 +74,20 @@ async fn plan_edit(fixture: &Fixture, module: &str, limit: i64) -> subc_config::
     let base = serde_json::to_value(shown).unwrap()["base_generation"]
         .as_u64()
         .unwrap();
-    let edit: ConfigEdit = serde_json::from_value(
-        json!({"module_id":module,"layer":"user","path":"/limit","set":limit}),
-    )
-    .unwrap();
+    let edits: Vec<ConfigEdit> = settings
+        .into_iter()
+        .map(|(path, value)| {
+            serde_json::from_value(
+                json!({"module_id":module,"layer":"user","path":path,"set":value}),
+            )
+            .unwrap()
+        })
+        .collect();
     match ask(
         fixture,
         ConfigControlRequest::Plan {
             base_generations: Some([(module.to_owned(), base)].into()),
-            edits: Some(vec![edit]),
+            edits: Some(edits),
         },
     )
     .await
@@ -283,6 +296,105 @@ async fn config_person_caller_keeps_the_immediate_check() {
     assert_eq!(refused.code, "approval_declined");
     assert_eq!(counter.count(), 1);
     assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+    fixture.stop().await;
+}
+
+/// A module `b` with this many settings, at the safety level Open.
+async fn open_rig(settings: usize) -> Fixture {
+    let mut properties = json!({"limit":{"type":"integer","description":"Limit","default":1}});
+    for index in 1..settings {
+        properties[format!("s{index}")] =
+            json!({"type":"integer","description":"A number","default":0});
+    }
+    let fixture = rig_with(properties).await;
+    let own = plan_edits(
+        &fixture,
+        "daemon",
+        [("/settings_changes".to_owned(), json!("no_prompt"))],
+    )
+    .await;
+    let view = fixture.owner.plan_get(&own).unwrap();
+    super::one_card_tests::approve_here(&fixture, &view);
+    fixture
+}
+
+async fn change_all(fixture: &Fixture, settings: usize) -> subc_config::Digest {
+    let edits = (1..settings).map(|index| (format!("/s{index}"), json!(5)));
+    let limit = ("/limit".to_owned(), json!(5));
+    plan_edits(fixture, "b", edits.chain([limit])).await
+}
+
+#[tokio::test]
+async fn config_at_open_an_agents_change_of_more_settings_than_a_card_holds_is_refused() {
+    let fixture = open_rig(65).await;
+    let counter = prompts(&fixture);
+    let digest = change_all(&fixture, 65).await;
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_plan_too_large");
+    assert!(
+        refused.detail.contains("changes 65 settings")
+            && refused.detail.contains("at most 64 settings"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+    assert_eq!(approved_limit(&fixture), 1);
+
+    let digest = change_all(&fixture, 64).await;
+    let reply = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap();
+    assert!(matches!(reply, ConfigControlResponse::ApplyWaiting(_)));
+    assert_eq!(approved_limit(&fixture), 1);
+    assert_eq!(counter.count(), 0);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_at_open_an_agents_change_asks_here_when_no_card_can_come() {
+    let mut fixture = open_rig(2).await;
+    let counter = prompts(&fixture);
+    // A person switched approvals on paired devices off.
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .operator_app_policy
+        .phone_enabled = false;
+    let digest = plan_edit(&fixture, "b", 5).await;
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_declined");
+    assert_eq!(counter.count(), 1);
+    assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+    assert_eq!(approved_limit(&fixture), 1);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_at_open_a_persons_own_changes_apply_without_a_question() {
+    let mut fixture = open_rig(65).await;
+    let counter = prompts(&fixture);
+    let digest = change_all(&fixture, 65).await;
+    let reply = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap();
+    assert!(matches!(reply, ConfigControlResponse::Applied { .. }));
+    assert_eq!(approved_limit(&fixture), 5);
+
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .operator_app_policy
+        .phone_enabled = false;
+    let digest = plan_edit(&fixture, "b", 6).await;
+    let reply = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap();
+    assert!(matches!(reply, ConfigControlResponse::Applied { .. }));
+    assert_eq!(approved_limit(&fixture), 6);
+    assert_eq!(counter.count(), 0);
     fixture.stop().await;
 }
 

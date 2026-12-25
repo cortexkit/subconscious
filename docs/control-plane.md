@@ -1591,11 +1591,16 @@ describes what is in the files, so it is only dropped. The reply is a success:
 It has no `generation`, so a client that doesn't know it can't take the change for
 applied. The files then get the card that is described above.
 
+One card holds at most 64 settings. A plan whose edits change more is refused with
+`approval_plan_too_large` before anything is written, and the message says how
+many settings the plan changes. Make a plan for fewer settings at a time.
+
 Where no card would come for all of the plan, the service never answers this way
-and asks as it asks everybody: for a project's own file, a policy root,
-`subc.jsonc`, the settings of Connected Devices, more than 64 changes, and on a
-computer without Connected Devices or with approval on paired devices switched
-off.
+and asks at this computer, as it asks everybody, and the question names the
+program: for a project's own file, a policy root, `subc.jsonc`, the settings of
+Connected Devices, and on a computer without Connected Devices or with approval
+on paired devices switched off. That holds with `settings_changes: "no_prompt"`,
+too, which lets only a person's own changes apply without a question.
 
 **`person_only`** refuses `config.unstamp` and `config.rollback` from such a caller,
 the recovery unstamp included, before anything is shown to a person. An apply of a

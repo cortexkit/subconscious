@@ -467,7 +467,7 @@ async fn config_one_card_without_a_device_asks_again_every_five_minutes() {
 }
 
 /// Say yes at this computer.
-fn approve_here(fixture: &Fixture, view: &subc_control::config::ConfigPlanView) -> u64 {
+pub(super) fn approve_here(fixture: &Fixture, view: &subc_control::config::ConfigPlanView) -> u64 {
     let facts = ApprovalFacts {
         connection: CALLER.get(),
         owner_uid: true,

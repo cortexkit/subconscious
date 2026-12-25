@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 pub struct CallerIdentity {
     resolved: Option<SocketPeer>,
     daemon_settings: bool,
+    a_modules: bool,
 }
 
 impl CallerIdentity {
@@ -59,6 +60,7 @@ impl CallerIdentity {
                 ..caller
             }),
             daemon_settings: false,
+            a_modules: false,
         }
     }
 
@@ -66,11 +68,22 @@ impl CallerIdentity {
         Self {
             resolved: None,
             daemon_settings: true,
+            a_modules: false,
         }
     }
 
     pub(crate) fn is_daemon_settings(&self) -> bool {
         self.daemon_settings
+    }
+
+    /// Mark a process of a module, for example one that an agent started. No
+    /// setting lets its changes apply without a person.
+    pub(crate) fn placed(self, a_modules: bool) -> Self {
+        Self { a_modules, ..self }
+    }
+
+    pub(crate) fn is_a_modules(&self) -> bool {
+        self.a_modules
     }
 
     pub fn pid(&self) -> Option<u32> {

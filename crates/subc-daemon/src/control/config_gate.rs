@@ -1371,9 +1371,10 @@ impl ControlHandler {
                     });
                 }
                 let connection = ctx.connection_id;
-                if !daemon_settings {
+                let a_modules = !daemon_settings && self.caller_is_a_modules(connection).await;
+                if a_modules {
                     if let Some(waiting) = self
-                        .propose_for_a_module(connection, &runtime, &digest, settings.clone())
+                        .propose_for_a_module(&runtime, &digest, settings.clone())
                         .await?
                     {
                         return Ok(waiting);
@@ -1390,7 +1391,10 @@ impl ControlHandler {
                     ));
                 }
                 let phone = self.config_phone_surface().await;
-                let facts = self.config_apply_facts(ctx, phone, daemon_settings).await;
+                let mut facts = self.config_apply_facts(ctx, phone, daemon_settings).await;
+                if !daemon_settings {
+                    facts.caller = facts.caller.placed(a_modules);
+                }
                 let cancellation = request_guard.request.clone();
                 let (challenge, attempt_guard) =
                     config_work(runtime.clone(), ConfigWake::Delivery, move |owner| {

@@ -571,7 +571,8 @@ impl Writer {
             self.history
                 .refresh(&self.path, self.config.retention().keep, read_errors)
         {
-            // The next start of a module tries again.
+            // Queries then read every file, and the next start of a module
+            // tries again.
             tracing::warn!(%error, "activity history could not be read again");
             self.history = history::History::default();
         }
@@ -587,7 +588,11 @@ impl Writer {
             match File::open(generation_path(&self.path, generation)) {
                 Ok(file) => {
                     let len = file.metadata().map_err(|_| ACTIVITY_UNAVAILABLE)?.len();
-                    files.push((file, len));
+                    files.push(history::PinnedFile {
+                        file,
+                        len,
+                        sequence: self.history.sequence(generation, len),
+                    });
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Err(ACTIVITY_UNAVAILABLE),
@@ -606,7 +611,7 @@ impl Writer {
 }
 
 struct ActivityRead {
-    files: Vec<(File, u64)>,
+    files: Vec<history::PinnedFile>,
     head: ActivityCursor,
     #[cfg(test)]
     read_pause: Option<Arc<(std::sync::Barrier, std::sync::Barrier)>>,
@@ -623,39 +628,8 @@ impl ActivityRead {
             pause.0.wait();
             pause.1.wait();
         }
-        let mut entries = Vec::new();
-        for (file, len) in self.files {
-            for line in BufReader::new(file.take(len)).split(b'\n') {
-                let line = line.map_err(|_| ACTIVITY_UNAVAILABLE)?;
-                let entry: ActivityEntry = match serde_json::from_slice(&line) {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        read_errors.fetch_add(1, Ordering::Relaxed);
-                        tracing::warn!(%error, "skipping unparseable activity line");
-                        continue;
-                    }
-                };
-                if request
-                    .agent
-                    .as_ref()
-                    .is_some_and(|v| entry.actor.agent_id.as_ref() != Some(v))
-                    || request
-                        .project
-                        .as_ref()
-                        .is_some_and(|v| entry.actor.project_root.as_ref() != Some(v))
-                    || request.module.as_ref().is_some_and(|v| &entry.module != v)
-                    || request.kind.as_ref().is_some_and(|v| &entry.kind != v)
-                    || request.since_ms.is_some_and(|v| entry.at_ms < v)
-                    || request.until_ms.is_some_and(|v| entry.at_ms > v)
-                    || request.cursor.is_some_and(|v| entry.seq >= v)
-                {
-                    continue;
-                }
-                entries.push(entry);
-            }
-        }
-        entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.seq));
-        entries.truncate(request.limit as usize);
+        let entries = history::newest_matching(self.files, &request, read_errors)
+            .map_err(|_| ACTIVITY_UNAVAILABLE)?;
         Ok(ActivityQueryResponse {
             cursor: entries.last().map(|entry| entry.seq),
             head: self.head,

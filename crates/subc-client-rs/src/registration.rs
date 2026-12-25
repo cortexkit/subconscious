@@ -250,6 +250,15 @@ pub(crate) fn supervised() -> bool {
     SUPERVISED.get().copied().unwrap_or(false)
 }
 
+/// Whether this process can prove a connection only through its module's registration:
+/// the service launched it with a registration channel and without a launch nonce, as it
+/// does where Settings protection is on. Such a process can open a connection before it
+/// registers. Without a proof the service would take that connection for one of any local
+/// program for as long as it's open, so it has to be refused and opened again later.
+fn only_registration_proves() -> bool {
+    os::supervised() && matches!(launch_nonce(), Ok(None)) && retained_launch_nonce().is_none()
+}
+
 pub(crate) fn adopt(module_id: &str) -> Result<bool, SubcModuleError> {
     let supervised = init_supervised();
     // The inherited channel belongs to the launched module, not every module
@@ -631,7 +640,7 @@ pub(crate) async fn bind_consumer<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<bool, ClaimError> {
     let claim = if let Some(owner) = OWNER.get() {
         Some(mint_claim(owner.minter(), ClaimPurpose::SelfConnection).await?)
-    } else if supervised() {
+    } else if supervised() || only_registration_proves() {
         return Err(ClaimError::Unavailable);
     } else {
         os::helper_claim()

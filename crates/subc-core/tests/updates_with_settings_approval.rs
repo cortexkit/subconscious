@@ -723,12 +723,26 @@ impl Rig {
     async fn wait_service(&self) {
         let deadline = Instant::now() + LIMIT;
         while !self.quiet(&["--json", "daemon"]).status.success() {
-            assert!(
-                Instant::now() < deadline,
-                "the service didn't start:\n{}",
+            if Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            let processes = Command::new("ps")
+                .args(["-eo", "pid,ppid,stat,args"])
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default();
+            let root = self.root.to_string_lossy();
+            let ours: Vec<_> = processes
+                .lines()
+                .filter(|line| line.contains(&*root))
+                .collect();
+            panic!(
+                "the service didn't start: {:?}\n{}\n{}",
+                self.quiet(&["--json", "daemon"]),
+                ours.join("\n"),
                 self.service_log()
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 

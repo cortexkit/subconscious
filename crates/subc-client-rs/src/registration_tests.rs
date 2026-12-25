@@ -229,6 +229,24 @@ async fn child_case(scenario: &str, test: &str, path: &Path) {
             "consumer identity lookup adopted before serving"
         );
     }
+    if matches!(scenario, "early" | "early_nonce") {
+        // The parent answers on TCP only after this process has opened the pipe.
+        #[cfg(windows)]
+        assert!(os::supervised());
+        assert!(!supervised(), "the process was already serving");
+        let early = SubcConsumer::connect(path, options()).await;
+        if scenario == "early" {
+            let error = early.err().expect("an unproven connection stayed open");
+            assert!(
+                error
+                    .to_string()
+                    .contains("the module's own connection isn't open"),
+                "{error}"
+            );
+        } else {
+            early.expect("a launch nonce proves each route, so the connection may open");
+        }
+    }
     let mut peers = Vec::new();
     let early_peer = if scenario == "peer_first" {
         let path = path.to_owned();
@@ -425,7 +443,7 @@ async fn child_case(scenario: &str, test: &str, path: &Path) {
                 .contains("conflicts with connection binding"));
             query(&client).await;
         }
-        "rate" => {
+        "rate" | "early" | "early_nonce" => {
             let client = SubcConsumer::connect(path, options()).await.unwrap();
             query(&client).await;
         }
@@ -829,7 +847,7 @@ async fn run(scenario: &'static str, test: &str) {
     }
     if matches!(
         scenario,
-        "provenance" | "multi" | "peer_first" | "duplicate" | "legacy_peer"
+        "provenance" | "multi" | "peer_first" | "duplicate" | "legacy_peer" | "early_nonce"
     ) {
         command.env("SUBC_LAUNCH_NONCE", "legacy-diagnostic-nonce");
     }
@@ -858,6 +876,17 @@ async fn run(scenario: &'static str, test: &str) {
     #[cfg(windows)]
     let (mut registration, mut child) = inherited_channel(&mut command, scenario).await;
     let mut peers = Vec::new();
+    if matches!(scenario, "early" | "early_nonce") {
+        let (mut stream, _) = timeout(BUDGET, listener.accept()).await.unwrap().unwrap();
+        auth(&mut stream, &info).await;
+        let sent = timeout(BUDGET, read_frame(&mut stream)).await.unwrap();
+        if scenario == "early" {
+            assert!(
+                sent.unwrap().is_none(),
+                "a connection without a proof sent a request"
+            );
+        }
+    }
     if scenario == "peer_first" {
         assert!(
             timeout(Duration::from_millis(50), listener.accept())
@@ -1218,6 +1247,14 @@ contract_test!(
     "prefix_consumer"
 );
 contract_test!(consumer_lookup_does_not_adopt_before_serving, "lazy");
+contract_test!(
+    connection_before_registration_is_refused_without_a_nonce,
+    "early"
+);
+contract_test!(
+    connection_before_registration_opens_with_a_nonce,
+    "early_nonce"
+);
 contract_test!(local_stop_returns_without_exiting, "close");
 contract_test!(
     channel_hello_reports_legacy_nonce_source_without_sending_nonce,

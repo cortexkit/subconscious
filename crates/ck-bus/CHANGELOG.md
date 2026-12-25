@@ -2,6 +2,10 @@
 
 ## 0.13.100
 
+- Where Settings protection is on, the bus could count as a stranger to Connected Devices
+  after a restart of the computer. It then didn't find the message hub ("hub_unavailable" in
+  several modules) until it was restarted. Its first connection now waits until the module
+  has registered.
 - A computer that becomes the hub again starts as a new hub. Before, it came back with the
   key and the records of its earlier time. The modules took it for the hub they knew, and
   sharing between the computers could stay broken for good. Now the hub gets a new key, and

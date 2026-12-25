@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.41
+
+- With Settings protection on, sharing between your computers works after a restart of the computer. Several parts could say "hub_unavailable" until the message bus was restarted.
+- A computer that becomes your main computer again starts sharing afresh, and no part works with what it knew from before (with `ck-bus` 0.13.100).
+
 ## 0.25.40
 
 - Settings protection goes on without a standstill and without a card about nothing, and CortexKit's parts all start after a restart of the computer (`subc-daemon` 0.75.0).

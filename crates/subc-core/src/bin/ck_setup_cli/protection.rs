@@ -5,7 +5,7 @@ use std::path::Path;
 
 use subc_core::setup::{
     presentation::{self, SetupEvent},
-    settings_protection::{turn_on, TurnOn},
+    settings_protection::turn_on,
 };
 
 /// `well` tells that no part of this run failed. After one that did, the next
@@ -18,9 +18,7 @@ pub(super) fn finish(connection: Option<&Path>, well: bool) {
         return;
     }
     let outcome = turn_on(connection);
-    if let TurnOn::Failed(error) = &outcome {
-        presentation::log(format!("could not turn settings protection on: {error}"));
-    }
+    presentation::log(outcome.for_log());
     if let Some((on, reason)) = outcome.state() {
         presentation::emit(SetupEvent::SettingsProtection {
             on,

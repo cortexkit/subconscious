@@ -1923,8 +1923,10 @@ pub enum SuperviseError {
         code: String,
         detail: String,
     },
+    /// The start was put off and is tried again shortly.
     ConfigDeliveryDeferred {
         module_id: String,
+        reason: String,
     },
     InvalidSpec {
         reason: String,
@@ -2088,7 +2090,7 @@ impl fmt::Display for SuperviseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ConfigHeld { module_id, code, detail } => write!(f, "{code}: module '{module_id}' held: {detail}"),
-            Self::ConfigDeliveryDeferred { module_id } => write!(f, "config_gated: module '{module_id}' is waiting for its exited delivery target's failure record"),
+            Self::ConfigDeliveryDeferred { module_id, reason } => write!(f, "config_gated: module '{module_id}' has to wait: {reason}"),
             Self::InvalidSpec { reason } => write!(f, "invalid module spec: {reason}"),
             Self::Spawn {
                 program,

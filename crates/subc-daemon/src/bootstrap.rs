@@ -1902,6 +1902,9 @@ async fn serve_bound_daemon(
         // `None` here leaves the ControlHandler's 12s default in place.
         control = control.with_route_bind_relay_timeout(Duration::from_millis(ms));
     }
+    if configuration_unavailable {
+        control = control.with_start_in_recovery();
+    }
     if let Some(config_path) = daemon_config_path {
         control = control.with_supervisor_rescan(supervisor.clone(), config_path, configured_port);
         control = control.with_supervisor_rescan_entries(&configured_modules);
@@ -3575,8 +3578,8 @@ mod tests {
         store
             .commit_generation(
                 approved_port_entry(kind, port),
-                Default::default(),
-                Default::default(),
+                crate::config_store::Snapshot::default(),
+                crate::config_store::Snapshot::default(),
                 1,
             )
             .unwrap();
@@ -3642,8 +3645,8 @@ mod tests {
         assert!(store
             .commit_generation(
                 approved_port_entry(CommitKind::Approved, 41001),
-                Default::default(),
-                Default::default(),
+                crate::config_store::Snapshot::default(),
+                crate::config_store::Snapshot::default(),
                 2,
             )
             .is_err());

@@ -1199,6 +1199,9 @@ async fn apply_command(
 /// this is a standard installation and nobody has ever turned it off.
 fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: Out) {
     if matches!(summary.hub_step, Some(ck_hub_setup::HubStep::Failed { .. })) {
+        setup::presentation::log(
+            "settings protection: not looked at, because a part of this update isn't finished",
+        );
         return;
     }
     if let Some(line) = setup::settings_protection::turn_on_after_update(subc) {

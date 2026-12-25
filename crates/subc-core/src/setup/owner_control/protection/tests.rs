@@ -181,6 +181,80 @@ fn a_look_makes_one_plan() {
     assert_eq!(standing, Standing::Unknown);
 }
 
+/// Right after an update the modules are still starting. What only says that
+/// passes by itself, also when the service can't make a plan at all yet.
+#[test]
+fn an_update_waits_for_modules_that_are_still_starting() {
+    let starting = |code: &str| {
+        json!({"standard": false, "not_standard": [
+            {"module_id": "aft", "code": code, "message": "Not yet."},
+            {"module_id": "ckbus", "code": "process_not_checked", "message": "Not yet."}]})
+    };
+    let outcome = against(
+        vec![
+            never_on(),
+            (
+                json!({"op": "config.stamp"}),
+                FrameType::Error,
+                json!({"code": "module_review_unavailable", "message": "aft: no active target"}),
+            ),
+            stamp(starting("settings_not_declared")),
+            discard(),
+            stamp(starting("projects_unknown")),
+            discard(),
+            stamp(json!({"standard": true})),
+            applied(),
+        ],
+        |connection| turn_on_at(connection, None),
+    );
+    assert_eq!(outcome, TurnOn::TurnedOn);
+}
+
+/// `ck doctor` looks at a computer in peace, where a module that never ran is a
+/// lasting state. It doesn't wait for it.
+#[test]
+fn doctor_doesnt_wait_for_a_module_that_never_ran() {
+    let found = against(
+        vec![
+            never_on(),
+            stamp(json!({"standard": false, "not_standard": [
+                {"module_id": "aft", "code": "settings_not_declared", "message": "Never ran."}]})),
+            discard(),
+        ],
+        |connection| {
+            with_client(Some(connection), |client| Box::pin(client.standing(None))).unwrap()
+        },
+    );
+    assert_eq!(found, Standing::NotStandard(vec!["Never ran.".into()]));
+}
+
+/// The line on the screen names two reasons at most. The log has all of them,
+/// and says something for every outcome.
+#[test]
+fn the_log_has_every_outcome_with_all_reasons() {
+    let reasons = ["First.", "Second.", "Third."].map(String::from).to_vec();
+    let line = TurnOn::NotStandard(reasons).for_log();
+    assert!(line.ends_with("First. Second. Third."), "{line}");
+    for (outcome, says) in [
+        (TurnOn::TurnedOn, "turned on"),
+        (TurnOn::AlreadyOn, "on already"),
+        (TurnOn::TurnedOff, "somebody turned it off"),
+        (
+            TurnOn::NobodyToAsk("Set a password.".into()),
+            "Set a password.",
+        ),
+        (TurnOn::Failed("plan_expired".into()), "plan_expired"),
+        (TurnOn::Unknown, "didn't answer"),
+        (TurnOn::NotStandard(vec![]), "no reason"),
+    ] {
+        let line = outcome.for_log();
+        assert!(
+            line.starts_with("settings protection: ") && line.contains(says),
+            "{line}"
+        );
+    }
+}
+
 /// `since_ms` is null when the service doesn't know when protection was turned
 /// off. The service's history of approved settings can still tell that it was.
 #[test]

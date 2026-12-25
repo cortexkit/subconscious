@@ -355,20 +355,15 @@ async fn audit_registration_committed_stamp_retries_or_parks_cutover_without_fai
         assert!(!fixture
             .handle
             .spawned_consumer_authorized("a", &fixture.nonce));
+        // No process from before the approval is left, so nothing is waited for,
+        // also while the replacement can't start yet.
+        assert!(!fixture.owner.stamp_channel_cutover_pending());
+        drop(held);
         if mode == "busy" {
-            assert!(fixture.owner.stamp_channel_cutover_pending());
             assert_eq!(status.state, ModuleState::Restarting);
-            drop(held);
             until(|| fixture.module.status().unwrap().process_alive).await;
-            fixture
-                .handler
-                .reconcile_cutover_for_test(fixture.owner.clone(), 1)
-                .await
-                .unwrap();
-            assert!(!fixture.owner.stamp_channel_cutover_pending());
-        } else {
-            drop(held);
-            assert!(!fixture.owner.stamp_channel_cutover_pending());
+            assert!(!fixture.module.status().unwrap().legacy_registration_spawn);
+            assert!(!fixture.handle.legacy_nonce_present_for_test("a"));
         }
         drop(fixture.primary);
         fixture.module.stop().await.unwrap();
@@ -457,8 +452,9 @@ async fn audit_registration_recovery_restamp_reports_commit_while_actor_reconcil
         crate::config_store::StoreState::Stamped
     );
 
-    // Keep the replacement behind its module gate so reconciliation must
-    // acknowledge the committed stamp with the actor still waiting to start.
+    // Keep the replacement behind its module gate: reconciliation acknowledges
+    // the committed stamp and ends the hold with the actor still waiting to
+    // start. That start is then made under the new approval.
     fixture
         .handler
         .reconcile_cutover_for_test(fixture.owner.clone(), generation)
@@ -470,25 +466,19 @@ async fn audit_registration_recovery_restamp_reports_commit_while_actor_reconcil
     let refreshed = fixture.owner.status().unwrap();
     let admission_held = fixture.owner.exit_is_held("a");
     drop(held);
+    until(|| fixture.module.status().unwrap().process_alive).await;
+    let started = fixture.module.status().unwrap();
     drop(fixture.primary);
     fixture.module.stop().await.unwrap();
 
     assert_eq!(actor.state, ModuleState::Restarting);
     assert!(!actor.process_alive);
-    assert!(pending);
-    assert!(admission_held);
+    assert!(!pending);
+    assert!(!admission_held);
+    assert!(!started.legacy_registration_spawn);
     assert_eq!(status["status"]["state"], "stamped", "{status}");
     assert_eq!(refreshed.state, "stamped");
-    assert!(
-        status["status"]["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|warning| warning.as_str().is_some_and(
-                |warning| warning.contains("waiting for registration channel cutover")
-            )),
-        "{status}"
-    );
+    assert!(!status.to_string().contains("cutover"), "{status}");
 }
 
 #[cfg(all(feature = "test-support", feature = "dev-desktop-approval"))]
@@ -718,45 +708,32 @@ async fn committed_enable_ordered(
     }
 }
 
+/// The worker ends the cutover although the replacement can't start, and is
+/// quiet afterwards. `config_recovery_exit_retry_backoff_caps_and_does_not_postpone_on_owner_wakes`
+/// covers the pauses of an exit that has to be tried again.
 #[tokio::test]
-async fn audit_registration_pending_cutover_worker_uses_retry_backoff() {
-    use std::future::Future;
-    use std::task::Poll;
+async fn audit_registration_worker_ends_the_cutover_while_a_replacement_waits() {
     let fixture = legacy().await;
     fixture.rig.stamp(&fixture.owner);
     let gate = fixture.owner.module_gate("a").unwrap();
     let held = gate.lock_owned().await;
-    tokio::time::pause();
-    let changed = fixture.owner.delivery_notifications();
-    let mut notification = std::pin::pin!(changed.notified());
-    let _ = std::future::poll_fn(|cx| Poll::Ready(notification.as_mut().poll(cx))).await;
     let (tx, mut wakes) = tokio::sync::mpsc::unbounded_channel();
     let handler = Arc::new((*fixture.handler).clone().with_delivery_wakes_for_test(tx));
     let worker = handler.spawn_config_delivery_worker().unwrap();
-    let mut timers = Vec::new();
-    let mut notifications = 0;
-    while timers.len() < 4 {
-        let (cause, at) = wakes.recv().await.unwrap();
-        if cause == "timer" {
-            timers.push(at);
-        } else {
-            notifications += 1;
-            assert!(
-                notifications <= 1,
-                "worker consumed its own reconciliation wakeups"
-            );
-        }
-    }
-    for (pair, seconds) in timers.windows(2).zip([2, 4, 8]) {
-        assert!(
-            pair[1] >= pair[0] + Duration::from_secs(seconds),
-            "{timers:?}"
-        );
-    }
-    assert!(fixture.owner.stamp_channel_cutover_pending());
+    until(|| !fixture.owner.stamp_channel_cutover_pending()).await;
+    assert_eq!(fixture.owner.pending_authority_exit().unwrap(), None);
+    assert!(!fixture.module.status().unwrap().process_alive);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while wakes.try_recv().is_ok() {}
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        wakes.try_recv().is_err(),
+        "nothing changes any more, so nothing wakes the worker"
+    );
+    drop(held);
+    until(|| fixture.module.status().unwrap().process_alive).await;
     worker.abort();
     let _ = worker.await;
-    drop(held);
     drop(fixture.primary);
     fixture.module.stop().await.unwrap();
 }

@@ -500,12 +500,12 @@ pub(super) fn refused_with(
         &str,
     ) -> Option<std::result::Result<CapturedInput, StoppedReason>>,
 ) -> Vec<(String, StoppedReason)> {
-    let Ok(approved) = GateSnapshot::from_store(&body.approved) else {
+    let Ok(approved) = body.approved.parsed() else {
         return Vec::new();
     };
     let records = updated_records(body, lists, None);
     let check = |module: &str| -> std::result::Result<(), StoppedReason> {
-        let mut snapshot = approved.clone();
+        let mut snapshot = approved.module(module);
         if cfg!(feature = "dev-placement") {
             placement::overlay_programs(body, module, &mut snapshot);
         }
@@ -619,8 +619,8 @@ fn commit(
     records: ReleaseRecords,
 ) -> Result<u64> {
     let body = store.body()?;
-    let approved = GateSnapshot::from_store(&body.approved)?;
-    let mut before = approved.clone();
+    let approved = body.approved.clone();
+    let mut before = approved.parsed()?.whole.clone();
     if admitted.development {
         placement::overlay_programs(body, module, &mut before);
     }
@@ -657,7 +657,7 @@ fn commit(
         changeset,
     );
     generation.development = admitted.development;
-    let configuration = next.to_store()?;
+    let configuration = crate::config_store::StoredSnapshot::from(next.to_store()?);
     let entry = HistoryEntry {
         generation,
         kind: if admitted.development {
@@ -683,7 +683,7 @@ fn commit(
         .with_programs(module, actual)
         .to_store()?;
     let approved = if admitted.development {
-        approved.to_store()?
+        approved
     } else {
         configuration
     };

@@ -52,10 +52,11 @@ impl<'a> SpawnDelivery<'a> {
     pub(super) fn prepare(
         &self,
         spec: &ModuleSpec,
+        wait: bool,
     ) -> Result<crate::config_gate::runtime::SpawnAdmission, SuperviseError> {
         self.runtime
             .0
-            .prepare_spawn(spec)
+            .prepare_start(spec, wait)
             .map_err(|error| gate_hold_error(spec, error, Some(self.runtime)))
     }
     pub(super) fn check(
@@ -101,10 +102,11 @@ impl<'a> SpawnDelivery<'a> {
         at: Instant,
         role: SpawnRole,
         authority: Option<Arc<crate::spawn_authority::SpawnAuthorityRecord>>,
+        wait: bool,
     ) -> Result<Option<DeliverySpawn>, SuperviseError> {
         self.runtime
             .0
-            .delivery_spawned_for_admission_in_slot(
+            .delivery_spawned_for_start(
                 &spec.module_id,
                 admission,
                 at,
@@ -112,6 +114,7 @@ impl<'a> SpawnDelivery<'a> {
                 self.health_budget,
                 !matches!(role, SpawnRole::SwapCandidate),
                 authority,
+                wait,
             )
             .map_err(|error| gate_hold_error(spec, error, Some(self.runtime)))
     }
@@ -125,6 +128,7 @@ pub(super) fn gate_hold_error(
     if error.code == "config_delivery_deferred" {
         SuperviseError::ConfigDeliveryDeferred {
             module_id: spec.module_id.clone(),
+            reason: error.detail,
         }
     } else if matches!(
         error.code.as_str(),
@@ -157,14 +161,25 @@ impl RegistrationGuard {
     pub(super) fn defer_cleanup(&mut self) {
         self.deferred_cleanup = true;
     }
-    pub(super) fn launch_current(&self) -> Result<bool, SuperviseError> {
-        let Some(spawn) = &self.spawn else {
-            return Ok(true);
-        };
-        launch_current_result(
-            spawn.module(),
-            self.runtime.0.delivery_launch_current(spawn, self.active),
-        )
+    /// Whether the prepared launch is still the approved one. Waits for the
+    /// owner on its own, so the caller needn't keep this guard borrowed.
+    pub(super) fn launch_current(
+        &self,
+    ) -> impl std::future::Future<Output = Result<bool, SuperviseError>> + Send + 'static {
+        let (owner, spawn, active) = (self.runtime.0.clone(), self.spawn.clone(), self.active);
+        async move {
+            let Some(spawn) = spawn else {
+                return Ok(true);
+            };
+            let mut current = owner.delivery_launch_current(&spawn, active, false);
+            if matches!(current, Ok(None)) {
+                let spawn = spawn.clone();
+                current = owner
+                    .on_blocking(move |owner| owner.delivery_launch_current(&spawn, active, true))
+                    .await;
+            }
+            launch_current_result(spawn.module(), current)
+        }
     }
     pub(super) fn commit(mut self) {
         self.committed = true;
@@ -210,15 +225,23 @@ impl ConfigDelivery {
             // publication here never parks the actor's command handler.
             drop(gate.lock().await);
         }
+        let watched = module;
         let module = module.to_owned();
         if let Ok(Some(mut changed)) = self
             .0
             .on_blocking(move |owner| owner.delivery_exit_fence(&module))
             .await
         {
+            let slow = tokio::time::sleep(Duration::from_secs(10));
+            tokio::pin!(slow);
+            let mut said = false;
             while *changed.borrow_and_update() {
-                if changed.changed().await.is_err() {
-                    break;
+                tokio::select! {
+                    changed = changed.changed() => if changed.is_err() { break; },
+                    () = &mut slow, if !said => {
+                        said = true;
+                        warn!(module_id = %watched, "the module still waits for its start: its last exit isn't recorded with its settings yet");
+                    }
                 }
             }
         }
@@ -331,11 +354,17 @@ impl ConfigDelivery {
         if !active {
             return owned_failure;
         }
-        let failed = match self
+        let delivering = probe.has_attempt();
+        let result = self
             .0
             .on_blocking(move |owner| owner.health_result(probe, healthy))
-            .await
-        {
+            .await;
+        // Without a delivery there is nothing that this answer can finish. Every
+        // notification looks at every module again.
+        if delivering || !matches!(result, Ok(None)) {
+            self.0.notify_delivery_changed();
+        }
+        let failed = match result {
             Ok(Some(
                 AppliedDisposition::Failed { .. } | AppliedDisposition::CatchupFailed { .. },
             )) => true,
@@ -345,7 +374,6 @@ impl ConfigDelivery {
                 !healthy && error.code == "anchor_pending"
             }
         };
-        self.0.notify_delivery_changed();
         failed || owned_failure
     }
 
@@ -404,9 +432,11 @@ fn launch_current_result(
         Ok(Some(current)) => Ok(current),
         Ok(None) => Err(SuperviseError::ConfigDeliveryDeferred {
             module_id: module.to_owned(),
+            reason: "configuration publication is busy".into(),
         }),
-        Err(_) => Err(SuperviseError::ConfigDeliveryDeferred {
+        Err(error) => Err(SuperviseError::ConfigDeliveryDeferred {
             module_id: module.to_owned(),
+            reason: error.detail,
         }),
     }
 }
@@ -727,6 +757,16 @@ pub(super) fn hold_config_respawn(
 
 pub(super) const CONFIG_ADMISSION_RETRY_DELAY: Duration = Duration::from_millis(100);
 
+/// The pause before a start that was put off is tried again.
+pub(super) fn start_retry_delay(runtime: &SupervisorRuntimeConfig, module: &str) -> Duration {
+    runtime
+        .config_delivery
+        .as_ref()
+        .map_or(CONFIG_ADMISSION_RETRY_DELAY, |delivery| {
+            delivery.0.start_retry_delay(module)
+        })
+}
+
 pub(super) fn defer_config_spawn(
     spec: &ModuleSpec,
     runtime: &SupervisorRuntimeConfig,
@@ -743,7 +783,7 @@ pub(super) fn defer_config_spawn(
         .scheduled_respawn
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(PendingRespawn {
-        deadline: Instant::now() + CONFIG_ADMISSION_RETRY_DELAY,
+        deadline: Instant::now() + start_retry_delay(runtime, &spec.module_id),
         kind,
         daemon_initiated: failure.daemon_initiated,
         observed_cause: None,

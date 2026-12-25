@@ -26,7 +26,7 @@ use crate::config_gate::{
     standard::{self, Installation},
     GateSnapshot, InputKey,
 };
-use crate::config_store::{CommitKind, HistoryEntry, Tuple};
+use crate::config_store::{CommitKind, HistoryEntry, StoredSnapshot, Tuple};
 use crate::privileged_prompt::{gate_question, Question};
 use crate::program_origin::kept_lists::KeptLists;
 
@@ -278,9 +278,7 @@ impl RuntimeOwner {
             }
             *last = Some(seen);
         }
-        let lists = kept_lists();
         let mut state = self.lock()?;
-        Self::check_authority(&mut state, false)?;
         if state.recovery_exit_hold || state.authority_exit.is_some() {
             // Look again once the last approval is in effect.
             if let Ok(mut last) = self.entries_seen.lock() {
@@ -288,6 +286,8 @@ impl RuntimeOwner {
             }
             return Ok(false);
         }
+        state.check_authority_for_read()?;
+        let lists = kept_lists();
         let Some(adopted) = self.release_entries(&state, installation, &lists, disk)? else {
             return Ok(false);
         };
@@ -425,7 +425,7 @@ impl RuntimeOwner {
             path.to_string_lossy(),
             bytes,
         ));
-        let configuration = next.to_store()?;
+        let configuration = StoredSnapshot::from(next.to_store()?);
         let names: Vec<_> = modules.iter().map(|module| name(module)).collect();
         let observed = if waits {
             body.observed
@@ -438,7 +438,7 @@ impl RuntimeOwner {
                 .inputs
                 .retain(|key, _| !matches!(key, InputKey::Daemon | InputKey::Entry(_)));
             observed.inputs.extend(captured.diagnostic.inputs.clone());
-            observed.to_store()?
+            observed.to_store()?.into()
         };
         Ok(Some(AdoptedEntries {
             entry: HistoryEntry {
@@ -465,8 +465,8 @@ impl RuntimeOwner {
 
 struct AdoptedEntries {
     entry: HistoryEntry,
-    approved: crate::config_store::Snapshot,
-    observed: crate::config_store::Snapshot,
+    approved: StoredSnapshot,
+    observed: StoredSnapshot,
 }
 
 /// One member of `subc.jsonc` that a release brings.

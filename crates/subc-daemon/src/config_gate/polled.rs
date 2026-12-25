@@ -32,10 +32,48 @@ pub(super) struct Projection {
     pub(super) daemon_declaration: Option<ConfigDeclareRequest>,
     pub(super) authority_incarnation: Arc<()>,
     pub(super) project_tuples: BTreeSet<crate::config_store::Tuple>,
-    pub approved: super::super::GateSnapshot,
+    pub approved: Arc<super::super::GateSnapshot>,
     pub channel_cutover_pending: bool,
     pub(super) recorded_changes: Arc<BTreeSet<InputKey>>,
     pub(super) new_settings: Arc<BTreeMap<String, super::release_settings::NewSettings>>,
+}
+
+#[cfg(test)]
+impl Projection {
+    /// The first part in which two projections differ.
+    pub(super) fn differs_from(&self, other: &Self) -> Option<&'static str> {
+        let entry = |phone: &Option<(ConnectionId, crate::daemon_config::ConfiguredModule)>| {
+            phone.as_ref().map(|(connection, _)| *connection)
+        };
+        [
+            ("status", self.status == other.status),
+            ("phone", entry(&self.phone) == entry(&other.phone)),
+            (
+                "declarations",
+                self.config_declarations == other.config_declarations,
+            ),
+            (
+                "service declaration",
+                self.daemon_declaration == other.daemon_declaration,
+            ),
+            (
+                "authority",
+                Arc::ptr_eq(&self.authority_incarnation, &other.authority_incarnation),
+            ),
+            ("projects", self.project_tuples == other.project_tuples),
+            ("approved inputs", self.approved == other.approved),
+            (
+                "cutover",
+                self.channel_cutover_pending == other.channel_cutover_pending,
+            ),
+            (
+                "recorded changes",
+                self.recorded_changes == other.recorded_changes,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(part, same)| (!same).then_some(part))
+    }
 }
 
 impl RuntimeOwner {
@@ -267,11 +305,11 @@ impl RuntimeOwner {
 
     pub(super) fn status_projection(
         &self,
-        state: &mut OwnerState,
-        mut snapshot: Option<super::super::GateSnapshot>,
+        state: &OwnerState,
         admission: &admission::AdmissionCache,
     ) -> Projection {
         let store = state.store.loaded_status();
+        let mut snapshot = state.observed_snapshot.clone();
         let mut status = subc_control::config::ConfigStatus::default();
         status.state = match store.state {
             StoreState::Stamped => "stamped",
@@ -335,7 +373,11 @@ impl RuntimeOwner {
         if matches!(store.state, StoreState::Stamped | StoreState::Unstamped) {
             let (_, body) = state.store.loaded_admission_state();
             if body.stamped {
-                snapshot = super::super::GateSnapshot::from_store(&body.approved).ok();
+                snapshot = body
+                    .approved
+                    .parsed()
+                    .ok()
+                    .map(|approved| approved.whole.clone());
             }
             for entry in body
                 .generations
@@ -413,10 +455,7 @@ impl RuntimeOwner {
             });
         let (_, body) = state.store.loaded_admission_state();
         let mut config_declarations = if body.stamped {
-            body.generations
-                .values()
-                .next_back()
-                .and_then(|entry| entry.delivery.as_ref())
+            body.approved_delivery()
                 .map(|delivery| delivery.declarations.clone())
                 .unwrap_or_default()
         } else {
@@ -442,30 +481,13 @@ impl RuntimeOwner {
             // Include modules whose declarations or configuration views are
             // refused with config_gated, without refreshing the store or
             // allocating a delivery attempt.
-            let declared: Vec<_> = state
-                .declarations
-                .iter()
-                .map(|(connection, (module, _))| (*connection, module.clone()))
-                .collect();
-            for (connection, module) in declared {
-                let reply = self.module_get_locked(
-                    state,
-                    connection,
-                    &module,
-                    subc_protocol::config::ConfigGetRequest::new(),
-                    false,
-                );
+            for (&connection, (module, _)) in &state.declarations {
+                let reply = self.loaded_module_get(state, connection, module);
                 if let Ok(reply) = &reply {
-                    Self::report_declaration_pending(
-                        state,
-                        connection,
-                        &module,
-                        reply,
-                        &mut status,
-                    );
+                    Self::report_declaration_pending(state, connection, module, reply, &mut status);
                 }
                 if reply.is_err_and(|error| error.code == "config_gated") {
-                    status.gated_modules.push(module);
+                    status.gated_modules.push(module.clone());
                 }
             }
             status.gated_modules.sort();

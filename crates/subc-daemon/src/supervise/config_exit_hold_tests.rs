@@ -206,6 +206,7 @@ async fn deferred_wire_code(operation: &str, expected: &str) {
     let responder = tokio::spawn(async move {
         let error = SuperviseError::ConfigDeliveryDeferred {
             module_id: "a".into(),
+            reason: "its last exit is being recorded".into(),
         };
         match commands.recv().await.unwrap() {
             SupervisorCommand::Restart { reply, .. } | SupervisorCommand::Reload { reply, .. } => {
@@ -236,7 +237,7 @@ async fn deferred_wire_code(operation: &str, expected: &str) {
         reply["message"]
             .as_str()
             .unwrap()
-            .contains("exited delivery target"),
+            .contains("its last exit is being recorded"),
         "{reply}"
     );
 }
@@ -564,6 +565,7 @@ async fn staged_unstamp_enable_preserves_a_live_child_instead_of_parking_it() {
 async fn config_exit_hold_completes_behind_a_queued_config_restart_without_an_active_generation() {
     let (_scratch, owner, supervisor, handler, spec) =
         crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test();
+    owner.refuse_another_try_for_test(1);
     let registered = supervisor
         .register_configured_with_health(
             spec,
@@ -681,6 +683,9 @@ async fn assert_exit_reconciliation_failure(tamper_store: bool) {
             DEFAULT_REGISTER_TIMEOUT,
         )
         .unwrap();
+    if !tamper_store {
+        owner.refuse_another_try_for_test(1);
+    }
     // A real closed command channel makes the hold fail without a synthetic
     // supervisor error. The process has already exited; a restart was pending.
     drop(commands);

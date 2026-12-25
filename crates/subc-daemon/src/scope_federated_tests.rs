@@ -297,7 +297,7 @@ fn describe_request() -> ModuleControlRequestFromModule {
 #[tokio::test]
 async fn federated_default_config_preserves_existing_local_stamp_bytes_and_advertises_support() {
     let mut rig = rig_with_target_capabilities(&[]).await;
-    assert_eq!(rig.handler.federated_scope_owner, "callosum");
+    assert_eq!(rig.handler.start_settings.get().federated_scope_owner, "callosum");
     assert!(rig
         .handler
         .subc_capabilities

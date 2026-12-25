@@ -685,7 +685,7 @@ fn an_undo_brings_back_the_values_and_the_schema_from_before() {
     assert_eq!(module.show().0, before);
     // A copy of the program is another file with the same content.
     let settings = |module: &Module| {
-        let mut approved = body(module.owner()).approved;
+        let mut approved = (*body(module.owner()).approved).clone();
         approved.retain(|key, _| !key.contains("Program"));
         approved
     };

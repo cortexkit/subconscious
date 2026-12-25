@@ -137,26 +137,7 @@ impl RuntimeOwner {
     }
 
     pub(super) fn acknowledge_daemon_settings(&self, state: &mut OwnerState) {
-        let (store, body) = state.store.loaded_admission_state();
-        if store != StoreState::Stamped || state.daemon_file_error.is_some() {
-            return;
-        }
-        let pending = body
-            .versions
-            .iter()
-            .find(|(tuple, _)| tuple.module == DAEMON_SETTINGS_MODULE && tuple.project.is_none())
-            .and_then(|(tuple, versions)| Some((tuple.clone(), versions.pending?)));
-        if let Some((tuple, generation)) = pending {
-            let builtin = body
-                .generations
-                .get(&generation)
-                .and_then(|entry| entry.delivery.as_ref())
-                .is_some_and(|delivery| {
-                    !delivery.declarations.contains_key(DAEMON_SETTINGS_MODULE)
-                });
-            if !builtin {
-                return;
-            }
+        if let Some((tuple, generation)) = daemon_settings_to_acknowledge(state) {
             // This tuple is already in force in-process. If a durable ACK is
             // temporarily unavailable, retry it on the next settings poll.
             let _ = state.store.record_delivery(&tuple, generation, true);
@@ -166,7 +147,9 @@ impl RuntimeOwner {
     pub(super) fn poll_daemon_settings(&self) -> Result<()> {
         let mut state = self.lock()?;
         if state.store.loaded_admission_state().0 == StoreState::Stamped {
-            self.acknowledge_daemon_settings(&mut state);
+            if daemon_settings_to_acknowledge(&state).is_some() {
+                self.acknowledge_daemon_settings(&mut state);
+            }
         } else {
             self.reread_unstamped_daemon_settings(&mut state);
         }
@@ -203,4 +186,21 @@ impl RuntimeOwner {
                 .is_none_or(UserFileMetadata::has_content_digest)
         });
     }
+}
+
+/// The approved settings of the service itself that wait for its
+/// acknowledgement.
+fn daemon_settings_to_acknowledge(state: &OwnerState) -> Option<(crate::config_store::Tuple, u64)> {
+    let (store, body) = state.store.loaded_admission_state();
+    if store != StoreState::Stamped || state.daemon_file_error.is_some() {
+        return None;
+    }
+    let (tuple, versions) = body
+        .versions
+        .iter()
+        .find(|(tuple, _)| tuple.module == DAEMON_SETTINGS_MODULE && tuple.project.is_none())?;
+    let generation = versions.pending?;
+    let delivery = body.generations.get(&generation)?.delivery.as_ref()?;
+    (!delivery.declarations.contains_key(DAEMON_SETTINGS_MODULE))
+        .then(|| (tuple.clone(), generation))
 }

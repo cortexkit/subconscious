@@ -28,6 +28,22 @@ pub(crate) enum ApprovedDaemonView {
 }
 
 impl ApprovedDaemonView {
+    #[cfg(test)]
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::NotStamped, Self::NotStamped) | (Self::Unavailable, Self::Unavailable) => true,
+            (
+                Self::Approved {
+                    generation: left, ..
+                },
+                Self::Approved {
+                    generation: right, ..
+                },
+            ) => left == right,
+            _ => false,
+        }
+    }
+
     pub(super) fn from_store(store: &ConfigStore, recovering: bool, previous: &Self) -> Self {
         let (state, body) = store.loaded_admission_state();
         if recovering || store.loaded_anchor_pending() {
@@ -42,13 +58,11 @@ impl ApprovedDaemonView {
         {
             return previous.clone();
         }
-        body.generations
-            .get(&body.last_generation)
-            .and_then(|entry| entry.delivery.as_ref())
-            .and_then(|snapshot| parse_daemon(snapshot).ok())
+        body.approved_delivery()
+            .and_then(|delivery| store.daemon_config(delivery))
             .map(|config| Self::Approved {
                 generation: body.last_generation,
-                config: std::sync::Arc::new(config),
+                config,
                 policy_root_checkpoint: crate::policy_root::ledger::last_checkpoint(body)
                     .map(|(_, value)| value.clone()),
             })
@@ -220,7 +234,7 @@ impl RuntimeOwner {
             body.observed.as_ref().unwrap_or(&body.approved),
         )?);
         state.store.observe(proposal.to_store()?)?;
-        state.observed_snapshot = Some(proposal);
+        state.observed_snapshot = Some(proposal.into());
         Ok(())
     }
 
@@ -283,10 +297,7 @@ impl RuntimeOwner {
         state
             .store
             .body()?
-            .generations
-            .values()
-            .next_back()
-            .and_then(|entry| entry.delivery.as_ref())
+            .approved_delivery()
             .ok_or_else(|| GateError::new("config_gated", "approved daemon snapshot is absent"))
             .and_then(parse_daemon)
             .map(Some)
@@ -305,10 +316,12 @@ impl RuntimeOwner {
         if next.kind == crate::config_store::CommitKind::Stamp {
             return Ok(None);
         }
+        // A release that only recorded its declarations changed no setting.
         let Some(previous) = body
             .generations
             .range(..generation)
-            .next_back()
+            .rev()
+            .find(|(_, entry)| !(entry.is_release() && entry.delivery.is_none()))
             .and_then(|(_, entry)| entry.delivery.as_ref())
         else {
             return Ok(None);

@@ -2,6 +2,8 @@
 
 ## 0.25.40
 
+- Settings protection goes on without a standstill and without a card about nothing, and CortexKit's parts all start after a restart of the computer (`subc-daemon` 0.74.1).
+- The first `ck upgrade` turns Settings protection on where it left it off without a word before: it also waits, for up to 20 seconds, for parts that are still starting and for the list of projects. The log of a setup and of an update has the outcome with every reason.
 - `ck hub status` says why this computer isn't connected to your main computer, for example because it is signed out of CortexKit, and what to do. It said "hub link unknown". This needs `ck-bus` 0.13.99; with an older one, the words stay as they were. With `--json`, the sentence is the new optional member `message` of this computer's row.
 - Windows: after a setup or an update in a window that runs as administrator, `ck upgrade` waits for Alfonso as usual, `ck doctor` can call its helper, and an update can be taken back. Windows gives such files to the administrators, and `ck` refused them as somebody else's.
 - Setup and updates no longer fail because some other module is off and its settings have changed. They said `module_review_unavailable`, although they had nothing to do with that module. If setup changes a module that is off itself, it still stops, and now says so in words.

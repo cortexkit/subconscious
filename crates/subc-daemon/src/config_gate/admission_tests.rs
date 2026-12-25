@@ -3109,7 +3109,7 @@ async fn config_admission_approving_a_refused_program_starts_its_enabled_held_ac
 }
 
 #[test]
-fn config_admission_final_check_keeps_the_pending_exit_fence_then_holds_without_an_active_vector() {
+fn config_admission_final_check_keeps_the_pending_exit_fence_then_admits_the_same_generation() {
     let rig = rig();
     let owner = rig.owner("pending-exit");
     rig.declare(&owner, 10);
@@ -3132,10 +3132,10 @@ fn config_admission_final_check_keeps_the_pending_exit_fence_then_holds_without_
     let exit = owner.delivery_exits().unwrap().pop().unwrap();
     owner.delivery_record_exit(&exit).unwrap();
     owner.delivery_release_exit(&exit).unwrap();
-    assert_eq!(
-        owner.prepare_spawn(&spec(&rig)).err().unwrap().code,
-        "config_gated"
-    );
+    // The module has no other version, so its next start gets this one again.
+    let next = owner.prepare_spawn(&spec(&rig)).unwrap();
+    assert_eq!(next.generation(), 1);
+    owner.check_spawn("a", &next).unwrap();
 }
 
 #[test]

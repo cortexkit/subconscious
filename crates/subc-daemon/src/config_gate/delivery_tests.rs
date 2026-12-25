@@ -2,6 +2,9 @@ use super::*;
 
 #[path = "audit_generation_tests.rs"]
 mod audit_generation;
+#[cfg(unix)]
+#[path = "many_modules_tests.rs"]
+mod many_modules;
 #[path = "mark_tests.rs"]
 mod mark_tests;
 #[cfg(all(unix, feature = "test-support"))]
@@ -2434,7 +2437,7 @@ async fn config_delivery_transport_eof_and_intentional_restart_preserve_the_pend
 }
 
 #[tokio::test]
-async fn config_delivery_pre_hello_failure_after_stamp_holds_without_an_active_generation() {
+async fn config_delivery_pre_hello_failure_after_stamp_leaves_the_start_to_the_supervisor() {
     let (_rig, owner) = rig();
     let spawn = owner
         .delivery_spawned_in_slot(
@@ -2450,8 +2453,12 @@ async fn config_delivery_pre_hello_failure_after_stamp_holds_without_an_active_g
     let exit = owner.delivery_exits().unwrap().pop().unwrap();
     let gate = owner.module_gate("a").unwrap();
     let _guard = gate.lock().await;
-    assert!(owner.delivery_record_exit(&exit).unwrap());
+    assert!(
+        !owner.delivery_record_exit(&exit).unwrap(),
+        "the exit counts as a failed start, and the next start gets the settings again"
+    );
     owner.delivery_release_exit(&exit).unwrap();
+    // Until that start nothing is delivered.
     assert_eq!(
         owner
             .module_get(INCUMBENT, "a", ConfigGetRequest::new())
@@ -2632,6 +2639,13 @@ async fn wait_for_replacement_spawn(
 }
 
 impl RuntimeOwner {
+    /// The service itself failed with `generation`, so a module that fails with
+    /// it doesn't get it again and is held.
+    #[cfg(unix)]
+    pub(crate) fn refuse_another_try_for_test(&self, generation: u64) {
+        self.lock().unwrap().store.fail_daemon_for_test(generation);
+    }
+
     /// An owner with a configuration store that was never stamped, as on a
     /// daemon started with a config store root but no stamp. The returned
     /// guard removes the owner's scratch directory.
@@ -2993,31 +3007,30 @@ async fn config_delivery_supervisor_operator_restart_during_warmup_keeps_pending
 
 #[cfg(unix)]
 #[tokio::test]
-async fn config_delivery_supervisor_pre_hello_failure_without_active_stops_before_releasing_the_fence(
-) {
-    let (rig, owner, supervisor, handler) = supervised_fixture(false);
+async fn config_delivery_supervisor_pre_hello_failure_without_active_counts_as_a_failed_start() {
+    let handle = crate::supervise::SupervisorHandle::new();
+    let (rig, owner, supervisor, handler) =
+        supervised_fixture_with_handle(false, false, "mark-first-exit23", handle.clone());
     let module = supervisor.spawn(supervised_spec(&rig, "a")).unwrap();
     wait_for_delivery_condition(|| owner.delivery_exit_fence("a").unwrap().is_some()).await;
-    let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
-    wait_for_delivery_condition(|| owner.delivery_exit_fence("a").unwrap().is_none()).await;
-    assert_eq!(
-        module.state().unwrap(),
-        crate::supervise::ModuleState::Stopped
-    );
-    assert_eq!(
+    let launches = || {
         std::fs::read_to_string(rig.path.join("a.launches"))
             .unwrap()
             .lines()
-            .count(),
-        1
-    );
-    assert_eq!(
-        owner
-            .module_get(INCUMBENT, "a", ConfigGetRequest::new())
-            .unwrap_err()
-            .code,
-        "config_gated"
-    );
+            .count()
+    };
+    assert_eq!(launches(), 1, "no start before the failure is recorded");
+    let failed = module.status().unwrap();
+    let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
+    wait_for_replacement_spawn(&handle, &module, failed.spawn_generation).await;
+    // Without another version the module would stay off for good, so the next
+    // start gets the same approved settings once more. It counts as a crash.
+    assert_eq!(module.status().unwrap().restart_count, 1);
+    {
+        let state = owner.lock().unwrap();
+        let body = state.store.loaded_admission_state().1;
+        assert_eq!(body.user_versions("a").unwrap().pending, Some(1));
+    }
     module.stop().await.unwrap();
 }
 

@@ -1194,6 +1194,72 @@ async fn config_recovery_spawned_defaults_and_os_unstamp_write_a_fresh_store() {
     }
 }
 
+/// A service that starts in recovery can't read its own settings. It takes them
+/// when it leaves recovery, whichever way the person chooses, and no module can
+/// register before that. A module that got no storage descriptor ended at once.
+#[tokio::test]
+async fn config_recovery_spawned_exit_brings_the_services_own_settings() {
+    let _serial = DAEMONS.lock().await;
+    let ways: &[&str] = if cfg!(feature = "dev-desktop-approval") {
+        &["config.unstamp", "config.stamp"]
+    } else {
+        &["config.unstamp"]
+    };
+    for way in ways {
+        let rig = Rig::new(true);
+        let storage = rig.dir.join("module-data");
+        edit_approved_file(&rig, |doc| {
+            doc["port"] = json!(0);
+            doc["storage"] = json!({"backend": "sqlite", "data_home": storage});
+            doc["scope_authority_owners"] = json!(["held-fixture"]);
+        });
+        rig.seed();
+        rig.reject_store(false);
+        let _daemon = rig.start().await;
+        let mut client = rig.local().await;
+        let hello = |id: &str| {
+            serde_json::to_value(subc_protocol::ModuleHelloBody {
+                module_capabilities: None,
+                resume_token: None,
+                manifest: subc_protocol::manifest::ModuleManifest::builder(id, "1.0.0").build(),
+                protocol_ver: subc_protocol::PROTOCOL_VERSION,
+                control_ops: None,
+                launch_nonce: None,
+            })
+            .unwrap()
+        };
+        let mut early = rig.tcp().await;
+        send(&mut early, FrameType::Hello, 1, hello("early")).await;
+        let refused: Value = serde_json::from_slice(&receive(&mut early).await.body).unwrap();
+        assert_eq!(refused["code"], "config_gated", "{way}: {refused}");
+
+        let applied = apply(&mut client, way).await;
+        assert_eq!(applied["generation"], 1, "{way}: {applied}");
+        wait_approved_running(&mut client).await;
+        let mut module = rig.tcp().await;
+        send(&mut module, FrameType::Hello, 2, hello("a")).await;
+        let ack = receive(&mut module).await;
+        let body: Value = serde_json::from_slice(&ack.body).unwrap();
+        assert_eq!(ack.header.ty, FrameType::HelloAck, "{way}: {body}");
+        assert!(
+            body["storage"]
+                .to_string()
+                .contains(storage.to_str().unwrap()),
+            "{way}: the module gets no storage descriptor: {body}"
+        );
+        // Nothing that is read at the start is left for the next start.
+        let status = rpc(&mut client, json!({"op":"config.status"})).await;
+        let waiting = &status["status"]["approved_but_inactive"];
+        for entry in [
+            "storage",
+            "scope_authority_owners",
+            "privileged_operator_prompt",
+        ] {
+            assert!(!waiting.to_string().contains(entry), "{way}: {waiting}");
+        }
+    }
+}
+
 #[cfg(feature = "dev-desktop-approval")]
 #[tokio::test]
 async fn config_recovery_spawned_unstamp_reconciles_changed_existing_actor_while_held() {

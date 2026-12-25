@@ -153,12 +153,26 @@ fn has_code(rows: &Value, code: &str) -> bool {
         .is_some_and(|rows| rows.iter().any(|row| row["code"] == code))
 }
 
-/// Right after a start the service hasn't confirmed yet that every process runs
-/// its module's program. That passes within seconds, so as long as nothing else
-/// speaks against the installation, it's worth asking again.
-fn only_not_checked_yet(rows: &Value) -> bool {
+/// What passes by itself after the service and the modules have started: the
+/// service hasn't confirmed yet that a process runs its module's program, a
+/// module that is still starting hasn't said which settings it has, and the one
+/// that knows the projects doesn't answer yet.
+const STARTING: &[&str] = &[
+    "process_not_checked",
+    "settings_not_declared",
+    "projects_unknown",
+];
+
+/// Whether nothing else speaks against the installation, so that it's worth
+/// asking again.
+fn passes_by_itself(rows: &Value) -> bool {
     rows.as_array().is_some_and(|rows| {
-        !rows.is_empty() && rows.iter().all(|row| row["code"] == "process_not_checked")
+        !rows.is_empty()
+            && rows.iter().all(|row| {
+                row["code"]
+                    .as_str()
+                    .is_some_and(|code| STARTING.contains(&code))
+            })
     })
 }
 
@@ -213,7 +227,13 @@ fn stale(code: Option<&str>) -> bool {
 fn not_yet(code: Option<&str>) -> bool {
     matches!(
         code,
-        Some("config_busy" | "config_gated" | "config_review_timeout")
+        Some(
+            "config_busy"
+                | "config_gated"
+                | "config_review_timeout"
+                | "module_review_unavailable"
+                | "not_delivery_target"
+        )
     )
 }
 
@@ -266,7 +286,7 @@ impl Client {
                 Some(_) => self.discard(&view["digest"]).await,
             }
             let rows = &view["not_standard"];
-            if !refused && only_not_checked_yet(rows) && started.elapsed() < patience {
+            if !refused && passes_by_itself(rows) && started.elapsed() < patience {
                 time::sleep(PAUSE).await;
                 continue;
             }
@@ -551,16 +571,9 @@ pub fn turn_on(connection: Option<&Path>) -> TurnOn {
 /// every update would repeat it.
 #[doc(hidden)]
 pub fn turn_on_after_update(connection: Option<&Path>) -> Option<String> {
-    match turn_on(connection) {
-        TurnOn::TurnedOn => TurnOn::TurnedOn.line(),
-        TurnOn::Failed(error) => {
-            super::super::presentation::log(format!(
-                "could not turn settings protection on: {error}"
-            ));
-            None
-        }
-        _ => None,
-    }
+    let outcome = turn_on(connection);
+    super::super::presentation::log(outcome.for_log());
+    outcome.line().filter(|_| outcome == TurnOn::TurnedOn)
 }
 
 /// What [`turn_on`] would find, for `ck doctor`.
@@ -656,6 +669,32 @@ pub fn where_to_turn_on(reasons: &[String]) -> &'static str {
 }
 
 impl TurnOn {
+    /// Every outcome with all of its reasons, for the log of a setup or an
+    /// update.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::TurnedOn => "settings protection: turned on".into(),
+            Self::AlreadyOn => "settings protection: on already".into(),
+            Self::TurnedOff => "settings protection: stays off, somebody turned it off".into(),
+            Self::NotStandard(reasons) => format!(
+                "settings protection: stays off, this isn't a standard installation: {}",
+                match reasons.as_slice() {
+                    [] => "the service gave no reason".into(),
+                    reasons => reasons.join(" "),
+                }
+            ),
+            Self::NobodyToAsk(what_helps) => {
+                format!("settings protection: stays off, nobody can be asked yet: {what_helps}")
+            }
+            Self::Failed(error) => {
+                format!("settings protection: could not turn it on: {error}")
+            }
+            Self::Unknown => {
+                "settings protection: the service didn't answer or is too old to turn it on".into()
+            }
+        }
+    }
+
     /// The line for the end of a setup, or `None` when there is nothing to say.
     pub fn line(&self) -> Option<String> {
         match self {

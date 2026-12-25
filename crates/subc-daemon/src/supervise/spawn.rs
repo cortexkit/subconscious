@@ -1494,12 +1494,7 @@ pub(super) fn spawn_child_in_slot(
         .transpose()?;
     let _gate = gate
         .as_ref()
-        .map(|gate| {
-            gate.try_lock()
-                .map_err(|_| SuperviseError::ConfigDeliveryDeferred {
-                    module_id: spec.module_id.clone(),
-                })
-        })
+        .map(|gate| gate.try_lock().map_err(|_| module_gate_busy(spec)))
         .transpose()?;
     if let (Some(delivery), Some(admission)) = (config_delivery, &prepared.spawn_admission) {
         delivery.check(spec, admission)?;
@@ -1736,6 +1731,16 @@ impl SpawnProgramBinding {
 pub(super) fn spawn_plan_stale(spec: &ModuleSpec) -> SuperviseError {
     SuperviseError::ConfigDeliveryDeferred {
         module_id: spec.module_id.clone(),
+        reason: "the program or its approval changed during the start".into(),
+    }
+}
+
+/// Never wait for this gate in a start: its holder can wait for the actor that
+/// makes the start.
+fn module_gate_busy(spec: &ModuleSpec) -> SuperviseError {
+    SuperviseError::ConfigDeliveryDeferred {
+        module_id: spec.module_id.clone(),
+        reason: "the module's settings are being delivered or changed".into(),
     }
 }
 
@@ -1804,6 +1809,24 @@ pub(super) async fn spawn_child_in_slot_async(
     role: SpawnRole,
     alternate_slot: bool,
 ) -> Result<SupervisedChild, SuperviseError> {
+    let result = try_spawn_child_in_slot(spec, runtime, role, alternate_slot).await;
+    if let Some(delivery) = &runtime.config_delivery {
+        match &result {
+            Err(SuperviseError::ConfigDeliveryDeferred { reason, .. }) => {
+                delivery.0.start_put_off(&spec.module_id, reason);
+            }
+            _ => delivery.0.start_settled(&spec.module_id),
+        }
+    }
+    result
+}
+
+async fn try_spawn_child_in_slot(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    role: SpawnRole,
+    alternate_slot: bool,
+) -> Result<SupervisedChild, SuperviseError> {
     let gate = runtime
         .config_delivery
         .as_ref()
@@ -1813,9 +1836,7 @@ pub(super) async fn spawn_child_in_slot_async(
             reason: error.to_string(),
         })?;
     if gate.as_ref().is_some_and(|gate| gate.try_lock().is_err()) {
-        return Err(SuperviseError::ConfigDeliveryDeferred {
-            module_id: spec.module_id.clone(),
-        });
+        return Err(module_gate_busy(spec));
     }
     let prepared_spec = spec.clone();
     let prepared_runtime = runtime.clone();
@@ -1845,20 +1866,17 @@ pub(super) async fn spawn_child_in_slot_async(
     {
         ticket.bind(launch);
     }
-    if let Some(registration) = &prepared.delivery_registration {
-        if !registration.launch_current()? {
+    let current = prepared
+        .delivery_registration
+        .as_ref()
+        .map(|registration| registration.launch_current());
+    if let Some(current) = current {
+        if !current.await? {
             return Err(spawn_plan_stale(spec));
         }
     }
     let _gate = match gate {
-        Some(gate) => {
-            Some(
-                gate.try_lock_owned()
-                    .map_err(|_| SuperviseError::ConfigDeliveryDeferred {
-                        module_id: spec.module_id.clone(),
-                    })?,
-            )
-        }
+        Some(gate) => Some(gate.try_lock_owned().map_err(|_| module_gate_busy(spec))?),
         None => None,
     };
     if let (Some(delivery), Some(admission)) = (runtime.spawn_delivery(), &prepared.spawn_admission)
@@ -1974,7 +1992,7 @@ pub(super) fn prepare_child_in_slot(
     update_nonce_pipe_refusal(handle, spec, role, None);
     require_program_search_path(spec)?;
     let spawn_admission = config_delivery
-        .map(|delivery| delivery.prepare(spec))
+        .map(|delivery| delivery.prepare(spec, asynchronous))
         .transpose()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let gated = spawn_admission
@@ -2154,7 +2172,12 @@ pub(super) fn prepare_child_in_slot(
     let derivation = origin_evidence.map(|delivery| {
         let binding = program_binding.as_ref();
         let program = binding.and_then(|binding| {
-            crate::spawn_authority::CapturedProgram::read(
+            let earlier = spawn_admission
+                .as_ref()
+                .and_then(|admission| admission.launch.as_ref())
+                .and_then(|launch| launch.reads.sha256(&binding._file));
+            crate::spawn_authority::CapturedProgram::read_unless(
+                earlier,
                 &binding.path,
                 &binding.resolved,
                 &binding._file,
@@ -2547,6 +2570,7 @@ pub(super) fn prepare_child_in_slot(
                 registration_spawn
                     .as_ref()
                     .map(|spawn| spawn.authority.clone()),
+                asynchronous,
             )
         })
         .transpose()?

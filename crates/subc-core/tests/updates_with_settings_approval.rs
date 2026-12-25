@@ -68,6 +68,9 @@ use tokio::net::UnixStream;
 #[cfg(target_os = "macos")]
 #[path = "updates_with_settings_approval/macos.rs"]
 mod macos;
+#[cfg(target_os = "linux")]
+#[path = "updates_with_settings_approval/many_modules.rs"]
+mod many_modules;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const CORE: &str = env!("CARGO_PKG_VERSION");

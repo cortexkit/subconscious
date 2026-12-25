@@ -1802,7 +1802,7 @@ fn config_owner_idle_expiry_frees_plans_and_names_recent_expirations() {
         .finish_plan(owner.prepare(PlanKind::Stamp).unwrap(), daemon_review)
         .unwrap();
     {
-        let mut state = owner.inner.lock().unwrap();
+        let mut state = owner.lock().unwrap();
         let deadline = state.plan_deadlines[&view.digest];
         state.expire_idle(deadline - std::time::Duration::from_nanos(1));
         assert!(state.gate.plan_modules(&view.digest).is_ok());

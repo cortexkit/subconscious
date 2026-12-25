@@ -833,7 +833,8 @@ fn upgrade_undo_refuses_a_version_that_settings_approval_would_not_start() {
             inputs: [(key, input)].into(),
         }
         .to_store()
-        .unwrap();
+        .unwrap()
+        .into();
         let store = rig.windows.root().join("config-store/approved.json");
         fs::create_dir(store.parent().unwrap()).unwrap();
         fs::write(&store, json!({"body": body}).to_string()).unwrap();

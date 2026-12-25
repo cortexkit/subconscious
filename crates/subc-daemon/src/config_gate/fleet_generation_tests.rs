@@ -100,7 +100,7 @@ fn body_with(delivery: DeliverySnapshot) -> StoreBody {
             outcome: "active".into(),
             tuples: BTreeSet::new(),
             project_outcomes: BTreeMap::new(),
-            configuration: BTreeMap::new(),
+            configuration: Default::default(),
             delivery: Some(delivery),
         },
     );

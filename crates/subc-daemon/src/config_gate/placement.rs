@@ -51,10 +51,16 @@ pub(in crate::config_gate) fn last_approved_generation(body: &StoreBody) -> u64 
 
 /// Development admission overlays only programs. Configuration delivery keeps
 /// using its existing active and pending pointers, even across a daemon restart.
-pub(super) fn overlay_programs(body: &StoreBody, module: &str, snapshot: &mut GateSnapshot) {
+pub(super) fn overlay_programs(
+    body: &StoreBody,
+    module: &str,
+    snapshot: &mut std::sync::Arc<GateSnapshot>,
+) {
     if let Some(entry) = newest_placement(body, module) {
-        if let Ok(placed) = GateSnapshot::from_store(&entry.configuration) {
-            *snapshot = snapshot.with_programs(module, &placed.programs(module));
+        if let Ok(placed) = entry.configuration.parsed() {
+            *snapshot = snapshot
+                .with_programs(module, &placed.whole.programs(module))
+                .into();
         }
     }
 }
@@ -89,9 +95,10 @@ impl RuntimeOwner {
             ));
         }
         let body = state.store.body()?;
-        let approved = GateSnapshot::from_store(&body.approved)?;
-        let mut placed = approved.clone();
+        let approved = body.approved.clone();
+        let mut placed = approved.parsed()?.whole.clone();
         overlay_programs(body, module, &mut placed);
+        let mut placed = std::sync::Arc::unwrap_or_clone(placed);
         let approved_entry = body
             .generations
             .get(&last_approved_generation(body))
@@ -207,10 +214,9 @@ impl RuntimeOwner {
             outcome: "development".into(),
             tuples: BTreeSet::new(),
             project_outcomes: BTreeMap::new(),
-            configuration,
+            configuration: configuration.into(),
             delivery,
         };
-        let approved = approved.to_store()?;
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

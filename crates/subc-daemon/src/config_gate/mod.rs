@@ -579,7 +579,8 @@ impl ConfigGate {
         }
         let mut rollback_programs = Vec::new();
         if let PlanKind::Rollback(id) = kind {
-            let mut target = GateSnapshot::from_store(&store.rollback_configuration(id)?)?;
+            let configuration = store.rollback_configuration(id)?;
+            let mut target = GateSnapshot::from_store(&configuration)?;
             target.strip_daemon_authority();
             runtime::policy_root::preserve_root_on_rollback(store.body()?, id, &mut target)?;
             if target
@@ -1065,7 +1066,8 @@ impl ConfigGate {
         current_programs: &GateSnapshot,
         review: impl FnOnce(&GateSnapshot, &GateSnapshot) -> Result<Changeset>,
     ) -> Result<ConfigPlanView> {
-        let mut target = GateSnapshot::from_store(&store.rollback_configuration(generation)?)?;
+        let configuration = store.rollback_configuration(generation)?;
+        let mut target = GateSnapshot::from_store(&configuration)?;
         runtime::policy_root::preserve_root_on_rollback(store.body()?, generation, &mut target)?;
         target.inputs.retain(|key, _| !key.is_project());
         target.strip_daemon_authority();
@@ -1188,7 +1190,7 @@ impl ConfigGate {
             outcome: "approved".into(),
             tuples,
             project_outcomes: BTreeMap::new(),
-            configuration: snapshot.clone(),
+            configuration: snapshot.clone().into(),
             delivery: plan.delivery.clone(),
         };
         let base_before = store.status().base_revision;

@@ -6,11 +6,12 @@ use crate::supervise::{ModuleHealthStatus, ModuleState, ModuleStatus};
 use subc_control::{stopped_codes as codes, StoppedReason, SupervisorHealthStatus};
 
 /// `None` while the module runs, starts, or waits for a program of an earlier
-/// service to end.
+/// service to end. `start_waits` says why a start has been put off for long.
 pub(super) fn stopped_reason(
     status: &ModuleStatus,
     publication: Option<&Published>,
     updating: bool,
+    start_waits: impl FnOnce(&str) -> Option<String>,
 ) -> Option<StoppedReason> {
     if status.process_alive || status.waiting_for_previous_pid.is_some() {
         return None;
@@ -29,7 +30,12 @@ pub(super) fn stopped_reason(
         ));
     }
     if !matches!(status.state, ModuleState::Stopped | ModuleState::Failed) {
-        return None;
+        return start_waits(module).map(|why| {
+            StoppedReason::new(
+                codes::START_WAITS,
+                format!("It still waits for its start: {why}. The service keeps trying."),
+            )
+        });
     }
     if let Some(refused) = publication.and_then(|view| view.stopped_reason(module)) {
         return Some(refused);
@@ -115,16 +121,16 @@ mod tests {
         let stopped = reported_health(&status);
         assert_eq!(stopped.status, SupervisorHealthStatus::Unknown);
         assert_eq!(stopped.summary, None);
-        let reason = stopped_reason(&status, None, false).unwrap();
+        let reason = stopped_reason(&status, None, false, |_| None).unwrap();
         assert_eq!(reason.code, codes::SWITCHED_OFF);
         assert_eq!(
-            stopped_reason(&status, None, true).unwrap().code,
+            stopped_reason(&status, None, true, |_| None).unwrap().code,
             codes::UPDATING
         );
 
         status.process_alive = true;
         assert_eq!(reported_health(&status), status.health);
-        assert_eq!(stopped_reason(&status, None, false), None);
+        assert_eq!(stopped_reason(&status, None, false, |_| None), None);
 
         // Ended or failed modules keep their own words and state.
         status.process_alive = false;
@@ -134,7 +140,7 @@ mod tests {
             (ModuleState::Failed, codes::KEEPS_FAILING),
         ] {
             status.state = state;
-            let reason = stopped_reason(&status, None, false);
+            let reason = stopped_reason(&status, None, false, |_| None);
             assert_eq!(reason.as_ref().unwrap().code, code);
             assert_eq!(reported_state(&status, reason.as_ref()), state.to_string());
         }

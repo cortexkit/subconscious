@@ -6896,7 +6896,10 @@ impl crate::operator_confirm::OperatorProvider for ApproveOperator {
 #[tokio::test]
 async fn privileged_operator_prompt_rescan_reports_changes_without_changing_running_mode() {
     assert_eq!(
-        ControlHandler::default().privileged_operator_prompt,
+        ControlHandler::default()
+            .start_settings
+            .get()
+            .privileged_operator_prompt,
         PrivilegedOperatorPrompt::Log
     );
     for (initial, changed, running) in [
@@ -6961,9 +6964,18 @@ async fn privileged_operator_prompt_rescan_reports_changes_without_changing_runn
                     Vec::new()
                 };
                 assert_eq!(result.restart_required, expected);
-                assert_eq!(handler.privileged_operator_prompt, running);
                 assert_eq!(
-                    handler.rescan.as_ref().unwrap().privileged_operator_prompt,
+                    handler.start_settings.get().privileged_operator_prompt,
+                    running
+                );
+                assert_eq!(
+                    handler
+                        .rescan
+                        .as_ref()
+                        .unwrap()
+                        .start_settings
+                        .get()
+                        .privileged_operator_prompt,
                     running
                 );
             }
@@ -7008,7 +7020,7 @@ async fn privileged_operator_prompt_rescan_refuses_invalid_values() {
         assert_eq!(frames.len(), 1);
         assert_eq!(parse_error(&frames[0])["code"], "invalid_daemon_config");
         assert_eq!(
-            handler.privileged_operator_prompt,
+            handler.start_settings.get().privileged_operator_prompt,
             PrivilegedOperatorPrompt::Enforce
         );
     }

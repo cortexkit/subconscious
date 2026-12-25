@@ -1003,7 +1003,7 @@ pub(super) fn capture_projects(
     let previous = body
         .observed
         .as_ref()
-        .map(GateSnapshot::from_store)
+        .map(|observed| GateSnapshot::from_store(observed))
         .transpose()?
         .unwrap_or_else(|| approved.clone());
     observed.carry_project_inputs(&previous);

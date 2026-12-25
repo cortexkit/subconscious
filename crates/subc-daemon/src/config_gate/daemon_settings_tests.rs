@@ -222,7 +222,7 @@ fn legacy(rig: &Rig, bytes: &[u8]) -> u64 {
             project: None,
         }]),
         project_outcomes: BTreeMap::new(),
-        configuration: snapshot.clone(),
+        configuration: snapshot.clone().into(),
         delivery: Some(delivery),
     };
     let generation = state

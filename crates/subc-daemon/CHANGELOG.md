@@ -2,6 +2,14 @@
 
 ## 0.74.1
 
+- Turning Settings protection on ends within seconds, also with 25 modules and while other programs ask the service a lot. Until now the service could stay busy with itself for good: the modules that it had stopped never came back, and it used a whole core.
+- With Settings protection on, a service in peace uses about as little of the processor as without it. It looks at its approved settings again only when something changed.
+- With Settings protection on, every module starts at its first try after a restart of the computer. Until now the starts got in each other's way, read the programs again and again, and most modules stayed off.
+- A module that doesn't take its settings when Settings protection goes on gets them once more each time it starts. It has no earlier approved settings to go back to, and stayed off for good until now. If it keeps failing, it stops like every module that keeps failing. The log and `stopped` in `supervisor.list` and `supervisor.health` name the reason.
+- A module whose start has to wait for more than about ten seconds is named in the log, once, with the reason, and has the code `start_waits` in `stopped`.
+- After a start in recovery, the service takes all of its own settings when the person approves again or turns Settings protection off. Until now modules that need the service's storage section ended with "daemon supplied no storage descriptor" until the service was started again.
+- `config.status` no longer counts a change of the settings files when a module just isn't connected. That showed "1 change waits" right after Settings protection went on.
+- A module that the service stops at its own end no longer counts as one that refused its settings.
 - The service runs `ck upgrade --clean-up` with every update check, also when the check fails or finds nothing. CortexKit then deletes the old programs of an update by itself once the new version has run well for a day (`subc-core` 0.25.40).
 - On Linux, the Credential Vault starts where Settings protection is on. The vault tells Linux that nobody may look into its process. The service wanted to look at its program before each sign-in, couldn't, and closed the connection without a word. It now counts what it saw when it started the program: the very file it had checked. Any other program that hides itself in the same way starts, too.
 - Settings protection can be turned off whatever the modules do. Until now, `ck config protect off` failed while a module was off and its settings file had changed, or when a module refused its file.

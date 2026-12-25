@@ -1180,7 +1180,9 @@ impl RuntimeOwner {
         let mut state = self.lock()?;
         let (store_state, body) = state.store.loaded_admission_state();
         if store_state == StoreState::Stamped && body.base_revision == review_base {
-            state.pending_settings_card_reason = reason.map(str::to_owned);
+            if state.pending_settings_card_reason.as_deref() != reason {
+                state.pending_settings_card_reason = reason.map(str::to_owned);
+            }
             return Ok(true);
         }
         Ok(false)

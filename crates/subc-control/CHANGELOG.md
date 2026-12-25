@@ -2,6 +2,7 @@
 
 ## 0.52.23
 
+- A new code in `stopped`, `start_waits`: the service has put a module's start off for more than about ten seconds and keeps trying. `message` names the reason. It isn't a refusal, so the module's `state` stays what it is.
 - Add `HubUnreachableReason`: why this computer isn't connected to the person's main computer, read from the word that the Message Bus and Connected Devices send, and the one sentence for each reason.
 - `ConfigPlanView` has `waiting_modules`: a `ConfigWaitingModule` for each module that isn't running and whose changed settings files the plan leaves out, with its name, why it doesn't run, the files and one sentence for a person. `nothing_to_approve` is true when nothing else has changed. The service keeps no such plan, so it can't be applied. Both are for display and outside the digest. A service before 0.74.1 has neither.
 

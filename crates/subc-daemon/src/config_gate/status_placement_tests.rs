@@ -523,7 +523,7 @@ fn config_placement_release_refuses_op_and_persisted_development_identity() {
             .unwrap()
             .1;
         snapshot.inputs.insert(key, input);
-        entry.configuration = snapshot.to_store().unwrap();
+        entry.configuration = snapshot.to_store().unwrap().into();
         entry.kind = crate::config_store::CommitKind::Development;
         entry.generation.development = true;
         entry.generation.approval_channel = subc_config::ApprovalChannel::DevelopmentPlacement;

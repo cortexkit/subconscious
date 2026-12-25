@@ -1807,7 +1807,14 @@ mod tests {
         let owner_guard = if hold_module_gate {
             None
         } else {
-            Some(owner.try_swap_configuration().unwrap())
+            // A health answer may be using the owner at this very moment.
+            Some(loop {
+                match owner.try_swap_configuration() {
+                    Ok(guard) => break guard,
+                    Err(error) => assert_eq!(error.code, "config_delivery_deferred"),
+                }
+                std::thread::yield_now();
+            })
         };
         fixture
             .forwarding

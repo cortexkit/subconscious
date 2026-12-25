@@ -96,6 +96,9 @@ pub struct RuntimeOwner {
     projection_builds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     owner_guards: std::sync::atomic::AtomicUsize,
+    /// Which callers of [`Self::lock`] published, to name them in tests.
+    #[cfg(test)]
+    publishers: Mutex<Vec<&'static std::panic::Location<'static>>>,
     /// Connections with a running `config.review` delivery worker. Closing
     /// one must wake the delivery coordinator so it retires that worker.
     config_workers: Mutex<std::collections::HashSet<ConnectionId>>,
@@ -141,6 +144,7 @@ pub struct RuntimeOwner {
     trusted_review_connection_for_test: std::sync::Mutex<Option<crate::ConnectionId>>,
     startup_overrides: Vec<String>,
     module_gates: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    starts: start_attempts::StartAttempts,
     delivery_changed: std::sync::Arc<tokio::sync::Notify>,
     settings_changed: tokio::sync::watch::Sender<u64>,
     route_policy_authority: std::sync::OnceLock<std::sync::Arc<dyn RoutePolicyAuthority>>,
@@ -250,13 +254,8 @@ impl SwapConfiguration<'_> {
         }
         let newer = RuntimeOwner::requires_fresher_spawn_loaded(&self.state, module, spawn)?;
         if newer.is_none() {
-            self.owner.module_get_locked(
-                &mut self.state,
-                connection,
-                module,
-                subc_protocol::config::ConfigGetRequest::new(),
-                false,
-            )?;
+            self.owner
+                .loaded_module_get(&self.state, connection, module)?;
         }
         Ok(newer)
     }
@@ -506,7 +505,7 @@ struct OwnerState {
     daemon_file_error: Option<subc_control::config::ConfigFileError>,
     daemon_watch: Option<Option<super::capture::UserFileMetadata>>,
     authority_incarnation: std::sync::Arc<()>,
-    observed_snapshot: Option<super::GateSnapshot>,
+    observed_snapshot: Option<std::sync::Arc<super::GateSnapshot>>,
     stamp_channel_cutover: bool,
     gate: ConfigGate,
     store: ConfigStore,
@@ -672,6 +671,101 @@ impl OwnerState {
     }
 }
 
+/// What `connection` declared for `module`.
+fn declared<'a>(
+    state: &'a OwnerState,
+    connection: ConnectionId,
+    module: &str,
+) -> Result<&'a ConfigDeclareRequest> {
+    state
+        .declarations
+        .get(&connection)
+        .filter(|(id, _)| id == module)
+        .map(|(_, declaration)| declaration)
+        .ok_or_else(|| {
+            GateError::new(
+                "declaration_order",
+                "config.declare must precede get or applied on this connection",
+            )
+        })
+}
+
+/// The approved views of a module, before a delivery attempt is assigned.
+struct LoadedViews {
+    reply: subc_protocol::config::ConfigGetReply,
+    transition: super::apply::Transition,
+    /// The declaration isn't the approved one, so the module gets the settings
+    /// that were approved with its last one.
+    fallback: bool,
+}
+
+fn loaded_views(state: &OwnerState, connection: ConnectionId, module: &str) -> Result<LoadedViews> {
+    let declaration = declared(state, connection, module)?;
+    let body = state.store.loaded_admission_state().1;
+    let versions = body
+        .user_versions(module)
+        .ok_or_else(|| GateError::new("config_gated", "module is not in an approved generation"))?;
+    let approved_declaration = versions
+        .pending
+        .or(versions.active)
+        .and_then(|generation| body.generations.get(&generation))
+        .and_then(|entry| entry.delivery.as_ref())
+        .and_then(|snapshot| snapshot.declarations.get(module))
+        == Some(declaration);
+    if !approved_declaration && versions.active.is_none() {
+        return Err(GateError::new(
+            "config_gated",
+            "module has no approved active configuration",
+        ));
+    }
+    let view = |generation: Option<u64>, status: ConfigStatus| -> Result<Option<ConfigView>> {
+        let Some(generation) = generation else {
+            return Ok(None);
+        };
+        let delivery = body
+            .generations
+            .get(&generation)
+            .and_then(|entry| entry.delivery.as_ref())
+            .ok_or_else(|| GateError::new("config_gated", "approved delivery bytes are absent"))?;
+        let mut view = delivery
+            .modules
+            .get(module)
+            .cloned()
+            .ok_or_else(|| GateError::new("config_gated", "approved module view is absent"))?;
+        view.generation = generation;
+        view.status = status;
+        Ok(Some(view))
+    };
+    let active = view(versions.active, ConfigStatus::Active)?;
+    if !approved_declaration {
+        let mut reply = subc_protocol::config::ConfigGetReply::new(active, None);
+        reply.declaration_pending = RuntimeOwner::declaration_pending(state, module, declaration);
+        return Ok(LoadedViews {
+            reply,
+            transition: super::apply::Transition::Live,
+            fallback: true,
+        });
+    }
+    let pending = view(versions.pending, ConfigStatus::Pending)?;
+    if active.is_none() && pending.is_none() {
+        return Err(GateError::new(
+            "config_gated",
+            "module has no active or deliverable generation",
+        ));
+    }
+    let transition = versions
+        .pending
+        .and_then(|id| body.generations.get(&id))
+        .map(|entry| super::apply::Transition::for_module(&entry.generation.changeset, module))
+        .transpose()?
+        .unwrap_or(super::apply::Transition::Live);
+    Ok(LoadedViews {
+        reply: subc_protocol::config::ConfigGetReply::new(active, pending),
+        transition,
+        fallback: false,
+    })
+}
+
 /// The owner's state, held exclusively. Releasing it republishes the polled
 /// projection, admission and approved-daemon views when anything they derive
 /// from could have changed: any mutable access through this guard, a store
@@ -682,6 +776,8 @@ struct OwnerGuard<'a> {
     state: std::sync::MutexGuard<'a, OwnerState>,
     owner: &'a RuntimeOwner,
     changed: bool,
+    #[cfg(test)]
+    taken_at: &'static std::panic::Location<'static>,
 }
 impl std::ops::Deref for OwnerGuard<'_> {
     type Target = OwnerState;
@@ -712,6 +808,7 @@ fn store_witness(store: &ConfigStore) -> (StoreState, u64, bool, u64) {
 }
 
 impl<'a> OwnerGuard<'a> {
+    #[cfg_attr(test, track_caller)]
     fn new(state: std::sync::MutexGuard<'a, OwnerState>, owner: &'a RuntimeOwner) -> Self {
         #[cfg(test)]
         owner
@@ -721,6 +818,8 @@ impl<'a> OwnerGuard<'a> {
             state,
             owner,
             changed: false,
+            #[cfg(test)]
+            taken_at: std::panic::Location::caller(),
         }
     }
 
@@ -736,12 +835,46 @@ impl<'a> OwnerGuard<'a> {
         result
     }
 
+    /// Run a store update that says whether it changed anything. The guard counts
+    /// as changed unless the answer is no and the store is as it was.
+    fn store_update<E>(
+        &mut self,
+        update: impl FnOnce(&mut ConfigStore) -> std::result::Result<bool, E>,
+    ) -> std::result::Result<bool, E> {
+        let before = store_witness(&self.state.store);
+        let result = update(&mut self.state.store);
+        if !matches!(result, Ok(false)) || store_witness(&self.state.store) != before {
+            self.changed = true;
+        }
+        result
+    }
+
+    /// `ConfigStore::delivery_ready` without marking the guard changed when the
+    /// store is as it was.
+    fn check_delivery_ready(&mut self) -> std::result::Result<(), crate::config_store::StoreError> {
+        self.store_read(ConfigStore::check_recent)?;
+        self.state.store.checked_delivery_ready()
+    }
+
+    /// Whether the route policy that `generation` needs is installed.
+    fn route_policy_ready(&mut self, module: &str, generation: u64) -> Result<bool> {
+        self.checked_body()?;
+        Ok(route_policy::ready_loaded(self, module, generation))
+    }
+
+    /// The entries that the supervisor took over. No published view has them.
+    fn reconciled_entries_mut(
+        &mut self,
+    ) -> &mut BTreeMap<String, crate::daemon_config::ConfiguredModule> {
+        &mut self.state.reconciled_entries
+    }
+
     /// `ConfigStore::body` without marking the guard changed when the check
     /// it performs leaves the store as it was.
     fn checked_body(
         &mut self,
     ) -> std::result::Result<&crate::config_store::StoreBody, crate::config_store::StoreError> {
-        self.store_read(ConfigStore::check)?;
+        self.store_read(ConfigStore::check_recent)?;
         Ok(self.state.store.loaded_admission_state().1)
     }
 
@@ -762,11 +895,51 @@ impl<'a> OwnerGuard<'a> {
         Ok(self.state.store.usable()?)
     }
 
+    /// A release that publishes nothing must leave the published views as a new
+    /// publication would make them. Every test with an owner checks this.
+    #[cfg(test)]
+    fn assert_published(&self, published: &Published) {
+        // A failing test may have stopped halfway through a change.
+        if std::thread::panicking() {
+            return;
+        }
+        let state = &*self.state;
+        let admission = admission::AdmissionCache::from_state(state);
+        let projection = self.owner.status_projection(state, &admission);
+        let approved = ApprovedDaemonView::from_store(
+            &state.store,
+            state.recovery_exit_hold,
+            &published.approved_daemon,
+        );
+        let missed = if published.admission != admission {
+            "admission"
+        } else if let Some(part) = published.projection.differs_from(&projection) {
+            part
+        } else if !published.approved_daemon.same_as(&approved) {
+            "approved service settings"
+        } else if published.settings != Some(settings::SettingsVersion::from_state(state)) {
+            "settings version"
+        } else if published.daemon_settings
+            != super::daemon_settings::active_settings(state.gate.daemon_view.as_ref())
+        {
+            "service settings"
+        } else {
+            return;
+        };
+        panic!(
+            "the owner was changed without publishing it: {missed}, taken at {}",
+            self.taken_at
+        );
+    }
+
     fn publish(&mut self) {
         #[cfg(test)]
-        self.owner
-            .projection_builds
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        {
+            self.owner
+                .projection_builds
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.owner.publishers.lock().unwrap().push(self.taken_at);
+        }
         // Project committed or invalidated authority before releasing its owner.
         // Parse changed generations outside the cheap reader lock, then publish
         // only the Arc; list polling never waits for store or keychain work.
@@ -813,10 +986,7 @@ impl<'a> OwnerGuard<'a> {
         // module, an active generation the spawn never acknowledged) before
         // the owner is released: delivery, then record, then forwarding.
         mark::sweep(self.owner, &mut self.state, &next);
-        let observed = self.state.observed_snapshot.clone();
-        let projection = self
-            .owner
-            .status_projection(&mut self.state, observed, &next);
+        let projection = self.owner.status_projection(&self.state, &next);
         let settings = settings::SettingsVersion::from_state(&self.state);
         if let Ok(mut cache) = self.owner.published.write() {
             let (holds, releases) = next.transitions_from(&cache);
@@ -880,7 +1050,11 @@ impl Drop for OwnerGuard<'_> {
             // Nothing published here changed, so the published admission is
             // what a rebuild would produce. Spawn records still carry their
             // own mark facts, so sweep them against it on every release.
-            Some(published) => mark::sweep(self.owner, &mut self.state, &published.admission),
+            Some(published) => {
+                mark::sweep(self.owner, &mut self.state, &published.admission);
+                #[cfg(test)]
+                self.assert_published(&published);
+            }
             None => self.publish(),
         }
         let Some(ledger) = self.state.activity.clone() else {
@@ -1057,6 +1231,8 @@ pub use release_rule::refused_after_restore;
 mod program_check;
 #[path = "service_release.rs"]
 mod service_release;
+#[path = "start_attempts.rs"]
+pub(crate) mod start_attempts;
 pub use program_check::refused_by_list;
 #[path = "module_set.rs"]
 pub(super) mod module_set;
@@ -1251,6 +1427,8 @@ impl RuntimeOwner {
             projection_builds: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             owner_guards: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            publishers: Mutex::new(Vec::new()),
             config_workers: Mutex::new(std::collections::HashSet::new()),
             running_declarations: Mutex::new(BTreeMap::new()),
             configured_modules: std::sync::RwLock::new(None),
@@ -1335,6 +1513,7 @@ impl RuntimeOwner {
             trusted_review_connection_for_test: std::sync::Mutex::new(None),
             startup_overrides: status_inputs::present_overrides(env_present),
             module_gates: Mutex::new(HashMap::new()),
+            starts: Default::default(),
             delivery_changed,
             settings_changed: tokio::sync::watch::channel(0).0,
             route_policy_authority: std::sync::OnceLock::new(),
@@ -1433,17 +1612,17 @@ impl RuntimeOwner {
         Ok(self)
     }
 
+    #[cfg_attr(test, track_caller)]
     fn lock(&self) -> Result<OwnerGuard<'_>> {
         // The owner's state comes before the forwarding lock: lowering a
         // first-party mark takes the forwarding lock under it.
         crate::forwarding::assert_forwarding_unlocked("the configuration owner's state");
-        let mut guard = self
-            .inner
-            .lock()
-            .map(|state| OwnerGuard::new(state, self))
-            .map_err(|_| {
-                GateError::new("config_unavailable", "configuration owner lock is poisoned")
-            })?;
+        let turn = self.turn();
+        let state = self.inner.lock().map_err(|_| {
+            GateError::new("config_unavailable", "configuration owner lock is poisoned")
+        })?;
+        drop(turn);
+        let mut guard = OwnerGuard::new(state, self);
         // The test seam only arms a backend failure; nothing published reads it.
         #[cfg(feature = "test-support")]
         guard.state.store.refresh_test_anchor_failure();
@@ -1491,7 +1670,20 @@ impl RuntimeOwner {
     }
 
     pub(crate) fn poll_anchor_retry(&self) -> Result<Option<tokio::time::Instant>> {
-        Ok(self.lock()?.retry_anchor(false))
+        let mut state = self.lock()?;
+        let before = store_witness(&state.store);
+        // Not through the guard: only a store that the retry changed publishes.
+        if state.store_read(ConfigStore::check_recent).is_ok()
+            && !state.store.loaded_anchor_pending()
+            && state.anchor_retry.next().is_none()
+            && state.route_policy_receipts.is_empty()
+        {
+            // No anchor and no route policy waits for anything.
+            return Ok(None);
+        }
+        let next = state.state.retry_anchor(false);
+        state.changed |= store_witness(&state.store) != before;
+        Ok(next)
     }
 
     pub(crate) fn set_activity(
@@ -1637,155 +1829,49 @@ impl RuntimeOwner {
     ) -> Result<subc_protocol::config::ConfigGetReply> {
         let mut state = self.lock()?;
         // The store may have been busy when the module declared its settings.
-        self.adopt_release_settings(&mut state, connection, module);
-        self.module_get_locked(&mut state, connection, module, request, true)
+        if release_settings::adoption_due(&state, connection, module) {
+            self.adopt_release_settings(&mut state, connection, module);
+        }
+        self.module_get_locked(&mut state, connection, module, request)
     }
 
     fn module_get_locked(
         &self,
-        state: &mut OwnerState,
+        state: &mut OwnerGuard<'_>,
         connection: ConnectionId,
         module: &str,
         request: subc_protocol::config::ConfigGetRequest,
-        check_store: bool,
     ) -> Result<subc_protocol::config::ConfigGetReply> {
-        let declaration = state
-            .declarations
-            .get(&connection)
-            .filter(|(id, _)| id == module)
-            .map(|(_, declaration)| declaration.clone())
-            .ok_or_else(|| {
-                GateError::new(
-                    "declaration_order",
-                    "config.declare must precede get or applied on this connection",
-                )
-            })?;
+        declared(state, connection, module)?;
         if request.project_id.is_some() {
             if state.store.loaded_admission_state().0 == StoreState::Stamped {
-                return self.stamped_project_get(
-                    state,
-                    connection,
-                    module,
-                    &declaration,
-                    &request,
-                    check_store,
-                );
+                return self.stamped_project_get(state, connection, module, &request);
             }
             return Err(GateError::new(
                 "config_gated",
                 format!("{module}: project-tuple delivery is not supported yet"),
             ));
         }
-        if check_store {
-            let checked = state.store.check();
-            if matches!(
-                state.store.loaded_admission_state().0,
-                StoreState::StoreMissing | StoreState::StoreUnverified
-            ) {
-                return recovery::active_view(state, module, &declaration, &request);
-            }
-            checked?;
+        // One check is enough for the whole answer, which is made from what is
+        // loaded while the owner stays locked.
+        let checked = state.store_read(ConfigStore::check_recent);
+        let declaration = declared(state, connection, module)?;
+        if state.store.usable().is_err() {
+            return recovery::active_view(state, module, declaration, &request);
         }
+        checked?;
         if state.store.loaded_admission_state().0 == StoreState::Unstamped {
-            if request.generation.is_some() || request.attempt.is_some() {
-                return Err(GateError::new(
-                    "config_gated",
-                    "unstamped reads have no assigned generation or delivery attempt",
-                ));
-            }
-            let mut declarations = Self::declarations(state)?;
-            declarations.insert(module.into(), declaration);
-            let mut captured = self
-                .capturer
-                .capture_module_settings(&declarations, &BTreeSet::from([module.to_owned()]))?;
-            let view = captured
-                .modules
-                .remove(module)
-                .ok_or_else(|| GateError::new("config_gated", "module declaration is unavailable"))?
-                .view;
-            return Ok(subc_protocol::config::ConfigGetReply::new(Some(view), None));
+            return self.unstamped_get(state, module, declaration.clone(), &request);
         }
-        if check_store {
-            state.store.delivery_ready()?;
-        }
-        let body = if check_store {
-            state.store.body()?
-        } else {
-            state.store.loaded_admission_state().1
-        };
-        let tuple = crate::config_store::Tuple {
-            module: module.into(),
-            project: None,
-        };
-        let versions = body
-            .versions
-            .iter()
-            .find(|(entry, _)| entry == &tuple)
-            .map(|(_, versions)| versions)
-            .ok_or_else(|| {
-                GateError::new("config_gated", "module is not in an approved generation")
-            })?;
-        let approved_declaration = versions
-            .pending
-            .or(versions.active)
-            .and_then(|generation| body.generations.get(&generation))
-            .and_then(|entry| entry.delivery.as_ref())
-            .and_then(|snapshot| snapshot.declarations.get(module))
-            == Some(&declaration);
-        if !approved_declaration && versions.active.is_none() {
-            return Err(GateError::new(
-                "config_gated",
-                "module has no approved active configuration",
-            ));
-        }
-        let view = |generation: Option<u64>, status: ConfigStatus| -> Result<Option<ConfigView>> {
-            let Some(generation) = generation else {
-                return Ok(None);
-            };
-            let delivery = body
-                .generations
-                .get(&generation)
-                .and_then(|entry| entry.delivery.as_ref())
-                .ok_or_else(|| {
-                    GateError::new("config_gated", "approved delivery bytes are absent")
-                })?;
-            let mut view =
-                delivery.modules.get(module).cloned().ok_or_else(|| {
-                    GateError::new("config_gated", "approved module view is absent")
-                })?;
-            view.generation = generation;
-            view.status = status;
-            Ok(Some(view))
-        };
-        let active = view(versions.active, ConfigStatus::Active)?;
-        if !approved_declaration {
-            let mut reply = subc_protocol::config::ConfigGetReply::new(active, None);
-            reply.declaration_pending = Self::declaration_pending(state, module, &declaration);
-            return if check_store {
-                delivery::bind_declaration_fallback(state, connection, module, &request, reply)
-            } else {
-                Ok(reply)
-            };
-        }
-        let pending = view(versions.pending, ConfigStatus::Pending)?;
-        let transition = versions
-            .pending
-            .and_then(|id| body.generations.get(&id))
-            .map(|entry| super::apply::Transition::for_module(&entry.generation.changeset, module))
-            .transpose()?
-            .unwrap_or(super::apply::Transition::Live);
-        if active.is_none() && pending.is_none() {
-            return Err(GateError::new(
-                "config_gated",
-                "module has no active or deliverable generation",
-            ));
-        }
-        if !check_store {
-            return delivery::visible_reply(
+        state.store.checked_delivery_ready()?;
+        let loaded = loaded_views(state, connection, module)?;
+        if loaded.fallback {
+            return delivery::bind_declaration_fallback(
                 state,
                 connection,
-                subc_protocol::config::ConfigGetReply::new(active, pending),
-                transition,
+                module,
+                &request,
+                loaded.reply,
             );
         }
         delivery::bind_get(
@@ -1793,9 +1879,60 @@ impl RuntimeOwner {
             connection,
             module,
             &request,
-            subc_protocol::config::ConfigGetReply::new(active, pending),
-            transition,
+            loaded.reply,
+            loaded.transition,
         )
+    }
+
+    /// Without settings approval, the files say what a module gets.
+    fn unstamped_get(
+        &self,
+        state: &OwnerState,
+        module: &str,
+        declaration: ConfigDeclareRequest,
+        request: &subc_protocol::config::ConfigGetRequest,
+    ) -> Result<subc_protocol::config::ConfigGetReply> {
+        if request.generation.is_some() || request.attempt.is_some() {
+            return Err(GateError::new(
+                "config_gated",
+                "unstamped reads have no assigned generation or delivery attempt",
+            ));
+        }
+        let mut declarations = Self::loaded_declarations(state);
+        declarations.insert(module.into(), declaration);
+        let mut captured = self
+            .capturer
+            .capture_module_settings(&declarations, &BTreeSet::from([module.to_owned()]))?;
+        let view = captured
+            .modules
+            .remove(module)
+            .ok_or_else(|| GateError::new("config_gated", "module declaration is unavailable"))?
+            .view;
+        Ok(subc_protocol::config::ConfigGetReply::new(Some(view), None))
+    }
+
+    /// What `connection` would get now from the loaded store. This checks
+    /// nothing on disk and assigns no delivery attempt.
+    fn loaded_module_get(
+        &self,
+        state: &OwnerState,
+        connection: ConnectionId,
+        module: &str,
+    ) -> Result<subc_protocol::config::ConfigGetReply> {
+        if state.store.loaded_admission_state().0 == StoreState::Unstamped {
+            let declaration = declared(state, connection, module)?.clone();
+            return self.unstamped_get(
+                state,
+                module,
+                declaration,
+                &subc_protocol::config::ConfigGetRequest::new(),
+            );
+        }
+        let loaded = loaded_views(state, connection, module)?;
+        if loaded.fallback {
+            return Ok(loaded.reply);
+        }
+        delivery::visible_reply(state, connection, loaded.reply, loaded.transition)
     }
 
     fn declaration_pending(
@@ -1852,10 +1989,7 @@ impl RuntimeOwner {
     fn loaded_declarations(state: &OwnerState) -> BTreeMap<String, ConfigDeclareRequest> {
         let (store, body) = state.store.loaded_admission_state();
         let mut declarations = if store == StoreState::Stamped {
-            body.generations
-                .values()
-                .next_back()
-                .and_then(|entry| entry.delivery.as_ref())
+            body.approved_delivery()
                 .map(|snapshot| snapshot.declarations.clone())
                 .unwrap_or_default()
         } else {
@@ -1876,7 +2010,7 @@ impl RuntimeOwner {
     fn capture(&self, state: &mut OwnerState) -> Result<CapturedConfiguration> {
         let declarations = Self::declarations(state)?;
         let captured = self.capturer.capture(&declarations)?;
-        state.observed_snapshot = Some(captured.diagnostic.clone());
+        state.observed_snapshot = Some(captured.diagnostic.clone().into());
         Ok(captured)
     }
 
@@ -2048,7 +2182,7 @@ impl RuntimeOwner {
                 project_plan,
             )?;
             state.store.observe(observed.to_store()?)?;
-            state.observed_snapshot = Some(observed);
+            state.observed_snapshot = Some(observed.into());
             (Some(project_plan), captured)
         } else if !not_running.is_empty() {
             let declarations = Self::declarations(&mut state)?;
@@ -2075,7 +2209,7 @@ impl RuntimeOwner {
         } else if kind == PlanKind::Stamp {
             let declarations = Self::declarations(&mut state)?;
             let captured = self.capturer.capture_stamp(&declarations)?;
-            state.observed_snapshot = Some(captured.diagnostic.clone());
+            state.observed_snapshot = Some(captured.diagnostic.clone().into());
             (None, captured)
         } else {
             (None, self.capture(&mut state)?)
@@ -2568,12 +2702,7 @@ impl RuntimeOwner {
             BTreeMap::new()
         };
         handles.append(&mut prepared.observed_handles);
-        let previous_delivery = if state.store.status().state == StoreState::Stamped {
-            let body = state.store.body()?;
-            body.generations
-                .get(&placement::last_approved_generation(body))
-                .and_then(|entry| entry.delivery.clone())
-        } else if prepared.edits.as_ref().is_some_and(|edit| edit.unstamped) {
+        let previous_delivery = if prepared.edits.as_ref().is_some_and(|edit| edit.unstamped) {
             Some(DeliverySnapshot {
                 daemon: delivery.daemon.clone(),
                 modules: prepared.bases.clone(),
@@ -2581,7 +2710,13 @@ impl RuntimeOwner {
                 ..DeliverySnapshot::default()
             })
         } else {
-            None
+            // Also while protection is off: the inputs that the plan is compared
+            // with are those of the last approval then, too. A module that isn't
+            // connected now is in them, and not in the plan.
+            let (_, body) = state.store.loaded_admission_state();
+            body.generations
+                .get(&placement::last_approved_generation(body))
+                .and_then(|entry| entry.delivery.clone())
         };
         // Activation policy compares the candidate with what is running, not
         // with the last approval used by the visible field rows.
@@ -3466,7 +3601,11 @@ impl RuntimeOwner {
                 }
             }
             if body.stamped {
-                current_snapshot = super::GateSnapshot::from_store(&body.approved).ok();
+                current_snapshot = body
+                    .approved
+                    .parsed()
+                    .ok()
+                    .map(|approved| approved.whole.clone());
             }
             for entry in body
                 .generations
@@ -3550,13 +3689,7 @@ impl RuntimeOwner {
             for (connection, module) in declarations {
                 // Use get's approved-declaration/view checks without opening the
                 // store or binding a delivery attempt merely to display status.
-                let reply = self.module_get_locked(
-                    &mut state,
-                    connection,
-                    &module,
-                    subc_protocol::config::ConfigGetRequest::new(),
-                    false,
-                );
+                let reply = self.loaded_module_get(&state, connection, &module);
                 if let Ok(reply) = &reply {
                     Self::report_declaration_pending(
                         &state,
@@ -3628,10 +3761,8 @@ impl RuntimeOwner {
         state
             .store
             .body()?
-            .generations
-            .values()
-            .next_back()
-            .and_then(|entry| entry.delivery.clone())
+            .approved_delivery()
+            .cloned()
             .ok_or_else(|| GateError::new("config_gated", "approved delivery snapshot is absent"))
     }
 

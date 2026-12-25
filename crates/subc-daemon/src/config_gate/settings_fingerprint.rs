@@ -78,6 +78,22 @@ impl FileVersion {
         windows_time(self.stat.change_time)
     }
 
+    /// Whether the file can have the same bytes as at an earlier look, while it
+    /// stayed open in between.
+    ///
+    /// Windows moves the change time without a write: it notes beside a program
+    /// that it has checked its signature (`$KERNEL.PURGE.ESBCACHE`), shortly
+    /// after the program was started. A large one is still being read then, for
+    /// the check that follows its start, and would seem to change each time.
+    pub(crate) fn same_bytes_as(&self, earlier: &Self) -> bool {
+        #[cfg(unix)]
+        return self == earlier;
+        #[cfg(windows)]
+        return self.modified == earlier.modified
+            && self.stat.identity == earlier.stat.identity
+            && self.stat.len == earlier.stat.len;
+    }
+
     /// The file's length in bytes.
     pub(crate) fn len(&self) -> u64 {
         #[cfg(unix)]

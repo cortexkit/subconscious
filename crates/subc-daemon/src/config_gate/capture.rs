@@ -1344,7 +1344,8 @@ impl ProgramWitness {
     pub(super) fn unchanged(&self) -> bool {
         std::fs::canonicalize(&self.supplied).is_ok_and(|current| current == self.resolved)
             && subc_os::open_regular_nofollow(&self.resolved).is_ok_and(|file| {
-                FileVersion::from_handle(&file).is_ok_and(|version| version == self.version)
+                FileVersion::from_handle(&file)
+                    .is_ok_and(|version| version.same_bytes_as(&self.version))
             })
     }
 }
@@ -1425,7 +1426,8 @@ fn capture_program_inner(
         resolved,
         version,
     };
-    if FileVersion::from_handle(&file).map_err(capture_error)? != witness.version
+    let after = FileVersion::from_handle(&file).map_err(capture_error)?;
+    if !after.same_bytes_as(&witness.version)
         || !witness.unchanged()
         || bytes
             .as_ref()
@@ -1568,6 +1570,39 @@ mod tests {
         let launch = super::super::program::capture(&spec, &[]).unwrap();
         assert_eq!(launch.inputs.values().next(), Some(&approved));
         launch.check_files(false).unwrap();
+    }
+
+    /// Toggling an attribute moves the change time alone, as Windows does by itself
+    /// for a program that was just started.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)] // Windows knows no other writers.
+    fn a_program_counts_as_unchanged_when_only_its_change_time_moves() {
+        fn version(path: &Path) -> FileVersion {
+            FileVersion::from_handle(&File::open(path).unwrap()).unwrap()
+        }
+        let rig = Rig::new();
+        let program = rig.root.join("fixture-program");
+        std::fs::write(&program, b"program").unwrap();
+        let capture_while = |change: fn(&Path)| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            PROGRAM_READ_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(change)));
+            let captured = capture_program_classified(&program);
+            PROGRAM_READ_PROBE.with(|probe| probe.borrow_mut().take());
+            captured.map(drop)
+        };
+        capture_while(|path| {
+            let before = version(path);
+            for readonly in [true, false] {
+                let mut permissions = std::fs::metadata(path).unwrap().permissions();
+                permissions.set_readonly(readonly);
+                std::fs::set_permissions(path, permissions).unwrap();
+            }
+            assert_ne!(version(path), before, "the change time didn't move");
+        })
+        .unwrap();
+        let error = capture_while(|path| std::fs::write(path, b"another").unwrap()).unwrap_err();
+        assert_eq!(error.code, "plan_stale");
     }
 
     struct Rig {

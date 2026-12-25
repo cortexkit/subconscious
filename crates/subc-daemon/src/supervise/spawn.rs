@@ -1815,7 +1815,8 @@ pub(super) async fn spawn_child_in_slot_async(
             Err(SuperviseError::ConfigDeliveryDeferred { reason, .. }) => {
                 delivery.0.start_put_off(&spec.module_id, reason);
             }
-            _ => delivery.0.start_settled(&spec.module_id),
+            Ok(_) => delivery.0.start_made(&spec.module_id),
+            Err(_) => delivery.0.start_settled(&spec.module_id),
         }
     }
     result

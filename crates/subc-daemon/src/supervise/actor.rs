@@ -543,6 +543,11 @@ pub(super) async fn supervise_loop(
                         exit_kind, active_child.spawn_failure.as_deref(), deferred_spawn,
                     );
                     let next = if deferred_spawn {
+                        if let Some(delivery) = &runtime.config_delivery {
+                            let detail = active_child.spawn_failure.as_deref().unwrap_or_default();
+                            let reason = detail.trim_start_matches("config_delivery_deferred:").trim_start();
+                            delivery.0.start_put_off(&spec.module_id, reason);
+                        }
                         record_terminal_with_detail(&spec.module_id,&runtime.terminal_ring,&runtime.spawn_events,&exit_report,TerminalDisposition::Restarting,active_child.exit_cleanup_detail(active_child.spawn_failure.clone()));
                         let _=update_snapshot(&snapshot,Some(&spec.module_id),|state| {
                             state.state=ModuleState::Restarting;
@@ -602,7 +607,7 @@ pub(super) async fn supervise_loop(
                             child = None;
                         }
                         NextAction::Restart { schedule } => {
-                            let delay = if deferred_spawn {CONFIG_ADMISSION_RETRY_DELAY} else {schedule.map_or(
+                            let delay = if deferred_spawn {config_delivery::start_retry_delay(&runtime,&spec.module_id)} else {schedule.map_or(
                                 runtime.restart_policy.delay_for_restart(0),
                                 |schedule| schedule.delay,
                             )};

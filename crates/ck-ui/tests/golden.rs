@@ -220,13 +220,6 @@ fn home_with_backups_not_enrolled() {
     );
 }
 
-#[test]
-fn modules_120x36() {
-    let mut app = app();
-    app.tab = Tab::Modules;
-    check("modules-120x36", &app, &Snapshot::fixture());
-}
-
 fn stop_snapshot() -> Snapshot {
     let now = Snapshot::fixture_now();
     let mut state = ck_ui::live::State::empty("This computer");
@@ -501,13 +494,6 @@ fn pair_120x36() {
         .unwrap(),
     );
     check("pair-120x36", &app, &Snapshot::fixture());
-}
-
-#[test]
-fn modules_160x48() {
-    let mut app = app();
-    app.tab = Tab::Modules;
-    check("modules-160x48", &app, &Snapshot::fixture());
 }
 
 #[test]

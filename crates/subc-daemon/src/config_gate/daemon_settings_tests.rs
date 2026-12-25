@@ -23,8 +23,12 @@ impl Rig {
     }
 
     fn open(root: &std::path::Path) -> Arc<RuntimeOwner> {
+        Self::open_as(root, "daemon-settings-test")
+    }
+
+    fn open_as(root: &std::path::Path, incarnation: &str) -> Arc<RuntimeOwner> {
         Arc::new(RuntimeOwner::new(
-            "daemon-settings-test".into(),
+            incarnation.into(),
             ConfigStore::open_digest_only_for_tests(
                 crate::config_store::StoreRoot::from_service_definition(root.join("store"))
                     .unwrap(),
@@ -815,8 +819,8 @@ async fn daemon_settings_newer_history_refuses_planning_but_keeps_reads() {
 }
 
 #[tokio::test]
-async fn daemon_settings_watch_is_ready_on_first_stamped_poll_without_modules() {
-    use super::super::settings_observation::{SettingsEvent, SettingsHistory};
+async fn daemon_settings_watch_is_ready_after_the_quiet_time_without_modules() {
+    use super::super::settings_observation::SettingsHistory;
     let rig = Rig::new(None);
     rig.stamp();
     rig.write(r#"{"confirm_module_control":true}"#);
@@ -827,10 +831,16 @@ async fn daemon_settings_watch_is_ready_on_first_stamped_poll_without_modules() 
         .unwrap()
         .unwrap();
     let now = tokio::time::Instant::now();
+    let quiet = Duration::from_secs(30);
     let mut watch = SettingsHistory::default();
-    watch.observe(&files, now, Duration::from_secs(30));
-    watch.all(SettingsEvent::QuietElapsed(now));
-    let ready = watch.ready(&files);
+    watch.observe(&files, now, 0);
+    watch.elapse(now, quiet);
+    assert!(
+        watch.due(&files, now, true, false).is_empty(),
+        "the service's own settings share the quiet time of all files"
+    );
+    watch.elapse(now + quiet, quiet);
+    let ready = watch.due(&files, now + quiet, true, false);
     assert_eq!(
         ready,
         BTreeSet::from([rig.root.join("cortexkit/daemon.jsonc")])
@@ -851,6 +861,28 @@ async fn daemon_settings_watch_is_ready_on_first_stamped_poll_without_modules() 
         "/confirm_module_control"
     );
     assert!(!rig.owner.active_daemon_settings().confirm_module_control);
+}
+
+#[tokio::test]
+async fn daemon_settings_card_has_the_same_digest_after_a_restart() {
+    let rig = Rig::new(None);
+    rig.stamp();
+    rig.write(r#"{"confirm_module_control":true}"#);
+    let mut digests = BTreeSet::new();
+    let mut explicit = BTreeSet::new();
+    for run in ["first-run", "second-run"] {
+        let owner = Rig::open_as(&rig.root, run);
+        let prepared = owner.prepare_pending_settings().await.unwrap().unwrap();
+        digests.insert(owner.finish_plan(prepared, daemon_review).unwrap().digest);
+        let prepared = owner.prepare(PlanKind::Change).unwrap();
+        explicit.insert(owner.finish_plan(prepared, daemon_review).unwrap().digest);
+    }
+    assert_eq!(
+        digests.len(),
+        1,
+        "a surface recognizes its card by the digest when the next run asks again"
+    );
+    assert_eq!(explicit.len(), 2, "other plans belong to one run");
 }
 
 #[tokio::test]

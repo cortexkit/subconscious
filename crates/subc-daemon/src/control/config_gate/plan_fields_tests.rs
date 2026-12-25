@@ -167,6 +167,45 @@ async fn config_plan_unstamped_number_edit_lists_its_field_with_old_and_new() {
 }
 
 #[tokio::test]
+async fn config_module_caller_applies_at_once_while_approval_is_off() {
+    let fixture = fixture(b"{\"min_chars\":250}\n");
+    fixture
+        .handler
+        .config_runtime
+        .as_ref()
+        .unwrap()
+        .set_caller_is_a_modules_for_tests(true);
+    let call = |body: Value| {
+        let fixture = &fixture;
+        async move {
+            let replies = fixture
+                .handler
+                .handle_control_frame(&fixture.ctx, frame(body))
+                .await
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&replies[0].body).unwrap();
+            assert_eq!(replies[0].header.ty, FrameType::Response, "{reply}");
+            reply
+        }
+    };
+    let planned = call(
+        json!({"op":"config.plan","base_generations":{"demo":0},"edits":[
+            {"module_id":"demo","layer":"user","path":"/min_chars","set":777}
+        ]}),
+    )
+    .await;
+    let applied = call(json!({"op":"config.apply","digest":planned["view"]["digest"]})).await;
+    assert_eq!(
+        applied,
+        json!({"op":"config.apply","generation":0,"restart_required":false})
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("cortexkit/demo.jsonc")).unwrap(),
+        "{\"min_chars\":777}\n"
+    );
+}
+
+#[tokio::test]
 async fn optional_panel_member_defaults_are_shown_and_restored_by_remove() {
     let panel_ref = json!({
         "$ref":"#/$defs/PanelPolicy", "x-ck-required":false, "x-ck-layers":["user"]

@@ -516,6 +516,13 @@ impl From<&ConfigFieldDirection> for subc_config::ConfigFieldDirection {
 pub struct ConfigSettingsFileChange {
     pub label: String,
     pub files: Vec<ConfigSettingsFile>,
+    /// When the service saw the first and the last change on this card, in
+    /// milliseconds since the Unix epoch. For display only. Absent where it
+    /// can't know, for example for a change made before it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_changed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_changed_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -916,6 +923,61 @@ pub enum ConfigControlResponse {
     /// encodes it; decode the body as [`ConfigShowReply`].
     #[serde(untagged, skip_deserializing)]
     ShowWithNotes(ConfigShowReply),
+    /// The reply to `config.apply` for a change that waits. It shares the op
+    /// with [`Self::Applied`], so this enum only encodes it; decode the body
+    /// with [`ConfigApplyWaiting::from_reply`].
+    #[serde(untagged, skip_deserializing)]
+    ApplyWaiting(ConfigApplyWaiting),
+}
+
+/// Refuses an operation that only a person may start: turning settings approval
+/// on or off, and going back to earlier settings.
+pub const PERSON_ONLY: &str = "person_only";
+
+/// The reply to `config.apply` from a process of a module while settings
+/// approval is on: the change stands in the settings files and waits for the
+/// person's card. Nothing was applied.
+///
+/// It has no `generation`, which [`ConfigControlResponse::Applied`] requires, so
+/// a reader that doesn't know this reply refuses it and never takes it for an
+/// applied change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigApplyWaiting {
+    op: ConfigApplyOp,
+    /// Always `false`.
+    pub applied: bool,
+    /// Always `true`.
+    pub waiting: bool,
+    /// Finished sentences for a reader who only prints the reply.
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum ConfigApplyOp {
+    #[serde(rename = "config.apply")]
+    Apply,
+}
+
+impl ConfigApplyWaiting {
+    pub const MESSAGE: &'static str = "This change waits for approval. The person gets one card for everything that waits. `ck config status` shows when it counts.";
+
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            op: ConfigApplyOp::Apply,
+            applied: false,
+            waiting: true,
+            message: Self::MESSAGE.into(),
+        }
+    }
+
+    /// This reply, if `body` is one, or `None` for every other body.
+    pub fn from_reply(body: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(body)
+            .ok()
+            .filter(|reply| reply.waiting && !reply.applied)
+    }
 }
 
 impl ConfigControlResponse {
@@ -994,6 +1056,28 @@ mod tests {
             event
         );
     }
+    #[test]
+    fn config_wire_a_waiting_change_is_not_an_applied_one() {
+        use super::*;
+        let sample: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../vectors/config-settings-v1/apply-waiting.json"
+        ))
+        .unwrap();
+        let body = serde_json::to_vec(&sample["reply"]).unwrap();
+        let waiting = ConfigApplyWaiting::from_reply(&body).unwrap();
+        assert_eq!(waiting, ConfigApplyWaiting::new());
+        assert_eq!(
+            serde_json::to_value(ConfigControlResponse::ApplyWaiting(waiting)).unwrap(),
+            sample["reply"]
+        );
+        assert!(
+            serde_json::from_slice::<ConfigControlResponse>(&body).is_err(),
+            "a reader that doesn't know the reply refuses it"
+        );
+        let applied = br#"{"op":"config.apply","generation":3,"restart_required":false}"#;
+        assert_eq!(ConfigApplyWaiting::from_reply(applied), None);
+    }
+
     #[test]
     fn config_wire_bodies_match_expected_bytes() {
         const DIGEST: &str =

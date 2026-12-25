@@ -3,6 +3,7 @@
 ## 0.25.37
 
 - `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
+- `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings approval is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
 
 ## 0.25.36
 

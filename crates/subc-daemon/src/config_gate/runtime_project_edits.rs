@@ -297,6 +297,10 @@ impl RuntimeOwner {
             revisions = expanded;
         }
         let unstamped = edit_plan.unstamped;
+        edit_plan.workspace_edits = selected
+            .iter()
+            .map(|(path, (_, edits))| (path.clone(), edits.clone()))
+            .collect();
         self.on_blocking(move |owner| {
             let mut state = owner.lock()?;
             Self::check_authority(&mut state, false)?;
@@ -757,7 +761,7 @@ impl RuntimeOwner {
         result.map(|_| Some(0))
     }
 
-    fn submit_project_write(
+    pub(super) fn submit_project_write(
         &self,
         revisions: &BTreeMap<String, RegistryRevision>,
         intent: crate::config_store::ProjectWriteBackIntent,

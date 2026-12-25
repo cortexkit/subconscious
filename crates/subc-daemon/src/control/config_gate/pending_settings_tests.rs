@@ -5,7 +5,13 @@ use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 const APPROVED: &[u8] = b"{\"limit\":1}";
 
 #[derive(Default)]
-struct CountPresence(std::sync::atomic::AtomicUsize);
+pub(super) struct CountPresence(std::sync::atomic::AtomicUsize);
+
+impl CountPresence {
+    pub(super) fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 impl OperatorProvider for CountPresence {
     fn config_gate_ready(&self) -> bool {
@@ -30,7 +36,7 @@ impl OperatorProvider for CountPresence {
     }
 }
 
-fn install_presence_counter(fixture: &Fixture) -> Arc<CountPresence> {
+pub(super) fn install_presence_counter(fixture: &Fixture) -> Arc<CountPresence> {
     let provider = Arc::<CountPresence>::default();
     fixture.owner.set_os_prompt_policy_for_tests();
     fixture
@@ -92,6 +98,7 @@ fn request_with_token(
                 super::super::pending_settings::AutomaticSettingsAttempt {
                     token,
                     feedback: None,
+                    replaces: None,
                 },
             )
             .await
@@ -218,6 +225,7 @@ async fn config_pending_settings_withdrawing_a_decline_during_restore_keeps_its_
                     super::super::pending_settings::AutomaticSettingsAttempt {
                         token,
                         feedback: Some(feedback),
+                        replaces: None,
                     },
                 )
                 .await
@@ -1969,7 +1977,7 @@ async fn config_pending_settings_retries_unavailable_answer_on_the_same_phone() 
     }
     let rejected_at = Instant::now();
     fixture.reject(first.frame.header.corr, "approval_surface_unavailable");
-    let mut next = tokio::time::timeout(Duration::from_secs(90), async {
+    let mut next = tokio::time::timeout(Duration::from_secs(400), async {
         loop {
             let frame = fixture.frames.recv().await.unwrap();
             if frame.frame.header.ty == FrameType::Request {
@@ -1980,7 +1988,7 @@ async fn config_pending_settings_retries_unavailable_answer_on_the_same_phone() 
     .await
     .expect("an available but temporarily rejecting phone must be retried");
     assert_ne!(next.frame.header.corr, first.frame.header.corr);
-    assert!(Instant::now() >= rejected_at + Duration::from_secs(30));
+    assert!(Instant::now() >= rejected_at + Duration::from_secs(300));
     let before: ConsentRequest = serde_json::from_slice(&first.frame.body).unwrap();
     let after: ConsentRequest = serde_json::from_slice(&next.frame.body).unwrap();
     assert_eq!(before.plan_digest, after.plan_digest);
@@ -2145,11 +2153,14 @@ async fn config_pending_settings_worker_withdraws_and_refiles_after_an_edit() {
 }
 
 /// An open settings approval refuses the commit of a staged upgrade, so it must
-/// refuse the prepare too, before anyone is asked to approve a replacement.
+/// refuse the prepare too, before anyone is asked to approve a replacement. The
+/// service's own card is no such approval: it can wait for days, and the next
+/// version files it again.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn an_open_settings_approval_refuses_a_staged_prepare_like_a_commit() {
     let mut fixture = Fixture::new().await;
+    let explicit = fixture.plan.clone();
     file_plan(&mut fixture).await;
     let presence = install_presence_counter(&fixture);
     let supervisor = &fixture.handler.rescan.as_ref().unwrap().supervisor;
@@ -2160,8 +2171,16 @@ async fn an_open_settings_approval_refuses_a_staged_prepare_like_a_commit() {
     Arc::get_mut(&mut fixture.handler).unwrap().upgrade = Some(runtime.clone());
     assert!(runtime.blocker(&fixture.handler).is_none());
 
-    let apply = request(&fixture);
+    let automatic = request(&fixture);
     let _card = fixture.request().await;
+    assert!(runtime.blocker(&fixture.handler).is_none());
+
+    fixture.plan = explicit;
+    let apply = fixture.apply();
+    let cancel = fixture.frames.recv().await.unwrap();
+    assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
+    let _card = fixture.request().await;
+    assert!(automatic.await.unwrap().is_err());
     let before = presence.0.load(Ordering::Relaxed);
     let refusal = runtime.blocker(&fixture.handler).unwrap();
     assert_eq!(refusal.code, "upgrade_busy");

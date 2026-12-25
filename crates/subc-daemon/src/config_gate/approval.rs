@@ -32,6 +32,8 @@ pub struct PhoneSurface {
     pub channel_registered: bool,
     pub program_admitted: bool,
     pub active_registration: bool,
+    /// Whether it keeps a card without an end until somebody answers.
+    pub keeps_cards: bool,
 }
 impl PhoneSurface {
     fn trusted(&self) -> bool {
@@ -94,7 +96,8 @@ pub enum ApprovalChallenge {
     Phone {
         attempt: u64,
         connection: u64,
-        deadline: tokio::time::Instant,
+        /// None for a card that waits until somebody answers.
+        deadline: Option<tokio::time::Instant>,
         request: Box<ConsentRequest>,
     },
 }
@@ -268,7 +271,7 @@ impl PendingPlan {
         setting != daemon_settings::SettingsChanges::PromptAlways
     }
 
-    fn desktop_only(&self) -> bool {
+    pub(super) fn desktop_only(&self) -> bool {
         // Turning protection off always fits one question at this computer.
         // Otherwise nobody could turn it off without a working Alfonso.
         if self.kind == PlanKind::Unstamp {
@@ -583,7 +586,10 @@ impl ConfigGate {
                 // Turning protection off is a decision at this computer.
                 .filter(|phone| !plan.recovery && plan.kind != PlanKind::Unstamp && phone.trusted())
                 .ok_or_else(unavailable)?;
-            let request = Box::new(super::plan_texts::consent_request(&plan.view)?);
+            let mut request = Box::new(super::plan_texts::consent_request(&plan.view)?);
+            // A program that applies its own plan waits for the answer, so only
+            // the service's own cards have no end.
+            request.waits = facts.caller.is_daemon_settings() && phone.keeps_cards;
             (
                 Surface::Phone {
                     facts: phone.clone(),
@@ -593,7 +599,8 @@ impl ConfigGate {
                 ApplyChallenge::Interactive(ApprovalChallenge::Phone {
                     attempt: id,
                     connection: phone.connection,
-                    deadline: tokio::time::Instant::now() + CONFIG_PHONE_APPROVAL_TIMEOUT,
+                    deadline: (!request.waits)
+                        .then(|| tokio::time::Instant::now() + CONFIG_PHONE_APPROVAL_TIMEOUT),
                     request,
                 }),
             )

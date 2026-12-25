@@ -91,6 +91,8 @@ async fn plan(client: &mut CkClient, level: SafetyLevel) -> Result<Vec<ConfigPla
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
+    /// The person gets a card for it; nothing went wrong.
+    Waiting,
     Declined,
     Unavailable,
     Failed,
@@ -126,6 +128,14 @@ impl Outcome {
             level,
             changed,
             reason: Some(Reason::Failed),
+        }
+    }
+
+    fn waiting(level: SafetyLevel) -> Self {
+        Self {
+            level,
+            changed: Some(false),
+            reason: Some(Reason::Waiting),
         }
     }
 
@@ -174,6 +184,10 @@ impl Outcome {
         const LATER: &str = "You can choose one later in Settings.";
         match self.reason {
             None => format!("Safety level: {}.", text::label(self.level)),
+            Some(Reason::Waiting) => format!(
+                "Safety level: {}. It counts once you approve the card for it.",
+                text::label(self.level)
+            ),
             Some(Reason::Declined) => {
                 format!("The safety level wasn't set, because the check was declined. {LATER}")
             }
@@ -209,6 +223,11 @@ impl Outcome {
         match self.reason {
             None if self.changed == Some(false) => print(&format!("Safety level: {name} (nothing changed)")),
             None => print(&format!("Safety level: {name} (applied)")),
+            Some(Reason::Waiting) => {
+                print(&format!("Safety level {name}: waits for approval"));
+                print(subc_control::config::ConfigApplyWaiting::MESSAGE);
+                return;
+            }
             Some(Reason::Declined) => print(&format!("Safety level {name}: declined")),
             Some(Reason::Unavailable) => print(&format!("Safety level {name}: unavailable. This change needs the desktop app or a trusted phone.")),
             Some(Reason::Failed) => print(&format!("Safety level {name}: failed")),
@@ -228,6 +247,7 @@ impl Outcome {
 impl Reason {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Waiting => "waiting",
             Self::Declined => "declined",
             Self::Unavailable => "unavailable",
             Self::Failed | Self::Refused => "failed",
@@ -357,7 +377,10 @@ pub(super) async fn run(
             if output.enabled {
                 output.print(&outcome.json())?;
             }
-            if outcome.reason.is_some() {
+            if outcome
+                .reason
+                .is_some_and(|reason| reason != Reason::Waiting)
+            {
                 Err(CkError::RenderedExit { exit_code: 1 })
             } else {
                 Ok(())

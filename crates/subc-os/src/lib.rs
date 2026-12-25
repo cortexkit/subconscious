@@ -144,6 +144,7 @@ pub mod local_peer;
 pub mod login_session;
 #[cfg(windows)]
 mod loopback_connect;
+pub mod person_session;
 #[cfg(target_os = "linux")]
 pub mod pinned_process;
 #[cfg(target_os = "linux")]

@@ -6,6 +6,9 @@ use super::*;
 #[path = "phone_tests.rs"]
 mod tests;
 
+/// Forwarding records a deadline for every request. This one never comes.
+const NO_END: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
 pub(super) struct ApprovalAttemptGuard {
     owner: std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>,
     attempt: u64,
@@ -36,6 +39,36 @@ impl Drop for ApprovalAttemptGuard {
     }
 }
 
+/// A card that was sent to the surface, for taking it down after its request.
+pub(super) struct SentCard {
+    connection: ConnectionId,
+    sink: crate::router::FrameSink,
+    cancel: Frame,
+}
+
+impl SentCard {
+    pub(super) fn connection(&self) -> ConnectionId {
+        self.connection
+    }
+
+    pub(super) fn withdraw(self, owner: &crate::config_gate::runtime::RuntimeOwner) {
+        if self.sink.try_send(self.cancel.clone()).is_err() {
+            owner.queue_phone_withdrawal(self.connection, self.sink, self.cancel);
+        }
+    }
+}
+
+/// Wait for `work` until `deadline`, or without an end.
+pub(super) async fn until<T>(
+    deadline: Option<Instant>,
+    work: impl std::future::Future<Output = T>,
+) -> std::result::Result<T, tokio::time::error::Elapsed> {
+    match deadline {
+        Some(deadline) => timeout_at(deadline, work).await,
+        None => Ok(work.await),
+    }
+}
+
 struct PhoneCardGuard {
     owner: std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>,
     forwarding: Arc<crate::forwarding::ForwardingTable>,
@@ -45,17 +78,15 @@ struct PhoneCardGuard {
     correlation: u64,
     answered: bool,
     enqueued: bool,
+    /// The surface keeps the card when the request merely ends, for example
+    /// because its module is drained. Then only a plan that is over takes the
+    /// card away from the person who may be reading it.
+    keep: bool,
 }
 
-impl Drop for PhoneCardGuard {
-    fn drop(&mut self) {
-        let _ = self
-            .forwarding
-            .cancel_module_control_rpc(self.endpoint, self.correlation);
-        if self.answered || !self.enqueued {
-            return;
-        }
-        let Ok(cancel) = Frame::build_with_version(
+impl PhoneCardGuard {
+    fn cancel(&self) -> Option<Frame> {
+        Frame::build_with_version(
             self.version,
             FrameType::Cancel,
             control_flags(),
@@ -63,7 +94,20 @@ impl Drop for PhoneCardGuard {
             0,
             self.correlation,
             Vec::new(),
-        ) else {
+        )
+        .ok()
+    }
+}
+
+impl Drop for PhoneCardGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .forwarding
+            .cancel_module_control_rpc(self.endpoint, self.correlation);
+        if self.answered || !self.enqueued || self.keep {
+            return;
+        }
+        let Some(cancel) = self.cancel() else {
             return;
         };
         if self.sink.try_send(cancel.clone()).is_err() {
@@ -84,8 +128,9 @@ impl ControlHandler {
         runtime: &Arc<crate::config_gate::runtime::RuntimeOwner>,
         attempt: u64,
         connection: ConnectionId,
-        deadline: Instant,
+        deadline: Option<Instant>,
         request: &subc_protocol::consent::ConsentRequest,
+        automatic: Option<&tokio::sync::mpsc::UnboundedSender<pending_settings::CardFeedback>>,
     ) -> std::result::Result<ApprovalReply, GateError> {
         let unavailable = || {
             GateError::new(
@@ -120,7 +165,7 @@ impl ControlHandler {
                     .begin_module_control_rpc_for(
                         "callosum",
                         subc_protocol::consent::CONSENT_V1,
-                        deadline,
+                        deadline.unwrap_or_else(|| Instant::now() + NO_END),
                     )
                     .map_err(|_| unavailable())?;
                 // Allocation already owns forwarding state. Arm cleanup before
@@ -134,6 +179,7 @@ impl ControlHandler {
                     correlation: pending.corr,
                     answered: false,
                     enqueued: false,
+                    keep: request.waits,
                 };
                 let binding = if pending.endpoint.connection_id == connection {
                     let corr = pending.corr;
@@ -169,16 +215,33 @@ impl ControlHandler {
                     .send_flushed_notifying_enqueue(frame, || card.enqueued = true)
                     .await
                     .map_err(|_| unavailable())?;
+                if let Some((feedback, cancel)) = automatic.zip(card.cancel()) {
+                    let _ = feedback.send(pending_settings::CardFeedback::Sent(SentCard {
+                        connection,
+                        sink: card.sink.clone(),
+                        cancel,
+                    }));
+                }
                 let outcome = receiver.await.map_err(|_| unavailable())?;
                 let response = match outcome {
                     ModuleControlRpcOutcome::RawResponse(bytes) => {
                         serde_json::from_slice::<subc_protocol::consent::ConsentResponse>(&bytes)
                             .ok()
                     }
-                    ModuleControlRpcOutcome::Rejected(error)
-                        if error.code == "approval_surface_unavailable" =>
-                    {
-                        return Err(unavailable());
+                    ModuleControlRpcOutcome::Rejected(error) => {
+                        if let Some(feedback) = automatic {
+                            let _ = feedback.send(pending_settings::CardFeedback::Refused);
+                        }
+                        match error.code.as_str() {
+                            error_codes::APPROVAL_SURFACE_UNAVAILABLE => return Err(unavailable()),
+                            error_codes::APPROVAL_PLAN_TOO_LARGE => {
+                                return Err(GateError::new(
+                                    error_codes::APPROVAL_PLAN_TOO_LARGE,
+                                    "this change is too large for an approval card; approve it in Alfonso on this computer",
+                                ));
+                            }
+                            _ => None,
+                        }
                     }
                     _ => None,
                 };
@@ -215,19 +278,37 @@ impl ControlHandler {
                     }
                 }
             };
-            tokio::select! {
+            let ended = tokio::select! {
                 biased;
-                _ = invalidated => Err(unavailable()),
-                _ = lifecycle_invalidated => Err(unavailable()),
-                result = timeout_at(deadline, response) => match result {
+                _ = invalidated => None,
+                _ = lifecycle_invalidated => Some(Err(unavailable())),
+                result = until(deadline, response) => Some(match result {
                     Ok(reply) => reply,
                     Err(_) => Ok(ApprovalReply::Phone { connection: connection.get(), correlation: corr, response: None }),
-                },
+                }),
+            };
+            if let Some(ended) = ended {
+                return ended;
             }
+            let digest = request.plan_digest.clone();
+            let unwanted = automatic.is_some()
+                && config_work(runtime.clone(), ConfigWake::None, move |owner| {
+                    owner.settings_card_unwanted(&digest, attempt)
+                })
+                .await
+                .unwrap_or(false);
+            if unwanted {
+                card.keep = false;
+                return Err(GateError::new(
+                    "settings_card_withdrawn",
+                    "the settings card was withdrawn",
+                ));
+            }
+            Err(unavailable())
         };
         // Allocation, module-gate contention and transport backpressure all spend
         // the same card budget. The final facts and commit locks are taken later.
-        match timeout_at(deadline, exchange).await {
+        match until(deadline, exchange).await {
             Ok(result) => result,
             Err(_) => Err(GateError::new(
                 "approval_declined",

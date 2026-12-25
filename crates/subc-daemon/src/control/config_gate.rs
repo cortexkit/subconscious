@@ -4,8 +4,11 @@ use subc_protocol::config::{
     ConfigViewProblem, ConfigViewProblems,
 };
 
+use subc_protocol::consent::ConsentDecision;
+
 use super::*;
 mod admission;
+mod callers;
 mod daemon_readers;
 pub(super) use daemon_readers::preview_approved_daemon;
 mod delivery_worker;
@@ -248,6 +251,9 @@ impl ControlHandler {
     pub(crate) fn with_config_os_prompt_policy_for_tests(self) -> Self {
         if let Some(owner) = self.config_runtime.as_ref() {
             owner.set_os_prompt_policy_for_tests();
+            // A test stands in for the person who answers the prompt, but its
+            // own process hangs under a build server and not a terminal.
+            owner.set_caller_is_a_modules_for_tests(false);
         }
         self
     }
@@ -1133,10 +1139,17 @@ impl ControlHandler {
         request: ConfigControlRequest,
         automatic: Option<pending_settings::AutomaticSettingsAttempt>,
     ) -> std::result::Result<ConfigControlResponse, GateError> {
+        if automatic.is_none() {
+            self.check_person_only(ctx.connection_id, &runtime, &request)
+                .await?;
+        }
+        // The service's own card takes the permit once a person has answered. It
+        // can wait for days, and an upgrade of the service must not wait with it.
         let settings = if matches!(
             request,
             ConfigControlRequest::Apply { .. } | ConfigControlRequest::PlaceProgram { .. }
-        ) {
+        ) && automatic.is_none()
+        {
             self.upgrade_settings_guard()
                 .map_err(|body| GateError::new(&body.code, body.message))?
                 .map(Arc::new)
@@ -1329,6 +1342,14 @@ impl ControlHandler {
                     });
                 }
                 let connection = ctx.connection_id;
+                if !daemon_settings {
+                    if let Some(waiting) = self
+                        .propose_for_a_module(connection, &runtime, &digest, settings.clone())
+                        .await?
+                    {
+                        return Ok(waiting);
+                    }
+                }
                 let corr = frame.header.corr;
                 #[cfg(all(test, unix))]
                 runtime.pause_approval_claim_for_test().await;
@@ -1363,7 +1384,9 @@ impl ControlHandler {
                     })
                     .await?;
                 request_guard.request.ensure_live()?;
-                let feedback = automatic.and_then(|attempt| attempt.feedback);
+                let (feedback, replaces) = automatic
+                    .map(|attempt| (attempt.feedback, attempt.replaces))
+                    .unwrap_or_default();
                 if let Some(feedback) = &feedback {
                     let _ = feedback.send(pending_settings::CardFeedback::Filed);
                 }
@@ -1400,7 +1423,7 @@ impl ControlHandler {
                     }) => {
                         // A withdrawn card sends its cancel before yielding this
                         // slot, so a new phone request cannot overtake the cancel.
-                        let _delivery = timeout_at(*deadline, async {
+                        let _delivery = phone::until(*deadline, async {
                             let guard = runtime.settings_phone_delivery.lock().await;
                             runtime
                                 .await_phone_withdrawal(ConnectionId::new(*connection))
@@ -1414,24 +1437,34 @@ impl ControlHandler {
                                 "the phone could not receive the settings card",
                             )
                         })?;
+                        let mut request = (**request).clone();
+                        request.replaces = replaces.filter(|_| request.waits);
                         let exchange = self
                             .config_phone_rpc(
                                 &runtime,
                                 *attempt,
                                 ConnectionId::new(*connection),
                                 *deadline,
-                                request,
+                                &request,
+                                feedback.as_ref(),
                             )
                             .await;
-                        if daemon_settings
-                            && Instant::now() >= *deadline
-                            && !matches!(
-                                &exchange,
-                                Ok(ApprovalReply::Phone {
-                                    response: Some(_),
-                                    ..
-                                })
-                            )
+                        let decision = match &exchange {
+                            Ok(ApprovalReply::Phone { response, .. }) => {
+                                response.as_ref().map(|response| &response.decision)
+                            }
+                            _ => None,
+                        };
+                        if matches!(
+                            decision,
+                            Some(ConsentDecision::Approved | ConsentDecision::Declined)
+                        ) {
+                            if let Some(feedback) = &feedback {
+                                let _ = feedback.send(pending_settings::CardFeedback::Answered);
+                            }
+                        } else if daemon_settings
+                            && (decision == Some(&ConsentDecision::Expired)
+                                || deadline.is_some_and(|end| Instant::now() >= end))
                         {
                             return Err(GateError::new(
                                 "settings_card_expired",
@@ -1443,6 +1476,10 @@ impl ControlHandler {
                 };
                 let attempt = challenge.attempt();
                 if daemon_settings {
+                    let settings = self
+                        .upgrade_settings_guard()
+                        .map_err(|body| GateError::new(&body.code, body.message))?
+                        .map(Arc::new);
                     let phone = self.config_phone_surface().await;
                     let facts = self.config_apply_facts(ctx, phone, true).await;
                     let operation = self.supervisor.operation_lock();
@@ -2279,6 +2316,10 @@ impl ControlHandler {
             return None;
         }
         Some(crate::config_gate::PhoneSurface {
+            keeps_cards: registration
+                .control_ops
+                .iter()
+                .any(|op| op == subc_protocol::consent::CONSENT_WAITS_V1),
             module_id: "callosum".into(),
             connection: connection.get(),
             spawn_generation: status.spawn_generation,

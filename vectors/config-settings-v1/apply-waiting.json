@@ -1,0 +1,12 @@
+{
+  "reply": {
+    "applied": false,
+    "message": "This change waits for approval. The person gets one card for everything that waits. `ck config status` shows when it counts.",
+    "op": "config.apply",
+    "waiting": true
+  },
+  "request": {
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "op": "config.apply"
+  }
+}

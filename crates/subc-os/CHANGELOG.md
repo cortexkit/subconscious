@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.91
+
+- Add `person_session`: whether a process has a controlling terminal (`has_terminal`), on Linux its login session (`login_scope`), and on macOS the process that answers for it (`responsible_pid`).
+- Add `local_peer::DiagnosticProcess::start_time()`, which together with the process number tells a process from a later one with the same number.
+
 ## 0.1.90
 
 - On Windows, add `runs_on_visible_desktop()`: whether the program belongs to a session that shows windows. It is false for services and for logins over SSH.

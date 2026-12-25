@@ -145,6 +145,7 @@ async fn apply(
     level: SafetyLevel,
     print: &dyn Fn(&str),
 ) -> Outcome {
+    let mut waiting = false;
     for (index, view) in plans.iter().enumerate() {
         let asking = subc_core::setup::presentation::terminal_for_question();
         let reply = client
@@ -155,8 +156,13 @@ async fn apply(
                 CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET),
             )
             .await
-            .and_then(|reply| match serde_json::from_value(reply)? {
-                Response::Applied { .. } => Ok(()),
+            .and_then(|reply| match serde_json::from_value(reply.clone()) {
+                Ok(Response::Applied { .. }) => Ok(()),
+                _ if reply["waiting"] == true => {
+                    waiting = true;
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
                 _ => Err(CkError::Message("unexpected config.apply response".into())),
             });
         drop(asking);
@@ -186,6 +192,9 @@ async fn apply(
             }
             return lost_reply(plans, index, level, observed.as_ref());
         }
+    }
+    if waiting {
+        return Outcome::waiting(level);
     }
     Outcome::applied(level, !plans.is_empty())
 }

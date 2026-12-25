@@ -1,0 +1,414 @@
+//! What a module's process gets when it applies a plan.
+
+use super::*;
+use subc_control::config::{ConfigApplyWaiting, ConfigEdit};
+#[cfg(unix)]
+use {crate::control::RouteOpenerConnection, subc_os::local_peer::DiagnosticProcess};
+
+const PENDING: &str = "{\n  // counted by hand\n  \"other\": 7\n}\n";
+
+async fn ask(
+    fixture: &Fixture,
+    request: ConfigControlRequest,
+) -> std::result::Result<ConfigControlResponse, GateError> {
+    let (sender, _receiver) = mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: CALLER,
+        egress: crate::FrameSink::new(sender),
+    };
+    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 990, Vec::new()).unwrap();
+    fixture
+        .handler
+        .execute_config_request(&ctx, &frame, fixture.owner.clone(), request)
+        .await
+}
+
+async fn rig() -> Fixture {
+    let mut fixture = Fixture::build_with_extra_settings(
+        false,
+        false,
+        Some(json!({
+            "limit":{"type":"integer","description":"Limit","default":1},
+            "other":{"type":"integer","description":"Other","default":1}
+        })),
+    )
+    .await;
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":1}").unwrap();
+    let handler = Arc::get_mut(&mut fixture.handler).unwrap();
+    for module in ["a", "b"] {
+        handler.config_review_test_replies.insert(
+            module.into(),
+            subc_protocol::config::ConfigReviewReply::new(vec![], vec![]),
+        );
+    }
+    fixture
+}
+
+fn file(fixture: &Fixture, module: &str) -> std::path::PathBuf {
+    fixture
+        .scratch
+        .0
+        .join("cortexkit")
+        .join(format!("{module}.jsonc"))
+}
+
+async fn plan_edit(fixture: &Fixture, module: &str, limit: i64) -> subc_config::Digest {
+    let shown = ask(
+        fixture,
+        ConfigControlRequest::Show {
+            module_id: module.into(),
+            project_id: None,
+            through: None,
+        },
+    )
+    .await
+    .unwrap();
+    let base = serde_json::to_value(shown).unwrap()["base_generation"]
+        .as_u64()
+        .unwrap();
+    let edit: ConfigEdit = serde_json::from_value(
+        json!({"module_id":module,"layer":"user","path":"/limit","set":limit}),
+    )
+    .unwrap();
+    match ask(
+        fixture,
+        ConfigControlRequest::Plan {
+            base_generations: Some([(module.to_owned(), base)].into()),
+            edits: Some(vec![edit]),
+        },
+    )
+    .await
+    .unwrap()
+    {
+        ConfigControlResponse::Plan { view } => {
+            assert!(view.refusals.is_empty(), "{:?}", view.refusals);
+            view.digest
+        }
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+fn prompts(fixture: &Fixture) -> Arc<super::pending_settings_tests::CountPresence> {
+    super::pending_settings_tests::install_presence_counter(fixture)
+}
+
+fn approved_limit(fixture: &Fixture) -> serde_json::Value {
+    let view = fixture
+        .owner
+        .approved_snapshot()
+        .unwrap()
+        .modules
+        .remove("b")
+        .unwrap();
+    view.effective["limit"].clone()
+}
+
+async fn first_card(fixture: &mut Fixture) -> (u64, ConsentRequest) {
+    let mut outbound = tokio::time::timeout(Duration::from_secs(90), fixture.frames.recv())
+        .await
+        .expect("the change must get a card")
+        .unwrap();
+    if let Some(flushed) = outbound.flushed.take() {
+        let _ = flushed.send(());
+    }
+    (
+        outbound.frame.header.corr,
+        serde_json::from_slice(&outbound.frame.body).unwrap(),
+    )
+}
+
+/// Apply an edit from a module's process, next to a change that already waits.
+async fn propose(fixture: &Fixture) {
+    std::fs::write(file(fixture, "b"), PENDING).unwrap();
+    let counter = prompts(fixture);
+    let digest = plan_edit(fixture, "b", 5).await;
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let reply = ask(
+        fixture,
+        ConfigControlRequest::Apply {
+            digest: digest.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply,
+        ConfigControlResponse::ApplyWaiting(ConfigApplyWaiting::new())
+    );
+    assert_eq!(counter.count(), 0, "nobody is asked to verify");
+    assert_eq!(
+        std::fs::read_to_string(file(fixture, "b")).unwrap(),
+        "{\n  // counted by hand\n  \"other\": 7,\n  \"limit\": 5\n}\n",
+        "the edit stands next to the other change, comments included"
+    );
+    assert_eq!(
+        approved_limit(fixture),
+        1,
+        "the approved value still counts"
+    );
+    assert_eq!(
+        fixture.owner.plan_get(&digest).unwrap_err().code,
+        "unknown_plan"
+    );
+}
+
+#[tokio::test]
+async fn config_module_caller_edit_waits_for_one_card_and_a_yes_makes_it_count() {
+    let mut fixture = rig().await;
+    propose(&fixture).await;
+    tokio::time::pause();
+    let worker = fixture.handler.spawn_pending_settings_worker().unwrap();
+    let (corr, card) = first_card(&mut fixture).await;
+    let fields: Vec<_> = card
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .map(|field| (field.module_id.as_str(), field.path.as_str()))
+        .collect();
+    assert_eq!(fields, [("b", "/limit"), ("b", "/other")]);
+    fixture.answer(PHONE, corr, &card);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while approved_limit(&fixture) != 5 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the yes must make the change count");
+    worker.abort();
+    let _ = worker.await;
+    tokio::time::resume();
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_module_caller_edit_is_put_back_after_a_no() {
+    let mut fixture = rig().await;
+    propose(&fixture).await;
+    tokio::time::pause();
+    let worker = fixture.handler.spawn_pending_settings_worker().unwrap();
+    let (corr, card) = first_card(&mut fixture).await;
+    let body = serde_json::to_vec(&ConsentResponse::new(&card, ConsentDecision::Declined)).unwrap();
+    let frame = Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap();
+    fixture
+        .handler
+        .handle_module_relay_response(PHONE, frame)
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while std::fs::read_to_string(file(&fixture, "b")).unwrap_or_default() != "{}" {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the no must put the approved file back");
+    assert_eq!(approved_limit(&fixture), 1);
+    worker.abort();
+    let _ = worker.await;
+    tokio::time::resume();
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_module_caller_plan_of_changed_files_waits_without_a_question() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":4}").unwrap();
+    let ConfigControlResponse::Plan { view } = ask(
+        &fixture,
+        ConfigControlRequest::Plan {
+            base_generations: None,
+            edits: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a plan")
+    };
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let reply = ask(
+        &fixture,
+        ConfigControlRequest::Apply {
+            digest: view.digest.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(reply, ConfigControlResponse::ApplyWaiting(_)));
+    assert_eq!(counter.count(), 0);
+    assert_eq!(
+        std::fs::read(file(&fixture, "a")).unwrap(),
+        b"{\"limit\":4}"
+    );
+    assert!(fixture.owner.plan_get(&view.digest).is_err());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_module_caller_never_hears_waits_for_what_no_card_covers() {
+    let fixture = rig().await;
+    let daemon = fixture.scratch.0.join("subc.jsonc");
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&daemon).unwrap()).unwrap();
+    raw["modules"]["a"]["args"] = json!(["changed"]);
+    std::fs::write(&daemon, serde_json::to_vec(&raw).unwrap()).unwrap();
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":4}").unwrap();
+    let ConfigControlResponse::Plan { view } = ask(
+        &fixture,
+        ConfigControlRequest::Plan {
+            base_generations: None,
+            edits: None,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a plan")
+    };
+    assert!(fixture
+        .owner
+        .proposal(&view.digest)
+        .await
+        .unwrap()
+        .is_none());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_person_caller_keeps_the_immediate_check() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    let digest = plan_edit(&fixture, "b", 5).await;
+    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_declined");
+    assert_eq!(counter.count(), 1);
+    assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_module_caller_cannot_make_the_big_questions_appear() {
+    let mut fixture = rig().await;
+    let counter = prompts(&fixture);
+    let mut plans = Vec::new();
+    for request in [
+        ConfigControlRequest::Unstamp {},
+        ConfigControlRequest::Rollback { generation: 1 },
+        ConfigControlRequest::Stamp {},
+    ] {
+        match ask(&fixture, request).await {
+            Ok(
+                ConfigControlResponse::Unstamp { view }
+                | ConfigControlResponse::Rollback { view }
+                | ConfigControlResponse::Stamp { view },
+            ) => plans.push(view.digest),
+            other => assert!(other.is_err(), "{other:?}"),
+        }
+    }
+    assert!(!plans.is_empty());
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    if let Err(error) = ask(&fixture, ConfigControlRequest::Stamp {}).await {
+        assert_ne!(error.code, "person_only", "a plan alone asks nobody");
+    }
+    let requests = [
+        ConfigControlRequest::Unstamp {},
+        ConfigControlRequest::Rollback { generation: 1 },
+    ]
+    .into_iter()
+    .chain(
+        plans
+            .into_iter()
+            .map(|digest| ConfigControlRequest::Apply { digest }),
+    );
+    for request in requests {
+        let refused = ask(&fixture, request).await.unwrap_err();
+        assert_eq!(refused.code, "person_only");
+        assert!(refused.detail.starts_with("Only a person can "));
+    }
+    assert_eq!(counter.count(), 0);
+    assert!(fixture.frames.try_recv().is_err());
+    fixture.stop().await;
+}
+
+/// The test's own process stands for the app and for the service that opened it.
+#[cfg(unix)]
+#[tokio::test]
+async fn config_app_caller_keeps_the_immediate_check_for_its_ck() {
+    const APP: ConnectionId = ConnectionId::new(61);
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    let mut ck = std::process::Command::new("/bin/sleep")
+        .arg("120")
+        .spawn()
+        .unwrap();
+    let local = |pid| RouteOpenerConnection::Local(Some(DiagnosticProcess::capture(pid)));
+    let handler = &fixture.handler;
+    handler.record_route_opener(CALLER, local(ck.id()));
+    handler.record_route_opener(APP, local(std::process::id()));
+    handler.observed_peers.lock().unwrap().insert(
+        APP,
+        subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid()),
+    );
+    let mut replies = Vec::new();
+    for app in [Some(APP), None] {
+        fixture.owner.place_callers_by_process_for_tests(app);
+        let digest = plan_edit(&fixture, "b", 5).await;
+        replies.push(ask(&fixture, ConfigControlRequest::Apply { digest }).await);
+    }
+    ck.kill().unwrap();
+    ck.wait().unwrap();
+    assert_eq!(replies[0].as_ref().unwrap_err().code, "approval_declined");
+    assert!(
+        matches!(replies[1], Ok(ConfigControlResponse::ApplyWaiting(_))),
+        "without a recognised app the service is nearest: {:?}",
+        replies[1]
+    );
+    assert_eq!(counter.count(), 1);
+    fixture.stop().await;
+}
+
+/// `UPDATE_GOLDEN=1` writes the samples. Their rows in SHA256SUMS are separate.
+#[tokio::test]
+async fn config_module_caller_vectors_match_the_real_replies() {
+    let fixture = rig().await;
+    std::fs::write(file(&fixture, "b"), PENDING).unwrap();
+    let digest = plan_edit(&fixture, "b", 5).await;
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let (sender, _receiver) = mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: CALLER,
+        egress: crate::FrameSink::new(sender),
+    };
+    let samples = [
+        ("apply-waiting", ConfigControlRequest::Apply { digest }),
+        ("unstamp-person-only", ConfigControlRequest::Unstamp {}),
+    ];
+    for (name, request) in samples {
+        let mut wire = serde_json::to_value(&request).unwrap();
+        let frame = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            991,
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let answer = fixture
+            .handler
+            .handle_config_gate_request(&ctx, frame, request.op())
+            .await
+            .unwrap()
+            .remove(0);
+        if wire.get("digest").is_some() {
+            wire["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+        }
+        let mut sample = json!({
+            "request": wire,
+            "reply": serde_json::from_slice::<serde_json::Value>(&answer.body).unwrap(),
+        });
+        sample.sort_all_objects();
+        crate::config_gate::fleet::test_support::vector(&format!("{name}.json"), &sample);
+    }
+    fixture.stop().await;
+}

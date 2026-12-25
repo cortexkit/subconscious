@@ -551,6 +551,22 @@ impl DiagnosticProcess {
         self.pid
     }
 
+    /// When the captured process started, in the unit of [`crate::start_time`].
+    /// Together with the number it tells the process from a later one that got
+    /// the same number. `None` if it couldn't be read.
+    pub fn start_time(&self) -> Option<u64> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.start;
+        #[cfg(windows)]
+        {
+            // The open handle keeps the number from being used again.
+            self.process.as_ref()?;
+            crate::start_time(self.pid)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        None
+    }
+
     /// Read the path of the program it runs, if the opener is still alive and
     /// its program is readable.
     pub fn executable(&self) -> Option<PathBuf> {

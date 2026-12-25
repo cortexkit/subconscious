@@ -1489,8 +1489,10 @@ settings that would need to change.
 `{schema, safety_level:string|null, safety_level_changed:boolean|null}`.
 `safety_level` is null if the requested level was not fully applied.
 `safety_level_changed` is null if the command could not determine whether
-settings changed. On failure the object also includes `safety_level_reason`
-(`"declined"`, `"unavailable"`, or `"failed"`).
+settings changed. If the level isn't in force the object also includes
+`safety_level_reason`: `"declined"`, `"unavailable"` or `"failed"`, or `"waiting"`
+if the change waits for the person's approval. Only `"waiting"` ends with exit
+code 0.
 
 ### `ck.stack.status/v1`
 

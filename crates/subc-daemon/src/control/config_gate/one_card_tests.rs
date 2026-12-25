@@ -1,0 +1,466 @@
+//! One card for everything that waits, and how long it stays.
+
+use super::*;
+use subc_protocol::consent::{CONSENT_V1, CONSENT_WAITS_V1};
+use subc_protocol::error_codes;
+
+const A: &str = "a.jsonc";
+const B: &str = "b.jsonc";
+const OWN: &str = "daemon.jsonc";
+const HOUR: Duration = Duration::from_secs(3600);
+
+fn limit() -> serde_json::Value {
+    json!({
+        "limit":{"type":"integer","description":"Limit","default":1},
+        "other":{"type":"integer","description":"Other","default":1}
+    })
+}
+
+fn register_surface(fixture: &Fixture, ops: &[&str]) {
+    let mut manifest =
+        subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0").build();
+    manifest.ready = Some(true);
+    fixture
+        .handler
+        .registry
+        .register_unpublished_verified_with_control_ops(
+            manifest,
+            subc_protocol::PROTOCOL_VERSION,
+            PHONE,
+            ops.iter().map(|op| (*op).to_owned()).collect(),
+            true,
+        )
+        .unwrap();
+    fixture
+        .handler
+        .registry
+        .publish_registration(PHONE)
+        .unwrap();
+}
+
+/// A fixture whose modules accept every change, with a surface that keeps cards
+/// or one that doesn't.
+async fn rig(keeps_cards: bool) -> Fixture {
+    let mut fixture = Fixture::build_with_extra_settings(false, false, Some(limit())).await;
+    std::fs::write(path(&fixture, A), b"{\"limit\":1}").unwrap();
+    let handler = Arc::get_mut(&mut fixture.handler).unwrap();
+    for module in ["a", "b"] {
+        handler.config_review_test_replies.insert(
+            module.into(),
+            subc_protocol::config::ConfigReviewReply::new(vec![], vec![]),
+        );
+    }
+    if keeps_cards {
+        fixture
+            .handler
+            .registry
+            .deregister_connection(PHONE)
+            .unwrap();
+        register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+    }
+    fixture
+}
+
+fn path(fixture: &Fixture, name: &str) -> std::path::PathBuf {
+    fixture.scratch.0.join("cortexkit").join(name)
+}
+
+fn write(fixture: &Fixture, name: &str, text: &str) {
+    std::fs::write(path(fixture, name), text).unwrap();
+}
+
+fn read(fixture: &Fixture, name: &str) -> String {
+    std::fs::read_to_string(path(fixture, name)).unwrap()
+}
+
+async fn next_frame(fixture: &mut Fixture, limit: Duration) -> Option<Frame> {
+    let mut outbound = tokio::time::timeout(limit, fixture.frames.recv())
+        .await
+        .ok()??;
+    if let Some(flushed) = outbound.flushed.take() {
+        let _ = flushed.send(());
+    }
+    Some(outbound.frame)
+}
+
+async fn next_card(fixture: &mut Fixture, limit: Duration) -> (u64, ConsentRequest) {
+    let frame = next_frame(fixture, limit).await.expect("a card must come");
+    assert_eq!(frame.header.ty, FrameType::Request);
+    (
+        frame.header.corr,
+        serde_json::from_slice(&frame.body).unwrap(),
+    )
+}
+
+fn modules(card: &ConsentRequest) -> Vec<&str> {
+    let mut modules: Vec<_> = card
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .map(|field| field.module_id.as_str())
+        .collect();
+    modules.sort_unstable();
+    modules.dedup();
+    modules
+}
+
+fn reply(fixture: &Fixture, corr: u64, card: &ConsentRequest, decision: ConsentDecision) {
+    let body = serde_json::to_vec(&ConsentResponse::new(card, decision)).unwrap();
+    let frame = Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap();
+    // The answer to a request that ended is dropped, not refused.
+    let _ = fixture.handler.handle_module_relay_response(PHONE, frame);
+}
+
+/// Start the worker with the files as they are, and wait until it knows them.
+async fn start(fixture: &Fixture) -> tokio::task::JoinHandle<()> {
+    tokio::time::pause();
+    let worker = fixture.handler.spawn_pending_settings_worker().unwrap();
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    worker
+}
+
+async fn stop(fixture: Fixture, worker: tokio::task::JoinHandle<()>) {
+    worker.abort();
+    let _ = worker.await;
+    tokio::time::resume();
+    fixture.stop().await;
+}
+
+async fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(limit, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(500));
+        while !done() {
+            poll.tick().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+fn reason(fixture: &Fixture) -> Option<String> {
+    fixture.owner.pending_settings_card_reason().unwrap()
+}
+
+#[tokio::test]
+async fn config_one_card_holds_three_files_changed_ten_seconds_apart() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    let started = Instant::now();
+    write(&fixture, A, "{\"limit\":2}");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    write(&fixture, B, "{\"limit\":2}");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    write(&fixture, OWN, "{\"confirm_module_control\":true}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(modules(&card), ["a", "b", "daemon"]);
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(50) && waited < Duration::from_secs(60),
+        "30 seconds after the last change, not {waited:?}"
+    );
+    assert!(card.waits);
+    assert!(card.replaces.is_none());
+    let view = fixture.owner.plan_get(&card.plan_digest).unwrap();
+    let change = view.settings_file_change.unwrap();
+    assert!(change.first_changed_ms.unwrap() <= change.last_changed_ms.unwrap());
+    assert!(next_frame(&mut fixture, HOUR).await.is_none(), "one card");
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_leaves_out_an_invalid_file() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    write(&fixture, B, "{\"limit\":\"many\"}");
+    write(&fixture, OWN, "{\"confirm_module_control\":true}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(modules(&card), ["a", "daemon"]);
+    let errors = fixture.owner.polled_status().unwrap().file_errors;
+    assert!(errors.iter().any(|row| row.module_id == "b"), "{errors:?}");
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_a_change_in_another_file_replaces_it_after_two_quiet_minutes() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (first_corr, first) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    write(&fixture, B, "{\"limit\":2}");
+    assert!(
+        next_frame(&mut fixture, Duration::from_secs(115))
+            .await
+            .is_none(),
+        "the open card stays as it is"
+    );
+    assert_eq!(
+        fixture.owner.pending_settings_card().unwrap(),
+        Some(first.plan_digest.clone())
+    );
+    // No CANCEL comes first: the surface exchanges the cards.
+    let (corr, second) = next_card(&mut fixture, Duration::from_secs(30)).await;
+    assert_eq!(modules(&second), ["a", "b"]);
+    assert_eq!(second.replaces, Some(first.plan_digest.clone()));
+    assert_ne!(second.plan_digest, first.plan_digest);
+
+    // A yes for the earlier card approves nothing, neither from the phone nor
+    // with its digest from another program.
+    let base = fixture.owner.polled_status().unwrap().base_revision;
+    reply(&fixture, first_corr, &first, ConsentDecision::Approved);
+    reply(&fixture, corr, &first, ConsentDecision::Approved);
+    fixture.plan.digest = first.plan_digest.clone();
+    let refused = fixture.apply().await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "plan_unknown");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        fixture.owner.polled_status().unwrap().base_revision,
+        base,
+        "nothing was approved"
+    );
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_replacement_applies_with_one_yes() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (first_corr, first) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    write(&fixture, B, "{\"limit\":2}");
+    let (corr, second) = next_card(&mut fixture, Duration::from_secs(140)).await;
+    reply(&fixture, first_corr, &first, ConsentDecision::Expired);
+    let base = fixture.owner.polled_status().unwrap().base_revision;
+    reply(&fixture, corr, &second, ConsentDecision::Approved);
+    let owner = fixture.owner.clone();
+    wait_for("the yes must be applied", Duration::from_secs(60), || {
+        owner.polled_status().unwrap().base_revision > base
+    })
+    .await;
+    assert!(
+        next_frame(&mut fixture, HOUR).await.is_none(),
+        "nobody is asked again about the same changes"
+    );
+    stop(fixture, worker).await;
+}
+
+async fn waiting_changes(fixture: &Fixture) -> u64 {
+    let snapshot = fixture.owner.observed_snapshot().unwrap();
+    let status = fixture.owner.polled_status_from(snapshot).await.unwrap();
+    status.pending_proposals
+}
+
+#[tokio::test]
+async fn config_one_card_goes_and_nothing_waits_when_the_file_is_put_back() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    assert_eq!(waiting_changes(&fixture).await, 0);
+    let approved = read(&fixture, A);
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, _) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    // `ck config plan` records the change in the store.
+    fixture
+        .owner
+        .prepare_capture(crate::config_gate::PlanKind::Change)
+        .await
+        .unwrap();
+    assert_eq!(waiting_changes(&fixture).await, 1);
+
+    write(&fixture, A, &approved);
+    let cancel = next_frame(&mut fixture, Duration::from_secs(5))
+        .await
+        .expect("the card goes at once");
+    assert_eq!(cancel.header.ty, FrameType::Cancel);
+    assert_eq!(cancel.header.corr, corr);
+    assert_eq!(waiting_changes(&fixture).await, 0);
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert_eq!(reason(&fixture), None);
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_a_no_keeps_a_later_change_in_another_file() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    write(&fixture, B, "{\"limit\":3}");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    reply(&fixture, corr, &card, ConsentDecision::Declined);
+    let (_, next) = next_card(&mut fixture, Duration::from_secs(120)).await;
+    assert_eq!(read(&fixture, A), "{\"limit\":1}");
+    assert_eq!(read(&fixture, B), "{\"limit\":3}");
+    assert_eq!(modules(&next), ["b"], "A was answered");
+    assert!(next.replaces.is_none(), "no card stands any more");
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_has_no_end_and_holds_up_nothing() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert!(
+        next_frame(&mut fixture, 2 * HOUR).await.is_none(),
+        "the card stays as it is"
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(
+        fixture.owner.upgrade_blocker(),
+        Ok(None),
+        "an update of the service doesn't wait for the person"
+    );
+    let base = fixture.owner.polled_status().unwrap().base_revision;
+    reply(&fixture, corr, &card, ConsentDecision::Approved);
+    let owner = fixture.owner.clone();
+    wait_for("the late yes must count", Duration::from_secs(60), || {
+        owner.polled_status().unwrap().base_revision > base
+    })
+    .await;
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_stays_when_the_surface_is_drained() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    // The registration ends while the connection still carries frames.
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    assert!(
+        next_frame(&mut fixture, Duration::from_secs(600))
+            .await
+            .is_none(),
+        "a request that merely ends must not take the card away"
+    );
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    assert_eq!(
+        reason(&fixture).as_deref(),
+        Some("no approving device to send the card to")
+    );
+    register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+    let (_, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(again.plan_digest, card.plan_digest);
+    assert!(again.replaces.is_none());
+
+    // Now the plan itself is over.
+    write(&fixture, A, "{\"limit\":1}");
+    let cancel = next_frame(&mut fixture, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(cancel.header.ty, FrameType::Cancel);
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_expired_is_not_a_no() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    let ended = Instant::now();
+    reply(&fixture, corr, &card, ConsentDecision::Expired);
+    let (corr, again) = next_card(&mut fixture, Duration::from_secs(400)).await;
+    assert!(ended.elapsed() >= Duration::from_secs(300));
+    assert_eq!(again.plan_digest, card.plan_digest);
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    reply(
+        &fixture,
+        corr,
+        &again,
+        ConsentDecision::Unknown("later".into()),
+    );
+    let (_, again) = next_card(&mut fixture, Duration::from_secs(400)).await;
+    assert_eq!(again.plan_digest, card.plan_digest);
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_on_an_older_surface_ends_once_and_is_not_filed_again() {
+    let mut fixture = rig(false).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert!(!card.waits);
+    let cancel = next_frame(&mut fixture, Duration::from_secs(301))
+        .await
+        .expect("the service ends the request before the surface does");
+    assert_eq!(cancel.header.ty, FrameType::Cancel);
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    assert_eq!(
+        reason(&fixture).as_deref(),
+        Some("no approving device to send the card to")
+    );
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    register_surface(&fixture, &[CONSENT_V1]);
+    let (_, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(again.plan_digest, card.plan_digest);
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_too_large_for_the_surface_waits_for_this_computer() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, _) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    fixture.reject(corr, error_codes::APPROVAL_PLAN_TOO_LARGE);
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert_eq!(
+        reason(&fixture).as_deref(),
+        Some("approve this change in Alfonso on this computer")
+    );
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    // It doesn't hold up a change in another file.
+    write(&fixture, B, "{\"limit\":2}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(modules(&card), ["b"]);
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_too_large_together_goes_back_to_the_card_that_stands() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (_, first) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    write(&fixture, B, "{\"limit\":2}");
+    let (corr, both) = next_card(&mut fixture, Duration::from_secs(140)).await;
+    assert_eq!(modules(&both), ["a", "b"]);
+    fixture.reject(corr, error_codes::APPROVAL_PLAN_TOO_LARGE);
+    let (corr, again) = next_card(&mut fixture, Duration::from_secs(30)).await;
+    assert_eq!(again.plan_digest, first.plan_digest);
+    assert!(again.replaces.is_none());
+    reply(&fixture, corr, &again, ConsentDecision::Approved);
+    let (_, then) = next_card(&mut fixture, Duration::from_secs(120)).await;
+    assert_eq!(modules(&then), ["b"], "B gets its own turn");
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_without_a_device_asks_again_every_five_minutes() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    fixture.reject(corr, error_codes::APPROVAL_SURFACE_UNAVAILABLE);
+    let refused = Instant::now();
+    let (_, again) = next_card(&mut fixture, Duration::from_secs(400)).await;
+    assert!(refused.elapsed() >= Duration::from_secs(300));
+    assert_eq!(again.plan_digest, card.plan_digest);
+    stop(fixture, worker).await;
+}

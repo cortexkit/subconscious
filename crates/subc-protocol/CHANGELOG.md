@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.14
+
+- Add approval cards without an end: a surface that lists `CONSENT_WAITS_V1` (`consent.waits/v1`) in its `control_ops` gets `ConsentRequest::waits` set to `true` and keeps the card until somebody answers. `ConsentRequest::replaces` names the waiting card whose place a new one takes. Requests without the members have the same bytes as before.
+- `ConsentDecision` has the new value `Expired` (`expired`) for a card that ended without a person's answer. `Declined` is only ever a person's "no".
+- Add the refusal code `approval_plan_too_large` (`APPROVAL_PLAN_TOO_LARGE`): the plan doesn't fit on an approval card.
+
 ## 0.40.13
 
 - `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of a project's settings file that this computer doesn't use, each a `ConfigLeftOut` with path, code and a finished sentence. When one of them is present, the project layer's `bytes` and `digest` are those of the rest of the file, and not of the file on disk. The same holds for the project layer in `config.review`.

@@ -206,6 +206,17 @@ fn parent_pid_using(pid: u32, bsd_parent: impl FnOnce(u32) -> Option<u32>) -> Op
 }
 
 fn bsd_parent_pid(pid: u32) -> Option<u32> {
+    bsd_info(pid).map(|info| info.pbi_ppid)
+}
+
+/// `PROC_FLAG_CONTROLT` of `<sys/proc_info.h>`: has a controlling terminal.
+const CONTROLLING_TERMINAL_FLAG: u32 = 0x80;
+
+pub(crate) fn has_controlling_terminal(pid: u32) -> Option<bool> {
+    bsd_info(pid).map(|info| info.pbi_flags & CONTROLLING_TERMINAL_FLAG != 0)
+}
+
+fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let pid = c_int::try_from(pid).ok()?;
     // SAFETY: proc_bsdinfo is a C output structure; all-zero bytes are valid.
     #[allow(unsafe_code)]
@@ -223,7 +234,7 @@ fn bsd_parent_pid(pid: u32) -> Option<u32> {
         )
     };
     (read == size && info.pbi_pid == pid as u32 && info.pbi_status != u32::from(SZOMB))
-        .then_some(info.pbi_ppid)
+        .then_some(info)
 }
 
 /// Microseconds since the epoch at which the process started, or `None` if it

@@ -519,6 +519,59 @@ fn config_wire_consent_v1_unknown_decisions_and_wrong_bindings_never_approve() {
 }
 
 #[test]
+fn config_wire_consent_waits_v1_samples_are_the_real_bodies() {
+    fn sample<T: Serialize + DeserializeOwned + PartialEq + Debug>(name: &str, expected: &T) {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vectors/consent-waits-v1")
+            .join(format!("{name}.json"));
+        let value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(expected).unwrap(), value, "{name}");
+        assert_eq!(serde_json::from_value::<T>(value).unwrap(), *expected);
+    }
+    let limited = consent_request();
+    let waiting = limited.clone().waiting();
+    let earlier: subc_config::Digest = format!("sha256:{}", "5".repeat(64)).try_into().unwrap();
+    let replacing = waiting.clone().replacing(earlier);
+    sample("request-older-surface", &limited);
+    sample("request", &waiting);
+    sample("request-replaces", &replacing);
+    for request in [&waiting, &replacing] {
+        assert_eq!(
+            request.plan_digest, limited.plan_digest,
+            "how long a card waits is not part of what the person approves"
+        );
+        assert!(request.is_consistent());
+    }
+    sample(
+        "error-approval-plan-too-large",
+        &ErrorBody::new(
+            error_codes::APPROVAL_PLAN_TOO_LARGE,
+            "this change has too many settings for an approval card",
+        ),
+    );
+    sample(
+        "error-approval-surface-unavailable",
+        &ErrorBody::new(
+            error_codes::APPROVAL_SURFACE_UNAVAILABLE,
+            "no paired device can answer yet",
+        ),
+    );
+    for (name, decision) in [
+        ("response-approved", ConsentDecision::Approved),
+        ("response-declined", ConsentDecision::Declined),
+        ("response-expired", ConsentDecision::Expired),
+    ] {
+        let response = ConsentResponse::new(&waiting, decision.clone());
+        sample(name, &response);
+        assert_eq!(
+            response.approves(&waiting),
+            decision == ConsentDecision::Approved
+        );
+    }
+    assert_eq!(CONSENT_WAITS_V1, "consent.waits/v1");
+}
+
+#[test]
 fn config_wire_consent_v1_request_binding_must_describe_its_plan() {
     let request = consent_request();
     assert!(request.is_consistent());

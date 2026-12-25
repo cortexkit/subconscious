@@ -241,7 +241,18 @@ and immutable baseline. No module process is started.
   with the corresponding `config.plan_get` view. An oversized pending change
   instead has `pending_settings_card_reason: "too many changes for the phone card"`.
   If no approving device can receive the card, the reason is
-  `"no approving device to send the card to"`. The daemon never opens an OS prompt on its own.
+  `"no approving device to send the card to"`. If only this computer may approve the
+  change, or the card is too large for the surface, it is
+  `"approve this change in Alfonso on this computer"`. The daemon never opens an OS prompt on its own.
+  `view.settings_file_change` can carry `first_changed_ms` and `last_changed_ms`;
+  a reader must not need them.
+- `apply-waiting.json`: `config.apply` from a process of a module while settings
+  approval is on. The change stands in the settings file and waits for the card.
+  Never show it as applied: there is no `generation`.
+- `unstamp-person-only.json`: `config.unstamp` from such a process, refused with
+  `person_only` before anything is shown to the person. `config.rollback`
+  gets the same refusal, and so does an apply of a plan that turns settings
+  approval on or off or goes back to earlier settings.
 - `workspace-settings-card.json`: a plan view projection illustrating a single
   workspace file with separate field effects for two inheriting projects.
   `view.settings_file_change` is display-only; consent sees the digest-bound plan,

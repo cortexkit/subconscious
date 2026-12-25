@@ -75,6 +75,21 @@ fn spec(env: Vec<(String, String)>) -> ModuleSpec {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn two_spellings_of_one_program_are_the_same_launch() {
+    let mut written = spec(Vec::new());
+    written.program = std::env::current_exe().unwrap();
+    let mut resolved = written.clone();
+    resolved.program = std::fs::canonicalize(&written.program).unwrap();
+    assert_ne!(written.program, resolved.program);
+    let digest = LaunchSpecDigest::from_spec(&written);
+    assert_eq!(digest, LaunchSpecDigest::from_spec(&resolved));
+    let mut other = written.clone();
+    other.program = written.program.parent().unwrap().to_owned();
+    assert_ne!(digest, LaunchSpecDigest::from_spec(&other));
+}
+
 #[test]
 fn configured_launch_spec_digest_is_canonical_and_excludes_injected_inputs() {
     let base = spec(vec![("A".into(), "B=C".into()), ("Z".into(), "v".into())]);

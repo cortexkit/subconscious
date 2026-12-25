@@ -2191,7 +2191,7 @@ impl RuntimeOwner {
             let previous = body
                 .observed
                 .as_ref()
-                .map(super::GateSnapshot::from_store)
+                .map(|observed| super::GateSnapshot::from_store(observed))
                 .transpose()?
                 .unwrap_or_else(|| approved.clone());
             let held =
@@ -2204,7 +2204,7 @@ impl RuntimeOwner {
             let mut observed = captured.proposal_snapshot(&approved);
             plan.leave_out_user_files(&self.capturer, &previous, &captured, &mut observed);
             state.store.observe(observed.to_store()?)?;
-            state.observed_snapshot = Some(observed);
+            state.observed_snapshot = Some(observed.into());
             (Some(plan), captured)
         } else if kind == PlanKind::Stamp {
             let declarations = Self::declarations(&mut state)?;

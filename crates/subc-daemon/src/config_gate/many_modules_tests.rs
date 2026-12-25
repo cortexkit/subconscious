@@ -23,7 +23,11 @@ struct Many {
 }
 
 fn declaration(rig: &Rig, module: &str) -> ConfigDeclareRequest {
-    let properties: serde_json::Map<_, _> = (0..SETTINGS)
+    declaration_of(rig, module, SETTINGS)
+}
+
+fn declaration_of(rig: &Rig, module: &str, settings: usize) -> ConfigDeclareRequest {
+    let properties: serde_json::Map<_, _> = (0..settings)
         .map(|n| {
             (
                 format!("setting_{n}"),
@@ -48,6 +52,13 @@ fn declaration(rig: &Rig, module: &str) -> ConfigDeclareRequest {
 impl Many {
     /// Protection is on. No module has had its settings yet.
     fn stamped(mode: &'static str) -> Self {
+        let many = Self::unstamped(mode);
+        many.declare(&many.owner);
+        many.rig.stamp(&many.owner);
+        many
+    }
+
+    fn unstamped(mode: &'static str) -> Self {
         let rig = Rig::new();
         rig.write_native_program(mode);
         let modules: Vec<_> = (0..MODULES).map(|n| format!("m{n:02}")).collect();
@@ -69,14 +80,11 @@ impl Many {
         )
         .unwrap();
         let owner = Arc::new(rig.owner("many-modules").enable_project_settings());
-        let many = Self {
+        Self {
             rig,
             owner,
             modules,
-        };
-        many.declare(&many.owner);
-        many.rig.stamp(&many.owner);
-        many
+        }
     }
 
     fn connection(&self, index: usize) -> ConnectionId {
@@ -99,39 +107,43 @@ impl Many {
     /// Every module takes its settings, except those in `not`.
     fn deliver(&self, not: &[&str]) {
         for (index, module) in self.modules.iter().enumerate() {
-            let connection = self.connection(index);
-            let reply = self
-                .owner
-                .module_get(connection, module, ConfigGetRequest::new())
-                .unwrap();
-            self.owner
-                .module_view_delivered(
-                    connection,
-                    module,
-                    &reply,
-                    tokio::time::Instant::now(),
-                    true,
-                )
-                .unwrap();
-            let view = reply.pending.unwrap();
-            let refused = not.contains(&module.as_str());
-            self.owner
-                .module_applied(
-                    connection,
-                    module,
-                    ConfigAppliedRequest::new(
-                        view.generation,
-                        view.attempt.unwrap(),
-                        if refused {
-                            ConfigApplyResult::Nack
-                        } else {
-                            ConfigApplyResult::Ack
-                        },
-                        vec!["not today".into()],
-                    ),
-                )
-                .unwrap();
+            self.deliver_one(index, not.contains(&module.as_str()));
         }
+    }
+
+    fn deliver_one(&self, index: usize, refused: bool) {
+        let (connection, module) = (self.connection(index), &self.modules[index]);
+        let reply = self
+            .owner
+            .module_get(connection, module, ConfigGetRequest::new())
+            .unwrap();
+        self.owner
+            .module_view_delivered(
+                connection,
+                module,
+                &reply,
+                tokio::time::Instant::now(),
+                true,
+            )
+            .unwrap();
+        let view = reply.pending.unwrap();
+        let result = if refused {
+            ConfigApplyResult::Nack
+        } else {
+            ConfigApplyResult::Ack
+        };
+        self.owner
+            .module_applied(
+                connection,
+                module,
+                ConfigAppliedRequest::new(
+                    view.generation,
+                    view.attempt.unwrap(),
+                    result,
+                    vec!["not today".into()],
+                ),
+            )
+            .unwrap();
     }
 
     /// The service as its next start finds everything.
@@ -159,6 +171,7 @@ impl Many {
         let handler = Arc::new(
             crate::ControlHandler::new(registry)
                 .with_supervisor(handle)
+                .with_supervisor_rescan(supervisor.clone(), self.rig.path.join("subc.jsonc"), None)
                 .with_config_runtime(self.owner.clone()),
         );
         (supervisor, handler)
@@ -438,6 +451,97 @@ async fn config_many_modules_cold_start_needs_one_try_each_while_settings_are_de
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn config_many_modules_cold_start_ends_while_settings_are_approved() {
     cold_start(true, true).await;
+}
+
+async fn start_all(many: &Many, supervisor: &Supervisor) -> Vec<SupervisedModule> {
+    let mut supervised = Vec::new();
+    for module in &many.modules {
+        let mut spec = supervised_spec(&many.rig, module);
+        // A part of CortexKit, which a cutover replaces.
+        spec.protocol = subc_control::ModuleProtocol::Subc;
+        supervised.push(supervisor.spawn_async(spec).await.unwrap());
+    }
+    all_run(many, &supervised).await;
+    supervised
+}
+
+/// Protection goes on while every module runs and the owner is busy without a
+/// pause. Every process is replaced, and no module has to confirm its settings
+/// for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn config_many_modules_protection_goes_on_under_load_and_every_module_is_replaced() {
+    let many = Many::unstamped("pid-sleep");
+    many.declare(&many.owner);
+    let (supervisor, handler) = many.supervisor();
+    let supervised = start_all(&many, &supervisor).await;
+    let before: Vec<_> = supervised
+        .iter()
+        .map(|module| module.status().unwrap().pid.unwrap())
+        .collect();
+    let stop = Arc::new(AtomicBool::new(false));
+    let load = keep_busy(&many, &stop);
+    many.rig.stamp(&many.owner);
+    let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
+    let started = std::time::Instant::now();
+    let replaced = tokio::time::timeout(Duration::from_secs(30), async {
+        while !supervised.iter().zip(&before).all(|(module, before)| {
+            let status = module.status().unwrap();
+            status.state == ModuleState::Running && status.pid.is_some_and(|pid| pid != *before)
+        }) || many.owner.stamp_channel_cutover_pending()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    println!("every module was replaced after {:?}", started.elapsed());
+    stop.store(true, SeqCst);
+    for thread in load {
+        thread.join().unwrap();
+    }
+    assert!(
+        replaced.is_ok(),
+        "{:?}; put off: {:?}",
+        supervised
+            .iter()
+            .map(|module| module.status().unwrap().state)
+            .collect::<Vec<_>>(),
+        many.owner.put_off_reasons_for_test()
+    );
+    for module in supervised {
+        assert_eq!(module.status().unwrap().restart_count, 0);
+        module.stop().await.unwrap();
+    }
+}
+
+/// What the store holds at each step between the approval and the end of the
+/// cutover. A service that starts from it brings up every module.
+#[tokio::test]
+async fn config_many_modules_a_service_that_ended_during_the_cutover_starts_every_module() {
+    for (taken, refused) in [(0, None), (1, None), (12, Some(12)), (MODULES, None)] {
+        let mut many = Many::stamped("pid-sleep");
+        for index in 0..taken {
+            many.deliver_one(index, false);
+        }
+        if let Some(index) = refused {
+            many.deliver_one(index, true);
+        }
+        many.restarted();
+        assert_eq!(
+            many.owner
+                .lock()
+                .unwrap()
+                .store
+                .select_boot_generation()
+                .unwrap(),
+            1,
+            "{taken} modules had their settings"
+        );
+        let (supervisor, handler) = many.supervisor();
+        let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
+        for module in start_all(&many, &supervisor).await {
+            module.stop().await.unwrap();
+        }
+    }
 }
 
 /// The wait for the owner is limited, and a start that is put off for long says
@@ -766,4 +870,113 @@ fn config_many_modules_measure() {
                 .unwrap();
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn processor_ms() -> f64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let fields: Vec<_> = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    // User and system time, in hundredths of a second.
+    (fields[11].parse::<f64>().unwrap() + fields[12].parse::<f64>().unwrap()) * 10.0
+}
+
+#[cfg(target_os = "linux")]
+fn peak_mb() -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("VmHWM"))
+        .unwrap();
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<f64>()
+        .unwrap()
+        / 1024.0
+}
+
+/// What turning protection on costs, step by step, with 100 settings in each
+/// module. Run alone, as the measurement above.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement"]
+fn config_many_modules_measure_turning_on() {
+    let many = Many::unstamped("pid-sleep");
+    let mut before = processor_ms();
+    let mut step = |what: &str| {
+        let now = processor_ms();
+        println!(
+            "{what}: {:.0} ms of processor time, peak {:.0} MB",
+            now - before,
+            peak_mb()
+        );
+        before = now;
+    };
+    for (index, module) in many.modules.iter().enumerate() {
+        let declaration = declaration_of(&many.rig, module, 100);
+        many.owner
+            .declare(many.connection(index), module, declaration, true)
+            .unwrap();
+    }
+    step("declare");
+    let owner = &many.owner;
+    let prepared = owner.prepare(PlanKind::Stamp).unwrap();
+    step("prepare the plan");
+    let plan = owner.finish_plan(prepared, daemon_review).unwrap();
+    step("finish the plan");
+    owner
+        .desktop_view_delivered(ConnectionId::new(7), &plan)
+        .unwrap();
+    step("show the plan");
+    let challenge = owner.begin_approval(&plan.digest, &Rig::facts()).unwrap();
+    step("begin the approval");
+    owner
+        .finish_approval(
+            challenge.attempt(),
+            &Rig::facts(),
+            ApprovalReply::Presence(crate::config_gate::PresenceDecision::InteractiveApproval),
+            1,
+        )
+        .unwrap();
+    step("finish the approval");
+    many.deliver(&[]);
+    step("deliver to every module");
+}
+
+/// A start that was put off reads its program again only when the file changed.
+/// Within one try every look reads it.
+#[test]
+fn config_many_modules_a_repeated_start_reads_an_unchanged_program_once() {
+    use crate::config_gate::capture::{capture_program_for_start, ProgramReads};
+    let rig = Rig::new();
+    let program = rig.path.join("program");
+    let write = |bytes: &[u8]| {
+        std::fs::write(&program, bytes).unwrap();
+        // A file that was written just now is read again for safety.
+        std::fs::File::options()
+            .write(true)
+            .open(&program)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    };
+    write(b"one program");
+    let reads = ProgramReads::default();
+    let look = || capture_program_for_start(&program, &reads).unwrap().1;
+    reads.begin_try();
+    let first = look();
+    look();
+    assert_eq!(reads.fresh_reads(), 2, "each look of the first try reads");
+    reads.begin_try();
+    assert_eq!(look().value, first.value);
+    assert_eq!(reads.fresh_reads(), 2, "the second try knows the file");
+    write(b"two program");
+    reads.begin_try();
+    assert_ne!(look().value, first.value);
+    assert_eq!(reads.fresh_reads(), 3, "a changed file is read");
 }

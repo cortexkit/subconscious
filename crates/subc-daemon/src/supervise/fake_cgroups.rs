@@ -134,6 +134,11 @@ pub(crate) fn leave(path: &Path, pid: u32) {
     folders.get_mut(path).unwrap().left.insert(pid);
 }
 
+pub(crate) fn come_back(path: &Path, pid: u32) {
+    let mut folders = FOLDERS.lock().unwrap();
+    folders.get_mut(path).unwrap().left.remove(&pid);
+}
+
 /// `None` for a folder that isn't a fake one.
 pub(super) fn is_member(pid: u32, path: &Path) -> Option<bool> {
     if let Some(folder) = FOLDERS.lock().unwrap().get(path) {

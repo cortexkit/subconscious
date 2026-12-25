@@ -87,6 +87,28 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
         ));
         prepared
     };
+    // Another folder at the same path, or a process that isn't in the folder, proves
+    // nothing, so the module would be ended and started again.
+    let refused = |witness: &ChildWitness| {
+        prove_carried_cgroup(witness, Some(process), &container, Some(&cgroups.placement))
+            .map(drop)
+            .unwrap_err()
+    };
+    let mut replaced = handed_over.clone();
+    let ContainmentWitness::Cgroup { inode, .. } = &mut replaced.containment else {
+        panic!("a carried cgroup is handed over as a cgroup");
+    };
+    *inode += 1;
+    assert_eq!(
+        refused(&replaced),
+        "the cgroup folder is not the one that was handed over"
+    );
+    fake_cgroups::leave(&folder, pid);
+    assert_eq!(
+        refused(&handed_over),
+        "the module process is not in the cgroup"
+    );
+    fake_cgroups::come_back(&folder, pid);
     let prepared = reconcile(handed_over, process, &container);
     let path = scratch.join("roster");
     live_children::write_record_with_reasons(&path, &rows, BTreeMap::new()).unwrap();

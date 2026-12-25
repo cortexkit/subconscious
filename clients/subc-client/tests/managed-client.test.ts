@@ -55,6 +55,8 @@ interface FakeStats {
   // does NOT trigger a reconnect (count stays 1).
   connections: number;
   closedConnections: number;
+  // Channel-0 Pings received, so a test can prove that the client checked the link.
+  pings: number;
   // Channels the client closed with GOODBYE, in order.
   goodbyes: number[];
 }
@@ -108,6 +110,9 @@ interface FakeDaemonOptions {
     moduleId: string | undefined,
     answer: (error?: { code: string; message: string; detail?: unknown }) => Promise<void>,
   ) => void;
+  // This connection goes deaf at its first route.open, as "half-open" does at the
+  // first data request. Later connections serve normally.
+  deafAtRouteOpenOnConnection?: number;
   closeAfterDataResponses?: number;
   // Before answering catalog.list, emit daemon-originated channel-0 control
   // pushes: first a well-formed route.closing, then one with an UNPARSEABLE
@@ -141,6 +146,7 @@ function newStats(): FakeStats {
     routeOpenBodies: [],
     connections: 0,
     closedConnections: 0,
+    pings: 0,
     goodbyes: [],
   };
 }
@@ -2099,6 +2105,56 @@ describe("managed routes after a service restart", () => {
   });
 });
 
+describe("a route.open without an answer", () => {
+  const FAST = { reconnectBackoff: BACKOFF, timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40 };
+
+  test("on a dead connection, the next call gets a new connection", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, deafAtRouteOpenOnConnection: 1 });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({
+        kind: "not_sent", code: "request_deadline",
+      });
+      // Called at once, so its own route.open waits on the dead connection when the check ends.
+      expect(await client.call<unknown>("m", "echo", { n: 2 }, { timeoutMs: 3_000 })).toEqual({ method: "echo", params: { n: 2 } });
+      expect(stats.connections).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("from a module that is only slow, the connection stays, also while the next open waits", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    let answerSecond: (() => Promise<void>) | undefined;
+    const daemon = await startFakeDaemon({
+      stats,
+      onRouteOpen: (_moduleId, answer) => { if (stats.routeOpens === 2) answerSecond = () => answer(); },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({
+        kind: "not_sent", code: "request_deadline",
+      });
+      const second = client.call<unknown>("m", "echo", { n: 2 });
+      await waitFor(() => stats.pings === 1 && answerSecond !== undefined, "the check of the connection and the next route.open");
+      // Outlast the check's 40 ms, so a wrong verdict would have closed the connection.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await answerSecond!();
+      expect(await second).toEqual({ method: "echo", params: { n: 2 } });
+      expect(stats.connections).toBe(1);
+      expect(stats.closedConnections).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe("scoped route opens", () => {
   const scope: RouteScope = { owner: { kind: "reserved", module_id: "session-owner" }, ref: "session-α", scopeEpoch: 7 };
 
@@ -2422,6 +2478,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
     if (deaf) continue;
     if (frame.header.ty === FrameType.Goodbye) options.stats.goodbyes.push(frame.header.channel);
     if (frame.header.ty === FrameType.Ping && frame.header.channel === 0) {
+      options.stats.pings += 1;
       // The real daemon always answers channel-0 Pings (subc-core control.rs);
       // the liveness probe's exonerate arm depends on it.
       await writeFrame(socket, pongFrame(frame), deadline);
@@ -2477,6 +2534,10 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
           (request as { consumer_identity?: unknown }).consumer_identity,
         );
         const moduleId = request.target?.module_id;
+        if (connectionNumber === options.deafAtRouteOpenOnConnection) {
+          deaf = true;
+          continue;
+        }
         if (drainRouteOpenRefusals > 0) {
           // The module is still draining: a reopen is refused until it is back.
           drainRouteOpenRefusals -= 1;

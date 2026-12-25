@@ -504,6 +504,11 @@ impl RuntimeOwner {
                 let mut document = captured.file.parse()?;
                 patch(&mut document, &keys, &edit.action)?;
                 crate::config_gate::value_diagnostics::check_canonical(&document, "")?;
+                if let Some(error) =
+                    crate::config_gate::daemon_settings::check_proxy(&edit.module_id, &document)
+                {
+                    return Err(error);
+                }
                 let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
                 let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
                     .into_iter()

@@ -26,6 +26,7 @@ use crate::config_gate::{
     capture::{capture_program, parse_layer, CapturedFile, CapturedModule},
     daemon_settings::DAEMON_SETTINGS_MODULE,
     project_registry::{RegistryScope, RootSettings},
+    proxy_change,
     standard::{self, codes, Installation, StandardModule},
     CapturedInput, InputKey,
 };
@@ -553,6 +554,10 @@ fn judge_settings(
         rows.push(differs(code, found, message));
     };
     let differs_from_setup = |setting: &str| {
+        if module == DAEMON_SETTINGS_MODULE && proxy_change::is_proxy_setting(setting) {
+            // Setup writes it, too, but the service can't tell who wrote it.
+            return crate::proxy_setting::UNCONFIRMED.to_owned();
+        }
         format!(
             "{} has another value for {setting} than Setup or a safety level gives it.",
             name(module)
@@ -751,7 +756,8 @@ impl RuntimeOwner {
             .on_blocking(move |owner| {
                 let state = owner.lock()?;
                 let digest = state.gate.approval_digest(attempt)?;
-                let turns_on = state.gate.plans[&digest].is_standard();
+                let turns_on = state.gate.plans[&digest].is_standard()
+                    || state.gate.asks_for_protection(attempt);
                 let asks = turns_on || state.gate.asks_for_modules(attempt);
                 Ok(asks.then_some((digest, turns_on)))
             })
@@ -777,7 +783,9 @@ impl RuntimeOwner {
         digest: &Digest,
         current: &CapturedConfiguration,
     ) -> Result<()> {
-        let turns_on = state.gate.plans[digest].is_standard();
+        // The person was shown the proxy, and the gate compares its bytes.
+        let proxy_is_known = state.gate.asks_for_protection(attempt);
+        let turns_on = state.gate.plans[digest].is_standard() || proxy_is_known;
         if !turns_on && !state.gate.asks_for_modules(attempt) {
             return Ok(());
         }
@@ -797,7 +805,11 @@ impl RuntimeOwner {
             };
         }
         let judgement = self.judge_standard(state, current, &evidence);
-        if let Some(row) = judgement.not_standard.first() {
+        if let Some(row) = judgement
+            .not_standard
+            .iter()
+            .find(|row| !(proxy_is_known && proxy_change::is_proxy(row)))
+        {
             tracing::info!(code = %row.code, detail = %row.message, "the installation changed since the plan was made");
             return Err(GateError::stale());
         }

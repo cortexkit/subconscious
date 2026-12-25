@@ -49,6 +49,8 @@ struct Request {
     /// around the proxy arrives there and is counted.
     server: SocketAddr,
     variables: Vec<(&'static str, String)>,
+    /// The service's settings file.
+    settings: Option<serde_json::Value>,
 }
 
 struct Outcome {
@@ -67,7 +69,14 @@ impl Request {
             url: format!("http://files.test:{port}/file"),
             server: server.address,
             variables: Vec::new(),
+            settings: None,
         }
+    }
+
+    fn with_setting(mut self, address: &str, direct: &[&str]) -> Self {
+        let proxy = serde_json::json!({"address": address, "direct": direct});
+        self.settings = Some(serde_json::json!({"proxy": proxy}));
+        self
     }
 
     fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
@@ -90,6 +99,16 @@ impl Request {
         for name in VARIABLES {
             child.env_remove(name);
         }
+        // Never the settings of the person who runs the tests.
+        let config = folder.path().join("config");
+        if let Some(settings) = &self.settings {
+            fs::create_dir_all(config.join("cortexkit")).unwrap();
+            let file = config.join("cortexkit/daemon.jsonc");
+            fs::write(file, settings.to_string()).unwrap();
+        }
+        child
+            .env("XDG_CONFIG_HOME", &config)
+            .env_remove(FROM_SETTING);
         child.envs(self.variables);
         if cfg!(unix) {
             watch_curl(&mut child, folder.path(), self.server);
@@ -172,6 +191,8 @@ fn the_child_sends_one_request() {
     let Ok(url) = env::var(URL) else {
         return;
     };
+    // `ck` does it before its first thread starts. This child runs one test alone.
+    take_over_setting();
     let answer = if env::var(HOW).unwrap() == OWN {
         let config = Agent::config_builder()
             .proxy(None)
@@ -548,4 +569,84 @@ fn children_get_the_proxy_of_the_settings_as_variables() {
         // They read the variable by themselves.
         assert_eq!(variables, []);
     }
+}
+
+/// A variable of the terminal counts first, then CortexKit's setting, then the
+/// settings of the computer.
+#[test]
+fn the_setting_counts_after_a_variable_and_before_the_computer() {
+    for how in [OWN, PROGRAM] {
+        let server = PlainServer::ok();
+        let (setting, other) = (
+            StandInProxy::start(StandIn::LeadTo(server.address)),
+            StandInProxy::start(StandIn::LeadTo(server.address)),
+        );
+        let address = format!("http://{}", setting.place);
+        let request = || Request::new(how, &server).with_setting(&address, &[]);
+        let seen = || (setting.seen().len(), other.seen().len());
+
+        assert_eq!(request().send().text, "ok", "{how}");
+        assert_eq!(seen(), (1, 0), "{how}: alone");
+        let computer = request()
+            .with("HTTP_PROXY", &other.place)
+            .with("CK_TEST_COMPUTER_PROXY", "1");
+        assert_eq!(computer.send().text, "ok", "{how}");
+        assert_eq!(seen(), (2, 0), "{how}: before the computer's settings");
+        for variable in ["HTTP_PROXY", "http_proxy", "ALL_PROXY"] {
+            let before = other.seen().len();
+            let terminal = request().with(variable, &other.place);
+            assert_eq!(terminal.send().text, "ok", "{how}");
+            assert_eq!(seen(), (2, before + 1), "{how}: after {variable}");
+        }
+    }
+}
+
+#[test]
+fn a_failure_of_the_setting_names_cortexkits_settings() {
+    for how in [OWN, PROGRAM] {
+        let server = PlainServer::ok();
+        let place = nobody();
+        let text = Request::new(how, &server)
+            .with_setting(&format!("http://{place}"), &[])
+            .send()
+            .text;
+        assert_eq!(
+            named_in(&text),
+            Some(
+                format!("The proxy http://{place} from CortexKit's settings didn't answer.")
+                    .as_str()
+            ),
+            "{how}: {text}"
+        );
+        assert_eq!(server.requests(), 0, "{how}: nothing goes around it");
+    }
+}
+
+#[test]
+fn the_exceptions_of_the_setting_and_of_the_terminal_go_direct() {
+    for how in [OWN, PROGRAM] {
+        if cfg!(windows) && how == PROGRAM {
+            // PowerShell can't be told where a test's name leads.
+            continue;
+        }
+        for (direct, no_proxy) in [(&["files.test"][..], ""), (&[], "files.test")] {
+            let server = PlainServer::ok();
+            let proxy = StandInProxy::start(REFUSED);
+            let request = Request::new(how, &server)
+                .with_setting(&format!("http://{}", proxy.place), direct)
+                .with("NO_PROXY", no_proxy);
+            assert_eq!(request.send().text, "ok", "{how}");
+            assert_eq!((proxy.seen().len(), server.requests()), (0, 1), "{how}");
+        }
+    }
+}
+
+#[test]
+fn a_setting_that_cannot_be_used_counts_as_none() {
+    let server = PlainServer::ok();
+    let proxy = StandInProxy::start(REFUSED);
+    let request = Request::new(OWN, &server)
+        .with_setting(&format!("http://somebody:{PASSWORD}@{}", proxy.place), &[]);
+    assert_eq!(request.send().text, "ok");
+    assert!(proxy.seen().is_empty());
 }

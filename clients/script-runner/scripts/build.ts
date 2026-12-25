@@ -14,7 +14,7 @@ const windowsInfo = process.platform === "win32" && (!target || target.startsWit
       "--windows-publisher=CortexKit",
       "--windows-description=CortexKit script runner (TypeScript)",
       `--windows-version=${manifest.version}`,
-      `--windows-icon=${resolve("../../crates/windows-program-info/assets/cortexkit.ico")}`,
+      `--windows-icon=${resolve("assets/cortexkit.ico")}`,
     ]
   : [];
 const child = Bun.spawn([

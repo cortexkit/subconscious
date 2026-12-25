@@ -1195,6 +1195,28 @@ pub(crate) fn apply_child_env(command: &mut Command, spec: &ModuleSpec) {
     }
 }
 
+/// Give the child the proxy from the service's settings. It counts before what the
+/// service itself inherited, and after the module's own `env`. Call it after
+/// the record of the launch is taken: that record describes only what the module's
+/// configuration asks for.
+pub(super) fn apply_proxy_env(
+    command: &mut Command,
+    spec: &ModuleSpec,
+    proxy: &crate::proxy_setting::ProxySetting,
+) {
+    let is_own = |name: &str| {
+        spec.env
+            .iter()
+            .any(|(key, _)| key == name || (cfg!(windows) && key.eq_ignore_ascii_case(name)))
+    };
+    for (name, value) in proxy.variables(is_own) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn prepare_windows_registration_pipe(
     command: &mut Command,
@@ -1526,6 +1548,7 @@ pub(super) struct PreparedChild {
     config_context: Option<config_delivery::ConfigDelivery>,
     binding_publication: Option<ProgramBindingPublication>,
     launch_spec: ModuleSpec,
+    start_digest: Option<take_over::StartDigest>,
     spawn_admission: Option<crate::config_gate::runtime::SpawnAdmission>,
     pub(super) command: Command,
     #[cfg(target_os = "macos")]
@@ -2199,6 +2222,31 @@ pub(super) fn prepare_child_in_slot(
             cgroup_path: None,
         })?;
     command.current_dir(&origin_witness.working_directory);
+    if let (Some(delivery), Some(admission)) = (config_delivery, &spawn_admission) {
+        let proxy = admission.proxy.as_ref();
+        if let Some(proxy) = proxy {
+            apply_proxy_env(&mut command, spec, proxy);
+        }
+        delivery
+            .runtime()
+            .0
+            .log_module_proxy(&spec.module_id, proxy);
+    }
+    #[cfg(windows)]
+    let program_found = image_capture.path();
+    #[cfg(not(windows))]
+    let program_found = program_binding
+        .as_ref()
+        .map_or(spec.program.as_path(), |binding| binding.path.as_path());
+    let start_digest = take_over::StartDigest::of(
+        spec,
+        &origin_witness,
+        program_found,
+        connection_file_path,
+        spawn_admission
+            .as_ref()
+            .and_then(|admission| admission.proxy.as_ref()),
+    );
     apply_spawn_role(&mut command, role);
     let nonce_handoff = apply_wire_spawn_args_for_admission(
         &mut command,
@@ -2320,6 +2368,9 @@ pub(super) fn prepare_child_in_slot(
                         );
                         if derived.awaits_first_list {
                             spawn.authority.await_first_release_list();
+                        }
+                        if derived.runs_others_code {
+                            spawn.authority.prove_program_without_origin();
                         }
                     }
                 }
@@ -2510,6 +2561,7 @@ pub(super) fn prepare_child_in_slot(
         config_context: delivery_context.map(|delivery| delivery.runtime()),
         binding_publication,
         launch_spec,
+        start_digest,
         spawn_admission,
         command,
         #[cfg(target_os = "macos")]
@@ -2593,6 +2645,7 @@ pub(super) fn launch_child_in_slot(
     register_timeout: Duration,
 ) -> Result<SupervisedChild, SuperviseError> {
     let launch_spec = prepared.launch_spec.clone();
+    let start_digest = prepared.start_digest;
     let registration_declaration = prepared
         .spawn_admission
         .as_ref()
@@ -3218,6 +3271,7 @@ pub(super) fn launch_child_in_slot(
         spawned_at_ms,
         spawned_from,
         launch_spec_digest: LaunchSpecDigest::from_spec(spec),
+        start_digest,
         spawned_file_identity,
         process_start_time,
         process_identity,

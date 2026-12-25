@@ -225,6 +225,42 @@ impl ProgramBindingPublication {
             })
     }
 
+    /// Publish a program that the caller has just checked in the running process.
+    pub(super) fn attach_checked(&self, live: &Arc<content_binding::LiveProgramBinding>) {
+        self.attach(live);
+        self.signal.send_replace(Some(true));
+    }
+
+    /// Put this launch's record back after Settings protection was off, which
+    /// withdraws every record but ends no process. The caller has checked the
+    /// program again.
+    pub(super) fn reinstate(&self) -> bool {
+        if self.retired.load(std::sync::atomic::Ordering::Acquire)
+            || *self.signal.borrow() != Some(true)
+        {
+            return false;
+        }
+        let Some(bindings) = self.bindings.upgrade() else {
+            return false;
+        };
+        let mut records = bindings.lock().unwrap_or_else(|p| p.into_inner());
+        records.configured.insert(self.key.0.clone());
+        records.acceptable.insert(self.key.clone());
+        records
+            .publications
+            .insert(self.key.clone(), Arc::downgrade(&self.signal));
+        records.active.insert(
+            self.key.clone(),
+            ProgramBindingEntry {
+                receiver: self.signal.subscribe(),
+                live: self.live.clone(),
+                #[cfg(all(test, unix))]
+                before_witness_pause: None,
+            },
+        );
+        true
+    }
+
     #[cfg(windows)]
     pub(super) fn hello_accepted(&self) {
         if let Some(live) = self.live.lock().ok().and_then(|live| live.upgrade()) {
@@ -665,6 +701,31 @@ impl SupervisorHandle {
             })
             .unwrap_or(false)
     }
+    /// Whether `spawn` was bound to an approved program, and that record was
+    /// withdrawn because Settings protection was turned off.
+    pub(super) fn channel_binding_withdrawn(&self, spawn: &RegistrationSpawn) -> bool {
+        spawn.has_program_binding()
+            && self.program_bindings.lock().is_ok_and(|records| {
+                !records
+                    .active
+                    .contains_key(&(spawn.module_id.clone(), spawn.binding_key.clone()))
+            })
+    }
+
+    /// Whether the running process of `spawn` still waits for the look that
+    /// decides if it keeps running under the approval. The wait is short: the
+    /// process is then bound to its program or stopped.
+    pub(crate) fn awaits_take_over(&self, spawn: &RegistrationSpawn) -> bool {
+        !spawn.has_program_binding()
+            && self.module_is_gated(&spawn.module_id)
+            && self
+                .gate_runtime
+                .lock()
+                .ok()
+                .and_then(|runtime| runtime.as_ref()?.upgrade())
+                .is_some_and(|owner| owner.stamp_channel_cutover_pending())
+    }
+
     pub(super) fn remove_program_binding_records(&self, module: &str) {
         let mut records = self
             .program_bindings
@@ -871,8 +932,7 @@ impl SupervisorHandle {
         self.publish_program_binding(module, role, ProgramBindingKey::new(self), nonce)
     }
 
-    /// Install the validated key from a prior launch without publishing a nonce.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// Install the key of a launch that already runs, without publishing a nonce.
     pub(super) fn publish_adopted_program_binding(
         &self,
         module: &str,

@@ -1119,12 +1119,7 @@ pub(super) fn adopt(
     }
     child.child.container = Arc::downgrade(&container);
     #[cfg(unix)]
-    if let Some(binding) = &child._program_binding {
-        *container
-            .binding_retirement
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(binding.retirement_hook());
-    }
+    retire_binding_with(&container, child);
     child.child.slot = Arc::downgrade(&roster.containment);
     #[cfg(windows)]
     {
@@ -2037,6 +2032,13 @@ pub(super) fn attach_after_upgrade(
 ) {
     child.child.container = Arc::downgrade(container);
     child.child.slot = Arc::downgrade(&roster.containment);
+    retire_binding_with(container, child);
+}
+
+/// The container can notice the end of its module process before the module's
+/// supervisor does. Let that end the process's rights too.
+#[cfg(unix)]
+pub(super) fn retire_binding_with(container: &CarriedContainment, child: &SupervisedChild) {
     if let Some(binding) = &child._program_binding {
         *container
             .binding_retirement

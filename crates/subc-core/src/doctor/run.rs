@@ -829,6 +829,7 @@ fn pass(
             .map(|(id, subject)| (*id, subject.as_str())),
     );
     findings.extend(service_findings);
+    window_checks::settle_older_updates(&mut findings, offer.as_ref());
     // The service answers the checks above, which costs it processor time. If it
     // was busy meanwhile, measure again now that they have ended.
     if let Some((pid, start_time_ms)) = service_process.filter(|_| was_busy(&findings)) {

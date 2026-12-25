@@ -93,6 +93,8 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
 
+**A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
+
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
 ## Ask a person

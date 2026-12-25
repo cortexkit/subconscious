@@ -1,12 +1,12 @@
-//! Writes the object file for a program that isn't built by cargo:
-//! `object <file> <description> <version> <arch> <output>`.
+//! Writes the object file that gives the engine its name, version and icon on Windows:
+//! `nats-engine-program-info <file> <description> <version> <arch> <output>`.
 
-use windows_program_info::{object, Machine, Program};
+use cortexkit_windows_program_info::{object, Machine, Program};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [file, description, version, arch, output] = args.as_slice() else {
-        eprintln!("usage: object <file> <description> <version> <arch> <output>");
+        eprintln!("usage: nats-engine-program-info <file> <description> <version> <arch> <output>");
         std::process::exit(2);
     };
     let program = Program {

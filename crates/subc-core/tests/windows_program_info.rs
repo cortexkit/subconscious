@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use windows_program_info::{icon_count, version_text};
+use cortexkit_windows_program_info::{icon_count, version_text};
 
 #[test]
 fn windows_reads_the_names_of_ck_and_the_service_from_the_programs() {

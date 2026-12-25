@@ -480,6 +480,18 @@ epoch is accepted, bumps `version` and drains every route under the scope with
 `scope_delegation_changed`. An unchanged resend does neither. A scope with only `flow_id`
 retains its existing flow rules and capability gate.
 
+**Hook routes need none of these capabilities.** A route that selects the role
+`step-transform-provider` at `v2` and no other role, to a module that provides
+`step-transform-provider/v2`, is admitted under every run scope, also under a delegating one or a
+worker run's. The capabilities protect a module that acts for a Fonso and could take a
+program's call for the Fonso's own. On a hook route the module acts for nobody: it judges a call
+that another module carries out, and its contract
+(`cortexkit-role-step-transform-provider`) says that a module which runs programs asks it about
+their calls, too. The bind has `run_id` in its stamp, and the other fields only as far as the
+module's capabilities allow, as on every route. A route that selects a further role can carry
+tool calls and keeps the requirements below, and so does `route.authorize`, which answers for
+stored tool calls.
+
 A worker run binds only to a module declaring `worker-runs/v1`, never to one declaring only
 `call-modes/v1` or `agent-run-scopes/v1`: both were written assuming a run carries its Fonso's
 identity (section 4b). The daemon advertises `worker-runs/v1` in HELLO_ACK `subc_capabilities`
@@ -700,7 +712,7 @@ in section 5a):
   `call-modes/v1`, or the scope is a worker run (`run_id` without `agent_id`) and the target
   does not provide `worker-runs/v1`. Terminal; the message names the target and capability
   requirement, including delegation or `worker-runs/v1` when that is the reason, and no bind
-  is relayed. Never drop `run_id`
+  is relayed. A hook route is exempt (section 2). Never drop `run_id`
   to bypass the gate. Scopes without `run_id` and unscoped routes do not require the run gate.
 
 Both gates run at admission and again against the connection captured for relay; a failed
@@ -959,6 +971,11 @@ How a reader holding something bound to `(owner, ref, scope_epoch)` decides, in 
 1. `live` with the same `scope_epoch`: use it.
 2. `live` with a different `scope_epoch`: a new session under a reused ref. Refuse by name; the
    old binding is dead.
+   One reader goes on instead: a model runner that keeps a session for the scope's owner. If the
+   epoch is a later one, and the scope's flow, run and agent are those of its session, it opens
+   the session's further routes under it. The owner gives a session's ref only to that session, and
+   raises the epoch when, for example, a refused move brings the session back. The rule is in the
+   contract of the runner role (`cortexkit-role-llm-runner`, §9).
 3. `ended`, or `not_live` with `owner_synced: true`: refuse by name, and the binding is dead. An
    owner's first sync of an incarnation is its full set, so a ref missing from it is ended even if
    its tombstone was lost to a restart or evicted.

@@ -20,6 +20,8 @@ use super::*;
 use crate::caller_identity::CallerIdentity;
 use crate::config_gate::{
     capture::CapturedFile,
+    daemon_settings::DAEMON_SETTINGS_MODULE,
+    proxy_change::ProxyChange,
     reviewed_build,
     standard::{self, Installation},
     GateSnapshot, InputKey,
@@ -30,7 +32,7 @@ use crate::program_origin::kept_lists::KeptLists;
 
 /// How long the question itself may be, so that there's room to name the
 /// program that asks.
-const QUESTION_LIMIT: usize = 140;
+pub(in crate::config_gate) const QUESTION_LIMIT: usize = 140;
 
 use crate::config_gate::standard::plain_name as name;
 
@@ -109,7 +111,10 @@ fn compare(
                 .get(key)
                 .zip(after.inputs.get(key))
                 .is_some_and(|(old, new)| old.value == new.value);
+        // The question names the proxy beside the modules.
         let allowed = same_settings
+            || matches!(&key, InputKey::Layer { module, .. } if module == DAEMON_SETTINGS_MODULE)
+                && ProxyChange::between(before, after).is_some()
             || match key {
                 InputKey::Daemon => true,
                 InputKey::Entry(module) | InputKey::Program { module, .. } => {
@@ -167,37 +172,34 @@ fn list(modules: &[String], limit: usize) -> Option<String> {
 /// The question for "Verify it's you", with the program that asks.
 pub(in crate::config_gate) fn question(
     set: &ConfigModuleSet,
+    proxy: Option<&ProxyChange>,
     caller: &CallerIdentity,
     details: bool,
 ) -> Option<Question> {
+    let proxy = proxy.map_or_else(String::new, ProxyChange::beside);
+    // Modules can be counted instead of named, the proxy can't be shortened.
+    let limit = QUESTION_LIMIT.checked_sub(proxy.chars().count())?;
+    let list = |modules: &[String], frame: &str, share: usize| {
+        list(modules, limit.checked_sub(frame.len())? / share)
+    };
     let description = if !set.removed.is_empty() {
         let frame = "Remove  from CortexKit";
-        format!(
-            "Remove {} from CortexKit",
-            list(&set.removed, QUESTION_LIMIT - frame.len())?
-        )
+        format!("Remove {} from CortexKit", list(&set.removed, frame, 1)?)
     } else if set.repaired.is_empty() {
         let frame = "Add  to CortexKit";
-        format!(
-            "Add {} to CortexKit",
-            list(&set.added, QUESTION_LIMIT - frame.len())?
-        )
+        format!("Add {} to CortexKit", list(&set.added, frame, 1)?)
     } else if set.added.is_empty() {
         let frame = "Repair  in CortexKit";
-        format!(
-            "Repair {} in CortexKit",
-            list(&set.repaired, QUESTION_LIMIT - frame.len())?
-        )
+        format!("Repair {} in CortexKit", list(&set.repaired, frame, 1)?)
     } else {
         let frame = "Add  to CortexKit, and repair ";
-        let half = (QUESTION_LIMIT - frame.len()) / 2;
         format!(
             "Add {} to CortexKit, and repair {}",
-            list(&set.added, half)?,
-            list(&set.repaired, half)?
+            list(&set.added, frame, 2)?,
+            list(&set.repaired, frame, 2)?
         )
     };
-    gate_question(&description, None, &[], caller, details)
+    gate_question(&format!("{description}{proxy}"), None, &[], caller, details)
 }
 
 /// The modules of `set` that must stay, in words.

@@ -346,10 +346,12 @@ impl SetupBackend {
             };
             groups.entry(component).or_default().push(operation.clone());
         }
+        let mut proxy = (!uninstall).then(|| self.plan_proxy_setting()).flatten();
         if !uninstall && self.protection_is_on() {
             return self.execute_with_approval(
                 plan,
                 approved::Work {
+                    proxy,
                     groups,
                     removals,
                     message_plane: message_plane.into_iter().cloned().collect(),
@@ -389,6 +391,13 @@ impl SetupBackend {
                 || local_mcp)
             && self.artifacts.observed_index().is_some();
         let mut pending_index = publication;
+        // The parts that this run starts have the proxy from their first start.
+        if groups.is_empty() {
+            if let Some(proxy) = proxy.take() {
+                self.save_proxy_alone(proxy)?;
+            }
+        }
+        let ran_before = self.runtime_status.live;
         let mut unchanged = Vec::new();
         let mut offer_recovery = !uninstall && plan.validation.contains(&Component::Claustrum);
         for component in Component::ALL {
@@ -491,6 +500,9 @@ impl SetupBackend {
                 if std::mem::take(&mut pending_index) {
                     self.publish_observed_index()?;
                 }
+                if let Some(proxy) = &proxy {
+                    proxy.write(&mut self.inventory)?;
+                }
                 if uninstall {
                     self.stop_before_uninstall()?;
                     if super::super::install_lock::InstallHold::is_held(self.inventory.manifest()) {
@@ -586,6 +598,9 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
+            if let Some(proxy) = proxy.take() {
+                proxy.announce(ran_before);
+            }
             let kept = self.finish_part(component, &subplan.operations);
             if let Some(choice) = choice.as_mut().filter(|_| kept && installs_program) {
                 choice.installed.insert(component);
@@ -594,6 +609,10 @@ impl SetupBackend {
         check_stop(stopping)?;
         if pending_index {
             self.publish_observed_index()?;
+        }
+        // No part was changed after all, so no transaction has saved the proxy yet.
+        if let Some(proxy) = proxy {
+            self.save_proxy_alone(proxy)?;
         }
         if let Some(target) = monitor {
             check_monitor_ownership(&self.inventory, target)?;
@@ -816,6 +835,9 @@ impl SetupBackend {
         }
         self.confirm_live_setup_start()?;
         self.publish_observed_index()?;
+        if let Some(proxy) = self.plan_proxy_setting() {
+            self.save_proxy_alone(proxy)?;
+        }
         super::super::index_publication::prune(self.inventory.manifest());
         super::super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
         Ok(())

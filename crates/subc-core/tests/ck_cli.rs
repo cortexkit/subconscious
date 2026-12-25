@@ -73,6 +73,9 @@ mod setup_desktop_bootstrap;
 #[path = "ck_cli/setup_over_old.rs"]
 mod setup_over_old;
 #[cfg(unix)]
+#[path = "ck_cli/setup_proxy.rs"]
+mod setup_proxy;
+#[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
 #[cfg(target_os = "linux")]
@@ -6681,9 +6684,19 @@ fn upgrade_reports_bus_entry_write_failure_and_closes_its_journal() {
     assert_exit(&output, 1);
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
+    // The steps are in the log that the last line names.
+    assert!(!stdout.contains("evidence: "), "{stdout}");
     assert!(
-        stdout.contains("evidence: ck-bus message bus: failed:"),
-        "{stdout}"
+        stderr.starts_with(
+            "The update failed, and every part still has its old version. Try again later.\nReason: ck-bus message bus failed:"
+        ),
+        "{stderr}"
+    );
+    let (_, log) = stderr.trim_end().rsplit_once("\nDetails: ").unwrap();
+    let log = fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("evidence: ck-bus message bus: failed:"),
+        "{log}"
     );
     assert!(
         stderr.contains("ck-bus message bus failed:")
@@ -7640,7 +7653,8 @@ fn upgrade_prints_no_undo_on_success_or_failure() {
     let said = format!("{}{}", text(&success.stdout), text(&success.stderr));
     assert!(!said.contains("undo") && !said.contains("undone"), "{said}");
 
-    let fixture = UpgradeFixture::new("upgrade-no-undo-on-failure");
+    // The message names the log's path, so the folder's name mustn't hold the word.
+    let fixture = UpgradeFixture::new("upgrade-fails-quietly");
     let runner = fixture
         .home
         .join(".local/share/cortexkit/bin")

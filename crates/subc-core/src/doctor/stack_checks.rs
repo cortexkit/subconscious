@@ -3,6 +3,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -13,8 +14,10 @@ use subc_os::{MemoryKind, ResourceUsage};
 
 use crate::{
     setup::{
-        inspected_network::Obstacle, left_over::without_protection, proxy::Place, AppDamage,
-        DamagedApp,
+        inspected_network::Obstacle,
+        left_over::without_protection,
+        proxy::{OfTerminal, Place, SIGN_IN_ISNT_SAVED},
+        AppDamage, DamagedApp,
     },
     stack::{manager::Job, ManagerState, MarkerState},
 };
@@ -444,27 +447,72 @@ pub(super) fn safety_level(state: SafetyLevelState) -> Option<Finding> {
     ))
 }
 
-pub(super) fn network(host: &dyn DoctorHost) -> Option<Finding> {
-    host.network().map(|obstacle| {
-        let (sentence, hint) = obstacle.message();
-        let mut evidence = json!({"hint": hint, "reason": obstacle.reason()});
-        let (id, severity) = match &obstacle {
-            Obstacle::Inspected(inspected) if inspected.accepted => {
-                ("network.inspected", Severity::Info)
-            }
-            Obstacle::Inspected(_) => ("network.inspected", Severity::Warning),
-            Obstacle::Proxy(failure) => {
-                evidence["proxy"] = json!(failure.address.to_string());
-                evidence["set_in"] = json!(match failure.place {
-                    Place::Variable(name) => name,
-                    Place::ComputerSettings => "computer_settings",
-                });
-                ("network.proxy_failed", Severity::Error)
-            }
-            Obstacle::Script { .. } => ("network.proxy_script", Severity::Warning),
-        };
-        Finding::new(id, Layer::Service, severity, sentence, evidence)
-    })
+pub(super) fn network(host: &dyn DoctorHost) -> Vec<Finding> {
+    // Both can take seconds.
+    let (obstacle, only_here) = thread::scope(|scope| {
+        let only_here = scope.spawn(|| host.proxy_only_here());
+        (host.network(), only_here.join().ok().flatten())
+    });
+    // A proxy that doesn't work is nothing to save for the parts.
+    let only_here = only_here.filter(|_| !matches!(obstacle, Some(Obstacle::Proxy(_))));
+    let mut findings: Vec<_> = obstacle.map(obstacle_finding).into_iter().collect();
+    findings.extend(only_here.map(only_here_finding));
+    findings.extend(host.unusable_proxy_setting().map(|sentence| {
+        let hint = "CortexKit goes online as if the file named none, or with the last proxy that you approved. Correct it in Alfonso: Settings, CortexKit service.";
+        Finding::new(
+            "network.proxy_unusable",
+            Layer::Service,
+            Severity::Warning,
+            sentence,
+            json!({"hint": hint}),
+        )
+    }));
+    findings
+}
+
+/// The service isn't started from this terminal, so it doesn't have its variables.
+fn only_here_finding(proxy: OfTerminal) -> Finding {
+    let OfTerminal {
+        address, variable, ..
+    } = &proxy;
+    let mut evidence = json!({"proxy": address.to_string(), "set_in": variable});
+    evidence["hint"] = json!(if proxy.has_sign_in {
+        SIGN_IN_ISNT_SAVED
+    } else if subc_daemon::proxy_setting::check_address(&address.to_string()).is_ok() {
+        evidence["command"] = json!("ck setup");
+        "Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service."
+    } else {
+        "CortexKit's settings take only a proxy that starts with http:// or socks5://. Ask your network's administrator for one."
+    });
+    Finding::new(
+        "network.proxy_only_here",
+        Layer::Service,
+        Severity::Warning,
+        format!("Only this terminal uses the proxy {address}, from {variable}. CortexKit's parts go online without it."),
+        evidence,
+    )
+}
+
+fn obstacle_finding(obstacle: Obstacle) -> Finding {
+    let (sentence, hint) = obstacle.message();
+    let mut evidence = json!({"hint": hint, "reason": obstacle.reason()});
+    let (id, severity) = match &obstacle {
+        Obstacle::Inspected(inspected) if inspected.accepted => {
+            ("network.inspected", Severity::Info)
+        }
+        Obstacle::Inspected(_) => ("network.inspected", Severity::Warning),
+        Obstacle::Proxy(failure) => {
+            evidence["proxy"] = json!(failure.address.to_string());
+            evidence["set_in"] = json!(match failure.place {
+                Place::Variable(name) => name,
+                Place::CortexKitSettings => "cortexkit_settings",
+                Place::ComputerSettings => "computer_settings",
+            });
+            ("network.proxy_failed", Severity::Error)
+        }
+        Obstacle::Script { .. } => ("network.proxy_script", Severity::Warning),
+    };
+    Finding::new(id, Layer::Service, severity, sentence, evidence)
 }
 
 pub(super) fn disk(host: &dyn DoctorHost) -> Vec<Finding> {

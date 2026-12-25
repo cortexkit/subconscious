@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.
+
 ## 0.1.5
 
 - The menu asks for the state with `ck stack status --quick`, which starts no programs of the modules.

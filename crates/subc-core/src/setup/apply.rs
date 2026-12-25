@@ -44,6 +44,7 @@ mod module_steps;
 pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
 mod module_steps_tests;
+mod proxy_setting;
 mod repair;
 mod settings;
 pub(super) mod share_keys;

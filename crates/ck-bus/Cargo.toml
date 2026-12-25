@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.95"
+version = "0.13.96"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -60,7 +60,7 @@ tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sy
 
 [build-dependencies]
 sha2 = "0.10"
-windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.0"
@@ -71,8 +71,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-config = { path = "../subc-config", version = "0.2.18" }
 subc-control = { path = "../subc-control", version = "0.52.21" }
-subc-core = { path = "../subc-core", version = "0.25.37", features = ["test-support"] }
-subc-daemon = { path = "../subc-daemon", version = "0.73.0", features = ["test-support"] }
+subc-core = { path = "../subc-core", version = "0.25.38", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.73.1", features = ["test-support"] }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.6" }
 subc-transport = { path = "../subc-transport", version = "0.20.3" }
 tracing = "0.1"

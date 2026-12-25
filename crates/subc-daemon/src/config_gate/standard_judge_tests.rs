@@ -24,6 +24,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use subc_config::ApprovalChannel;
 
+#[cfg(unix)]
+#[path = "take_over_tests.rs"]
+mod take_over;
+
 macro_rules! computer {
     ($test:ident) => {
         match release_test_sandbox(concat!(module_path!(), "::", stringify!($test))) {
@@ -289,15 +293,20 @@ impl Computer {
         proven: bool,
     ) {
         let record = SpawnAuthorityRecord::new("computer", connection.get(), module);
+        let program = captured(program);
+        let runs_others_code = crate::program_origin::unstamped::runs_others_code(&program);
         record.record_launch_origin(
             &owner.origin_rechecks,
-            Some(captured(program)),
-            true,
+            Some(program),
+            !runs_others_code,
             None,
             #[cfg(feature = "dev-placement")]
             None,
-            Some(subc_protocol::peer::CallerOrigin::Release),
+            (!runs_others_code).then_some(subc_protocol::peer::CallerOrigin::Release),
         );
+        if runs_others_code {
+            record.prove_program_without_origin();
+        }
         record.record_admission(true);
         record.complete_image_proof(proven);
         let mut state = owner.lock().unwrap();
@@ -772,6 +781,34 @@ fn values_that_only_open_has_need_the_review_also_as_built_in_ones() {
     assert_eq!(plan(&owner, PlanKind::Stamp).standard, Some(true));
 }
 
+/// The MCP gateway runs the code of others, so it never counts as ours. Every
+/// standard installation has it, and Settings protection must go on there.
+#[test]
+fn the_mcp_gateway_needs_the_proof_of_its_file_but_no_origin() {
+    let computer = computer!(the_mcp_gateway_needs_the_proof_of_its_file_but_no_origin);
+    let owner = computer.owner();
+    let gateway = standard::module("subc-mcp")
+        .unwrap()
+        .program_path(&computer.installation);
+    let connection = ConnectionId::new(12);
+    computer.declare(&owner, 12, "subc-mcp", AFT);
+    let origin = || {
+        let state = owner.lock().unwrap();
+        let spawn = state.delivery.spawn_on(connection).unwrap();
+        spawn.authority().unwrap().capture().unwrap().origin
+    };
+    assert_eq!(origin(), subc_protocol::peer::CallerOrigin::Other);
+    assert_eq!(plan(&owner, PlanKind::Stamp).standard, Some(true));
+
+    let expected = [(codes::PROCESS_NOT_CHECKED, Some("subc-mcp"), None)];
+    computer.run(&owner, connection, "subc-mcp", &gateway, false);
+    assert_differs(&owner, &expected);
+    let other = computer.root.join("ck-subc-mcp");
+    std::fs::write(&other, "\u{7f}ELF mine").unwrap();
+    computer.run(&owner, connection, "subc-mcp", &other, true);
+    assert_differs(&owner, &expected);
+}
+
 /// Somebody could start another program in a module's place, let it declare
 /// weaker values as the built-in ones, and put the genuine file back.
 #[test]
@@ -919,6 +956,38 @@ fn a_change_after_the_plan_makes_it_stale() {
     });
     let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
     assert_eq!(error.code, "plan_stale");
+}
+
+/// The person agrees to turn protection on and to use the proxy, and to nothing else.
+/// The release list changes after the question. No settings file and no program does,
+/// so only the second check of the installation, before the approval counts, sees it.
+#[test]
+fn a_proxy_in_the_question_excuses_no_other_change() {
+    let computer = computer!(a_proxy_in_the_question_excuses_no_other_change);
+    computer.write_settings(
+        DAEMON_SETTINGS_MODULE,
+        r#"{"proxy": {"address": "http://proxy.example:8080"}}"#,
+    );
+    let owner = computer.owner();
+    let facts = person(true);
+    let view = plan(&owner, PlanKind::Stamp);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    let ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt { prompt, .. }) = &challenge else {
+        panic!("expected the question that names the proxy")
+    };
+    assert!(
+        prompt.starts_with(
+            "Turn on Settings protection, and use the proxy http://proxy.example:8080"
+        ),
+        "{prompt}"
+    );
+    // The installed program of a module is withdrawn, so it's no current release.
+    computer.keep_list_with(2, |components| {
+        components["aft"]["min_version"] = json!("1.0.1")
+    });
+    let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    assert!(!owner.status().unwrap().approval.unwrap().on);
 }
 
 #[test]

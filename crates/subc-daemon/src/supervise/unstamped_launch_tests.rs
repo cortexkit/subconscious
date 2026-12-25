@@ -387,6 +387,80 @@ async fn unstamped_launch_carries_capture_birth_and_shared_authority() {
     }
 }
 
+/// The MCP gateway runs the code of others. It must not count as ours, but the
+/// service has to know that the process runs the file which was hashed.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn a_program_that_runs_others_code_is_proven_without_an_origin() {
+    // The test runner sets loader variables, and a program with them isn't proven.
+    if crate::program_origin::unstamped::tests::release_test_sandbox(concat!(
+        module_path!(),
+        "::a_program_that_runs_others_code_is_proven_without_an_origin"
+    ))
+    .is_none()
+    {
+        return;
+    }
+    let root = cortexkit_test_support::ScratchDir::new("others-code-launch");
+    #[cfg(unix)]
+    let (source, name, args) = (
+        crate::config_gate::program::native_fixture_for_test(),
+        "ck-subc-mcp",
+        vec!["60".into()],
+    );
+    #[cfg(windows)]
+    let (source, name, args) = (
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
+        "ck-subc-mcp.exe",
+        vec!["/C".into(), "ping -n 60 127.0.0.1 > nul".into()],
+    );
+    let program = root.join(name);
+    std::fs::copy(source, &program).unwrap();
+    let expected = <[u8; 32]>::from(Sha256::digest(std::fs::read(&program).unwrap()));
+    let (_rig, owner) = RuntimeOwner::unstamped_for_test();
+    let handle = SupervisorHandle::new();
+    handle.capture_registration_channels_for_test();
+    let runtime = Supervisor::new_for_test(
+        Arc::new(Registry::default()),
+        RestartPolicy::new(0, Duration::ZERO),
+    )
+    .with_handle(handle)
+    .with_config_runtime(owner.clone())
+    .runtime_config();
+    let spec = ModuleSpec {
+        module_id: "subc-mcp".into(),
+        program,
+        script: None,
+        args,
+        env: vec![],
+        reserved: false,
+        reserved_prefixes: vec![],
+        protocol: ModuleProtocol::Subc,
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let mut child = spawn_child_in_slot_async(&spec, &runtime, SpawnRole::Plain, false)
+        .await
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    child.confirm_privacy_exec().await;
+    let delivery = child.config_delivery.as_ref().unwrap();
+    let authority = delivery.authority().unwrap();
+    finished_image_proof(authority).await;
+    assert!(authority
+        .freeze_declarations(Default::default(), true, Some(false))
+        .is_some());
+    owner.mark_ready(delivery).unwrap();
+    let capture = authority.capture().unwrap();
+    let proven = authority.proven_program();
+    let _ = child.start_admission_kill();
+    child.wait().await.unwrap();
+
+    assert_eq!(proven.expect("no proof of the program").sha256, expected);
+    assert_eq!(capture.origin, subc_protocol::peer::CallerOrigin::Other);
+    assert!(!capture.first_party);
+}
+
 #[cfg(unix)]
 #[test]
 fn unstamped_launch_hash_reads_the_captured_descriptor_after_replacement() {

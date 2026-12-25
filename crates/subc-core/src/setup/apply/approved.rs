@@ -30,6 +30,7 @@ pub(super) struct Work {
     pub message_plane: Vec<SetupOperation>,
     pub monitor: Option<bus_monitoring::BusTarget>,
     pub local_mcp: bool,
+    pub proxy: Option<proxy_setting::NewProxy>,
 }
 
 /// What a module needs after its approval.
@@ -80,7 +81,15 @@ fn names(components: &[Component]) -> String {
 }
 
 /// What "Verify it's you" is about, announced before the service asks.
-pub(super) fn question(added: &[Component], removed: &[Component]) -> String {
+pub(super) fn question(added: &[Component], removed: &[Component], proxy: Option<&str>) -> String {
+    if let Some(proxy) = proxy {
+        if added.is_empty() && removed.is_empty() {
+            return proxy_setting::question(proxy);
+        }
+        let modules = question(added, removed, None);
+        let modules = modules.trim_end_matches('.');
+        return format!("{modules}, and to use the proxy {proxy}.");
+    }
     match (added, removed) {
         ([], []) => "Verify it's you, so that setup can repair CortexKit's settings.".into(),
         (added, []) => format!("Verify it's you to add {} to CortexKit.", names(added)),
@@ -216,7 +225,11 @@ impl SetupBackend {
             .module_control
             .clone()
             .ok_or("setup has no module-control session")?;
-        let approval = control.approve_files(Some(&question(&added, &removed)));
+        let approval = control.approve_files(Some(&question(
+            &added,
+            &removed,
+            work.proxy.as_ref().map(|proxy| proxy.address.as_str()),
+        )));
         let approved = match approval {
             Approval::Refused(reason) => {
                 self.active_part = None;
@@ -239,6 +252,9 @@ impl SetupBackend {
             "The settings files hold nothing new."
         });
 
+        if let Some(proxy) = &work.proxy {
+            proxy.announce(!(core_waits.restart || restart_planned));
+        }
         if core_waits.restart || restart_planned {
             self.in_transaction(|backend| backend.write_runtime_transaction(false))?;
             crate::cli_output::println!("  restarted the service");
@@ -488,6 +504,9 @@ impl SetupBackend {
             if matches!(operation, SetupOperation::ConfigureComponent { .. }) {
                 self.apply(operation)?;
             }
+        }
+        if let Some(proxy) = &work.proxy {
+            proxy.write(&mut self.inventory)?;
         }
         for &component in &work.removals {
             self.active_part = Some(component);

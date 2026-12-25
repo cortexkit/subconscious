@@ -41,9 +41,9 @@ fn main() {
         .unwrap_or_else(|| "unavailable".to_owned());
     println!("cargo:rustc-env=CK_BUILD_REV={rev}");
     println!("cargo:rustc-env=CK_BUILD_LOCK_DIGEST={digest}");
-    windows_program_info::embed(&windows_program_info::Program {
+    cortexkit_windows_program_info::embed(&cortexkit_windows_program_info::Program {
         file: "ck-subc-mcp",
-        description: windows_program_info::module_name("subc-mcp"),
+        description: cortexkit_windows_program_info::module_name("subc-mcp"),
         version: env!("CARGO_PKG_VERSION"),
     });
 }

@@ -318,10 +318,19 @@ pub(crate) fn eligible_for_origin(
         );
     }
     !script
-        && program
-            .and_then(|program| program.resolved.file_name())
-            .is_some_and(|name| !code_host(name))
+        && program.is_some_and(|program| {
+            program
+                .resolved
+                .file_name()
+                .is_some_and(|name| !code_host(name))
+        })
         && loaders.is_empty()
+}
+
+/// Whether this program of ours runs the code of others, such as the MCP
+/// gateway. It never gets an origin, whatever file it is.
+pub(crate) fn runs_others_code(program: &CapturedProgram) -> bool {
+    program.resolved.file_name().is_some_and(code_host)
 }
 
 fn code_host(name: &OsStr) -> bool {

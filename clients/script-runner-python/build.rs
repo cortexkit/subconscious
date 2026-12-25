@@ -187,7 +187,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", manifest.display());
     println!("cargo:rerun-if-changed=src/embed.c");
     println!("cargo:rerun-if-changed=tools/pack_stdlib.py");
-    windows_program_info::embed(&windows_program_info::Program {
+    cortexkit_windows_program_info::embed(&cortexkit_windows_program_info::Program {
         file: "ck-script-runner-python",
         description: "CortexKit script runner (Python)",
         version: env!("CARGO_PKG_VERSION"),

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.25.38
+
+- With Settings protection on, an update keeps running chats and tools running, too: the service hands its modules over instead of starting each one again. The first update from an older version still starts them again once.
+- Turning Settings protection on, also at the end of a setup or an update, keeps the modules running that are exactly what the approval would start (`subc-daemon` 0.73.1). If Setup saves a proxy in the same step, every module starts again, because it gets the proxy at its start.
+- `ck setup` saves the proxy that its terminal has in a variable, so that the modules go online through it from their first start, too: "CortexKit's parts use the proxy http://proxy.example:8080, as this terminal does." The entries of `NO_PROXY` go with it. It never changes a proxy that is saved already. If the first module that Setup installs in a run fails, the saved proxy is taken back with it. With Settings protection on, the proxy is part of Setup's one question. A proxy with a name and password isn't saved, and Setup says so.
+- `ck` uses the new setting `proxy` of `daemon.jsonc` (`subc-daemon` 0.73.1) after a variable of its terminal and before the network settings of macOS or Windows, also while the service doesn't run.
+- `ck doctor` warns when only this terminal knows the proxy (`network.proxy_only_here`) and when the saved one can't be used (`network.proxy_unusable`).
+- With a saved proxy, `ck config protect on` turns Settings protection on with one question that names it. Setup's last page and `ck doctor` say so.
+- `ck config apply` names `ck stack restart` when a change counts only after a restart.
+- A failed `ck upgrade` says in one sentence what is updated and what isn't, then the reason, and names the log that has every step. Before, it listed all steps.
+- `ck doctor` names the part by its name when it was unhealthy after an update. If a newer update followed and the part is well again, that is a note and no longer a warning.
+
 ## 0.25.37
 
 - macOS: a part of CortexKit that comes as an app of its own is recognised as CortexKit's own. Until now the vault refused it, and `ck doctor` said that it isn't the version that CortexKit installed.

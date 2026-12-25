@@ -5,9 +5,9 @@
 //!
 //! The JSON object has these members:
 //!
-//! - `format`: unsigned integer, the newest of 5, 4 and 3 that the recipient
+//! - `format`: unsigned integer, the newest of 6, 5, 4 and 3 that the recipient
 //!   supports. Format 2 is read-only.
-//! - `release_chain`: object, only in format 5 and required there. What this
+//! - `release_chain`: object, from format 5 on and required there. What this
 //!   daemon and the ones it took over from remember about releases that replaced
 //!   them without a question: `unasked_at_ms` (array of u64, when each such
 //!   upgrade started, in ms on the clock that counts sleep), `last_check_failed`
@@ -46,6 +46,14 @@
 //!     spawn, even if its primary registered over the inherited channel. It is
 //!     omitted when the spawn has no consumer nonce authority.
 //!   - `launch_spec_digest`: 64-character lowercase hex string, the launch inputs digest.
+//!   - `start_digest`: optional 64-character lowercase hex string, from format
+//!     6 on: everything the process was started with, including the inherited
+//!     environment and the working folder. Without it the process can't keep
+//!     running when Settings protection goes on. Also omitted for a process
+//!     whose consumers use its launch nonce.
+//!   - `first_settings_digest`: optional 64-character lowercase hex string,
+//!     from format 6 on: the settings that the process was given first. A
+//!     process keeps what it read at its start, whatever it reads later.
 //!   - `spawned_file_identity`: optional object with `device` and `inode`
 //!     (both u64), the launch file identity when known.
 //!   - `program_key`: object with `incarnation` (string) and `channel_launch_seq`
@@ -99,6 +107,7 @@ use crate::bootstrap::BootstrapConfig;
 pub(crate) const FORMAT: u32 = 3;
 pub(crate) const ORIGIN_FORMAT: u32 = 4;
 pub(crate) const RELEASE_CHAIN_FORMAT: u32 = 5;
+pub(crate) const START_FORMAT: u32 = 6;
 // Keep reading format 2 for upgrades from daemons that predate listener handover.
 // Remove that reader once no such daemons are running.
 const PRE_LISTENER_FORMAT: u32 = 2;
@@ -107,11 +116,12 @@ pub(crate) const HANDOVER_VERSIONS: &[u32] = &[
     FORMAT,
     ORIGIN_FORMAT,
     RELEASE_CHAIN_FORMAT,
+    START_FORMAT,
 ];
 pub(crate) const HANDOVER_FILE_NAME: &str = "daemon-upgrade.handover";
 
 pub(crate) fn write_format(supported: &[u32]) -> Option<u32> {
-    [RELEASE_CHAIN_FORMAT, ORIGIN_FORMAT, FORMAT]
+    [START_FORMAT, RELEASE_CHAIN_FORMAT, ORIGIN_FORMAT, FORMAT]
         .into_iter()
         .find(|version| supported.contains(version))
 }
@@ -205,7 +215,7 @@ impl Handover {
     fn check_schema(&self) -> Result<(), HandoverError> {
         match (self.format, self.listeners.as_deref()) {
             (PRE_LISTENER_FORMAT, None) => {}
-            (FORMAT | ORIGIN_FORMAT | RELEASE_CHAIN_FORMAT, Some([v4, rest @ ..]))
+            (FORMAT..=START_FORMAT, Some([v4, rest @ ..]))
                 if v4.address.ip() == Ipv4Addr::LOCALHOST && v4.address.port() != 0 =>
             {
                 let expected = SocketAddrV6::new(Ipv6Addr::LOCALHOST, v4.address.port(), 0, 0);
@@ -217,11 +227,17 @@ impl Handover {
             }
             _ => return Err(HandoverError::Payload),
         }
-        if self.release_chain.is_some() != (self.format == RELEASE_CHAIN_FORMAT) {
+        if self.release_chain.is_some() != (self.format >= RELEASE_CHAIN_FORMAT) {
             return Err(HandoverError::Payload);
         }
         if self.format < ORIGIN_FORMAT && self.children.iter().any(|c| c.unstamped_origin.is_some())
         {
+            return Err(HandoverError::Payload);
+        }
+        let tells_start = |child: &ChildWitness| {
+            child.start_digest.is_some() || child.first_settings_digest.is_some()
+        };
+        if self.format < START_FORMAT && self.children.iter().any(tells_start) {
             return Err(HandoverError::Payload);
         }
         check_declarations(self)
@@ -312,6 +328,10 @@ pub(crate) struct ChildWitness {
     pub(crate) launch_nonce_sha256: Option<HexBytes<32>>,
     #[serde(rename = "launch_spec_digest")]
     pub(crate) launch_spec_digest: HexBytes<32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_digest: Option<HexBytes<32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) first_settings_digest: Option<HexBytes<32>>,
     #[serde(
         rename = "spawned_file_identity",
         skip_serializing_if = "Option::is_none"
@@ -364,6 +384,10 @@ impl ChildWitness {
         let mut witness = self.clone();
         if format < ORIGIN_FORMAT {
             witness.unstamped_origin = None;
+        }
+        if format < START_FORMAT {
+            witness.start_digest = None;
+            witness.first_settings_digest = None;
         }
         witness
     }
@@ -606,7 +630,7 @@ fn check_declarations(handover: &Handover) -> Result<(), HandoverError> {
 pub(crate) fn encode(handover: &Handover, key: &[u8; 32]) -> Result<Vec<u8>, HandoverError> {
     if !matches!(
         handover.format,
-        FORMAT | ORIGIN_FORMAT | RELEASE_CHAIN_FORMAT
+        FORMAT | ORIGIN_FORMAT | RELEASE_CHAIN_FORMAT | START_FORMAT
     ) {
         return Err(HandoverError::Format(handover.format));
     }
@@ -915,6 +939,8 @@ mod tests {
                     resume_token_sha256: HexBytes([0x11; 32]),
                     launch_nonce_sha256: Some(HexBytes([0x22; 32])),
                     launch_spec_digest: HexBytes([0x33; 32]),
+                    start_digest: None,
+                    first_settings_digest: None,
                     spawned_file_identity: Some(FileIdentity {
                         device: 8,
                         inode: 20,
@@ -949,6 +975,8 @@ mod tests {
                     resume_token_sha256: HexBytes([0x55; 32]),
                     launch_nonce_sha256: None,
                     launch_spec_digest: HexBytes([0x66; 32]),
+                    start_digest: None,
+                    first_settings_digest: None,
                     spawned_file_identity: None,
                     program_key: ProgramKey {
                         incarnation: "older-image".into(),
@@ -973,8 +1001,30 @@ mod tests {
     }
 
     #[test]
-    fn the_release_chain_belongs_to_format_five_only() {
-        assert_eq!(write_format(HANDOVER_VERSIONS), Some(RELEASE_CHAIN_FORMAT));
+    fn what_a_process_was_started_with_is_handed_over_from_format_six_on() {
+        assert_eq!(write_format(HANDOVER_VERSIONS), Some(START_FORMAT));
+        assert_eq!(write_format(&[3, 4, 5]), Some(RELEASE_CHAIN_FORMAT));
+        let mut handover = sample();
+        handover.format = START_FORMAT;
+        handover.release_chain = Some(ReleaseChain::default());
+        handover.children[0].start_digest = Some(HexBytes([0x77; 32]));
+        handover.children[0].first_settings_digest = Some(HexBytes([0x78; 32]));
+        let wire = encode(&handover, KEY).unwrap();
+        assert_eq!(decode(&wire, KEY).unwrap(), handover);
+        handover.format = RELEASE_CHAIN_FORMAT;
+        assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
+        handover.children = handover
+            .children
+            .iter()
+            .map(|child| child.for_format(RELEASE_CHAIN_FORMAT))
+            .collect();
+        assert_eq!(handover.children[0].start_digest, None);
+        assert_eq!(handover.children[0].first_settings_digest, None);
+        assert!(encode(&handover, KEY).is_ok());
+    }
+
+    #[test]
+    fn the_release_chain_belongs_to_format_five_and_later() {
         let mut handover = sample();
         handover.format = RELEASE_CHAIN_FORMAT;
         assert_eq!(encode(&handover, KEY), Err(HandoverError::Payload));
@@ -1135,8 +1185,8 @@ mod tests {
     fn version_is_checked_after_authentication_before_schema() {
         assert_eq!(decode(LEGACY, KEY), Err(HandoverError::Format(1)));
         assert_eq!(
-            decode(&signed(r#"{"format":6,"future_member":true}"#), KEY),
-            Err(HandoverError::Format(6)),
+            decode(&signed(r#"{"format":7,"future_member":true}"#), KEY),
+            Err(HandoverError::Format(7)),
         );
         let false_version =
             std::str::from_utf8(GOLDEN)

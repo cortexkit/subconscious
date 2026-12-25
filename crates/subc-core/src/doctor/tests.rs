@@ -1656,7 +1656,7 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
     assert_eq!(warning.evidence["first_unhealthy_ms"], now - 1000);
     assert!(warning.summary.contains("provider"));
     assert!(warning.summary.contains("An older upgrade"));
-    assert!(warning.summary.ends_with("Latest upgrade, Middle upgrade"));
+    assert!(!warning.summary.contains("Undo"), "{}", warning.summary);
     assert!(!warning.summary.contains("Space-saving upgrade"));
     let note = found
         .findings
@@ -1674,6 +1674,57 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
     let offer = found.offer.expect("the newest open update can be undone");
     assert_eq!(offer.window_id, only_open_id);
     assert_eq!(offer.command, "ck upgrade --undo");
+}
+
+/// An update that a newer one followed can't be taken back by itself, so it
+/// asks for attention only while the module still has trouble.
+#[test]
+fn an_older_update_is_a_note_once_its_module_is_well_again() {
+    let update = || {
+        Finding::new(
+            "window.unhealthy_update",
+            Layer::Window,
+            Severity::Warning,
+            "indexer was unhealthy after an update (Updated Indexer at 10:24)",
+            json!({"window_id": "older", "title": "Updated Indexer at 10:24", "module": "indexer"}),
+        )
+        .for_subject("older:indexer")
+    };
+    let trouble = |module: &str, severity| {
+        Finding::new(
+            "module.failed",
+            Layer::Module,
+            severity,
+            "Failed",
+            json!({}),
+        )
+        .for_module(module)
+    };
+    let offer = |id: &str| Offer {
+        window_id: id.into(),
+        command: "ck upgrade --undo".into(),
+    };
+    let severity = |others: Vec<Finding>, offer: Option<Offer>| {
+        let mut findings = vec![update()];
+        findings.extend(others);
+        super::window_checks::settle_older_updates(&mut findings, offer.as_ref());
+        findings[0].severity
+    };
+    assert_eq!(severity(vec![], None), Severity::Info);
+    assert_eq!(severity(vec![], Some(offer("newer"))), Severity::Info);
+    assert_eq!(
+        severity(vec![trouble("mail", Severity::Error)], None),
+        Severity::Info
+    );
+    assert_eq!(
+        severity(vec![trouble("indexer", Severity::Info)], None),
+        Severity::Info
+    );
+    assert_eq!(
+        severity(vec![trouble("indexer", Severity::Warning)], None),
+        Severity::Warning
+    );
+    assert_eq!(severity(vec![], Some(offer("older"))), Severity::Warning);
 }
 
 #[test]

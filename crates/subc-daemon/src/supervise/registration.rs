@@ -93,8 +93,18 @@ pub(crate) struct RegistrationSpawn {
     endpoint: Mutex<Option<std::os::unix::net::UnixStream>>,
     #[cfg(windows)]
     endpoint: Mutex<Option<subc_os::registration_channel::RegistrationPipeShutdown>>,
-    binding: Option<ProgramBindingPublication>,
+    /// Set at the start for a launch under an approval, and later for a process
+    /// that is taken over when Settings protection goes on.
+    binding: std::sync::OnceLock<ProgramBindingPublication>,
     requires_binding: bool,
+    /// A consumer named this launch by its nonce. With Settings protection on,
+    /// no start gets a nonce, so such a process can't be taken over.
+    nonce_consumer: AtomicBool,
+    /// Set for a process that an in-place upgrade handed over: the digest of
+    /// the settings that it was given first, if its first service knew them.
+    handed_over_settings: std::sync::OnceLock<Option<[u8; 32]>>,
+    #[cfg(test)]
+    start_forgotten: AtomicBool,
     pub(super) identity: std::sync::OnceLock<ProcessIdentity>,
     #[cfg(windows)]
     pub(crate) app_launch_caller: std::sync::OnceLock<Arc<subc_os::SpawnedImage>>,
@@ -108,16 +118,16 @@ impl RegistrationSpawn {
     }
     #[cfg(all(test, unix))]
     pub(crate) fn set_content_probe_for_test(&self, probe: content_binding::ContentProbe) {
-        self.binding.as_ref().unwrap().set_content_probe(probe);
+        self.binding.get().unwrap().set_content_probe(probe);
     }
     #[cfg(all(test, unix))]
     pub(crate) fn defer_content_kill_for_test(&self) -> impl Drop {
-        self.binding.as_ref().unwrap().defer_content_kill_for_test()
+        self.binding.get().unwrap().defer_content_kill_for_test()
     }
 
     #[cfg(all(test, unix))]
     pub(crate) fn content_was_refused_for_test(&self) -> bool {
-        self.binding.as_ref().unwrap().content_was_refused()
+        self.binding.get().unwrap().content_was_refused()
     }
     #[cfg(test)]
     pub(super) fn new(
@@ -224,14 +234,18 @@ impl RegistrationSpawn {
             retirement_pause: Mutex::new(None),
             #[cfg(any(unix, windows))]
             endpoint: Mutex::new(None),
-            binding,
+            binding: binding.map_or_else(Default::default, Into::into),
             requires_binding,
+            nonce_consumer: AtomicBool::new(false),
+            handed_over_settings: Default::default(),
+            #[cfg(test)]
+            start_forgotten: AtomicBool::new(false),
             identity: std::sync::OnceLock::new(),
             #[cfg(windows)]
             app_launch_caller: std::sync::OnceLock::new(),
             connections: Arc::downgrade(&handle.registration_connections),
         });
-        if let Some(binding) = &spawn.binding {
+        if let Some(binding) = spawn.binding.get() {
             binding.attach_registration(&spawn);
         }
         let mut launches = handle
@@ -283,7 +297,7 @@ impl RegistrationSpawn {
     pub(crate) fn retire_registration_channel(&self) {
         let transition = self.transition.lock().unwrap_or_else(|p| p.into_inner());
         if !self.nonce_registered.load(Ordering::Acquire) {
-            self.retire_transition(transition, self.registered() || self.requires_binding);
+            self.retire_transition(transition, self.registered() || self.requires_binding());
         }
     }
 
@@ -367,7 +381,7 @@ impl RegistrationSpawn {
         if let (Some(claims), Some(revoked)) = (self.claims.get(), revoked) {
             claims.close_revoked(revoked);
         }
-        if let Some(binding) = &self.binding {
+        if let Some(binding) = self.binding.get() {
             binding.retire();
         }
     }
@@ -437,7 +451,7 @@ impl RegistrationSpawn {
         // A launch without a required program binding can still register by
         // nonce through an older SDK. Closing its unused channel is not a
         // registration failure.
-        if !self.requires_binding {
+        if !self.requires_binding() {
             std::future::pending::<()>().await;
         }
         self.wait_closed().await;
@@ -460,7 +474,7 @@ impl RegistrationSpawn {
         self.check_state()?;
         if self
             .binding
-            .as_ref()
+            .get()
             .is_some_and(|binding| binding.check().is_err())
         {
             return Err("program_refused");
@@ -472,7 +486,7 @@ impl RegistrationSpawn {
         self.check_state()?;
         if self
             .binding
-            .as_ref()
+            .get()
             .is_some_and(|binding| binding.verdict().is_err())
         {
             return Err("program_refused");
@@ -488,14 +502,63 @@ impl RegistrationSpawn {
             LaunchState::Pending => return Err("config_delivery_deferred"),
             LaunchState::Ready => {}
         }
-        if self.requires_binding && self.binding.is_none() {
+        if self.requires_binding && !self.has_program_binding() {
             return Err("program_refused");
         }
         Ok(())
     }
 
     pub(crate) fn has_program_binding(&self) -> bool {
-        self.binding.is_some()
+        self.binding.get().is_some()
+    }
+
+    fn requires_binding(&self) -> bool {
+        self.requires_binding || self.has_program_binding()
+    }
+
+    /// Bind this running launch to the program that has just been approved, as
+    /// a start under the approval would have been from the beginning. Returns
+    /// `false` when the launch has ended or has a binding.
+    pub(super) fn take_binding(self: &Arc<Self>, binding: ProgramBindingPublication) -> bool {
+        let _transition = self.transition.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.launch_ready() || self.has_program_binding() {
+            return false;
+        }
+        binding.attach_registration(self);
+        self.binding.set(binding).is_ok()
+    }
+
+    pub(super) fn has_nonce_consumer(&self) -> bool {
+        self.nonce_consumer.load(Ordering::Acquire)
+    }
+
+    /// Make this launch look like one that an older service handed over.
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(crate) fn forget_start_for_test(&self) {
+        self.start_forgotten.store(true, Ordering::Release);
+    }
+
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(crate) fn hand_over_settings_for_test(&self, first: Option<[u8; 32]>) {
+        self.note_handed_over_settings(first);
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_forgotten_for_test(&self) -> bool {
+        self.start_forgotten.load(Ordering::Acquire)
+    }
+
+    pub(super) fn handed_over_settings(&self) -> Option<Option<[u8; 32]>> {
+        self.handed_over_settings.get().copied()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn note_handed_over_settings(&self, settings: Option<[u8; 32]>) {
+        let _ = self.handed_over_settings.set(settings);
+    }
+
+    pub(super) fn note_nonce_consumer(&self) {
+        self.nonce_consumer.store(true, Ordering::Release);
     }
 
     pub(crate) fn is_candidate(&self) -> bool {
@@ -505,7 +568,7 @@ impl RegistrationSpawn {
     pub(crate) fn hello_accepted(&self) {
         self.registered.store(true, Ordering::Release);
         #[cfg(windows)]
-        if let Some(binding) = &self.binding {
+        if let Some(binding) = self.binding.get() {
             binding.hello_accepted();
         }
     }
@@ -622,6 +685,7 @@ impl SupervisorHandle {
             // nonce with no registration spawn behind it.
             None => NonceAttestation::Unrecorded,
             Some((module, Some(spawn))) if module == module_id => {
+                spawn.note_nonce_consumer();
                 NonceAttestation::Spawn(spawn.authority.clone())
             }
             // The nonce's launch had a record and it is gone, or the launch
@@ -690,7 +754,7 @@ impl SupervisorHandle {
         Some(RegistrationProof {
             key: channel
                 .binding
-                .as_ref()
+                .get()
                 .map(|binding| binding.key_for_test())
                 .unwrap_or_else(|| format!("channel-fixture:{:p}", Arc::as_ptr(&channel))),
             channel: Some(channel),
@@ -707,7 +771,7 @@ impl SupervisorHandle {
             return None;
         }
         Some(RegistrationProof {
-            key: channel.binding.as_ref()?.key_for_test(),
+            key: channel.binding.get()?.key_for_test(),
             channel: Some(channel),
         })
     }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::config_gate::{program, CapturedInput, GateSnapshot, InputKey};
+use crate::proxy_setting::ProxySetting;
 use crate::supervise::ModuleSpec;
 use subc_control::{stopped_codes as codes, StoppedReason};
 
@@ -501,6 +502,8 @@ pub(crate) struct SpawnAdmission {
     unstamped_at_prepare: bool,
     authority: Option<ModuleAdmission>,
     pub(crate) launch: Option<program::ProgramLaunch>,
+    /// The proxy from the service's settings, as they were for this start.
+    pub(crate) proxy: Option<ProxySetting>,
 }
 
 impl ModuleAdmission {
@@ -553,6 +556,7 @@ mod script_origin_tests {
         );
         let admission = SpawnAdmission {
             unstamped_at_prepare: false,
+            proxy: None,
             launch: Some(launch),
             authority: Some(ModuleAdmission {
                 evidence: Some(evidence),
@@ -919,7 +923,7 @@ impl RuntimeOwner {
 
     /// Run before taking a module gate; hashing and integrity checks may block.
     pub(crate) fn prepare_spawn(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
-        let (authority, unstamped_at_prepare) = {
+        let (authority, unstamped_at_prepare, proxy) = {
             let mut state = OwnerGuard::new(
                 self.inner.try_lock().map_err(|error| {
                     if matches!(error, std::sync::TryLockError::Poisoned(_)) {
@@ -943,13 +947,37 @@ impl RuntimeOwner {
                 }
                 return Err(error);
             }
+            // Setup or a person can have changed the file since the last poll.
+            self.reread_unstamped_daemon_settings(&mut state);
             let cache = AdmissionCache::from_state(&state);
             (
                 cache.start_decision(&spec.module_id)?.cloned(),
                 cache.state == StoreState::Unstamped,
+                super::super::daemon_settings::proxy(state.gate.daemon_view.as_ref()),
             )
         };
-        self.capture_spawn_program(spec, authority, Capture::Spawn, unstamped_at_prepare)
+        let mut admission =
+            self.capture_spawn_program(spec, authority, Capture::Spawn, unstamped_at_prepare)?;
+        admission.proxy = proxy;
+        Ok(admission)
+    }
+
+    /// Say in the log which proxy modules get at their start, once for each change.
+    pub(crate) fn log_module_proxy(&self, module: &str, proxy: Option<&ProxySetting>) {
+        let Ok(mut logged) = self.logged_proxy.lock() else {
+            return;
+        };
+        if logged.as_ref() == proxy {
+            return;
+        }
+        match proxy {
+            Some(proxy) => tracing::info!(module_id = %module, address = %proxy.address(),
+                no_proxy = %proxy.no_proxy(),
+                "modules get the proxy from the service's settings at their start"),
+            None => tracing::info!(module_id = %module,
+                "modules get no proxy from the service's settings any more"),
+        }
+        *logged = proxy.cloned();
     }
 
     pub(crate) fn prepare_manifest_probe(&self, spec: &ModuleSpec) -> Result<SpawnAdmission> {
@@ -1059,6 +1087,7 @@ impl RuntimeOwner {
             authority: admitted.or(authority),
             launch,
             unstamped_at_prepare,
+            proxy: None,
         })
     }
 

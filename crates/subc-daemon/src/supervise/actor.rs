@@ -1252,18 +1252,28 @@ pub(super) async fn handle_supervisor_command(
                         }
                     }
                 }
-                if (child.as_ref().is_some_and(|child| child.registration_spawn.is_some() && child.admission_base.is_none())
-                        || (child.is_none() && lock_snapshot(snapshot)?.state == ModuleState::Restarting
-                            && runtime.config_delivery.as_ref().is_some_and(|delivery| delivery.0.stamp_channel_cutover_pending())))
-                    && runtime.config_delivery.as_ref().is_some_and(|delivery| delivery.0.module_is_gated(&spec.module_id))
-                {
+                let mut replaces = child.is_none() && lock_snapshot(snapshot)?.state == ModuleState::Restarting
+                    && runtime.config_delivery.as_ref().is_some_and(|delivery| delivery.0.stamp_channel_cutover_pending()
+                        && delivery.0.module_is_gated(&spec.module_id));
+                if let Some(running) = child.as_mut().filter(|child| take_over::is_due(spec, runtime, child)) {
+                    // Nothing vouches for a process that was started without an
+                    // approval, except that this very start would be repeated.
+                    match take_over::take_over(spec, runtime, registry, snapshot, running).await {
+                        Ok(()) => info!(module_id=%spec.module_id, pid=running.pid, "the running process is exactly what the approval starts; it keeps running"),
+                        Err(reason) => {
+                            info!(module_id=%spec.module_id, reason, "the approval replaces the running process");
+                            replaces = true;
+                        }
+                    }
+                }
+                if replaces {
                     let failure = FailureContext {
                         approval: Some(approved.identity()),
                         ..runtime.failure_context(false)
                     };
-                    // A stamp cannot adopt an unverified legacy process, even
+                    // A process that couldn't be taken over is stopped even
                     // when its approved replacement no longer speaks subc.
-                    // Stopping that process spends no crash restart budget.
+                    // Stopping it spends no crash restart budget.
                     if child.is_some() {
                         restart_child_with_budget_policy(spec, runtime, registry,
                             process_liveness, snapshot, child, runtime.drain_limit, false).await?;

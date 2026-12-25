@@ -113,6 +113,52 @@
           }
         }
       },
+      "proxy": {
+        "description": "The proxy that CortexKit's parts use to reach the internet. Some company networks need one. Each part uses a change after its next start. `ck stack restart` restarts them all.",
+        "properties": {
+          "address": {
+            "default": "",
+            "description": "http:// or socks5://, the proxy's name or address, and its port, such as http://proxy.example:8080. A name and password can't be saved here. Leave it empty to use no proxy setting.",
+            "maxLength": 270,
+            "title": "Proxy address",
+            "type": "string",
+            "x-ck-apply": "next_supervision",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-order": 1
+          },
+          "direct": {
+            "default": [],
+            "description": "Servers that CortexKit's parts reach without the proxy, such as intranet.example, .example, 192.0.2.7 or 10.0.0.0/8, with a port if only that one counts. This computer and .local names never use the proxy.",
+            "items": {
+              "description": "A server's name, an ending such as .example, an address or a range",
+              "maxLength": 253,
+              "type": "string",
+              "x-ck-apply": "next_supervision",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": true
+            },
+            "maxItems": 100,
+            "title": "Servers without the proxy",
+            "type": "array",
+            "x-ck-apply": "next_supervision",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-order": 2
+          }
+        },
+        "title": "Proxy",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "next_supervision",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
       "question_details": {
         "default": false,
         "description": "Adds the checksum of a new program and the process number of the asking program to \"Verify it's you\".",
@@ -271,5 +317,5 @@
       "user"
     ]
   },
-  "schema_digest": "sha256:73f6cf74e88a2604f3994b9d90b98180cf17a009f98af679f18f5a922b2016b8"
+  "schema_digest": "sha256:661d8e06b8a4a80c01b73dd4f52fa45a4d7a866a450e8871a74e4a395f81c44e"
 }

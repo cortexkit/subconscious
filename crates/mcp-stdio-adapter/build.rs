@@ -1,4 +1,4 @@
-use windows_program_info::{embed, Program};
+use cortexkit_windows_program_info::{embed, Program};
 
 fn main() {
     embed(&Program {

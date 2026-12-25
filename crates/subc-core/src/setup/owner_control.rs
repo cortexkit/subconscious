@@ -1019,4 +1019,4 @@ pub(crate) fn installed_image_daemon_version(path: &Path) -> Option<semver::Vers
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;

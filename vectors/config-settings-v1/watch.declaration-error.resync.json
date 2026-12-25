@@ -7,7 +7,7 @@
       "display_name": "CortexKit service",
       "gated": true,
       "module_id": "daemon",
-      "schema_digest": "sha256:73f6cf74e88a2604f3994b9d90b98180cf17a009f98af679f18f5a922b2016b8",
+      "schema_digest": "sha256:661d8e06b8a4a80c01b73dd4f52fa45a4d7a866a450e8871a74e4a395f81c44e",
       "status": "adopted"
     },
     {

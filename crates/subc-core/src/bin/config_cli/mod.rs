@@ -9,6 +9,9 @@ mod status;
 // The daemon bounds config.plan to 25 seconds; allow time for the reply to arrive.
 const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
+const RESTART_HINT: &str =
+    "The change counts after a restart. Run `ck stack restart` to restart CortexKit and its parts.";
+
 pub(super) const HELP: &str = "ck config — CortexKit's settings and who may change them\n\nusage:\n  ck config protect on|off\n  ck config status|plan|stamp|unstamp|history\n  ck config show <module>\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nWith settings protection on, a changed settings file or program counts only\nafter you have approved it. Protect turns that on or off, and asks whether\nit's you when it turns it off.\nStatus says whether settings protection is on and what waits for your approval.\nShow lists a module's settings, where each value comes from, and what its last\nupdate means for them. With --json both print every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlan, stamp (settings protection on), unstamp (off) and rollback only prepare a\nplan. Apply its digest to ask for the approval; terminal output is not approval.\nRevert restores the approved settings files covered by a pending plan.\nplace-program is available only with the service's dev-placement feature.\n";
 
 impl CkClient {
@@ -198,7 +201,13 @@ pub(super) async fn run(
     // Keep the complete daemon view visible, including new diagnostic fields.
     // A summary must not hide files included in the daemon's program-identity
     // check, or any protection gap, from the person reviewing the plan.
-    print_json(&reply_view(reply, json_output))
+    let restart = applies && reply["restart_required"] == true;
+    print_json(&reply_view(reply, json_output))?;
+    if restart && !json_output.enabled {
+        // Beside the reply, which stays JSON for whoever reads it.
+        eprintln!("{RESTART_HINT}");
+    }
+    Ok(())
 }
 
 /// `ck` adds this for a reader at a terminal.

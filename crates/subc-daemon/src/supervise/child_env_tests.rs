@@ -343,3 +343,58 @@ fn daemon_private_capture_keys_are_not_passed_to_the_child() {
         "daemon-private capture key leaked to the child: {keys:?}"
     );
 }
+
+/// What the child gets for each variable: a value, `None` if it is taken away, and
+/// nothing if the child inherits what the service has.
+fn proxy_plan(own: Vec<(String, String)>) -> std::collections::BTreeMap<String, Option<String>> {
+    let spec = spec(own);
+    let proxy = crate::proxy_setting::ProxySetting::in_settings(&serde_json::json!({
+        "proxy":{"address":"http://proxy.example:8080", "direct":["intranet.example"]}
+    }))
+    .unwrap();
+    let mut command = Command::new("/nonexistent");
+    apply_child_env(&mut command, &spec);
+    super::spawn::apply_proxy_env(&mut command, &spec, &proxy);
+    let text = |value: &OsStr| value.to_string_lossy().into_owned();
+    command
+        .as_std()
+        .get_envs()
+        .filter(|(key, _)| text(key).to_ascii_uppercase().ends_with("_PROXY"))
+        .map(|(key, value)| (text(key), value.map(text)))
+        .collect()
+}
+
+#[test]
+fn a_child_gets_the_proxy_of_the_settings_and_loses_all_proxy() {
+    let proxy = Some("http://proxy.example:8080".to_owned());
+    let direct = Some("localhost,127.0.0.1,::1,.local,intranet.example".to_owned());
+    let plan = proxy_plan(Vec::new());
+    assert_eq!(plan["HTTPS_PROXY"], proxy);
+    assert_eq!(plan["HTTP_PROXY"], proxy);
+    assert_eq!(plan["NO_PROXY"], direct);
+    assert_eq!(plan["ALL_PROXY"], None);
+    if cfg!(not(windows)) {
+        assert_eq!(plan["https_proxy"], proxy);
+        assert_eq!(plan["http_proxy"], proxy);
+        assert_eq!(plan["no_proxy"], direct);
+        assert_eq!(plan["all_proxy"], None);
+    }
+}
+
+#[test]
+fn the_modules_own_env_wins_for_each_proxy_variable() {
+    let own = |name: &str| (name.to_owned(), "http://own.example:1".to_owned());
+    let plan = proxy_plan(vec![own("HTTPS_PROXY"), own("ALL_PROXY"), own("no_proxy")]);
+    assert_eq!(plan["HTTPS_PROXY"].as_deref(), Some("http://own.example:1"));
+    assert_eq!(plan["ALL_PROXY"].as_deref(), Some("http://own.example:1"));
+    assert_eq!(plan["no_proxy"].as_deref(), Some("http://own.example:1"));
+    // Its variable counts for programs that read the other spelling, too.
+    if cfg!(not(windows)) {
+        assert_eq!(plan["https_proxy"], None);
+        assert_eq!(plan["NO_PROXY"], None);
+    }
+    assert_eq!(
+        plan["HTTP_PROXY"].as_deref(),
+        Some("http://proxy.example:8080")
+    );
+}

@@ -1478,7 +1478,7 @@ mod unix {
                             .map(|child| child.witness.for_format(candidate.handover_format))
                             .collect(),
                         release_chain: (candidate.handover_format
-                            == handover::RELEASE_CHAIN_FORMAT)
+                            >= handover::RELEASE_CHAIN_FORMAT)
                             .then(|| self.releases.chain_after(unasked)),
                     };
                     let shutdown = self.shutdown.borrow();

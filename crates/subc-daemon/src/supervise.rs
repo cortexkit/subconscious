@@ -384,6 +384,7 @@ pub(crate) mod plain_group;
 #[cfg(all(test, target_os = "linux"))]
 mod plain_group_regression;
 mod slow_retry;
+mod take_over;
 use slow_retry::{FailedRetry, FailureContext};
 mod host_health;
 pub(crate) mod observed_health;
@@ -498,6 +499,9 @@ struct SupervisedChild {
     spawned_at_ms: u64,
     spawned_from: PathBuf,
     launch_spec_digest: LaunchSpecDigest,
+    /// Everything this process was started with. `None` when that isn't known,
+    /// as for a process from a daemon that didn't hand it over.
+    start_digest: Option<take_over::StartDigest>,
     spawned_file_identity: Option<SpawnedFileIdentity>,
     process_start_time: Option<u64>,
     process_identity: Option<ProcessIdentity>,
@@ -2270,6 +2274,10 @@ mod restart_ordering_tests;
 #[cfg(all(test, unix))]
 #[path = "supervise/shutdown_record_tests.rs"]
 mod shutdown_record_tests;
+
+#[cfg(all(test, unix))]
+#[path = "supervise/gated_owner_tests.rs"]
+mod gated_owner_tests;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "supervise/suspended_spawn_tests.rs"]

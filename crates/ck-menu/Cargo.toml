@@ -1,6 +1,6 @@
 [package]
 name = "ck-menu"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -46,8 +46,8 @@ windows-sys = { version = "0.61", features = [
 winreg = "0.10"
 
 [build-dependencies]
-windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+cortexkit-windows-program-info = "0.1"
 
 [target.'cfg(windows)'.dev-dependencies]
 # Asks Windows what it shows for the built program.
-windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+cortexkit-windows-program-info = "0.1"

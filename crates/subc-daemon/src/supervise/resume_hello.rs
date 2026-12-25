@@ -489,7 +489,24 @@ impl SupervisorHandle {
                                 .is_some_and(|nonce| bool::from(nonce.ct_eq(&hash)))
                     })
             })
-            .map(|spawn| spawn.authority.clone())
+            .map(|spawn| {
+                spawn.note_nonce_consumer();
+                spawn.authority.clone()
+            })
+    }
+}
+
+impl RegistrationSpawn {
+    /// A start under Settings protection gets no launch nonce, so a process
+    /// that is taken over keeps none, not even the hash from an earlier daemon.
+    pub(super) fn withdraw_consumer_nonce(&self) {
+        if let Some(witnesses) = &mut *self
+            .resume_witnesses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            witnesses.launch_nonce_sha256 = None;
+        }
     }
 }
 

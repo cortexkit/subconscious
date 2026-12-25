@@ -65,7 +65,7 @@ pub(crate) mod stack_cli;
 mod stop_for_update;
 mod vault_lock;
 use ck_dashboard_alerts::dashboard_alerts_line;
-use ck_help::{discover_external_domains, is_builtin_domain, top_help, BUILTIN_DOMAINS};
+use ck_help::{is_builtin_domain, print_static_domains, top_help, BUILTIN_DOMAINS};
 #[cfg(test)]
 use ck_setup_cli::interaction::{
     ckni_refuses_to_ask, confirm_setup, confirm_setup_if_interactive, setup_would_ask,
@@ -194,8 +194,19 @@ const MACHINE_HELP: &str = "ck machine — this machine's id, the name the Corte
 
 const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
-#[tokio::main]
-pub(crate) async fn main() {
+pub(crate) fn main() {
+    setup::proxy::answer_if_asked();
+    // Only a process with one thread may change its variables, so this comes before
+    // the runtime.
+    setup::proxy::take_over_setting();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("start the runtime")
+        .block_on(run_program());
+}
+
+async fn run_program() {
     let argv = env::args_os().collect::<Vec<_>>();
     ck_startup::prepare(&argv);
     let ckni = argv.first().map(Path::new).is_some_and(invoked_as_ckni);
@@ -963,22 +974,6 @@ fn dashboard_module_is_warming(health_entries: &[Value], module: &Value) -> bool
         .find(|entry| display_field(entry, "module_id") == module_id)
         .is_some_and(probed);
     !(health_probed || probed(module))
-}
-
-fn print_static_domains() {
-    const BUILTIN_DOMAINS: [&str; 8] = [
-        "setup", "upgrade", "module", "health", "routes", "quota", "daemon", "doctor",
-    ];
-    let mut domains = BUILTIN_DOMAINS
-        .iter()
-        .map(|domain| (*domain).to_string())
-        .collect::<Vec<_>>();
-    for external in discover_external_domains(true) {
-        if !domains.iter().any(|domain| domain == &external.name) {
-            domains.push(external.name);
-        }
-    }
-    println!("\ncommands: {}", domains.join(" · "));
 }
 
 /// Lifecycle mutations identify the executable inode, not argv[0]: a shell

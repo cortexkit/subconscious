@@ -4,10 +4,11 @@ use super::capture::{CapturedFile, CapturedModule, ConfigCapturer};
 use super::{CapturedInput, GateError, GateSnapshot, InputKey, Result};
 use crate::config_store::{DeliverySnapshot, StoreBody};
 use crate::daemon_config::ScreenReaderActions;
+use crate::proxy_setting::{self, ProxySetting};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use subc_config::{InputState, Schema};
+use subc_config::{InputState, Refusal, RefusalCode, Schema};
 use subc_protocol::config::{ConfigDeclareRequest, ConfigStatus, ConfigView};
 
 pub const DAEMON_SETTINGS_MODULE: &str = "daemon";
@@ -73,6 +74,25 @@ pub(super) fn screen_reader_actions(view: Option<&ConfigView>) -> ScreenReaderAc
 /// Whether questions to the person show checksums and process numbers.
 pub(super) fn question_details(view: Option<&ConfigView>) -> bool {
     values(view)["question_details"] == true
+}
+
+/// The proxy that modules get at their start.
+pub(super) fn proxy(view: Option<&ConfigView>) -> Option<ProxySetting> {
+    ProxySetting::in_settings(values(view))
+}
+
+/// The rules of `proxy` that the schema can't say in words that help a person. This
+/// runs before the schema's own check of `document`, whose text would be less clear.
+pub(super) fn check_proxy(module: &str, document: &Value) -> Option<GateError> {
+    let problem = (module == DAEMON_SETTINGS_MODULE)
+        .then(|| proxy_setting::problem_in(document))
+        .flatten()?;
+    let refusal = Refusal::new(RefusalCode::ValueInvalid, problem.pointer(), None);
+    Some(
+        GateError::new("value_invalid", problem.message)
+            .with_settings_refusal(refusal)
+            .with_view_problem_detail(problem.message.to_owned()),
+    )
 }
 
 fn values(view: Option<&ConfigView>) -> &Value {

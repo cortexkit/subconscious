@@ -1110,6 +1110,13 @@ mod unix {
         }
     }
 
+    /// An approved digest as the handover carries it: the 64 hex characters
+    /// without the `sha256:` in front of them. The writer and the reader both
+    /// use this form.
+    fn admission_base_digest(base: &subc_config::Digest) -> Option<HexBytes<32>> {
+        HexBytes::from_hex(base.as_str().strip_prefix("sha256:")?.as_bytes())
+    }
+
     fn select_child(
         child: &SupervisedChild,
         registry: &Registry,
@@ -1192,6 +1199,13 @@ mod unix {
                 .handover_nonce_hash(supervisor, registration)
                 .map(HexBytes),
             launch_spec_digest: HexBytes(child.launch_spec_digest.0),
+            // The nonce's use isn't handed over, so neither is the rest of what
+            // would let the next image take this process under an approval.
+            start_digest: child
+                .start_digest
+                .filter(|_| !registration.has_nonce_consumer())
+                .map(|digest| HexBytes(digest.0)),
+            first_settings_digest: None,
             spawned_file_identity: child.spawned_file_identity.as_ref().map(|identity| {
                 FileIdentity {
                     device: identity.device,
@@ -1205,7 +1219,7 @@ mod unix {
             admission_base_digest: child
                 .admission_base
                 .as_ref()
-                .and_then(|digest| HexBytes::from_hex(digest.as_str().as_bytes())),
+                .and_then(admission_base_digest),
             store_gated: child.live_program_binding.is_some(),
             // Selection runs only on the actor's current child, after any
             // promoted candidate has replaced the incumbent and the swap ended.
@@ -1217,6 +1231,30 @@ mod unix {
             carried_container,
             unstamped_origin,
         })
+    }
+
+    /// The digest of the settings that this process was given first, by
+    /// whichever service started it.
+    async fn first_settings(
+        child: &SupervisedChild,
+        runtime: &SupervisorRuntimeConfig,
+        registry: &Registry,
+    ) -> Option<[u8; 32]> {
+        let spawn = child.registration_spawn.as_ref()?;
+        if let Some(handed_over) = spawn.handed_over_settings() {
+            return handed_over;
+        }
+        let connection = registry
+            .get_module(&spawn.module_id)
+            .ok()
+            .flatten()?
+            .connection_id;
+        let owner = &runtime.config_delivery.as_ref()?.0;
+        owner
+            .on_blocking(move |owner| owner.first_settings(connection))
+            .await
+            .ok()
+            .flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1231,6 +1269,10 @@ mod unix {
     ) {
         match request {
             ActorRequest::Select(reply) => {
+                let settings = match child {
+                    Some(child) => first_settings(child, runtime, registry).await,
+                    None => None,
+                };
                 let selected = child
                     .as_mut()
                     .map(|child| match child.child.try_wait() {
@@ -1240,10 +1282,14 @@ mod unix {
                             Selection::Restarting
                         }
                         Ok(None) => {
-                            select_child(child, registry, runtime.supervisor_handle.as_ref())
-                                .map_or(Selection::Restarting, |witness| {
+                            match select_child(child, registry, runtime.supervisor_handle.as_ref())
+                            {
+                                Some(mut witness) => {
+                                    witness.first_settings_digest = settings.map(HexBytes);
                                     Selection::Carried(Box::new(witness))
-                                })
+                                }
+                                None => Selection::Restarting,
+                            }
                         }
                         _ => Selection::Restarting,
                     })
@@ -2952,16 +2998,15 @@ mod unix {
                     .as_ref()
                     .and_then(|admission| admission.approved_base())
                     .cloned();
-                if admission
+                let gated = admission
                     .as_ref()
-                    .is_some_and(|admission| admission.gated())
-                    != witness.store_gated
-                    || base.as_ref().map(|digest| digest.as_str())
-                        != witness
-                            .admission_base_digest
-                            .as_ref()
-                            .map(ToString::to_string)
-                            .as_deref()
+                    .is_some_and(|admission| admission.gated());
+                // A gated child without a digest is never accepted, also if
+                // the approved digest can't be written in the handover's form.
+                if gated != witness.store_gated
+                    || gated && witness.admission_base_digest.is_none()
+                    || base.as_ref().and_then(admission_base_digest)
+                        != witness.admission_base_digest
                 {
                     return Err(io::Error::other(
                         "carried program binding does not match the active configuration",
@@ -3042,6 +3087,12 @@ mod unix {
                 key,
                 witness.spawn_generation,
             );
+            registration.note_handed_over_settings(
+                witness
+                    .first_settings_digest
+                    .as_ref()
+                    .map(|digest| digest.0),
+            );
             let registration_declaration = admission
                 .as_ref()
                 .and_then(|admission| admission.registration_declaration(module_id));
@@ -3110,6 +3161,10 @@ mod unix {
                 spawned_at_ms: witness.spawned_at_ms,
                 spawned_from: spec.program.clone(),
                 launch_spec_digest: LaunchSpecDigest(witness.launch_spec_digest.0),
+                start_digest: witness
+                    .start_digest
+                    .as_ref()
+                    .map(|digest| take_over::StartDigest(digest.0)),
                 spawned_file_identity: witness.spawned_file_identity.as_ref().map(|identity| {
                     SpawnedFileIdentity {
                         device: identity.device,
@@ -3313,6 +3368,8 @@ mod unix {
                 resume_token_sha256: HexBytes([9; 32]),
                 launch_nonce_sha256: None,
                 launch_spec_digest: HexBytes([3; 32]),
+                start_digest: None,
+                first_settings_digest: None,
                 spawned_file_identity: None,
                 program_key: ProgramKey {
                     incarnation: "old-image".into(),
@@ -5200,9 +5257,18 @@ mod unix {
             crate::server::ServerAuth,
             subc_transport::ConnectionInfo,
         ) {
-            let router = Arc::new(crate::Router::with_control_handler(Arc::new(
+            wire_router_with(
                 crate::ControlHandler::new(registry.clone()).with_supervisor(handle.clone()),
-            )));
+            )
+        }
+        fn wire_router_with(
+            handler: crate::ControlHandler,
+        ) -> (
+            Arc<crate::Router>,
+            crate::server::ServerAuth,
+            subc_transport::ConnectionInfo,
+        ) {
+            let router = Arc::new(crate::Router::with_control_handler(Arc::new(handler)));
             let info = subc_transport::ConnectionInfo {
                 schema: subc_transport::SCHEMA_VERSION,
                 wire_version: Some(subc_protocol::PROTOCOL_VERSION),
@@ -5591,6 +5657,184 @@ mod unix {
             );
             std::fs::write(scratch.join("finish"), []).unwrap();
             listener.abort();
+        }
+
+        /// What the next image gets to read about a child.
+        enum HandedOver {
+            AsWritten,
+            AnotherBase,
+            NoBase,
+        }
+
+        /// Hand a running child over with the real writer, and let the next
+        /// image take it with the real reader. `None` when that image refuses
+        /// the child, else whether the same process resumed.
+        async fn hand_over(protected: bool, handed_over: HandedOver) -> Option<bool> {
+            use crate::{local_listener::BoundLocalListener, server::serve_local_listener};
+            use subc_protocol::{FrameType, ModuleHelloAckBody};
+
+            let scratch = ScratchDir::new("gu");
+            let log_path = scratch.join("adoption.log");
+            let _trace = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_writer(Mutex::new(std::fs::File::create(&log_path).unwrap()))
+                    .finish(),
+            );
+            let id = "sample";
+            let mut spec = spec(id, &scratch);
+            spec.program = crate::config_gate::program::native_fixture_for_test();
+            spec.args = vec!["relay".into(), scratch.path().display().to_string()];
+            spec.protocol = ModuleProtocol::Subc;
+            let owner = gated_owner_tests::gated_owner(scratch.path(), &spec, protected);
+
+            let old_handle = SupervisorHandle::new();
+            old_handle.capture_registration_channels_for_test();
+            let old_registry = Arc::new(Registry::default());
+            let (router, auth, info) = wire_router(&old_registry, &old_handle);
+            let old_path = scratch.join("old-roster");
+            let old_supervisor =
+                Supervisor::new_for_test(old_registry.clone(), RestartPolicy::default())
+                    .with_handle(old_handle.clone())
+                    .with_config_runtime(owner.clone())
+                    .with_live_children_record(&old_path);
+            let child = spawn_child_async(&spec, &old_supervisor.runtime_config()).await;
+            #[allow(unused_mut)]
+            let mut child = child.unwrap();
+            #[cfg(target_os = "macos")]
+            child.confirm_privacy_exec().await;
+            assert_eq!(child.spawn_failure, None);
+            wait_until(|| scratch.join("started").is_file()).await;
+            let registration = old_handle.registration_for_test(id).unwrap();
+            let mut peer = wire_registration(&router, &auth, &info, registration).await;
+            let ack = wire_hello(&mut peer, id, None).await;
+            assert_eq!(ack.header.ty, FrameType::HelloAck);
+            let token = serde_json::from_slice::<ModuleHelloAckBody>(&ack.body)
+                .unwrap()
+                .resume_token
+                .unwrap();
+
+            let carried = select_child(&child, &old_registry, Some(&old_handle)).unwrap();
+            assert_eq!(carried.store_gated, protected);
+            assert_eq!(carried.admission_base_digest.is_some(), protected);
+            let wire = serde_json::to_vec(&carried).unwrap();
+            let mut carried: ChildWitness = serde_json::from_slice(&wire).unwrap();
+            match handed_over {
+                HandedOver::AsWritten => {}
+                HandedOver::AnotherBase => {
+                    carried.admission_base_digest = Some(HexBytes([4; 32]));
+                }
+                HandedOver::NoBase => carried.admission_base_digest = None,
+            }
+            let row = live_children::read_record_entries(&old_path)
+                .unwrap()
+                .0
+                .remove(0);
+            drop(peer);
+            let ReconciledChild::Adopt(prepared) = reconcile_child(carried, Some(&row)).unwrap()
+            else {
+                panic!("a running child should be adopted");
+            };
+
+            let roster_path = scratch.join("roster");
+            live_children::write_record_with_reasons(&roster_path, &[row], BTreeMap::new())
+                .unwrap();
+            let registry = Arc::new(Registry::default());
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.into()]);
+            let restart = RestartPolicy::new(0, Duration::from_secs(60));
+            let supervisor = Supervisor::new_for_test(registry.clone(), restart)
+                .with_handle(handle.clone())
+                .with_config_runtime(owner.clone());
+            supervisor.child_roster.record_to_with_adopted(
+                roster_path,
+                &live_children::AdoptedPids::from_classes([child.pid], []),
+            );
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    Some(0),
+                    restart,
+                    Duration::from_secs(30),
+                )
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            supervisor
+                .start_adopted_after_upgrade(
+                    registered,
+                    *prepared,
+                    [None, None],
+                    [1; 16],
+                    deadline,
+                    true,
+                )
+                .await
+                .unwrap();
+            let log = std::fs::read_to_string(&log_path).unwrap();
+            let module = handle.get(id).unwrap();
+            if log.contains("carried program binding does not match the active configuration") {
+                wait_until(|| module.status().unwrap().pid != Some(child.pid)).await;
+                let _ = module.stop().await;
+                return None;
+            }
+            assert!(!log.contains("needs a fresh admission"), "{log}");
+
+            let (router, auth, info) = wire_router_with(
+                crate::ControlHandler::new(registry.clone())
+                    .with_supervisor(handle.clone())
+                    .with_config_runtime(owner),
+            );
+            let path = scratch.join("s");
+            let listener = BoundLocalListener::Unix {
+                listener: std::os::unix::net::UnixListener::bind(&path).unwrap(),
+                path,
+            };
+            let listener = tokio::spawn(serve_local_listener(listener, router, auth));
+            // The program itself connects, because the service looks at who
+            // resumes. It passes on what this test says.
+            let speaks = tokio::net::UnixListener::bind(scratch.join("t")).unwrap();
+            let (mut peer, _) = timeout(Duration::from_secs(5), speaks.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            subc_transport::authenticate_client(&mut peer, &info, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let ack = wire_hello(&mut peer, id, Some(&token)).await;
+            let resumed = ack.header.ty == FrameType::HelloAck
+                && registry.get_module(id).unwrap().is_some()
+                && module.status().unwrap().pid == Some(child.pid);
+            listener.abort();
+            let _ = module.stop().await;
+            Some(resumed)
+        }
+
+        #[tokio::test]
+        async fn a_child_under_an_approval_resumes_in_the_next_image() {
+            assert_eq!(hand_over(true, HandedOver::AsWritten).await, Some(true));
+        }
+
+        #[tokio::test]
+        async fn a_child_under_another_approval_starts_again() {
+            assert_eq!(hand_over(true, HandedOver::AnotherBase).await, None);
+        }
+
+        #[tokio::test]
+        async fn a_child_whose_approval_was_not_handed_over_starts_again() {
+            assert_eq!(hand_over(true, HandedOver::NoBase).await, None);
+        }
+
+        #[tokio::test]
+        async fn a_child_without_an_approval_resumes_as_before() {
+            assert_eq!(hand_over(false, HandedOver::AsWritten).await, Some(true));
+        }
+
+        #[test]
+        fn a_handed_over_approval_is_a_plain_sha256() {
+            let base = subc_config::raw_digest(b"program");
+            let hex = admission_base_digest(&base).unwrap().to_string();
+            assert_eq!(format!("sha256:{hex}"), base.as_str());
         }
 
         #[tokio::test]

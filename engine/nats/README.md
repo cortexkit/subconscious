@@ -21,7 +21,7 @@ shuts down the server and exits within five seconds.
 ## Build and test
 
 Install Go 1.26.4 and `patch`, then run from the repository root. A build for Windows
-also needs the repository's Rust toolchain: `crates/windows-program-info` writes the
+also needs the repository's Rust toolchain: `program-info` writes the
 name, version and icon that Windows shows for the program.
 
 ```sh

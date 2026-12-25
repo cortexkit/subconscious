@@ -428,8 +428,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     };
     let module_status = || format!("ck module status {id}");
     let module_logs = || format!("ck module stderr {id}");
-    let undo = || {
-        let row = P::say(&finding.summary);
+    let undo = |message: &str| {
+        let row = P::say(message);
         match &report.offer {
             Some(offer) if text("window_id") == Some(offer.window_id.as_str()) => {
                 row.command("Undo it", &offer.command)
@@ -512,7 +512,14 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }
-        (Layer::Service, "network.inspected" | "network.proxy_failed" | "network.proxy_script") => P::say(&finding.summary).hint(text("hint")),
+        (Layer::Service, "network.inspected" | "network.proxy_failed" | "network.proxy_script" | "network.proxy_unusable") => P::say(&finding.summary).hint(text("hint")),
+        (Layer::Service, "network.proxy_only_here") => {
+            let said = P::say(&finding.summary).hint(text("hint"));
+            match text("command") {
+                Some(command) => said.run(command),
+                None => said,
+            }
+        }
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
         (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
@@ -528,7 +535,12 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(format!("Only {space:.1} GB is free on the disk holding the stack's data. Free some space before updating"))
         }
         (Layer::Disk, "disk.folder_permissions") => P::say("The stack's data, settings or connection files are accessible to other users. Restrict access to the affected location"),
-        (Layer::Window, "window.unhealthy_update" | "window.interrupted" | "window.revert_interrupted") => undo(),
+        (Layer::Window, "window.unhealthy_update") => {
+            let module = text("module").map_or(owner, |module| report_module_name(report, module));
+            let title = text("title").unwrap_or_default();
+            undo(&format!("{module} was unhealthy after an update ({title})"))
+        }
+        (Layer::Window, "window.interrupted" | "window.revert_interrupted") => undo(&finding.summary),
         (Layer::Window, "window.reverting") if finding.severity == Severity::Warning => P::say(&finding.summary).run("ck upgrade --undo --list"),
         (Layer::Module, "module.hub_not_set_up") => {
             let row = P::say("This computer has no shared hub yet, so rooms, Fonso locations and memory can't be shared");

@@ -107,6 +107,8 @@ pub struct RuntimeOwner {
     #[cfg(test)]
     after_settings_decline_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
+    /// What the log said last about the proxy that modules get.
+    logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
     policy_root_ledger: Option<std::path::PathBuf>,
     policy_root_unstamped: Mutex<crate::policy_root::Section>,
     #[cfg(test)]
@@ -521,6 +523,9 @@ struct OwnerState {
     /// What was read for the plan that turns Settings protection on without a
     /// question, just before its approval is published.
     standard_evidence: Option<(Digest, standard_judge::Evidence)>,
+    /// What the approval that turned Settings protection on found out about the
+    /// processes that ran then. Empty without such an approval.
+    take_over: BTreeMap<String, take_over::RunningStart>,
     latest_explicit_settings_request: u64,
     pending_settings_card_reason: Option<String>,
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
@@ -1063,6 +1068,9 @@ pub(crate) mod standard_judge;
 pub(crate) use release_settings::carried_settings;
 #[path = "proposals.rs"]
 mod proposals;
+#[path = "take_over.rs"]
+pub(crate) mod take_over;
+
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_observation.rs"]
@@ -1200,6 +1208,7 @@ impl RuntimeOwner {
         let delivery_changed = std::sync::Arc::new(tokio::sync::Notify::new());
         let owner = Self {
             user_file_refusals: Mutex::new(BTreeMap::new()),
+            logged_proxy: Mutex::new(None),
             #[cfg(test)]
             user_file_test_idle: Mutex::new(None),
             #[cfg(test)]
@@ -1261,6 +1270,7 @@ impl RuntimeOwner {
                 pending_settings_card: None,
                 open_settings_approval: None,
                 standard_evidence: None,
+                take_over: BTreeMap::new(),
                 latest_explicit_settings_request: 0,
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
@@ -2561,6 +2571,16 @@ impl RuntimeOwner {
             );
         }
         let daemon_fields = prepared.daemon_review_fields()?;
+        if matches!(prepared.kind, PlanKind::Change | PlanKind::Rollback(_)) {
+            // The service uses its own settings at once, so they need no row in the
+            // table of transitions. Only what it hands to modules at their start does.
+            active_fields.extend(
+                daemon_fields
+                    .iter()
+                    .filter(|field| field.apply == subc_config::ApplyKind::NextSupervision)
+                    .cloned(),
+            );
+        }
         let refusals = prepared.daemon_capture_refusals();
         let programs = std::mem::take(&mut prepared.programs);
         let standard = prepared.standard.take();
@@ -3010,6 +3030,13 @@ impl RuntimeOwner {
                 StoreState::StoreMissing | StoreState::StoreUnverified
             );
         let unstamp_hints = recovery::changed_file_views(self, &mut state, &current);
+        // Only a service that knew before that protection was off can tell how
+        // its processes were started.
+        let running = if was_unstamped && !was_recovery {
+            self.judge_running(&mut state, &current)
+        } else {
+            BTreeMap::new()
+        };
         #[cfg(test)]
         let publication_hook = state.publication_hook.take();
         #[cfg(test)]
@@ -3168,6 +3195,7 @@ impl RuntimeOwner {
                 state.settings_review_errors_base = None;
                 state.last_settings_decline = None;
                 state.stamp_channel_cutover = false;
+                state.take_over.clear();
                 state.reconciled_entries.clear();
                 state.unstamp_hints.extend(unstamp_hints);
             }
@@ -3176,6 +3204,7 @@ impl RuntimeOwner {
         }
         if stamped_files {
             state.stamp_channel_cutover = true;
+            state.take_over = running;
             let connections: Vec<_> = state.active_declarations.values().copied().collect();
             state.delivery.remember_stamp_connections(connections);
         }

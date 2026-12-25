@@ -190,6 +190,9 @@ impl SupervisorHandle {
         // A gated module's channel must carry a verified program. Gating changes
         // only when the configuration gate is stamped or unstamped, never with
         // this launch, so read it before taking any lock.
+        if self.awaits_take_over(spawn) {
+            return Err(ResourceCommitError::Busy);
+        }
         if self.module_is_gated(id) && !spawn.has_program_binding() {
             return Err(ResourceCommitError::Changed);
         }

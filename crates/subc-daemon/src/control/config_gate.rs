@@ -238,6 +238,24 @@ impl PrivilegedRequest for ConfigControlRequest {
     }
 }
 
+/// Report a change that running modules don't have yet like one that the running
+/// service doesn't have yet: `ck stack restart` helps in both cases.
+fn with_module_restarts(
+    applied: Result<ConfigControlResponse, GateError>,
+    waits_for_starts: bool,
+) -> Result<ConfigControlResponse, GateError> {
+    applied.map(|applied| match applied {
+        ConfigControlResponse::Applied {
+            generation,
+            restart_required,
+        } => ConfigControlResponse::Applied {
+            generation,
+            restart_required: restart_required || waits_for_starts,
+        },
+        other => other,
+    })
+}
+
 impl ControlHandler {
     fn settings_platform(&self) -> &'static str {
         #[cfg(test)]
@@ -1332,13 +1350,20 @@ impl ControlHandler {
                     return Ok(result);
                 }
                 let apply_digest = digest.clone();
+                // Applying removes the plan, so ask first.
+                let waits_for_starts = runtime
+                    .on_blocking({
+                        let digest = digest.clone();
+                        move |owner| Ok(owner.plan_waits_for_module_starts(&digest))
+                    })
+                    .await?;
                 if let Some(generation) = runtime
                     .apply_control_edits(apply_digest, settings.clone())
                     .await?
                 {
                     return Ok(ConfigControlResponse::Applied {
                         generation,
-                        restart_required: false,
+                        restart_required: waits_for_starts,
                     });
                 }
                 let connection = ctx.connection_id;
@@ -1523,7 +1548,7 @@ impl ControlHandler {
                         ));
                     }
                     // Approval publication keeps several guards across awaits.
-                    Box::pin(self.finish_config_apply(
+                    let applied = Box::pin(self.finish_config_apply(
                         ctx,
                         runtime,
                         challenge,
@@ -1533,9 +1558,10 @@ impl ControlHandler {
                         true,
                         settings,
                     ))
-                    .await
+                    .await;
+                    with_module_restarts(applied, waits_for_starts)
                 } else {
-                    Box::pin(self.finish_config_apply(
+                    let applied = Box::pin(self.finish_config_apply(
                         ctx,
                         runtime,
                         challenge,
@@ -1545,7 +1571,8 @@ impl ControlHandler {
                         false,
                         settings,
                     ))
-                    .await
+                    .await;
+                    with_module_restarts(applied, waits_for_starts)
                 }
             }
             ConfigControlRequest::PlanProgram { module_id } => {

@@ -124,6 +124,8 @@ struct State {
     recovering: bool,
     /// This run turned settings protection on.
     protected: bool,
+    /// What the person reads about its failure.
+    failure: Option<String>,
 }
 
 impl UpdateRun {
@@ -181,6 +183,7 @@ impl UpdateRun {
                 last_prompt: None,
                 recovering: false,
                 protected: false,
+                failure: None,
             }),
         })))))
     }
@@ -282,6 +285,19 @@ impl UpdateRun {
     /// person.
     pub fn error(&self, code: &str, sentence: &str, retry: bool, detail: Option<&str>) {
         self.write("error", error(code, sentence, retry, detail));
+        self.state().failure = Some(sentence.to_owned());
+    }
+
+    /// The same for a person at a terminal, with the reason and the file that has
+    /// every step.
+    pub fn failure_for_terminal(&self, reason: &str) -> Option<String> {
+        let state = self.state();
+        let mut text = state.failure.clone()?;
+        text += &format!("\nReason: {}", reason.trim_start_matches("refusal: "));
+        if let Some(log) = &state.log {
+            text += &format!("\nDetails: {}", log.path().display());
+        }
+        Some(text)
     }
 
     pub fn nothing_changed(&self, reason: &str) {

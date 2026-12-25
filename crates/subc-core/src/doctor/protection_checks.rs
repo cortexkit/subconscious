@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::setup::settings_protection::{Standing, WHERE};
+use crate::setup::settings_protection::{where_to_turn_on, Standing};
 
 use super::report::{Finding, Layer, Severity};
 
@@ -45,7 +45,10 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
             (
                 OFF,
                 Severity::Info,
-                format!("Settings protection is off.{why} {WHERE}"),
+                format!(
+                    "Settings protection is off.{why} {}",
+                    where_to_turn_on(&reasons)
+                ),
                 None,
                 reasons,
             )
@@ -84,6 +87,15 @@ mod tests {
                 "Third.".into()
             ])),
             "Settings protection is off. First. Second. Turn it on in Alfonso: Settings, Settings protection."
+        );
+        let proxy = subc_daemon::proxy_setting::UNCONFIRMED;
+        assert_eq!(
+            summary(Standing::NotStandard(vec![proxy.into()])),
+            "Settings protection is off. This computer uses a proxy for CortexKit that nobody has confirmed yet. Turn it on with ck config protect on."
+        );
+        assert!(
+            summary(Standing::NotStandard(vec![proxy.into(), "Second.".into()]))
+                .contains("in Alfonso")
         );
         assert!(summary(Standing::Ready).contains("ck setup turns it on"));
         assert!(summary(Standing::NobodyToAsk("Do this.".into())).ends_with("Do this."));

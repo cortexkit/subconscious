@@ -1137,6 +1137,12 @@ the sentence of a code that it doesn't know.
 | `process_not_checked` | The service hasn't confirmed that the running process, which said what settings the module has, runs the module's program file. After a start this takes a moment, so ask again after a few seconds. If it stays, restart the module. |
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 
+A `proxy` in `daemon.jsonc` is always such a difference (`setting_changed`), also
+when Setup wrote it, because the service can't tell who wrote it. If it's the only
+one, "Verify it's you" at this computer approves the plan instead of the review:
+"Turn on Settings protection, and use the proxy http://proxy.example:8080 (not for
+intranet.example)". `ck config protect on` asks it.
+
 The members are for display and outside the digest. What decides is the service's
 own judgement: when the plan is applied, it looks at everything again and judges
 exactly the bytes that it then approves. If anything has changed since the plan,
@@ -1147,6 +1153,40 @@ The table of standard entries is in `crates/subc-daemon/src/config_gate/standard
 
 Samples are `stamp-plan.standard.json` and `stamp-plan.not-standard.json` in
 [`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
+
+#### What happens to running modules
+
+When Settings protection goes on, a module's process keeps running if a start
+under the new approval would give exactly the same process. Its routes stay open,
+and requests on them are answered. From then on it's treated like a process that
+was started under the approval. Every other process is stopped and started again.
+The rule is the same for a standard installation and for a review in Alfonso.
+
+The service decides this from what it knows itself, never from what the process
+says. All of this must hold:
+
+- The service started the process, or got it from the service before it in an
+  in-place upgrade together with these facts.
+- The process was proven at its start to run a release, and that is the approved
+  program, with nothing but its one file. That very file is still in its place. A
+  copy with the same bytes doesn't count. If protection was on before, the check
+  from that time counts instead, also for a program that isn't a release.
+- Program path, arguments, environment, working folder, protocol and container are
+  those that a start would use now. The environment includes what the module
+  inherits from the service, and the `proxy` from `daemon.jsonc`. So if Setup writes
+  a proxy and turns protection on in one step, every module starts again.
+- The module registered over its private channel, and nothing used its launch
+  nonce to act in its name. A start under an approval gets no nonce.
+- Nothing differs in the settings that the module reads only at its start,
+  compared with those that this process was given first. A module that takes
+  another changed setting while it runs gets `config.changed`, as usual.
+
+`config.apply` answers when the last module is done. If all of them keep running,
+that is at once.
+
+A process that an older service handed over in an in-place upgrade is started
+again, because an older service doesn't say how it was started. The logs of the
+service name the reason for every module that is replaced.
 
 #### Turning Settings protection off
 
@@ -1169,11 +1209,18 @@ one:
   their programs are current releases, and nothing else changes.
 - `removed` names modules that are gone from the file, together with their
   settings. A plan either removes modules or adds and repairs them.
+- A changed `proxy` in `daemon.jsonc` may come with either, because Setup writes it
+  in the same run. If anything else in that file changes, the plan has no
+  `module_set`.
 
 "Verify it's you" at this computer then approves the plan, with one question for
 all modules: "Add Usage Limits and Voice and Media to CortexKit" It names as many
 as fit, and then says "and 3 more". Without a way to ask here, only the review in
-Alfonso is left. The parts that are always installed can't be removed this way;
+Alfonso is left. A proxy that changes, too, stands whole at the end of the question:
+", and use the proxy http://proxy.example:8080 (not for intranet.example)" or
+", and stop using the proxy http://proxy.example:8080". Modules can be counted
+instead of named, the proxy can't be shortened. If it doesn't fit into 140
+characters, the review in Alfonso is left. The parts that are always installed can't be removed this way;
 `config.apply` answers `always_installed` with a sentence.
 
 A module says which settings it has when it runs, so after its entry was approved.
@@ -1244,7 +1291,11 @@ field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you alone. Rollback, declaration changes and program changes are
-never small. An unstamp and a plan with `module_set` have questions of their own. No legacy
+never small. An unstamp and a plan with `module_set` have questions of their own. So
+has a plan that changes only `proxy` in `daemon.jsonc`, address and exceptions
+together: "Use the proxy http://proxy.example:8080 for CortexKit's connections (not
+for intranet.example)" or "Stop using the proxy http://proxy.example:8080 for
+CortexKit's connections", if it fits into 140 characters. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
 plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
@@ -1768,7 +1819,8 @@ boundary is the next deliberate daemon start; status compares approved entries
 with the supervisor's in-force configuration and reports known differences by
 `module_id` and `entry` in `approved_but_inactive`. Sensitive values are
 fingerprinted, not printed. A `restart_required: true` apply reply means the
-applied generation includes such a deferred daemon configuration change.
+applied generation includes such a deferred daemon configuration change, or a change
+of `proxy` in `daemon.jsonc`, which each module gets at its next start.
 A start uses the approved copy of `subc.jsonc`, so an edit that nobody approved
 has no effect after a restart either.
 

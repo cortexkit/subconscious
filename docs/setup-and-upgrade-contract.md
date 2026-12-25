@@ -800,6 +800,12 @@ nobody and answers that the change waits. The person gets a card in Alfonso that
 shows what differs between the files and the approved settings. So setup leaves
 the files as it wrote them; putting them back would empty that card.
 
+The proxy setting that setup writes (see `proxy` in
+[operating-the-daemon.md](operating-the-daemon.md#safety-levels-and-live-daemon-settings))
+is part of step 2 and of that one question. With protection off, it belongs to the
+transaction of the first part that this run changes, or to one of its own if none
+does, so a part that fails takes it back.
+
 Removing modules goes through the same single plan. The programs are deleted only
 after it was applied.
 

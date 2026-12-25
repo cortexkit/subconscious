@@ -534,8 +534,7 @@ pub(super) fn refused_with(
     };
     approved
         .modules()
-        .into_iter()
-        .filter_map(|module| Some((module.clone(), check(&module).err()?)))
+        .filter_map(|module| Some((module.clone(), check(module).err()?)))
         .collect()
 }
 

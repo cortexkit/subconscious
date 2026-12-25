@@ -3231,7 +3231,7 @@ impl RuntimeOwner {
                 state.store.status().state,
                 StoreState::StoreMissing | StoreState::StoreUnverified
             );
-        let unstamp_hints = recovery::changed_file_views(self, &mut state, &current);
+        let unstamp_hints = recovery::changed_file_views(self, &state, &current);
         // Only a service that knew before that protection was off can tell how
         // its processes were started. While it leaves a recovery, it admits no
         // start, and so keeps no process either, whatever is found here.

@@ -220,7 +220,7 @@ impl Envelope {
     /// Serialize the envelope and seal it. The format writes the MAC as the last
     /// member, and it covers exactly the bytes without it. That binds the mode
     /// and format as well as the body in the crash window before anchoring.
-    fn to_bytes(&mut self, key: Option<&StoreKey>) -> Result<Vec<u8>, StoreError> {
+    fn sealed_bytes(&mut self, key: Option<&StoreKey>) -> Result<Vec<u8>, StoreError> {
         self.mac = None;
         let mut bytes = serde_json::to_vec(self).map_err(StoreError::serialization)?;
         if let Some(key) = key {
@@ -1270,7 +1270,7 @@ impl ConfigStore {
         #[cfg(not(test))]
         let limit = STORE_BYTE_LIMIT;
         let bytes = loop {
-            let bytes = envelope.to_bytes(key.as_ref().map(|key| &key.key))?;
+            let bytes = envelope.sealed_bytes(key.as_ref().map(|key| &key.key))?;
             if bytes.len() <= limit {
                 break bytes;
             }

@@ -314,6 +314,9 @@ impl Rig {
                     format!("#!/bin/sh\necho '{binary} {CORE}'\n").as_bytes(),
                 ),
                 "ck-mc" => executable(&path, &module_release(binary, "1.0.0", "old")),
+                // Like the real one it has settings, and it runs the code of
+                // others, so the service treats it in a way of its own.
+                "ck-subc-mcp" => executable(&path, &module_release(binary, "0.1.0", "old")),
                 _ => {
                     let version = if component == "core" {
                         "0.1.0"

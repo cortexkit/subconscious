@@ -19,6 +19,7 @@
 - `ck upgrade --undo` finishes also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the undo goes on. Until now CortexKit could stay off with only some of its files put back.
 - After a power loss in the middle of an update, `ck upgrade --last` and Alfonso say that this update was cut off. They named the update before it, because the new one's record hadn't reached the disk. The record is saved now before the first program is exchanged, and an empty one counts as an update that was cut off.
 - After an update that was cut off, `ck upgrade` goes on in the same call. It says that the last update was cut off and that the part at which it stopped has its old version again or is finished now. Until now it only said "rolled back" and asked for a second `ck upgrade`. If `ck` itself was put back, that one does the rest.
+- After `ck upgrade --check` named a new version, the look at that update (`ck upgrade --dry-run`, or in Alfonso) could show the list from before for up to ten minutes. Starting the update then said that the list had changed.
 
 ## 0.25.39
 

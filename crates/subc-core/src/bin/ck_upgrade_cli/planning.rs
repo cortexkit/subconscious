@@ -237,9 +237,10 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             });
         }
     };
-    if out == Out::Nobody || request.run.is_some() {
-        // A run that refuses an old plan sends the person back to the review,
-        // which would otherwise answer with the old list again.
+    if check || out == Out::Nobody || request.run.is_some() {
+        // The review answers with the list that was read last. After a check it
+        // must not show an older one than the check did. And a run that refuses
+        // an old plan sends the person back to the review.
         source.checked_at_ms(&cache);
     }
     // Availability is a signed-index observation, not an activation attempt.

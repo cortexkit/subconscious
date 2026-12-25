@@ -1147,6 +1147,18 @@ fn upgrade_review_answers_from_the_last_check_while_that_is_fresh() {
     assert_eq!(count(), 3);
 }
 
+/// `ck upgrade --check` names a new version, so the review right after it can't
+/// show the plan of the list before.
+#[test]
+fn upgrade_review_shows_no_older_list_than_the_last_check() {
+    let install = Install::new();
+    let old = install.digest(&release_with_app(false));
+    let (newer, _) = new_ck(&install);
+    assert_eq!(install.digest(&newer), old, "the kept list is fresh");
+    assert_exit(&install.run(&newer, &["upgrade", "--check"]), 0);
+    assert_ne!(install.digest(&newer), old);
+}
+
 #[test]
 fn upgrade_review_says_why_nothing_can_be_planned() {
     let install = Install::new();

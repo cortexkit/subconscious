@@ -13,6 +13,8 @@
 - Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.11.9).
 - `ck doctor` also checks the databases of parts that aren't running, for example after a crash (`cortexkit-doctor` 0.7.4). A part does so once it's built with that version, too.
 - Shared settings go on after your approval key was replaced: the service prepares them, and the Alfonso app has them signed with the new key. Without that, a computer that joined later could miss a shared limit (`subc-daemon` 0.73.3).
+- An update of the service leaves no module switched off that should run (`subc-daemon` 0.73.3): not after an update that failed, not when a module has to start again while the service is busy, and not a module that had failed before the update.
+- `ck module rescan` applies every change that it can, and names all modules that failed.
 
 ## 0.25.38
 

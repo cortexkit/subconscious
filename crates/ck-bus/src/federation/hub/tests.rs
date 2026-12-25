@@ -2,6 +2,7 @@
 //! instance and the vault.
 
 use std::{
+    cell::RefCell,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -16,12 +17,15 @@ use nkeys::KeyPair;
 use serde_json::{json, Value};
 use subc_client_rs::HandlerOutcome;
 use subc_protocol::{manifest::ModuleManifest, Principal};
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::Instant,
+};
 
 use super::{
     area::{issued, HubArea, HubDeps, HubFiles, HubTiming},
     cert::{certificate_public_key, spki_sha256_hex},
-    conf::{HubPorts, HUB_ADMIN_PORT, HUB_LEAF_PORT},
+    conf::{admin_port, port_is_free, with_admin_port, HubPorts, HUB_ADMIN_PORT, HUB_LEAF_PORT},
     devices::Devices,
     grant::leaf_permissions,
     handler::{advertise, forwarded_computer, query, Caller},
@@ -121,6 +125,11 @@ struct FakeServer {
     /// The vault refuses the key a connection to the instance is signed with.
     key_refused: AtomicBool,
     leaf_reads: AtomicUsize,
+    /// The admin port of every request, and how often the kept connections were let go.
+    asked_at: Mutex<Vec<u16>>,
+    disconnects: AtomicUsize,
+    /// The next connection or leaf count answers only after this.
+    answers_after: Mutex<Option<Arc<Notify>>>,
     /// Every connection that was opened for release requests, and whether each is usable.
     releases: Mutex<Vec<Arc<AtomicBool>>>,
 }
@@ -140,16 +149,28 @@ impl FakeServer {
         let live = opened.iter().filter(|open| Arc::strong_count(open) > 1);
         (opened.len(), live.count())
     }
+
+    fn asked(&self, record: &HubRecord) {
+        self.asked_at.lock().unwrap().push(record.ports().admin);
+    }
+
+    async fn wait(&self) {
+        let answers_after = self.answers_after.lock().unwrap().take();
+        if let Some(answers_after) = answers_after {
+            answers_after.notified().await;
+        }
+    }
 }
 
 #[async_trait]
 impl HubServer for FakeServer {
     async fn apply_account(
         &self,
-        _record: &HubRecord,
+        record: &HubRecord,
         account_public: &str,
         jwt: &str,
     ) -> Result<(), KeyFailure> {
+        self.asked(record);
         if self.down.load(Ordering::SeqCst) {
             return Err("the hub instance is not up".into());
         }
@@ -162,9 +183,10 @@ impl HubServer for FakeServer {
 
     async fn ensure_streams(
         &self,
-        _record: &HubRecord,
+        record: &HubRecord,
         streams: &[HubStream],
     ) -> Result<std::collections::BTreeMap<String, Vec<HubName>>, KeyFailure> {
+        self.asked(record);
         if self.down.load(Ordering::SeqCst) {
             return Err("the hub instance is not up".into());
         }
@@ -179,19 +201,27 @@ impl HubServer for FakeServer {
 
     async fn serve_releases(
         &self,
-        _record: &HubRecord,
+        record: &HubRecord,
     ) -> Result<Box<dyn ReleaseConnection>, KeyFailure> {
+        self.asked(record);
+        self.wait().await;
         let usable = Arc::new(AtomicBool::new(true));
         self.releases.lock().unwrap().push(usable.clone());
         Ok(Box::new(FakeReleases(usable)))
     }
 
-    async fn leaf_count(&self, _record: &HubRecord) -> Result<usize, KeyFailure> {
+    async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure> {
+        self.asked(record);
+        self.wait().await;
         self.leaf_reads.fetch_add(1, Ordering::SeqCst);
         if self.key_refused.load(Ordering::SeqCst) {
             return Err(refusal());
         }
         Ok(self.leafs.load(Ordering::SeqCst))
+    }
+
+    async fn disconnect(&self) {
+        self.disconnects.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -341,6 +371,7 @@ impl Fixture {
         assert_eq!(area.identity_json().unwrap()["leaf_port"], json!(leaf));
         let local: &dyn LocalHub = area;
         assert_eq!(local.identity().await.unwrap().leaf_port, leaf);
+        assert_eq!(local.leaf_port(), Some(leaf));
         assert_eq!(self.record().ports(), HubPorts { leaf, admin });
         let conf = std::fs::read_to_string(self.files.server_conf()).unwrap();
         assert!(
@@ -1153,6 +1184,10 @@ async fn each_op_answers_only_its_admitted_caller() {
         json!({ "message_b64": URL_SAFE_NO_PAD.encode(certificate_verify(32)), "scheme": "ed25519" }),
     );
     let identity = request("ckbus.hub_identity_read", json!({}));
+    let port_taken = request(
+        "ckbus.hub_port_taken",
+        json!({ "generation": 1, "port": HUB_LEAF_PORT }),
+    );
     let issue = request("ckbus.hub_leaf_issue", json!({ "leaf_nkey": leaf_nkey() }));
     let hub = caller(reserved("nats-hub"), "ck-nats-server");
     let callosum = caller(reserved("callosum"), "callosum");
@@ -1165,6 +1200,17 @@ async fn each_op_answers_only_its_admitted_caller() {
         outcome_code(query(&fixture.area, &leaf, Some(&callosum), &tls).await),
         "not admitted"
     );
+    assert_eq!(
+        outcome_code(query(&fixture.area, &leaf, Some(&hub), &port_taken).await),
+        r#"response {"result":{"changed":false}}"#
+    );
+    let direct = caller(Some(Principal::Direct), "ck-nats-server");
+    for refused in [Some(&callosum), Some(&peer), Some(&direct), None] {
+        assert_eq!(
+            outcome_code(query(&fixture.area, &leaf, refused, &port_taken).await),
+            "not admitted"
+        );
+    }
     assert!(
         outcome_code(query(&fixture.area, &leaf, Some(&callosum), &identity).await)
             .starts_with("response")
@@ -1334,6 +1380,7 @@ fn the_share_and_the_watch_are_declared() {
     let manifest = advertise(manifest);
     assert!(manifest.is_watch_operation("ckbus.hub_server_watch"));
     for op in [
+        "ckbus.hub_port_taken",
         "ckbus.hub_tls_sign",
         "ckbus.hub_identity_read",
         "ckbus.hub_leaf_issue",
@@ -1414,4 +1461,351 @@ async fn a_running_hub_asks_less_often_for_keys_it_may_no_longer_use() {
     let leafs = || fixture.server.leaf_reads.load(Ordering::SeqCst);
     let polls = seconds_asked(&fixture, began, 3_000..=5_000, leafs).await;
     assert!(polls.len() <= 4, "{polls:?}");
+}
+
+thread_local! {
+    /// The ports another program holds, for the test on this thread.
+    static TAKEN: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+}
+
+fn take(ports: &[u16]) {
+    TAKEN.set(ports.to_vec());
+}
+
+/// A hub that runs on the usual ports, on a computer where only `take` takes ports.
+async fn running_hub() -> Fixture {
+    take(&[]);
+    let vault = KeyVault::default();
+    mint_hub_keys(&vault);
+    let fixture = Fixture::with_ports(
+        HubTiming::default(),
+        None,
+        vault,
+        subc_os::FIRST_ACCOUNT,
+        |port| !TAKEN.with_borrow(|taken| taken.contains(&port)),
+    );
+    fixture.become_hub().await;
+    fixture
+        .assert_ports(&fixture.area, HUB_LEAF_PORT, HUB_ADMIN_PORT)
+        .await;
+    fixture
+}
+
+impl Fixture {
+    async fn report(&self, port: u16) -> bool {
+        self.area
+            .port_taken(self.area.current().generation, port)
+            .await
+    }
+
+    /// Every file the hub keeps, by name.
+    fn hub_files(&self) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        [
+            self.files.server_conf(),
+            self.files.operator_jwt(),
+            record::record_path(&self.files.store_root),
+        ]
+        .into_iter()
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect()
+    }
+}
+
+/// Only the ports change: the accounts, keys, certificate, issued records and revocations
+/// stay, and so does every other byte of `server.conf`.
+#[tokio::test]
+async fn a_taken_port_moves_the_hub_and_changes_nothing_else() {
+    for taken in [
+        &[HUB_ADMIN_PORT][..],
+        &[HUB_LEAF_PORT],
+        &[HUB_LEAF_PORT, HUB_ADMIN_PORT],
+    ] {
+        let fixture = running_hub().await;
+        let (first, second) = (leaf_nkey(), leaf_nkey());
+        fixture.area.leaf_issue(PEER_FP, &first).await.unwrap();
+        // A new key revokes the first one.
+        fixture.area.leaf_issue(PEER_FP, &second).await.unwrap();
+        let before = fixture.record();
+        assert!(before.revocations.contains_key(&first));
+        assert!(before.issued.contains_key(PEER_FP));
+        let files = fixture.hub_files();
+        let state = fixture.area.current();
+        let mut updates = fixture.area.subscribe();
+        updates.mark_unchanged();
+        super::super::leaf::area::LOGGED.take();
+
+        // The next pair in the list has a taken port, too.
+        take(&[taken, &[17432]].concat());
+        let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+        let request = json!({
+            "method": "ckbus.hub_port_taken",
+            "params": { "generation": state.generation, "port": taken[0] },
+        });
+        let server = caller(reserved("nats-hub"), "ck-nats-server");
+        assert_eq!(
+            outcome_code(query(&fixture.area, &leaf, Some(&server), &request).await),
+            r#"response {"result":{"changed":true}}"#
+        );
+
+        fixture.assert_ports(&fixture.area, 7442, 17442).await;
+        assert!(updates.has_changed().unwrap());
+        let moved = fixture.area.current();
+        assert!(moved.generation > state.generation);
+        assert_eq!(
+            moved.listener.unwrap().cert_der,
+            state.listener.unwrap().cert_der
+        );
+        let expected = HubRecord {
+            leaf_port: Some(7442),
+            admin_port: Some(17442),
+            ..before
+        };
+        let mut written: Value = serde_json::from_slice(&files[2].1).unwrap();
+        (written["leaf_port"], written["admin_port"]) = (json!(7442), json!(17442));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&files[2].0).unwrap()).unwrap(),
+            written
+        );
+        assert_eq!(fixture.record(), expected);
+        let conf = String::from_utf8(files[0].1.clone()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&files[0].0).unwrap(),
+            conf.replace("\"127.0.0.1:17422\"", "\"127.0.0.1:17442\"")
+        );
+        assert_eq!(std::fs::read(&files[1].0).unwrap(), files[1].1);
+
+        let events: Vec<Value> = super::super::leaf::area::LOGGED
+            .take()
+            .into_iter()
+            .filter(|event| event["event"] == "ckbus.federation.hub_ports_changed")
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["old"], json!({ "leaf": 7422, "admin": 17422 }));
+        assert_eq!(events[0]["new"], json!({ "leaf": 7442, "admin": 17442 }));
+    }
+}
+
+#[tokio::test]
+async fn a_report_that_no_longer_holds_changes_nothing() {
+    let fixture = running_hub().await;
+    let files = fixture.hub_files();
+    let state = fixture.area.current();
+
+    // An earlier state, and one that ck-bus never sent.
+    take(&[HUB_ADMIN_PORT]);
+    for generation in [state.generation - 1, state.generation + 1] {
+        assert!(!fixture.area.port_taken(generation, HUB_ADMIN_PORT).await);
+    }
+    // A port that isn't the hub's.
+    take(&[HUB_ADMIN_PORT, 14222]);
+    assert!(!fixture.report(14222).await);
+    // A port that is free again.
+    take(&[]);
+    assert!(!fixture.report(HUB_ADMIN_PORT).await);
+    assert!(!fixture.report(HUB_LEAF_PORT).await);
+    // No other pair is free.
+    take(&(7422..18200).collect::<Vec<_>>());
+    assert!(!fixture.report(HUB_ADMIN_PORT).await);
+    assert_eq!(fixture.hub_files(), files);
+    assert_eq!(fixture.area.current(), state);
+
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+    let server = caller(reserved("nats-hub"), "ck-nats-server");
+    for params in [
+        json!({}),
+        json!({ "generation": 1 }),
+        json!({ "port": 7422 }),
+        json!({ "generation": 1, "port": 70000 }),
+    ] {
+        let request = json!({ "method": "ckbus.hub_port_taken", "params": params });
+        assert_eq!(
+            outcome_code(query(&fixture.area, &leaf, Some(&server), &request).await),
+            issue_code::BAD_REQUEST
+        );
+    }
+
+    // Without the hub role there is no listener to move.
+    take(&[HUB_ADMIN_PORT]);
+    fixture.area.apply_hub(HubView::None);
+    fixture
+        .area
+        .step(Instant::now() + Duration::from_secs(601))
+        .await;
+    assert_eq!(fixture.area.current().listener, None);
+    assert!(!fixture.report(HUB_ADMIN_PORT).await);
+    assert_eq!(fixture.hub_files(), files);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hub_moves_at_most_once_in_60_seconds() {
+    let fixture = running_hub().await;
+    take(&[HUB_ADMIN_PORT]);
+    assert!(fixture.report(HUB_ADMIN_PORT).await);
+    fixture.assert_ports(&fixture.area, 7432, 17432).await;
+
+    take(&[HUB_ADMIN_PORT, 17432]);
+    let files = fixture.hub_files();
+    assert!(!fixture.report(17432).await);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert!(!fixture.report(17432).await);
+    assert_eq!(fixture.hub_files(), files);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(fixture.report(17432).await);
+    fixture.assert_ports(&fixture.area, 7442, 17442).await;
+}
+
+/// ck-bus stopped after it wrote `server.conf` and before it wrote the record.
+#[tokio::test]
+async fn a_change_of_ports_that_stopped_halfway_ends_in_a_hub_that_starts() {
+    let fixture = running_hub().await;
+    let before = fixture.record();
+    let conf = std::fs::read_to_string(fixture.files.server_conf()).unwrap();
+    std::fs::write(
+        fixture.files.server_conf(),
+        with_admin_port(&conf, 17432).unwrap(),
+    )
+    .unwrap();
+    fixture.server.asked_at.lock().unwrap().clear();
+
+    // The engine and ck-bus agree on both ports, and the hub is up on them.
+    let restarted = fixture.restart(None).await;
+    fixture.assert_ports(&restarted, HUB_LEAF_PORT, 17432).await;
+    assert_eq!(restarted.health_metrics()["fed.hub_setup"], json!("ready"));
+    let asked = fixture.server.asked_at.lock().unwrap().clone();
+    assert!(!asked.is_empty() && asked.iter().all(|port| *port == 17432));
+    assert_eq!(
+        fixture.record(),
+        HubRecord {
+            admin_port: Some(17432),
+            ..before
+        }
+    );
+}
+
+/// With the two files written in the other order, the record would be the one that changed.
+#[tokio::test]
+async fn a_change_of_ports_that_cannot_be_written_leaves_the_old_ones() {
+    // `server.conf` can't be written, so the record stays as well.
+    let fixture = running_hub().await;
+    let before = fixture.record();
+    std::fs::remove_file(fixture.files.server_conf()).unwrap();
+    take(&[HUB_ADMIN_PORT]);
+    assert!(!fixture.report(HUB_ADMIN_PORT).await);
+    assert_eq!(fixture.record(), before);
+
+    // The record can't be written, so `server.conf` gets its old port back.
+    let fixture = running_hub().await;
+    let state = fixture.area.current();
+    let conf = std::fs::read_to_string(fixture.files.server_conf()).unwrap();
+    let path = record::record_path(&fixture.files.store_root);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(path.join("in the way")).unwrap();
+    take(&[HUB_ADMIN_PORT]);
+    assert!(!fixture.report(HUB_ADMIN_PORT).await);
+    assert_eq!(
+        std::fs::read_to_string(fixture.files.server_conf()).unwrap(),
+        conf
+    );
+    assert_eq!(fixture.area.current(), state);
+}
+
+/// Everything in ck-bus that talks to the hub uses the new ports after a change, without a
+/// restart. (The leaf of this computer: `a_self_hub_that_moved_is_dialed_at_its_new_port_at_once`.
+/// The connections behind `HubServer`: `production::tests`.)
+#[tokio::test]
+async fn after_a_change_of_ports_every_request_goes_to_the_new_ones() {
+    let fixture = running_hub().await;
+    let nkey = leaf_nkey();
+    fixture.area.leaf_issue(PEER_FP, &nkey).await.unwrap();
+    assert_eq!(fixture.server.release_connections(), (1, 1));
+    assert_eq!(fixture.metric("fed.hub_leafs_connected"), json!(0));
+
+    take(&[HUB_ADMIN_PORT]);
+    fixture.server.asked_at.lock().unwrap().clear();
+    let applied = fixture.server.applied.lock().unwrap().len();
+    assert!(fixture.report(HUB_ADMIN_PORT).await);
+    // The old connections are gone before the new instance answers.
+    assert_eq!(fixture.server.release_connections(), (1, 0));
+    assert_eq!(fixture.server.disconnects.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.metric("fed.hub_setup"), json!("setting_up"));
+    assert_eq!(fixture.metric("fed.hub_leafs_connected"), Value::Null);
+    assert_eq!(
+        fixture
+            .area
+            .leaf_issue(PEER_FP, &nkey)
+            .await
+            .unwrap_err()
+            .code,
+        issue_code::HUB_NOT_READY
+    );
+
+    fixture.area.step(Instant::now()).await;
+    assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));
+    assert_eq!(fixture.metric("fed.hub_leafs_connected"), json!(0));
+    assert_eq!(fixture.server.applied.lock().unwrap().len(), applied + 1);
+    assert_eq!(fixture.server.release_connections(), (2, 1));
+    fixture.area.leaf_issue(PEER_FP, &nkey).await.unwrap();
+    let asked = fixture.server.asked_at.lock().unwrap().clone();
+    assert!(asked.iter().all(|port| *port == 17432), "{asked:?}");
+}
+
+/// A request that was under way when the ports changed brings nothing of the old hub back.
+#[tokio::test]
+async fn a_request_that_outlasts_a_change_of_ports_leaves_nothing_behind() {
+    for release_connection in [true, false] {
+        let fixture = running_hub().await;
+        if release_connection {
+            fixture.server.releases.lock().unwrap()[0].store(false, Ordering::SeqCst);
+        }
+        let answer = Arc::new(Notify::new());
+        *fixture.server.answers_after.lock().unwrap() = Some(answer.clone());
+        fixture.server.leafs.store(3, Ordering::SeqCst);
+        take(&[HUB_ADMIN_PORT]);
+        // The leaf count is due after ten seconds.
+        let step = fixture.area.step(Instant::now() + Duration::from_secs(11));
+        tokio::join!(step, async {
+            while fixture.server.answers_after.lock().unwrap().is_some() {
+                tokio::task::yield_now().await;
+            }
+            assert!(fixture.report(HUB_ADMIN_PORT).await);
+            answer.notify_one();
+        });
+        assert_eq!(fixture.server.release_connections().1, 0);
+        assert_eq!(fixture.metric("fed.hub_leafs_connected"), Value::Null);
+        fixture.area.step(Instant::now()).await;
+        assert_eq!(fixture.server.release_connections().1, 1);
+        assert_eq!(fixture.metric("fed.hub_leafs_connected"), json!(3));
+    }
+}
+
+/// The same with real ports: whichever one another program holds, the hub ends on two that
+/// can be bound.
+#[tokio::test]
+async fn a_hub_moves_off_a_port_with_a_real_listener() {
+    for hold in [&["leaf"][..], &["admin"], &["leaf", "admin"]] {
+        let vault = KeyVault::default();
+        mint_hub_keys(&vault);
+        let fixture = Fixture::with_ports(
+            HubTiming::default(),
+            None,
+            vault,
+            subc_os::account_number(),
+            port_is_free,
+        );
+        fixture.become_hub().await;
+        let old = fixture.record().ports();
+        assert!(!fixture.report(old.leaf).await, "its ports are free");
+        let held: Vec<_> = hold
+            .iter()
+            .map(|name| if *name == "leaf" { old.leaf } else { old.admin })
+            .map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).unwrap())
+            .collect();
+        let taken = held[0].local_addr().unwrap().port();
+        assert!(fixture.report(taken).await);
+        let new = fixture.record().ports();
+        assert!(new.leaf != old.leaf && new.admin != old.admin);
+        assert!(port_is_free(new.leaf) && port_is_free(new.admin));
+        let conf = std::fs::read_to_string(fixture.files.server_conf()).unwrap();
+        assert_eq!(admin_port(&conf), Ok(new.admin));
+    }
 }

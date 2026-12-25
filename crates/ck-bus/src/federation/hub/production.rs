@@ -612,3 +612,114 @@ fn unix_secs() -> i64 {
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use nkeys::KeyPair;
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::federation::test_support::KeyVault;
+
+    /// A server that speaks just enough NATS to be connected to.
+    struct StandInServer {
+        port: u16,
+        open: watch::Receiver<usize>,
+    }
+
+    impl StandInServer {
+        async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (count, open) = watch::channel(0);
+            let count = Arc::new(count);
+            tokio::spawn(async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let count = count.clone();
+                    count.send_modify(|open| *open += 1);
+                    tokio::spawn(async move {
+                        let (read, mut write) = stream.into_split();
+                        let info = json!({
+                            "server_id": "NSERVER", "server_name": "stand-in",
+                            "version": "2.15.3", "proto": 1, "host": "127.0.0.1",
+                            "port": port, "headers": true, "max_payload": 1_048_576,
+                            "auth_required": true, "nonce": "abcdefghijklmno",
+                        });
+                        let _ = write.write_all(format!("INFO {info}\r\n").as_bytes()).await;
+                        let mut lines = BufReader::new(read).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if line == "PING" {
+                                let _ = write.write_all(b"PONG\r\n").await;
+                            }
+                        }
+                        count.send_modify(|open| *open -= 1);
+                    });
+                }
+            });
+            Self { port, open }
+        }
+
+        async fn has_open(&self, connections: usize) {
+            let mut open = self.open.clone();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                open.wait_for(|open| *open == connections),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{} open, not {connections}", *self.open.borrow()))
+            .unwrap();
+        }
+
+        fn record(&self) -> HubRecord {
+            HubRecord {
+                operator_public: String::new(),
+                operator_key_id: String::new(),
+                account_key_id: String::new(),
+                tls_key_id: String::new(),
+                system_account: "ASYS".into(),
+                hub_account: "AHUB".into(),
+                cert_der: Vec::new(),
+                spki_sha256: String::new(),
+                issued: BTreeMap::new(),
+                removed: BTreeMap::new(),
+                revocations: BTreeMap::new(),
+                revocations_pushed: true,
+                leaf_port: Some(1),
+                admin_port: Some(self.port),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_connection_to_the_old_port_stays_after_a_change_of_ports() {
+        let vault = KeyVault::default();
+        for (root, pair) in [
+            (RootCredential::BusHubOperator, KeyPair::new_operator()),
+            (RootCredential::BusHubAccount, KeyPair::new_account()),
+        ] {
+            vault.mint(&root.credential_id().unwrap(), pair);
+        }
+        let hub = NatsHubServer::new(Arc::new(Credentials::new(Arc::new(vault))));
+        let (old, new) = (StandInServer::start().await, StandInServer::start().await);
+        drop(hub.system(&old.record()).await.unwrap());
+        drop(hub.admin(&old.record()).await.unwrap());
+        old.has_open(2).await;
+
+        hub.disconnect().await;
+        old.has_open(0).await;
+
+        // A request that was under way can still have opened one. The next request sees
+        // that it leads to another port.
+        drop(hub.system(&old.record()).await.unwrap());
+        drop(hub.admin(&old.record()).await.unwrap());
+        old.has_open(2).await;
+        drop(hub.system(&new.record()).await.unwrap());
+        drop(hub.admin(&new.record()).await.unwrap());
+        new.has_open(2).await;
+        old.has_open(0).await;
+    }
+}

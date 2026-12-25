@@ -1707,10 +1707,18 @@ fn log_inbox_drain(outcome: &str) {
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The events this thread logged, for the tests that check one.
+    pub(crate) static LOGGED: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) fn log_event(event: &str, fields: Value) {
     let mut line = json!({ "event": event, "at_ms": unix_ms() });
     if let (Some(line), Value::Object(fields)) = (line.as_object_mut(), fields) {
         line.extend(fields);
     }
     eprintln!("{line}");
+    #[cfg(test)]
+    LOGGED.with_borrow_mut(|logged| logged.push(line));
 }

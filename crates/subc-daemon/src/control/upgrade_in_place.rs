@@ -1304,7 +1304,7 @@ mod unix {
                             warn!(module_id = id, %error, "registration release failed before replacing announced child");
                             progress.stop_failed.insert(id.clone());
                         }
-                        outcome.replacement.map(|()| true)
+                        outcome.replacement
                     });
                     (id, replacement)
                 });

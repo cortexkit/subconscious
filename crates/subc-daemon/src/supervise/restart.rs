@@ -458,6 +458,42 @@ pub(super) async fn finish_reload_child(
     }
 }
 
+/// Start the module's process and keep the start alive if it can't happen yet.
+/// `Ok` without a child means that the settings owner was busy: the actor tries
+/// again shortly. `ConfigHeld` means that the start waits for an approval. Any
+/// other error is a failure of whoever `failure` names.
+pub(super) async fn start_child(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    process_liveness: &SupervisorProcessLiveness,
+    snapshot: &SharedSnapshot,
+    child: &mut Option<SupervisedChild>,
+    failure: &FailureContext,
+) -> Result<(), SuperviseError> {
+    process_liveness.track(spec.module_id.clone(), Arc::clone(snapshot));
+    match spawn_and_mark_running_async(spec, runtime, snapshot).await {
+        Ok(next_child) => {
+            *child = Some(next_child);
+            Ok(())
+        }
+        Err(SuperviseError::ConfigDeliveryDeferred { .. }) => {
+            defer_config_spawn(spec, runtime, snapshot, RespawnKind::Spawn, failure)
+        }
+        Err(error @ SuperviseError::ConfigHeld { .. }) => {
+            if let Err(parking_error) = hold_config_spawn(spec, runtime, snapshot, failure) {
+                process_liveness.untrack_if_current(&spec.module_id, snapshot);
+                return Err(parking_error);
+            }
+            Err(error)
+        }
+        Err(error) => {
+            fail_snapshot(snapshot, Some(&spec.module_id), None, failure);
+            process_liveness.untrack_if_current(&spec.module_id, snapshot);
+            Err(error)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn set_child_enabled(
     spec: &ModuleSpec,
@@ -547,28 +583,10 @@ pub(super) async fn set_child_enabled_with_budget_policy(
         if reset_budget {
             reset_restart_count(snapshot, &spec.module_id)?;
         }
-        process_liveness.track(spec.module_id.clone(), Arc::clone(snapshot));
-        let next_child = match spawn_and_mark_running_async(spec, runtime, snapshot).await {
-            Ok(next_child) => next_child,
-            Err(SuperviseError::ConfigDeliveryDeferred { .. }) => {
-                defer_config_spawn(spec, runtime, snapshot, RespawnKind::Spawn, failure)?;
-                return Ok(true);
-            }
-            Err(error @ SuperviseError::ConfigHeld { .. }) => {
-                if let Err(parking_error) = hold_config_spawn(spec, runtime, snapshot, failure) {
-                    process_liveness.untrack_if_current(&spec.module_id, snapshot);
-                    return Err(parking_error);
-                }
-                return Err(error);
-            }
-            Err(err) => {
-                fail_snapshot(snapshot, Some(&spec.module_id), None, failure);
-                process_liveness.untrack_if_current(&spec.module_id, snapshot);
-                return Err(err);
-            }
-        };
-        *child = Some(next_child);
-        debug!(module_id = %spec.module_id, "supervised module enabled");
+        start_child(spec, runtime, process_liveness, snapshot, child, failure).await?;
+        if child.is_some() {
+            debug!(module_id = %spec.module_id, "supervised module enabled");
+        }
         Ok(true)
     } else {
         update_snapshot(snapshot, Some(&spec.module_id), |state| {

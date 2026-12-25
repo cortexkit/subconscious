@@ -386,7 +386,18 @@ impl Replacing {
     fn restarted(&mut self) {
         self.outcome = Disposition::Restarted;
     }
+
+    /// The module has no process yet, but its actor still tries to start one.
+    fn pending(&mut self) {
+        self.outcome = Disposition::Pending;
+    }
 }
+
+/// How long an upgrade report waits for a start that is tried again and again.
+/// While a module is pending, the daemon refuses every rescan, every further
+/// upgrade and every command for this module, so the report can't wait for a
+/// start that never succeeds. The actor goes on trying after this time.
+const PENDING_START_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug)]
 struct UpgradeReport {
@@ -439,6 +450,28 @@ impl UpgradeState {
             .modules
             .get(module)
             .copied()
+    }
+
+    /// Take a pending module without a process out of the report's open entries
+    /// once its actor no longer tries to start it, or has tried for too long.
+    /// `limit` is the actor's own note of that time.
+    pub(super) fn settle_pending_start(
+        &self,
+        module: &str,
+        has_child: bool,
+        respawn_pending: bool,
+        limit: &mut Option<tokio::time::Instant>,
+    ) {
+        if has_child || self.disposition(module) != Some(Disposition::Pending) {
+            *limit = None;
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let until = *limit.get_or_insert(now + PENDING_START_LIMIT);
+        if !respawn_pending || now >= until {
+            *limit = None;
+            self.update(module, Disposition::Stopped);
+        }
     }
 
     #[allow(dead_code)] // The resume bootstrap owns the report's initial cohort.
@@ -822,7 +855,8 @@ mod unix {
     #[derive(Debug)]
     pub(crate) struct AnnouncedRestart {
         pub(crate) release_failed: Option<io::Error>,
-        pub(crate) replacement: io::Result<()>,
+        /// As the answer of `restart_stopped`.
+        pub(crate) replacement: io::Result<bool>,
     }
 
     impl ActorRequest {
@@ -999,7 +1033,10 @@ mod unix {
         }
 
         /// The old image restarts stopped modules on unwind without counting
-        /// these starts toward their crash-restart limit.
+        /// these starts toward their crash-restart limit. `true` means that the
+        /// module runs, or that its actor starts it as soon as the settings
+        /// owner is free. `false` means that it stays off for now: it is
+        /// disabled or waits for an approval.
         pub(crate) async fn restart_stopped(
             &self,
             ids: Vec<String>,
@@ -1342,17 +1379,7 @@ mod unix {
                 let result = if child.is_none()
                     && lock_snapshot(snapshot).is_ok_and(|state| state.enabled)
                 {
-                    liveness.track(spec.module_id.clone(), snapshot.clone());
-                    spawn_and_mark_running_async(spec, runtime, snapshot)
-                        .await
-                        .map(|next| {
-                            *child = Some(next);
-                            true
-                        })
-                        .map_err(|error| {
-                            liveness.untrack_if_current(&spec.module_id, snapshot);
-                            io::Error::other(error)
-                        })
+                    start_after_unwind(spec, runtime, liveness, snapshot, child).await
                 } else {
                     Ok(false)
                 };
@@ -1391,8 +1418,7 @@ mod unix {
                     if child.is_some() {
                         return Err(release_failed.unwrap_or_else(|| io::Error::other("announced child is still owned")));
                     }
-                    let replacement = spawn_and_mark_running_async(spec, runtime, snapshot)
-                        .await.map(|next| *child = Some(next)).map_err(io::Error::other);
+                    let replacement = start_after_unwind(spec, runtime, liveness, snapshot, child).await;
                     Ok(AnnouncedRestart { release_failed, replacement })
                 }
                 .await;
@@ -1410,22 +1436,74 @@ mod unix {
         }
     }
 
+    /// Start a module that a failed upgrade had stopped. The answer is that of
+    /// `restart_stopped`. It doesn't wait for a start that was put off.
+    async fn start_after_unwind(
+        spec: &ModuleSpec,
+        runtime: &SupervisorRuntimeConfig,
+        liveness: &SupervisorProcessLiveness,
+        snapshot: &SharedSnapshot,
+        child: &mut Option<SupervisedChild>,
+    ) -> io::Result<bool> {
+        let failure = runtime.failure_context(true);
+        match restart::start_child(spec, runtime, liveness, snapshot, child, &failure).await {
+            Ok(()) => Ok(true),
+            Err(SuperviseError::ConfigHeld { .. }) => Ok(respawn_still_pending(snapshot)),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+
+    /// Start the replacement of a carried module and report what became of it.
     async fn spawn_replacement(
         spec: &ModuleSpec,
         runtime: &SupervisorRuntimeConfig,
+        liveness: &SupervisorProcessLiveness,
         snapshot: &SharedSnapshot,
-    ) -> Result<SupervisedChild, SuperviseError> {
+        child: &mut Option<SupervisedChild>,
+        failure: &FailureContext,
+    ) -> Result<(), SuperviseError> {
         let mut replacing = runtime
             .supervisor_handle
             .as_ref()
             .map(|handle| handle.upgrade_state.begin_replacement(&spec.module_id));
         let mut runtime = runtime.clone();
         runtime.replacement_ticket = replacing.as_ref().map(|replacing| replacing.ticket.clone());
-        let result = spawn_and_mark_running_async(spec, &runtime, snapshot).await;
-        if result.is_ok() {
-            if let Some(replacing) = &mut replacing {
+        let result = restart::start_child(spec, &runtime, liveness, snapshot, child, failure).await;
+        if let Some(replacing) = &mut replacing {
+            if child.is_some() {
                 replacing.restarted();
+            } else if respawn_still_pending(snapshot) {
+                replacing.pending();
             }
+        }
+        result
+    }
+
+    /// Make a scheduled start. If an upgrade report still waits for this module,
+    /// only the process started here may register, and the report learns of it.
+    pub(in crate::supervise) async fn admit_scheduled_child(
+        spec: &ModuleSpec,
+        runtime: &SupervisorRuntimeConfig,
+        snapshot: &SharedSnapshot,
+        kind: RespawnKind,
+    ) -> Result<SupervisedChild, SuperviseError> {
+        let id = &spec.module_id;
+        let Some(mut replacing) = runtime
+            .supervisor_handle
+            .as_ref()
+            .filter(|handle| handle.upgrade_state.disposition(id) == Some(Disposition::Pending))
+            .map(|handle| handle.upgrade_state.begin_replacement(id))
+        else {
+            return admit_running_child_async(spec, runtime, snapshot, kind).await;
+        };
+        let mut runtime = runtime.clone();
+        runtime.replacement_ticket = Some(replacing.ticket.clone());
+        let result = admit_running_child_async(spec, &runtime, snapshot, kind).await;
+        if result.is_ok() {
+            replacing.restarted();
+        } else {
+            // The actor may try again. If it doesn't, it settles the entry.
+            replacing.pending();
         }
         result
     }
@@ -1460,14 +1538,10 @@ mod unix {
             .await
             .is_ok()
         {
-            liveness.track(id.clone(), snapshot.clone());
-            match spawn_replacement(spec, runtime, snapshot).await {
-                Ok(replacement) => *child = Some(replacement),
-                Err(error) => {
-                    warn!(module_id = %id, %error, "planned restart after Held child failed");
-                    fail_snapshot(snapshot, Some(id), None, &failure);
-                    liveness.untrack_if_current(id, snapshot);
-                }
+            if let Err(error) =
+                spawn_replacement(spec, runtime, liveness, snapshot, child, &failure).await
+            {
+                warn!(module_id = %id, %error, "planned restart after Held child failed");
             }
         } else {
             let _ = update_snapshot(snapshot, Some(id), |state| {
@@ -2502,17 +2576,10 @@ mod unix {
                 )
                 .await;
                 if !runtime.child_roster.is_closed() {
-                    match spawn_replacement(spec, runtime, snapshot).await {
-                        Ok(replacement) => {
-                            *child = Some(replacement);
-                            handle.upgrade_state.update(id, Disposition::Restarted);
-                        }
-                        Err(error) => {
-                            warn!(module_id = %id, %error, "planned adoption restart could not launch");
-                            fail_snapshot(snapshot, Some(id), None, &failure);
-                            liveness.untrack_if_current(id, snapshot);
-                            handle.upgrade_state.update(id, Disposition::Stopped);
-                        }
+                    if let Err(error) =
+                        spawn_replacement(spec, runtime, liveness, snapshot, child, &failure).await
+                    {
+                        warn!(module_id = %id, %error, "planned adoption restart could not launch");
                     }
                 } else {
                     handle.upgrade_state.update(id, Disposition::Stopped);
@@ -5940,6 +6007,330 @@ mod unix {
             assert_eq!(status.pid, Some(old_pid));
             assert_eq!(status.restart_count, 0);
             module.stop().await.unwrap();
+        }
+
+        /// Keeps the settings owner busy until it is dropped.
+        struct BusyOwner {
+            release: std::sync::mpsc::Sender<()>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl BusyOwner {
+            async fn new(owner: &Arc<crate::config_gate::runtime::RuntimeOwner>) -> Self {
+                let owner = owner.clone();
+                let (entered, busy) = oneshot::channel();
+                let (release, released) = std::sync::mpsc::channel();
+                let thread = std::thread::spawn(move || {
+                    owner.with_owner_lock_for_test(|| {
+                        let _ = entered.send(());
+                        let _ = released.recv();
+                    });
+                });
+                busy.await.unwrap();
+                Self {
+                    release,
+                    thread: Some(thread),
+                }
+            }
+        }
+
+        impl Drop for BusyOwner {
+            fn drop(&mut self) {
+                let _ = self.release.send(());
+                let _ = self.thread.take().unwrap().join();
+            }
+        }
+
+        fn disposition(handle: &SupervisorHandle) -> serde_json::Value {
+            handle.resume_report().unwrap()["modules"][0]["disposition"].clone()
+        }
+
+        fn respawn_pending(module: &SupervisedModule) -> bool {
+            lock_snapshot(&module.inner.snapshot)
+                .unwrap()
+                .respawn_pending
+        }
+
+        #[tokio::test]
+        async fn a_failed_upgrade_starts_its_modules_once_the_settings_owner_is_free() {
+            let scratch = ScratchDir::new("unwind-busy-owner");
+            let handle = SupervisorHandle::new();
+            let (_store, owner) = crate::config_gate::runtime::RuntimeOwner::unstamped_for_test();
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(handle.clone())
+                    .with_config_runtime(owner.clone());
+            let ids = ["one", "two", "told"].map(String::from);
+            let modules = ids.clone().map(|id| {
+                supervisor
+                    .supervise_configured(spec(&id, &scratch), true)
+                    .unwrap()
+            });
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            let attempt = handle.begin_upgrade().unwrap();
+            for result in attempt.stop_restarting(ids[..2].to_vec()).await.values() {
+                result.as_ref().unwrap();
+            }
+            let busy = BusyOwner::new(&owner).await;
+            let stopped = attempt.restart_stopped(ids[..2].to_vec()).await;
+            let told = attempt
+                .restart_announced(ids[2..].to_vec(), Instant::now())
+                .await;
+            assert!(
+                stopped.values().all(|result| matches!(result, Ok(true))),
+                "a start that comes later is no failed start: {stopped:?}"
+            );
+            assert!(
+                matches!(told["told"].as_ref().unwrap().replacement, Ok(true)),
+                "{told:?}"
+            );
+            // Both answers came while no module could start yet.
+            assert!(modules
+                .iter()
+                .all(|m| !m.status().unwrap().process_alive && respawn_pending(m)));
+            drop(attempt);
+            drop(busy);
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            for module in modules {
+                assert_eq!(module.status().unwrap().restart_count, 0);
+                module.set_enabled(false).await.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_start_after_a_failed_upgrade_is_tried_again_later() {
+            let scratch = ScratchDir::new("unwind-failed-start");
+            let program = scratch.join("module");
+            // Without `exec`, the process stays the program that was recorded.
+            std::fs::write(&program, "#!/bin/sh\n/bin/sleep 60\nexit 0\n").unwrap();
+            std::fs::set_permissions(
+                &program,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            let handle = SupervisorHandle::new();
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(handle.clone());
+            let ids = ["stopped", "told"].map(String::from);
+            let modules = ids.clone().map(|id| {
+                let spec = ModuleSpec {
+                    program: program.clone(),
+                    args: vec![],
+                    ..spec(&id, &scratch)
+                };
+                supervisor.supervise_configured(spec, true).unwrap()
+            });
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            let attempt = handle.begin_upgrade().unwrap();
+            attempt.stop_restarting(vec!["stopped".into()]).await["stopped"]
+                .as_ref()
+                .unwrap();
+            std::fs::remove_file(&program).unwrap();
+            let stopped = attempt.restart_stopped(vec!["stopped".into()]).await;
+            let told = attempt
+                .restart_announced(vec!["told".into()], Instant::now())
+                .await;
+            assert!(stopped["stopped"].is_err(), "{stopped:?}");
+            assert!(
+                told["told"].as_ref().unwrap().replacement.is_err(),
+                "{told:?}"
+            );
+            for module in modules {
+                assert_eq!(module.state().unwrap(), ModuleState::Failed);
+                assert!(module.next_retry_at_ms().unwrap().is_some());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_upgrade_leaves_a_module_waiting_for_its_approval() {
+            let (_store, _owner, supervisor, _, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            let supervisor = supervisor.with_handle(handle.clone());
+            let program = spec.program.clone();
+            let module = supervisor.supervise_configured(spec, true).unwrap();
+            wait_until(|| module.status().unwrap().process_alive).await;
+            let started = module.status().unwrap().spawn_generation;
+            let attempt = handle.begin_upgrade().unwrap();
+            attempt.stop_restarting(vec!["a".into()]).await["a"]
+                .as_ref()
+                .unwrap();
+            // The program in place is no longer the approved one.
+            std::fs::remove_file(&program).unwrap();
+            std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            let restarted = attempt.restart_stopped(vec!["a".into()]).await;
+            assert!(matches!(restarted["a"], Ok(false)), "{restarted:?}");
+            drop(attempt);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let status = module.status().unwrap();
+            assert!(!status.process_alive && status.enabled, "{status:?}");
+            assert_eq!(status.spawn_generation, started);
+            assert!(
+                lock_snapshot(&module.inner.snapshot)
+                    .unwrap()
+                    .config_hold_parked
+            );
+        }
+
+        #[tokio::test]
+        async fn a_carried_module_stays_pending_until_its_deferred_replacement_runs() {
+            use std::os::unix::process::CommandExt;
+            let scratch = ScratchDir::new("upgrade-deferred-replacement");
+            let id = "sample";
+            let spec = spec(id, &scratch);
+            let mut old = AdoptionTestChild(
+                std::process::Command::new(&spec.program)
+                    .args(&spec.args)
+                    .envs(spec.env.iter().cloned())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            let old_pid = old.0.id();
+            // For a moment after the start, Linux still names the test's own program.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let record = recorded(old_pid, id);
+            let ReconciledChild::Adopt(prepared) =
+                reconcile_child(witness(&record), Some(&record)).unwrap()
+            else {
+                panic!("expected verified adoption");
+            };
+            let path = scratch.join("live-children.json");
+            live_children::write_record_with_reasons(&path, &[record], BTreeMap::new()).unwrap();
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.to_owned()]);
+            let (_store, owner) = crate::config_gate::runtime::RuntimeOwner::unstamped_for_test();
+            let restart = RestartPolicy::default();
+            let supervisor = Supervisor::new_for_test(Arc::new(Registry::default()), restart)
+                .with_handle(handle.clone())
+                .with_config_runtime(owner.clone());
+            supervisor.child_roster.record_to_with_adopted(
+                path,
+                &live_children::AdoptedPids::from_classes([old_pid], []),
+            );
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    false,
+                    HealthConfig::default(),
+                    None,
+                    restart,
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            supervisor
+                .start_adopted_after_upgrade(
+                    registered,
+                    *prepared,
+                    [None, None],
+                    [1; 16],
+                    Instant::now() + Duration::from_secs(60),
+                    true,
+                )
+                .await
+                .unwrap();
+            let module = handle.get(id).unwrap();
+            let busy = BusyOwner::new(&owner).await;
+            old.0.kill().unwrap();
+            wait_until(|| respawn_pending(&module)).await;
+            assert_eq!(module.state().unwrap(), ModuleState::Restarting);
+            assert_eq!(disposition(&handle), "pending");
+            assert!(handle.adoption_blocks(id));
+            drop(busy);
+            wait_until(|| !handle.adoption_blocks(id)).await;
+            assert_eq!(disposition(&handle), "restarted");
+            assert!(module.status().unwrap().process_alive);
+            module.set_enabled(false).await.unwrap();
+        }
+
+        /// Resolve a held child of the module `a` and start its replacement, with
+        /// the settings owner busy or the program no longer the approved one.
+        async fn replace_after_held_child(busy: bool) {
+            let (_store, owner, supervisor, _, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, ["a".to_owned()]);
+            handle.upgrade_state.update("a", Disposition::Blocked);
+            let supervisor = supervisor.with_handle(handle.clone());
+            let RegisteredConfiguredModule {
+                spec,
+                runtime,
+                module,
+                ..
+            } = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            let snapshot = &module.inner.snapshot;
+            let mut child = None;
+            let busy = if busy {
+                Some(BusyOwner::new(&owner).await)
+            } else {
+                std::fs::remove_file(&spec.program).unwrap();
+                std::fs::write(&spec.program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+                None
+            };
+            let liveness = &supervisor.process_liveness;
+            held_resolved(&spec, &runtime, snapshot, liveness, &mut child, true).await;
+            assert!(child.is_none(), "{:?}", module.status());
+            if busy.is_none() {
+                assert!(lock_snapshot(snapshot).unwrap().config_hold_parked);
+                // Rescans and approvals must not wait for this module's approval.
+                assert_eq!(disposition(&handle), "stopped");
+                assert!(!handle.adoption_blocks("a"));
+                return;
+            }
+            assert!(respawn_pending(&module));
+            assert_eq!(disposition(&handle), "pending");
+            drop(busy);
+            let mut replacement =
+                admit_scheduled_child(&spec, &runtime, snapshot, RespawnKind::Spawn)
+                    .await
+                    .unwrap();
+            assert_eq!(disposition(&handle), "restarted");
+            replacement.start_kill().unwrap();
+            replacement.wait().await.unwrap();
+            replacement.finish_exit(false).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_deferred_replacement_of_a_held_child_stays_pending_until_it_runs() {
+            replace_after_held_child(true).await;
+        }
+
+        #[tokio::test]
+        async fn a_replacement_of_a_held_child_waits_for_its_approval() {
+            replace_after_held_child(false).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_upgrade_report_stops_waiting_for_a_start_that_never_succeeds() {
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, ["a".to_owned()]);
+            let state = &handle.upgrade_state;
+            let mut limit = None;
+            state.settle_pending_start("a", false, true, &mut limit);
+            tokio::time::advance(super::super::PENDING_START_LIMIT / 2).await;
+            state.settle_pending_start("a", false, true, &mut limit);
+            assert_eq!(disposition(&handle), "pending");
+            tokio::time::advance(super::super::PENDING_START_LIMIT).await;
+            state.settle_pending_start("a", false, true, &mut limit);
+            assert_eq!(disposition(&handle), "stopped");
+            assert!(!handle.adoption_blocks("a"));
+
+            // Without a start to come, there is nothing to wait for.
+            state.update("a", Disposition::Pending);
+            state.settle_pending_start("a", false, false, &mut limit);
+            assert_eq!(disposition(&handle), "stopped");
         }
 
         #[tokio::test]

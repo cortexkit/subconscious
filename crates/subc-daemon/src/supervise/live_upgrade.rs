@@ -6507,6 +6507,7 @@ mod unix {
                     .unwrap()
             });
             wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
             let attempt = handle.begin_upgrade().unwrap();
             for result in attempt.stop_restarting(ids[..2].to_vec()).await.values() {
                 result.as_ref().unwrap();
@@ -6562,6 +6563,7 @@ mod unix {
                 supervisor.supervise_configured(spec, true).unwrap()
             });
             wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
             let attempt = handle.begin_upgrade().unwrap();
             attempt.stop_restarting(vec!["stopped".into()]).await["stopped"]
                 .as_ref()
@@ -6592,6 +6594,7 @@ mod unix {
             let program = spec.program.clone();
             let module = supervisor.supervise_configured(spec, true).unwrap();
             wait_until(|| module.status().unwrap().process_alive).await;
+            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
             let started = module.status().unwrap().spawn_generation;
             let attempt = handle.begin_upgrade().unwrap();
             attempt.stop_restarting(vec!["a".into()]).await["a"]

@@ -123,6 +123,7 @@ pub struct ProjectWriteBackStatus {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProjectWriteBackIntent {
     pub target: ProjectFileTarget,
     pub expected: ExpectedProjectFile,

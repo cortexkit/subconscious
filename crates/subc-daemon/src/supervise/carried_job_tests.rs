@@ -73,6 +73,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(label: &str, budget: u32, backoff: Duration) -> Self {
+        Self::with_protocol(label, budget, backoff, ModuleProtocol::None).await
+    }
+
+    async fn with_protocol(
+        label: &str,
+        budget: u32,
+        backoff: Duration,
+        protocol: ModuleProtocol,
+    ) -> Self {
         let dir = ScratchDir::new(label);
         let holder_file = dir.join("holder.pid");
         let record = dir.join("live-children.json");
@@ -96,7 +105,7 @@ impl Fixture {
             ],
             reserved: false,
             reserved_prefixes: Vec::new(),
-            protocol: ModuleProtocol::None,
+            protocol,
             overlap: Default::default(),
         };
         spec.env.extend(
@@ -392,7 +401,14 @@ async fn carried_windows_reload_keeps_holder() {
 
 #[tokio::test]
 async fn carried_windows_reload_registration_timeout_terminates_holder() {
-    let fixture = Fixture::new("carried-job-reload-timeout", 3, Duration::from_millis(5)).await;
+    // Only a program that has to register can fail to.
+    let fixture = Fixture::with_protocol(
+        "carried-job-reload-timeout",
+        3,
+        Duration::from_millis(5),
+        ModuleProtocol::Subc,
+    )
+    .await;
     let error = fixture
         .module()
         .reload()

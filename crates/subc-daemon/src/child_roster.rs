@@ -1243,6 +1243,16 @@ impl ChildRoster {
         })
     }
 
+    /// Whether every process is recorded with the program that it runs. On macOS
+    /// a module starts as a small helper that becomes the module a moment later.
+    /// Until then nothing can be signalled by its record.
+    #[cfg(all(test, unix))]
+    pub(crate) fn programs_recorded_for_test(&self) -> bool {
+        lock(&self.inner.live)
+            .values()
+            .all(|entry| entry.recorded.executable.is_some())
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn set_admission_timeout_for_test(&self, timeout: Duration) {
         *lock(&self.inner.admission_timeout) = Some(timeout);

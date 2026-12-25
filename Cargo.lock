@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.73.3"
+version = "0.74.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4348,7 +4348,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon-consumer"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "cortexkit-test-support",
  "serde_json",

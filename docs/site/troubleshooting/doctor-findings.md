@@ -43,7 +43,7 @@ Findings you are likely to see:
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
-| An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates and undo](../how-it-works/updates.md). |
+| An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates](../how-it-works/updates.md). |
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |
 | This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |

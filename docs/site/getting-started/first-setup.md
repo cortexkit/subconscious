@@ -21,7 +21,7 @@ The plan lists each program to install and numbers the steps, such as downloadin
 
 On a first install, `ck setup` asks these questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.
 
-If this computer has an older CortexKit that setup can't build on, setup starts with one more question: **Update CortexKit first?** Choose **Update** to update it and go on, or **Cancel** to stop without making changes. The update is the one that [`ck upgrade`](../using-ck/update-and-undo.md) does, and you can undo it in the same way.
+If this computer has an older CortexKit that setup can't build on, setup starts with one more question: **Update CortexKit first?** Choose **Update** to update it and go on, or **Cancel** to stop without making changes. The update is the one that [`ck upgrade`](../using-ck/update.md) does.
 
 1. On a computer with a desktop: **Install the Alfonso app, too?** In [Alfonso](./alfonso.md) you talk to your Fonsos and answer their questions. The question names the size of the download. With **Yes**, setup installs the app in the same run. After a **No**, setup doesn't ask again; `ck setup alfonso-desktop` installs the app at any time.
 2. After it shows the plan: **Install CortexKit?** Choose **Install** to go ahead or **Cancel** to stop without making changes.

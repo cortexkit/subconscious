@@ -1157,13 +1157,8 @@ async fn apply_command(
             if !person_stopped && app_failure.is_none() {
                 protect(subc, summary, run, out);
             }
-            let refusal = undo_refusal();
-            let undo_refused = refusal.is_some();
-            if let Some(finished) = finished {
-                out.line(backup::undo_line(finished, refusal));
-            } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {
-                out.line(backup::NO_BACKUP);
-            } else if report.nothing_changed() {
+            let undo_refused = undo_refusal().is_some();
+            if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
             }
             finish_run(&result, recorder, undo_refused);
@@ -1182,13 +1177,7 @@ async fn apply_command(
                 out.line(&left.sentence);
             }
             setup::render_execution_report(&failure.report, json);
-            let refusal = undo_refusal();
-            let undo_refused = refusal.is_some();
-            if let Some(finished) = finished {
-                eprintln!("{}", backup::undo_line(finished, refusal));
-            } else if !use_backup && !failure.report.nothing_changed() {
-                eprintln!("{}", backup::NO_BACKUP);
-            }
+            let undo_refused = undo_refusal().is_some();
             let error = CkError::rejected(failure.to_string());
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);

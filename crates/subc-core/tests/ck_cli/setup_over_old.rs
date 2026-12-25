@@ -299,7 +299,7 @@ fn setup_without_a_terminal_updates_an_old_vault_first_and_goes_on() {
     assert_exit(&output, 0);
     assert!(shown.starts_with(PAGE), "{shown}");
     let updated = shown.find("upgraded ck-auth 0.4.0 → 0.8.0").unwrap();
-    assert!(shown.contains("`ck upgrade --undo` puts the previous versions back"));
+    assert!(!shown.contains("undo"), "{shown}");
     assert!(
         shown.find("CortexKit setup\n").unwrap() > updated,
         "{shown}"
@@ -553,7 +553,7 @@ mod unix {
         let (code, shown) = in_terminal(&old.command(&["setup", "--yes"]), &[]);
         assert_eq!(code, 0, "{shown}");
         assert!(shown.replace("\r\n", " ").contains(PAGE), "{shown}");
-        assert!(shown.contains("`ck upgrade --undo` puts"), "{shown}");
+        assert!(!shown.contains("undo"), "{shown}");
         assert_eq!(old.vault_version(), VAULT_VERSION);
     }
 }

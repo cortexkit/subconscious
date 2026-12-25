@@ -985,7 +985,7 @@ fn upgrade_run_from_a_terminal_command_can_be_followed_too() {
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
     assert!(stdout.contains("Done.\n"), "{stdout}");
-    assert!(stdout.contains("No backup was taken"), "{stdout}");
+    assert!(!stdout.contains("undo"), "{stdout}");
     assert!(!stdout.contains("ck.setup.event"), "{stdout}");
     let id = install.runs().remove(0);
     let said = lines(&install.file(&id));

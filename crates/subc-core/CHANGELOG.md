@@ -24,6 +24,7 @@
 
 ## 0.25.36
 
+- `ck upgrade` and its help no longer mention `ck upgrade --undo`, and an update no longer ends with a line about undo. `ck upgrade --undo` itself and `ck doctor` work as before.
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.
 - `ck upgrade` works when the home folder is a link to another place, as on some Linux systems. It refused with "ck setup did not install these … ckni", because setup had recorded the other path to the same folder.
 - When setup over an older CortexKit can't plan the update, its log says the technical cause.

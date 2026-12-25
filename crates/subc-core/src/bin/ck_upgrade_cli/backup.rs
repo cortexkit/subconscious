@@ -4,8 +4,6 @@ use subc_core::setup::{presentation::rough_size, UpgradeBackupPlan};
 
 use super::CkError;
 
-pub(super) const NO_BACKUP: &str = "No backup was taken, so this upgrade can't be undone.";
-
 pub(super) fn require_backup_consent(
     flag: Option<bool>,
     open: usize,
@@ -18,7 +16,7 @@ pub(super) fn require_backup_consent(
     }
     if flag.is_none() && open != 0 {
         return Err(CkError::rejected(format!(
-            "A backup could not be taken: {reason}. Run `ck upgrade --undo` to use the open backup, or `ck upgrade --no-backup` to upgrade without one."
+            "A backup could not be taken: {reason}. To upgrade without one, run `ck upgrade --no-backup`; the backups of earlier updates are then deleted."
         )));
     }
     Ok(())
@@ -29,10 +27,10 @@ pub(super) fn question(bytes: u64, fits: bool, open: usize) -> String {
     let close = if open == 0 {
         ""
     } else {
-        " Without a backup, earlier updates can't be undone any more either."
+        " Without a new backup, the backups of earlier updates are deleted."
     };
     if fits {
-        format!("Back up before upgrading? It takes about {size}, and `ck upgrade --undo` works only with a backup.{close} [Y/n]")
+        format!("Back up before upgrading? It takes about {size}.{close} [Y/n]")
     } else {
         format!("The backup doesn't fit ({size} needed, plus 1 GB to leave free).{close} Upgrade without a backup or stop? [y/N]")
     }
@@ -91,18 +89,6 @@ fn decide(
     }
 }
 
-/// The way back from an update whose backup was finished at `finished`, or
-/// `refusal`, the reason why there is none.
-pub(super) fn undo_line(finished: u64, refusal: Option<String>) -> String {
-    if let Some(refusal) = refusal {
-        return refusal;
-    }
-    format!(
-        "If something breaks, `ck upgrade --undo` puts the previous versions back at least until {}.",
-        subc_core::setup::undo_deadline(finished)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,7 +97,14 @@ mod tests {
     fn upgrade_backup_protection_error_does_not_override_consent() {
         let reason = "the daemon timed out";
         assert!(require_backup_consent(Some(true), 0, reason).is_err());
-        assert!(require_backup_consent(None, 1, reason).is_err());
+        let refused = require_backup_consent(None, 1, reason)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("To upgrade without one, run `ck upgrade --no-backup`; the backups of earlier updates are then deleted."),
+            "{refused}"
+        );
+        assert!(!refused.contains("undo"), "{refused}");
         assert!(require_backup_consent(Some(false), 1, reason).is_ok());
         assert!(require_backup_consent(None, 0, reason).is_ok());
     }
@@ -185,22 +178,12 @@ mod tests {
 
     #[test]
     fn upgrade_backup_questions_name_the_choices_and_cascade() {
-        assert_eq!(question(83, true, 0), "Back up before upgrading? It takes about 1 MB, and `ck upgrade --undo` works only with a backup. [Y/n]");
-        assert_eq!(question(83, true, 1), "Back up before upgrading? It takes about 1 MB, and `ck upgrade --undo` works only with a backup. Without a backup, earlier updates can't be undone any more either. [Y/n]");
-        assert_eq!(question(83, false, 0), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Upgrade without a backup or stop? [y/N]");
-        assert_eq!(question(83, false, 2), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Without a backup, earlier updates can't be undone any more either. Upgrade without a backup or stop? [y/N]");
-    }
-
-    #[test]
-    fn upgrade_backup_final_lines_match_the_contract() {
-        use chrono::{Local, TimeZone};
-
-        let deadline = Local.with_ymd_and_hms(2024, 1, 2, 12, 34, 0).unwrap();
-        let finished = u64::try_from(deadline.timestamp_millis()).unwrap() - 86_400_000;
-        assert_eq!(undo_line(finished, None), "If something breaks, `ck upgrade --undo` puts the previous versions back at least until Tuesday 12:34.");
         assert_eq!(
-            NO_BACKUP,
-            "No backup was taken, so this upgrade can't be undone."
+            question(83, true, 0),
+            "Back up before upgrading? It takes about 1 MB. [Y/n]"
         );
+        assert_eq!(question(83, true, 1), "Back up before upgrading? It takes about 1 MB. Without a new backup, the backups of earlier updates are deleted. [Y/n]");
+        assert_eq!(question(83, false, 0), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Upgrade without a backup or stop? [y/N]");
+        assert_eq!(question(83, false, 2), "The backup doesn't fit (1 MB needed, plus 1 GB to leave free). Without a new backup, the backups of earlier updates are deleted. Upgrade without a backup or stop? [y/N]");
     }
 }

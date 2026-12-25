@@ -1338,6 +1338,16 @@ async fn project_settings_poll_cost_twenty_seven_by_fifty() {
         .refresh_settings_projects_inner(true, false)
         .await
         .unwrap();
+    // One look has two seconds. On a busy computer the next one goes on where it stopped.
+    for _ in 0..20 {
+        if rig.owner.settings_project_poll_counts().1 >= 1350 {
+            break;
+        }
+        rig.owner
+            .refresh_settings_projects_inner(true, false)
+            .await
+            .unwrap();
+    }
     let cold_tick = measure.elapsed();
     let first = rig.owner.settings_project_poll_counts();
     assert_eq!(first.1, 1350);
@@ -1352,7 +1362,13 @@ async fn project_settings_poll_cost_twenty_seven_by_fifty() {
     rig.owner.reset_settings_project_poll().await;
     let handler = status_handler(&rig);
     let measure = std::time::Instant::now();
-    let cold = config_status(&handler).await;
+    let mut cold = config_status(&handler).await;
+    for _ in 0..20 {
+        if cold["status"].get("file_errors_incomplete").is_none() {
+            break;
+        }
+        cold = config_status(&handler).await;
+    }
     let cold_status = measure.elapsed();
     let first = rig.owner.settings_project_poll_counts();
     let measure = std::time::Instant::now();

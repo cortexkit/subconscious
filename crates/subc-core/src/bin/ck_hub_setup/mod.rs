@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
+    self,
     callosum::{self, Hub},
     presentation, Component, SetupComputer,
 };
@@ -490,6 +491,17 @@ async fn automatic_hub(
     Some(report(make_first_hub(calls, hub).await, json, true))
 }
 
+/// Whether a computer that the person wants to join to others is still alone: no
+/// hub, neither its own nor another one, and paired with no computer. Without an
+/// answer it is, because making it a hub now would be wrong.
+async fn still_to_join(calls: &mut impl ModuleCalls) -> bool {
+    let Ok(body) = read_devices(calls).await else {
+        return true;
+    };
+    !matches!(callosum::hub(&body), Ok(Hub::ThisComputer | Hub::Other))
+        && callosum::has_other_computer(&body) != Ok(true)
+}
+
 async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
     CkClient::connect(discover_connection_file(subc)?).await
 }
@@ -559,15 +571,23 @@ pub(super) fn hub_choice(index: usize) -> Option<SetupComputer> {
     }
 }
 
-/// Asks until the answer is "first" or "add". Only end of input (no terminal
+/// The place in [`HUB_CHOICES`] at which the question starts.
+pub(super) fn hub_answer_before() -> usize {
+    usize::from(setup::joins_other_computers())
+}
+
+/// Asks until the answer is "first" or "add". With `joins`, the person has said
+/// "add" before, and nothing typed means that again. Only end of input (no terminal
 /// answer at all) returns `None`, which skips the hub step; a typo never does.
 fn ask_computer(
+    joins: bool,
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<SetupComputer>> {
     writeln!(output, "{HUB_QUESTION}")?;
+    let before = if joins { " [add]" } else { "" };
     loop {
-        write!(output, "Type first or add: ")?;
+        write!(output, "Type first or add{before}: ")?;
         output.flush()?;
         let mut answer = String::new();
         if input.read_line(&mut answer)? == 0 {
@@ -576,6 +596,7 @@ fn ask_computer(
         match answer.trim().to_ascii_lowercase().as_str() {
             "first" => return Ok(Some(SetupComputer::First)),
             "add" | "adding" => return Ok(Some(SetupComputer::Additional)),
+            "" if joins => return Ok(Some(SetupComputer::Additional)),
             other => writeln!(output, "\"{other}\" is not one of the answers.")?,
         }
     }
@@ -583,7 +604,8 @@ fn ask_computer(
 
 /// Asks the hub question as plain lines on the terminal.
 pub(super) fn ask_on_terminal() -> Option<SetupComputer> {
-    ask_computer(&mut io::stdin().lock(), &mut io::stdout().lock())
+    let joins = setup::joins_other_computers();
+    ask_computer(joins, &mut io::stdin().lock(), &mut io::stdout().lock())
         .ok()
         .flatten()
 }
@@ -633,6 +655,16 @@ pub(super) async fn run_automatic_with(
         return Some(skip(BUS_NOT_INSTALLED, json));
     }
     let mut calls = connect(subc).await.ok()?;
+    if setup::joins_other_computers() {
+        if still_to_join(&mut calls).await {
+            presentation::log(
+                "This computer joins the person's other computers, so it doesn't get a hub.",
+            );
+            return None;
+        }
+        // From here on the computer is what Connected Devices says.
+        setup::remember_computer(SetupComputer::First);
+    }
     automatic_hub(&mut calls, devices_installed, json, starting).await
 }
 
@@ -1120,7 +1152,7 @@ mod tests {
     #[test]
     fn setup_asks_the_hub_question_once() {
         let mut prompt = Vec::new();
-        let answer = ask_computer(&mut &b"adding\n"[..], &mut prompt).unwrap();
+        let answer = ask_computer(false, &mut &b"adding\n"[..], &mut prompt).unwrap();
         assert_eq!(answer, Some(SetupComputer::Additional));
         assert_eq!(String::from_utf8(prompt).unwrap(), "Is this your first CortexKit computer, or are you adding one to computers you already have?\nType first or add: ");
     }
@@ -1128,7 +1160,7 @@ mod tests {
     #[test]
     fn setup_hub_question_asks_again_after_an_unknown_answer() {
         let mut prompt = Vec::new();
-        let answer = ask_computer(&mut &b"sdf\nfirst\n"[..], &mut prompt).unwrap();
+        let answer = ask_computer(false, &mut &b"sdf\nfirst\n"[..], &mut prompt).unwrap();
         assert_eq!(answer, Some(SetupComputer::First));
         let prompt = String::from_utf8(prompt).unwrap();
         assert!(
@@ -1137,6 +1169,52 @@ mod tests {
         );
         assert_eq!(prompt.matches("Type first or add: ").count(), 2, "{prompt}");
         // End of input without an answer skips the hub step instead of guessing.
-        assert_eq!(ask_computer(&mut &b""[..], &mut Vec::new()).unwrap(), None);
+        assert_eq!(
+            ask_computer(false, &mut &b""[..], &mut Vec::new()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_answer_given_before_is_offered_and_can_be_changed() {
+        for (typed, expected) in [
+            ("\n", SetupComputer::Additional),
+            ("first\n", SetupComputer::First),
+        ] {
+            let mut prompt = Vec::new();
+            let answer = ask_computer(true, &mut typed.as_bytes(), &mut prompt).unwrap();
+            assert_eq!(answer, Some(expected));
+            let prompt = String::from_utf8(prompt).unwrap();
+            assert!(prompt.ends_with("Type first or add [add]: "), "{prompt}");
+        }
+        // Without an earlier answer, nothing typed is no answer.
+        let answer = ask_computer(false, &mut &b"\n"[..], &mut Vec::new()).unwrap();
+        assert_eq!(answer, None);
+    }
+
+    #[tokio::test]
+    async fn only_a_hub_or_another_computer_ends_the_answer_to_join() {
+        let other = |class: &str| {
+            json!({"self":{"fingerprint":"local"},
+                "devices":[{"fingerprint":"other", "device_class":class}]})
+        };
+        let alone = json!({"self":{"fingerprint":"local"},"devices":[]});
+        for (hub, devices, waits) in [
+            (Value::Null, alone.clone(), true),
+            // A paired phone is no computer to join.
+            (Value::Null, other("phone"), true),
+            (Value::Null, other("computer"), false),
+            (json!({"source":"peer"}), alone.clone(), false),
+            (json!({"source":"self"}), alone, false),
+        ] {
+            let context = format!("{hub} {devices}");
+            let mut calls = FakeModules {
+                hub,
+                devices,
+                ..FakeModules::default()
+            };
+            assert_eq!(still_to_join(&mut calls).await, waits, "{context}");
+            assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
+        }
     }
 }

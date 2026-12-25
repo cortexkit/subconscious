@@ -606,6 +606,9 @@ async fn run_setup(
         drop(backend);
         let mut well = true;
         if !request.dry_run {
+            if let Some(answer) = request.computer {
+                setup::remember_computer(answer);
+            }
             let joining = request.computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
                 let recovery_done =
@@ -767,6 +770,9 @@ async fn run_setup(
             if !has_vault {
                 computer = computer.or_else(|| ask_computer(session, may_ask));
             }
+        }
+        if let Some(answer) = computer {
+            setup::remember_computer(answer);
         }
         match computer {
             Some(setup::SetupComputer::Additional) => {
@@ -1171,11 +1177,12 @@ fn ask_computer(
         return None;
     }
     session.freeze();
-    let question = ck_ui::setup::Question::new(
+    let mut question = ck_ui::setup::Question::new(
         "Your computers",
         &[ck_hub_setup::HUB_QUESTION],
         &ck_hub_setup::HUB_CHOICES,
     );
+    question.selected = ck_hub_setup::hub_answer_before();
     if let Some(stream) = session.stream() {
         return stream
             .ask(

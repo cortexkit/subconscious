@@ -17,6 +17,7 @@
 - `ck module rescan` applies every change that it can, and names all modules that failed.
 - `ck upgrade --undo` starts CortexKit again when a part of it doesn't end. It says that nothing was undone, and which part it was. CortexKit stayed off before, and `ck stack start` refused to start it. `ck stack start` and `ck upgrade` now also work after an undo that was cut off before it changed anything.
 - `ck stack restart` ends with a running CortexKit also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the restart goes on.
+- When you told setup to add this computer to your other computers and haven't paired it yet, an update or a later setup no longer makes it a message hub of its own. `ck setup` still asks, and offers that answer first.
 
 ## 0.25.38
 

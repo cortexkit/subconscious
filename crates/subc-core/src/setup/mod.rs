@@ -132,6 +132,8 @@ pub mod wizard;
 pub use apply::app_offer::AppOffer;
 pub use apply::data_directory;
 #[doc(hidden)]
+pub use apply::joining::{joins_other_computers, remember_computer};
+#[doc(hidden)]
 pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;
 #[doc(hidden)]

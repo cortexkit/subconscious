@@ -4021,6 +4021,63 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
     daemon.assert_complete().await;
 }
 
+/// The person said that this computer joins others. A later setup leaves the hub
+/// alone until it has joined, and then goes by what Connected Devices says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_that_joins_others_gets_no_hub_from_a_later_setup() {
+    let fixture = SetupFixture::installed("ck-setup-joins-others");
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let remembered = || {
+        let manifest = fixture.data_home.join("cortexkit/installer-manifest.json");
+        fs::read_to_string(manifest)
+            .unwrap()
+            .contains("computer-answer")
+    };
+    let added = fixture
+        .command(&index, &["setup", "claustrum", "--add-computer"])
+        .output()
+        .unwrap();
+    assert_exit(&added, 0);
+    assert!(remembered());
+
+    let on_a_hub = json!({"hub":{"source":"peer"},"self":{"fingerprint":"local"},"devices":[]});
+    let read = |devices: &Value| {
+        setup_hub_call(
+            "callosum",
+            "callosum.devices_read",
+            json!({}),
+            Ok(devices.clone()),
+        )
+    };
+    for (steps, still) in [
+        (vec![read_no_hub()], true),
+        (vec![read(&on_a_hub), read(&on_a_hub)], false),
+    ] {
+        let mut daemon = ScriptedDaemon::start_sessions(
+            "ck-setup-joins-others",
+            vec![
+                vec![vault_is_open()],
+                vec![setup_recovery_devices_read(no_hub_roster())],
+                steps,
+            ],
+        )
+        .await;
+        let output = fixture
+            .command(&index, &[])
+            .args(["setup", "claustrum"])
+            .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert!(!stdout.contains("Message-bus hub:"), "{stdout}");
+        daemon.assert_complete().await;
+        assert_eq!(remembered(), still);
+    }
+}
+
 #[test]
 fn setup_adding_a_computer_without_a_terminal_prints_only_the_join_reminder() {
     let fixture = SetupFixture::installed("ck-setup-add-computer");

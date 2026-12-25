@@ -39,6 +39,7 @@ mod approved;
 mod bootstrap_expectation;
 mod broca;
 pub(in crate::setup) mod extension;
+pub(super) mod joining;
 mod journal;
 mod module_steps;
 pub(super) use module_steps::mac_permissions;

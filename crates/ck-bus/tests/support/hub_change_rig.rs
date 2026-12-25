@@ -288,6 +288,9 @@ impl LocalHub for OwnHub {
     async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
         Ok(leaf_jwt(leaf_nkey))
     }
+    fn leaf_port(&self) -> Option<u16> {
+        Some(self.0.leaf_port)
+    }
     fn leaf_grant_digest(&self) -> Option<String> {
         None
     }

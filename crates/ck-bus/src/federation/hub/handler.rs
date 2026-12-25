@@ -1,6 +1,6 @@
 //! The hub operations exposed to the daemon, the `peer-sharing/v1` share declaration,
-//! and the hub's `fed.` entries in health. The watch and TLS signature answer only the
-//! hub instance's wrapper (`reserved:nats-hub`). The identity read answers Callosum;
+//! and the hub's `fed.` entries in health. The watch, the report of a taken port and the
+//! TLS signature answer only the hub instance's wrapper (`reserved:nats-hub`). The identity read answers Callosum;
 //! leaf issue answers paired computers through Callosum, and hub status also answers
 //! direct callers.
 
@@ -27,8 +27,8 @@ use subc_protocol::{
 use super::{
     area::{HubArea, Refusal},
     hub_share, issue_code, tls_code, CALLOSUM_MODULE, FED_COMPUTER_HARNESS_PREFIX,
-    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_SERVER_MODULE, HUB_SERVER_WATCH_OP, HUB_STATUS_OP,
-    HUB_TLS_SIGN_OP, PEER_SHARING_ROLE,
+    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_PORT_TAKEN_OP, HUB_SERVER_MODULE,
+    HUB_SERVER_WATCH_OP, HUB_STATUS_OP, HUB_TLS_SIGN_OP, PEER_SHARING_ROLE,
 };
 use crate::federation::leaf::{
     area::{log_event, LeafArea},
@@ -57,6 +57,10 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
                 (
                     HUB_SERVER_WATCH_OP,
                     "the hub listener for the hub instance, for reserved:nats-hub only",
+                ),
+                (
+                    HUB_PORT_TAKEN_OP,
+                    "moves the hub off a port another program holds, for reserved:nats-hub only",
                 ),
                 (
                     HUB_TLS_SIGN_OP,
@@ -220,6 +224,25 @@ pub async fn query(
                 );
             }
             Some(outcome.map_or_else(refused, answer_json))
+        }
+        HUB_PORT_TAKEN_OP => {
+            if !reserved(principal, HUB_SERVER_MODULE) {
+                return not_admitted("reserved:nats-hub");
+            }
+            let (Some(generation), Some(port)) = (
+                params.get("generation").and_then(Value::as_u64),
+                params
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|port| u16::try_from(port).ok()),
+            ) else {
+                return Some(error(
+                    issue_code::BAD_REQUEST,
+                    "ckbus.hub_port_taken requires params.generation and params.port",
+                ));
+            };
+            let changed = area.port_taken(generation, port).await;
+            Some(answer_json(json!({ "changed": changed })))
         }
         HUB_IDENTITY_READ_OP => {
             if !reserved(principal, CALLOSUM_MODULE) {

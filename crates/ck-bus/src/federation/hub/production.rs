@@ -120,10 +120,11 @@ pub struct NatsHubServer {
 /// One cached connection, shared with the timer that releases it.
 type Slot = Arc<Mutex<Option<Cached>>>;
 
-/// An open connection, the account it signed into, and when.
+/// An open connection, the account it signed into, the port it dialled, and when.
 struct Cached {
     open: OpenClient,
     account: String,
+    admin_port: u16,
     opened: tokio::time::Instant,
     generation: u64,
 }
@@ -133,8 +134,9 @@ struct Cached {
 pub(crate) const CONNECTION_REUSE: Duration = Duration::from_secs(10 * 60);
 
 impl Cached {
-    fn usable(&self, account: &str) -> bool {
+    fn usable(&self, account: &str, admin_port: u16) -> bool {
         self.account == account
+            && self.admin_port == admin_port
             && self.opened.elapsed() < CONNECTION_REUSE
             && self.open.client.connection_state() == async_nats::connection::State::Connected
     }
@@ -213,10 +215,11 @@ impl NatsHubServer {
     /// A system-account connection. The system account lists the hub operator key as
     /// its signing key, so the operator key signs this user.
     async fn system(&self, record: &HubRecord) -> Result<NatsSystem, KeyFailure> {
+        let admin_port = record.ports().admin;
         let mut cached = self.system_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
-            .filter(|open| open.usable(&record.system_account))
+            .filter(|open| open.usable(&record.system_account, admin_port))
         {
             return Ok(NatsSystem::from_client(open.open.client.clone()));
         }
@@ -243,16 +246,18 @@ impl NatsHubServer {
             &mut cached,
             open,
             &record.system_account,
+            admin_port,
         );
         Ok(NatsSystem::from_client(client))
     }
 
     /// A hub-account connection for the JetStream API.
     async fn admin(&self, record: &HubRecord) -> Result<async_nats::Client, KeyFailure> {
+        let admin_port = record.ports().admin;
         let mut cached = self.admin_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
-            .filter(|open| open.usable(&record.hub_account))
+            .filter(|open| open.usable(&record.hub_account, admin_port))
         {
             return Ok(open.open.client.clone());
         }
@@ -277,6 +282,7 @@ impl NatsHubServer {
             &mut cached,
             open,
             &record.hub_account,
+            admin_port,
         ))
     }
 
@@ -288,6 +294,7 @@ impl NatsHubServer {
         cached: &mut Option<Cached>,
         open: OpenClient,
         account: &str,
+        admin_port: u16,
     ) -> async_nats::Client {
         let client = open.client.clone();
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
@@ -295,6 +302,7 @@ impl NatsHubServer {
         *cached = Some(Cached {
             open,
             account: account.to_owned(),
+            admin_port,
             opened,
             generation,
         });
@@ -544,6 +552,12 @@ impl HubServer for NatsHubServer {
             .await
             .map(|links| links.len())
             .map_err(|error| error.message.into())
+    }
+
+    async fn disconnect(&self) {
+        for slot in [&self.system_connection, &self.admin_connection] {
+            *slot.lock().await = None;
+        }
     }
 }
 

@@ -10,10 +10,12 @@
 //!   engine builds the listener from the `hub_listener` state ck-bus sends, because the
 //!   certificate's key lives in the vault.
 //! - One client listener, on IPv4 loopback only, for ck-bus's own admin connection.
-//!   Hub setup chooses its port and the hub record keeps it (see [`choose_ports`]).
+//!   Hub setup chooses its port (see [`choose_ports`]) and the hub record keeps it. A hub
+//!   whose port another program took gets another one (see [`with_admin_port`]).
 
 use std::{
     net::{Ipv4Addr, TcpListener},
+    ops::Range,
     path::Path,
 };
 
@@ -39,8 +41,9 @@ pub struct HubPorts {
     pub admin: u16,
 }
 
-/// The ports for a hub that is set up for the first time: the first pair that is free,
-/// from the account's own place in the list on. The first account's place is the usual
+/// The ports for a hub that is set up for the first time, or that has to move because
+/// another program holds one of its ports: the first pair that is free, from the account's
+/// own place in the list on. The first account's place is the usual
 /// pair. All accounts on a computer share the loopback ports, and another account's hub
 /// may have its ports free now only because that account is signed out. `account` is the
 /// number that `subc_os::account_number` gives. `local` is the local server's client port,
@@ -167,6 +170,43 @@ pub(super) fn with_current_paths(
     Ok((updated != text).then_some(updated))
 }
 
+/// The admin port that a `server.conf` names.
+pub(super) fn admin_port(text: &str) -> Result<u16, String> {
+    let digits = &text[admin_port_range(text)?];
+    digits
+        .parse()
+        .map_err(|_| format!("{digits:?} is not a port"))
+}
+
+/// The same `server.conf` with another admin port. Every other byte stays: the accounts and
+/// their JWTs in it are signed, and they don't depend on the port.
+pub(super) fn with_admin_port(text: &str, port: u16) -> Result<String, String> {
+    let mut updated = text.to_string();
+    updated.replace_range(admin_port_range(text)?, &port.to_string());
+    Ok(updated)
+}
+
+/// Where the admin port stands in the one `listen` line that [`HubConf::render`] writes.
+fn admin_port_range(text: &str) -> Result<Range<usize>, String> {
+    let prefix = format!("listen: \"{HUB_ADMIN_HOST}:");
+    let mut found = None;
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some((port, _)) = line
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.split_once('"'))
+        {
+            if found.is_some() {
+                return Err("more than one listen line".into());
+            }
+            let start = line_start + prefix.len();
+            found = Some(start..start + port.len());
+        }
+        line_start += line.len();
+    }
+    found.ok_or_else(|| "missing listen line".into())
+}
+
 fn quoted_path_end(value: &str) -> Option<usize> {
     let mut escaped = false;
     for (index, byte) in value.strip_prefix('"')?.bytes().enumerate() {
@@ -251,6 +291,27 @@ mod tests {
     fn a_port_reads_back_from_its_url() {
         assert_eq!(url_port("nats://127.0.0.1:14222"), Some(14222));
         assert_eq!(url_port(&admin_url(17432)), Some(17432));
+    }
+
+    #[test]
+    fn another_admin_port_changes_nothing_else_in_the_file() {
+        let conf = "# listen: \"127.0.0.1:1\"\nlisten: \"127.0.0.1:17422\" # 17422\r\nx: 17422";
+        assert_eq!(admin_port(conf), Ok(17422));
+        let moved = with_admin_port(conf, 7).unwrap();
+        assert_eq!(
+            moved,
+            "# listen: \"127.0.0.1:1\"\nlisten: \"127.0.0.1:7\" # 17422\r\nx: 17422"
+        );
+        assert_eq!(admin_port(&moved), Ok(7));
+        for unreadable in [
+            "",
+            "listen: 127.0.0.1:17422",
+            "listen: \"0.0.0.0:17422\"",
+            "listen: \"127.0.0.1:1\"\nlisten: \"127.0.0.1:2\"",
+        ] {
+            assert!(admin_port(unreadable).is_err(), "{unreadable}");
+            assert!(with_admin_port(unreadable, 7).is_err(), "{unreadable}");
+        }
     }
 
     #[test]

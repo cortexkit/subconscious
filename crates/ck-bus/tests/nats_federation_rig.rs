@@ -3302,6 +3302,10 @@ mod leaf_link {
             Ok(self.issue_now(leaf_nkey))
         }
 
+        fn leaf_port(&self) -> Option<u16> {
+            Some(self.leaf_port)
+        }
+
         fn leaf_grant_digest(&self) -> Option<String> {
             Some(self.digest())
         }

@@ -1109,14 +1109,21 @@ impl LeafArea {
     }
 
     async fn ensure_local(&self, now: Instant) -> Option<LocalHubIdentity> {
+        let port = self.deps.local_hub.leaf_port();
         {
             let inner = self.inner();
-            if inner.local_next_read.is_some_and(|at| now < at) {
+            let moved = inner
+                .local
+                .as_ref()
+                .zip(port)
+                .is_some_and(|(local, port)| local.leaf_port != port);
+            if !moved && inner.local_next_read.is_some_and(|at| now < at) {
                 return inner.local.clone();
             }
         }
         // Re-read once per `key_poll`, so a hub certificate reissued for a rotated TLS
-        // key reaches the pin; a failed re-read keeps the identity already known.
+        // key reaches the pin, and at once when the hub has moved to another port. A failed
+        // re-read keeps the identity already known.
         let result = self.deps.local_hub.identity().await;
         let mut inner = self.inner();
         let mut wait = self.timing.key_poll;

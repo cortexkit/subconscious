@@ -5,7 +5,8 @@
 //! the hub instance's accounts and streams up once the instance answers, follows the
 //! paired devices to revoke a removed computer's leaf key, and publishes the listener
 //! state `ckbus.hub_server_watch` sends. The ops (`hub_tls_sign`, `hub_identity_read`,
-//! `hub_leaf_issue`) read what the task published and never wait on it.
+//! `hub_leaf_issue`) read what the task published and never wait on it. One op decides, too:
+//! `hub_port_taken` moves the hub to other ports, under the lock for the record.
 
 use std::{
     collections::BTreeMap,
@@ -27,7 +28,9 @@ use tokio::{
 
 use super::{
     cert::{certificate_public_key, self_issued_certificate, spki_sha256_hex},
-    conf::{choose_ports, url_port, with_current_paths, HubConf},
+    conf::{
+        admin_port, choose_ports, url_port, with_admin_port, with_current_paths, HubConf, HubPorts,
+    },
     devices::{machine_id_for, parse_devices, Devices},
     grant::{leaf_grant_digest, leaf_permissions},
     issue_code,
@@ -126,6 +129,50 @@ impl HubFiles {
             write_text(&path, &updated)?;
         }
         Ok(())
+    }
+
+    /// Finishes a change of ports that stopped halfway. [`Self::write_ports`] writes
+    /// `server.conf` first, so only the record can be behind. The engine takes its admin
+    /// port from that file, and may already have started with it, so the record follows.
+    fn finish_port_change(&self, record: &mut HubRecord) -> Result<(), String> {
+        let ports = record.ports();
+        // Without a readable port in the file there is nothing to follow.
+        let Some(admin) = fs::read_to_string(self.server_conf())
+            .ok()
+            .and_then(|text| admin_port(&text).ok())
+            .filter(|admin| *admin != ports.admin)
+        else {
+            return Ok(());
+        };
+        record.leaf_port = Some(ports.leaf);
+        record.admin_port = Some(admin);
+        record::write(&self.store_root, record)
+    }
+
+    /// Writes other ports for the hub: `server.conf` first, then the record.
+    ///
+    /// ck-bus can stop between the two. Then the file has the new admin port, and the record
+    /// still has the old pair. The next start takes the admin port over into the record (see
+    /// [`Self::finish_port_change`]), so the engine and ck-bus agree on it, and the leaf port
+    /// is the old one for both, because only the record has it. That hub starts. If its leaf
+    /// port was the taken one, the hub moves once more. The other order would leave an engine
+    /// on the old admin port while the record says that this port was given up.
+    fn write_ports(&self, record: &mut HubRecord, ports: HubPorts) -> Result<(), String> {
+        let path = self.server_conf();
+        let before =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let after = with_admin_port(&before, ports.admin)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        write_text(&path, &after)?;
+        record.leaf_port = Some(ports.leaf);
+        record.admin_port = Some(ports.admin);
+        record::write(&self.store_root, record).map_err(|error| {
+            // This ck-bus goes on with the old ports, so the file has to name them again.
+            match write_text(&path, &before) {
+                Ok(()) => error,
+                Err(undo) => format!("{error}; {undo}"),
+            }
+        })
     }
 }
 
@@ -262,6 +309,10 @@ impl Retry {
 
 const HUB_RETIREMENT: Duration = Duration::from_secs(600);
 
+/// The shortest time between two changes of the hub's ports. Each one ends every connection
+/// to the hub, so a mistake must not repeat it all the time.
+const PORT_CHANGE_PAUSE: Duration = Duration::from_secs(60);
+
 struct Inner {
     view: HubView,
     view_known: bool,
@@ -290,6 +341,8 @@ struct Inner {
     leaf_next_poll: Option<Instant>,
     leaf_refusals: RefusalWait,
     tls_bucket: TokenBucket,
+    /// When the hub last moved to other ports.
+    ports_changed: Option<Instant>,
 }
 
 impl Inner {
@@ -302,6 +355,14 @@ impl Inner {
                 .filter(|(_, until)| now < *until)
                 .map(|(fp, _)| fp.as_str()),
         }
+    }
+
+    /// Whether the hub still has the ports it had in `record`. A request to the instance can
+    /// outlast a change of ports, and its result then says nothing about the hub.
+    fn still_at(&self, record: &HubRecord) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|current| current.ports() == record.ports())
     }
 }
 
@@ -360,6 +421,7 @@ impl HubArea {
                 leaf_next_poll: None,
                 leaf_refusals: RefusalWait::default(),
                 tls_bucket: TokenBucket::hub_tls(Instant::now()),
+                ports_changed: None,
             }),
             published,
             wake: Notify::new(),
@@ -526,12 +588,15 @@ impl HubArea {
             return;
         }
         self.ensure_setup(now).await;
-        let listener = self.inner().record.as_ref().map(HubListener::from);
-        if listener.is_none() {
-            self.publish(None);
-            return;
+        {
+            // One lock for both, so that a change of ports can't come in between and be
+            // followed by the old listener.
+            let inner = self.inner();
+            self.publish(inner.record.as_ref().map(HubListener::from));
+            if inner.record.is_none() {
+                return;
+            }
         }
-        self.publish(listener);
         self.ensure_online(now).await;
         self.ensure_releases(now).await;
         self.revoke_removed().await;
@@ -583,7 +648,8 @@ impl HubArea {
     }
 
     /// Reads `hub.json` once. A damaged record fails setup and is left as it is.
-    /// Repair moved config paths before the listener can make the engine read them.
+    /// Repair moved config paths, and finish a change of ports, before the listener can make
+    /// the engine read them.
     fn ensure_record_read(&self) -> bool {
         let mut inner = self.inner();
         if inner.record_read {
@@ -592,7 +658,10 @@ impl HubArea {
         let files = &self.deps.files;
         let record = match record::read(&files.store_root) {
             RecordFile::Absent => Ok(None),
-            RecordFile::Present(record) => files.repair_config_paths().map(|()| Some(*record)),
+            RecordFile::Present(mut record) => files
+                .repair_config_paths()
+                .and_then(|()| files.finish_port_change(&mut record))
+                .map(|()| Some(*record)),
             RecordFile::Damaged { path, reason } => Err(format!(
                 "{} is damaged ({reason}); it is left as it is",
                 path.display()
@@ -727,7 +796,8 @@ impl HubArea {
     ) -> Result<(HubRecord, i64), KeyFailure> {
         let local_port = self.deps.local_server_url.as_deref().and_then(url_port);
         let ports = match previous {
-            // Other computers and the running instance already use these.
+            // Other computers and the running instance already use these. Only a taken port
+            // moves them (see `port_taken`).
             Some(record) => record.ports(),
             None => choose_ports(self.deps.account, local_port, self.deps.port_is_free)?,
         };
@@ -890,6 +960,9 @@ impl HubArea {
         };
         let result = self.deps.server.serve_releases(&record).await;
         let mut inner = self.inner();
+        if !inner.still_at(&record) {
+            return;
+        }
         match result {
             Ok(releases) => {
                 inner.releases = Some((record.hub_account, releases));
@@ -1093,6 +1166,9 @@ impl HubArea {
         let Some(record) = record else { return };
         let count = self.deps.server.leaf_count(&record).await;
         let mut inner = self.inner();
+        if !inner.still_at(&record) {
+            return;
+        }
         let mut wait = self.timing.leaf_poll;
         match &count {
             Ok(_) => inner.leaf_refusals.reset(),
@@ -1102,6 +1178,80 @@ impl HubArea {
         }
         inner.leafs_connected = count.ok();
         inner.leaf_next_poll = Some(now + wait);
+    }
+
+    /// `ckbus.hub_port_taken`: the hub's server can't start on the listener of state
+    /// `generation`, because another program holds `port`. Moves the hub to another pair of
+    /// ports and says whether it did. The server only looks again after `false`, so nothing
+    /// changes for a report about a listener that is gone, a port that isn't the hub's or
+    /// one that is free again.
+    pub async fn port_taken(&self, generation: u64, port: u16) -> bool {
+        let _guard = self.record_lock.lock().await;
+        let now = Instant::now();
+        let mut record = {
+            let inner = self.inner();
+            let current = {
+                let state = self.published.borrow();
+                state.listener.is_some() && state.generation == generation
+            };
+            let paused = inner
+                .ports_changed
+                .is_some_and(|at| now < at + PORT_CHANGE_PAUSE);
+            match &inner.record {
+                Some(record) if current && !paused => record.clone(),
+                _ => return false,
+            }
+        };
+        let old = record.ports();
+        let own = |port| [old.leaf, old.admin].contains(&port);
+        let is_free = self.deps.port_is_free;
+        if !own(port) || is_free(port) {
+            return false;
+        }
+        let local_port = self.deps.local_server_url.as_deref().and_then(url_port);
+        // Both ports change. The other program may end while this looks, and the old pair
+        // would then be the first free one again.
+        let written = choose_ports(self.deps.account, local_port, |port| {
+            !own(port) && is_free(port)
+        })
+        .and_then(|new| self.deps.files.write_ports(&mut record, new).map(|()| new));
+        let new = match written {
+            Ok(new) => new,
+            Err(reason) => {
+                log_event(
+                    "ckbus.federation.hub_ports_unchanged",
+                    json!({ "taken_port": port, "reason": reason }),
+                );
+                return false;
+            }
+        };
+        let pair = |ports: HubPorts| json!({ "leaf": ports.leaf, "admin": ports.admin });
+        log_event(
+            "ckbus.federation.hub_ports_changed",
+            json!({ "old": pair(old), "new": pair(new) }),
+        );
+        {
+            let mut inner = self.inner();
+            inner.ports_changed = Some(now);
+            // The instance starts again on the new ports, so everything ck-bus sets up in
+            // it is due again, over new connections.
+            inner.setup = SetupState::SettingUp;
+            inner.online = false;
+            inner.online_retry = Retry::default();
+            inner.releases = None;
+            inner.releases_retry = Retry::default();
+            inner.leafs_connected = None;
+            inner.leaf_next_poll = None;
+            let listener = HubListener::from(&record);
+            inner.record = Some(record);
+            // The hub role can end meanwhile. The listener is withdrawn then, and stays so.
+            if self.current().listener.is_some() {
+                self.publish(Some(listener));
+            }
+        }
+        self.wake.notify_one();
+        self.deps.server.disconnect().await;
+        true
     }
 
     /// `ckbus.hub_identity_read`: `{spki_sha256, leaf_port}` while this computer is the
@@ -1454,6 +1604,10 @@ impl LocalHub for HubArea {
         self.issue_for(&fingerprint, &box_id, leaf_nkey)
             .await
             .map_err(describe)
+    }
+
+    fn leaf_port(&self) -> Option<u16> {
+        HubArea::identity(self).map(|identity| identity.leaf_port)
     }
 
     fn leaf_grant_digest(&self) -> Option<String> {

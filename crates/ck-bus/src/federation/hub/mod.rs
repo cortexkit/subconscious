@@ -17,7 +17,8 @@
 //! The `nats-hub` entry is installed enabled on every computer. Its engine opens no
 //! port until `ckbus.hub_server_watch` carries a `hub_listener`, which ck-bus sends only
 //! once setup has written the configuration, and withdraws after this computer's hub
-//! retirement period.
+//! retirement period. When another program holds one of the hub's ports, the wrapper says
+//! so with `ckbus.hub_port_taken`, and the hub moves to another pair.
 //!
 //! The ck-bus federation design ("ck-bus operations", "Leaf credentials, per hub kind",
 //! "The self-hosted hub" and "Hub streams and grants") is the contract this follows.
@@ -49,6 +50,7 @@ pub const CALLOSUM_MODULE: &str = "callosum";
 pub const FED_COMPUTER_HARNESS_PREFIX: &str = "fed-computer:";
 
 pub const HUB_SERVER_WATCH_OP: &str = "ckbus.hub_server_watch";
+pub const HUB_PORT_TAKEN_OP: &str = "ckbus.hub_port_taken";
 pub const HUB_TLS_SIGN_OP: &str = "ckbus.hub_tls_sign";
 pub const HUB_IDENTITY_READ_OP: &str = "ckbus.hub_identity_read";
 pub const HUB_LEAF_ISSUE_OP: &str = "ckbus.hub_leaf_issue";

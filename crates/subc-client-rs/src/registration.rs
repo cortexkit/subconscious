@@ -202,6 +202,7 @@ struct PoolEntry {
 
 /// Claim failures never permit continuing with an unbound connection. Debug and
 /// Display omit daemon-authored messages and bodies, which can contain secrets.
+/// Display names a refusal's code when it has the form of one.
 /// During an announced daemon upgrade, a new mint is refused locally with
 /// `module_reloading` before sending to the daemon.
 #[derive(Debug)]
@@ -220,14 +221,30 @@ pub enum ClaimError {
 
 impl fmt::Display for ClaimError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if matches!(self, Self::PrefixChildConsumer) {
-            f.write_str("prefix children have no consumer connections in this SDK yet")
-        } else {
-            f.write_str("claim authentication failed")
-        }
+        let reason = match self {
+            Self::PrefixChildConsumer => {
+                return f.write_str("prefix children have no consumer connections in this SDK yet")
+            }
+            Self::Unavailable => "the module's own connection isn't open",
+            Self::Timeout => "no answer in time",
+            Self::Protocol => "the answer can't be read",
+            Self::Handoff => "the claim can't be handed over",
+            Self::Refused { code } if is_code(code) => code,
+            Self::Refused { .. } => "refused",
+        };
+        write!(f, "claim authentication failed: {reason}")
     }
 }
 impl Error for ClaimError {}
+
+/// Whether `text` is a plain code word and can't carry anything else.
+fn is_code(text: &str) -> bool {
+    text.len() <= 64
+        && text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+}
 
 pub(crate) fn supervised() -> bool {
     SUPERVISED.get().copied().unwrap_or(false)
@@ -588,6 +605,24 @@ async fn mint_claim(minter: &dyn ClaimMinter, purpose: ClaimPurpose) -> Result<C
     .await
     .map_err(|_| ClaimError::Timeout)?
     .map(|reply| reply.claim)
+}
+
+/// Prove that a client connection which this process opened itself belongs to its
+/// module. For a program with a connection of its own instead of a
+/// [`SubcConsumer`], which does this by itself.
+///
+/// Call it once per connection, after authenticating and before any other frame,
+/// and only after the module's HELLO was accepted while its serve loop runs.
+///
+/// `true`: the daemon knows the connection as the module's. Send no
+/// `consumer_identity` in `route.open`; it would be refused. `false`: this process
+/// has no registration channel, so it proves itself in each `route.open` with its
+/// launch nonce, if it has one. An error means neither: close the connection.
+pub async fn prove_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    deadline: Duration,
+) -> Result<bool, ClaimError> {
+    bind_consumer(stream, deadline).await
 }
 
 pub(crate) async fn bind_consumer<S: AsyncRead + AsyncWrite + Unpin>(

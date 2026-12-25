@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.59
+
+- The gateway starts where Settings protection is on. It insisted on a launch secret that the service no longer hands out there, and ended at once, so apps such as Claude Code or Cursor got none of CortexKit's tools. It now signs in over the channel that the service gives it, and proves its connection for tool calls the same way.
+
 ## 0.2.58
 
 - The gateway rests while nothing changes, which saves battery. It asked the service for the list of all tools twice a second, from the first connected app on and also after the last one had closed. Now the service tells it when the list has changed, and it fetches the list only then. While no app is connected, it asks for nothing.

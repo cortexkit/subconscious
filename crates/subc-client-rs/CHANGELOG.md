@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.31
+
+- Add `registration::prove_connection`: a module with a client connection of its own, instead of a `SubcConsumer`, proves to the service that the connection is its own. With Settings protection on there is no launch nonce for `route.open`, so without this proof its routes would count as those of any local program.
+- A failed claim says why, for example "claim authentication failed: claim_invalid". Before, all reasons looked the same in a module's log.
+
 ## 0.52.30
 
 - Export `ConfigWaitingModule`, the row in the new member `waiting_modules` of `ConfigPlanView`: a module that isn't running, whose changed settings wait. `ConfigPlanView` also has `nothing_to_approve` for a plan in which nothing else changed. Offer no approval for it.

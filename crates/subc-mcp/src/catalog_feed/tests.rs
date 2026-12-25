@@ -191,7 +191,7 @@ fn start_connection(
     events: broadcast::Sender<SubcEvent>,
 ) -> Arc<SubcConnection> {
     let (read_half, write_half) = tokio_io::split(stream);
-    SubcConnection::start_on(read_half, write_half, false, events, None).0
+    SubcConnection::start_on(read_half, write_half, DaemonLink::default(), events, None).0
 }
 
 fn connect(service: &FakeService) -> (SubcClient, ConnectionGuard) {

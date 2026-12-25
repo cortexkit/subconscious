@@ -358,7 +358,16 @@ test_check() {
     published-wire-compat) step 'Published wire decoder compatibility' cargo test --manifest-path crates/published-wire-compat/Cargo.toml --target-dir target/published-wire-compat --locked ;;
     docs) step 'Workspace doctests' cargo test --workspace --doc --locked ;;
     alpha-setup) step 'Alpha setup selection (nonzero tests)' alpha_logged 'test result: ok\. [1-9][0-9]* passed;' cargo test -p subc-core --lib --locked setup:: ;;
-    alpha-cli) step 'Alpha CLI update-check contract' cargo test -p subc-core --test ck_cli --locked -v ;;
+    alpha-cli)
+      # Most of these tests wait for programs that they start, so more of them than there
+      # are processors can run at once. CI installs nextest, whose settings say how many,
+      # and which stops a test that never ends. The tests are the same without it.
+      if command -v cargo-nextest >/dev/null 2>&1; then
+        step 'Alpha CLI update-check contract' cargo nextest run --profile ci -p subc-core --test ck_cli --locked \
+          --cargo-verbose --no-fail-fast --status-level slow --final-status-level fail
+      else
+        step 'Alpha CLI update-check contract' cargo test -p subc-core --test ck_cli --locked -v
+      fi ;;
     alpha-inode)
       step 'Unix journaled self-update contract (exactly one test)' alpha_logged 'test result: ok\. 1 passed;' cargo test -p subc-core --lib --locked setup::install_journal::tests::crash::replacing_and_restoring_a_running_unix_ck_keeps_both_processes_alive -- --exact ;;
     alpha-protection)

@@ -624,6 +624,47 @@ mod supervision {
     }
 
     #[tokio::test]
+    async fn a_failed_start_after_a_settings_restart_is_tried_again_later() {
+        let mut rig = RestartRig::new("pid-sleep");
+        let mut frames = rig.register(INCUMBENT, false);
+        rig.rig.declare(&rig.owner, INCUMBENT.get());
+        serve_settings(&rig.owner, INCUMBENT);
+        let _worker = WorkerGuard(rig.handler.spawn_config_delivery_worker().unwrap());
+        let resume = rig.worker_idle(INCUMBENT).await;
+        wait_for_supervised_stage(&rig.module, "running", || {
+            rig.module.status().unwrap().pid.is_some()
+        })
+        .await;
+        let pid = rig.module.status().unwrap().pid.unwrap();
+
+        write_settings(&rig.rig, r#"{"model":"changed"}"#);
+        rig.poll_again(resume);
+        assert_eq!(body(&next(&mut frames).await)["op"], "module.draining");
+        std::fs::remove_file(rig.rig.path.join("program")).unwrap();
+        let ready = Frame::build(
+            FrameType::Response,
+            subc_protocol::Flags(0),
+            0,
+            0,
+            1,
+            vec![],
+        )
+        .unwrap();
+        assert!(rig
+            .forwarding
+            .mark_accepting_drain_ready(INCUMBENT, ready)
+            .unwrap());
+        rig.close(INCUMBENT);
+        let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        wait_for_supervised_stage(&rig.module, "failed start", || {
+            rig.module.state().unwrap() == crate::supervise::ModuleState::Failed
+        })
+        .await;
+        assert!(rig.module.next_retry_at_ms().unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn config_gate_unstamped_restart_during_swap_is_discarded_after_cutover() {
         let mut rig = RestartRig::new("pid-sleep");
         let mut incumbent_frames = rig.register(INCUMBENT, false);

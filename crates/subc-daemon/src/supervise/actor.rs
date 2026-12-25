@@ -1291,7 +1291,7 @@ pub(super) async fn handle_supervisor_command(
                     // Stopping it spends no crash restart budget.
                     if child.is_some() {
                         restart_child_with_budget_policy(spec, runtime, registry,
-                            process_liveness, snapshot, child, runtime.drain_limit, false).await?;
+                            process_liveness, snapshot, child, runtime.drain_limit, false, &failure).await?;
                     }
                     // The stamp is already committed. A deferred or held launch
                     // belongs to the normal retry/hold loop, not a failed apply.
@@ -1409,6 +1409,7 @@ pub(super) async fn handle_supervisor_command(
                 child,
                 runtime.drain_limit,
                 false,
+                &runtime.failure_context(true),
             )
             .await
             {
@@ -1462,6 +1463,7 @@ pub(super) async fn handle_supervisor_command(
                 child,
                 runtime.drain_limit,
                 false,
+                &runtime.failure_context(true),
             )
             .await
             {
@@ -1791,6 +1793,7 @@ pub(super) async fn handle_supervisor_command(
                     child,
                     drain_limit,
                     module_reason.is_none(),
+                    &runtime.failure_context(module_reason.is_some()),
                 )
                 .await
                 {

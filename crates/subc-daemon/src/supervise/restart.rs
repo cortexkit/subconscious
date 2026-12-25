@@ -138,7 +138,8 @@ impl SupervisedModule {
 }
 
 /// Stop the module and start it again. `reset_budget` gives it its crash budget
-/// back, as a person's restart does.
+/// back, as a person's restart does. `failure` says who asked for the restart:
+/// if nobody did, a start that fails is tried again later.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn restart_child_with_budget_policy(
     spec: &ModuleSpec,
@@ -149,6 +150,7 @@ pub(super) async fn restart_child_with_budget_policy(
     child: &mut Option<SupervisedChild>,
     drain_limit: DrainLimit,
     reset_budget: bool,
+    failure: &FailureContext,
 ) -> Result<(), SuperviseError> {
     // Restart cycles a running module; it must not silently start a disabled one.
     if !lock_snapshot(snapshot)?.enabled {
@@ -185,7 +187,7 @@ pub(super) async fn restart_child_with_budget_policy(
             drain_limit.resolve(false),
             ModuleState::Restarting,
             Some(true),
-            &FailureContext::operator(),
+            failure,
         )
         .await?;
     } else {
@@ -199,7 +201,7 @@ pub(super) async fn restart_child_with_budget_policy(
             runtime.forwarding.as_deref(),
             snapshot,
             &spec.module_id,
-            &runtime.failure_context(false),
+            failure,
         )
         .await?;
     }
@@ -214,7 +216,7 @@ pub(super) async fn restart_child_with_budget_policy(
         &spec.module_id,
         runtime.restart_policy.backoff,
         RespawnKind::Spawn,
-        false,
+        failure.daemon_initiated,
         None,
     )
 }

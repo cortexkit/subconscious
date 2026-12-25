@@ -321,6 +321,41 @@ async fn an_operators_restart_fulfils_a_waiting_request() {
     fixture.still(3).await;
 }
 
+/// Let the next start of the module fail: its program is missing.
+async fn lose_the_program(fixture: &Fixture) {
+    let (mut spec, health) = fixture.module.configuration().unwrap();
+    spec.program = "/missing/asks-itself".into();
+    fixture
+        .module
+        .update_configuration(spec, health, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_start_after_the_modules_own_request_is_tried_again_later() {
+    let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    lose_the_program(&fixture).await;
+    fixture.ask("declaration_changed").await;
+    until("the failed start", || {
+        fixture.module.state().unwrap() == ModuleState::Failed
+    })
+    .await;
+    assert!(fixture.module.next_retry_at_ms().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_failed_start_after_a_persons_restart_waits_for_that_person() {
+    let fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    lose_the_program(&fixture).await;
+    fixture.module.restart(Some(0)).await.unwrap();
+    until("the failed start", || {
+        fixture.module.state().unwrap() == ModuleState::Failed
+    })
+    .await;
+    assert_eq!(fixture.module.next_retry_at_ms().unwrap(), None);
+}
+
 #[tokio::test]
 async fn a_module_that_allows_two_instances_is_swapped() {
     let mut fixture = Fixture::new(ModuleOverlap::Safe).await;

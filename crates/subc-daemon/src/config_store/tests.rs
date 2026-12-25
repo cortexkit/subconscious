@@ -1326,7 +1326,7 @@ fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_author
         retained.body.approved = snapshot(666, 666).into();
         rig.replace(&serde_json::to_vec(&retained).unwrap());
         assert_eq!(store.status().state, StoreState::Unstamped);
-        assert_eq!(*store.body().unwrap().approved, snapshot(1, 1).into());
+        assert_eq!(*store.body().unwrap().approved, snapshot(1, 1));
         rig.replace(b"arbitrary edit");
         assert_eq!(store.status().state, StoreState::Unstamped);
         fs::remove_file(rig.path.join(STORE_FILE)).unwrap();
@@ -1338,7 +1338,7 @@ fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_author
         store
             .commit_generation(entry(CommitKind::Stamp), snapshot(8, 9), snapshot(8, 9), 1)
             .unwrap();
-        assert_eq!(*store.body().unwrap().approved, snapshot(8, 9).into());
+        assert_eq!(*store.body().unwrap().approved, snapshot(8, 9));
         assert_eq!(store.status().revision, if sealed { 3 } else { 1 });
         rig.replace(b"same edit while stamped");
         error_code(store.check(), StoreErrorCode::StoreTampered);

@@ -398,7 +398,11 @@ async fn cold_start(busy: bool, approving: bool) {
     many.declare(&many.owner);
     let (supervisor, _handler) = many.supervisor();
     let stop = Arc::new(AtomicBool::new(false));
-    let load = busy.then(|| keep_busy(&many, &stop)).unwrap_or_default();
+    let load = if busy {
+        keep_busy(&many, &stop)
+    } else {
+        Vec::new()
+    };
     let approval = approving.then(|| {
         // Setup changes a setting of a module and gets it approved.
         std::fs::write(

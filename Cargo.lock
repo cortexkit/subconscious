@@ -4378,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.57"
+version = "0.2.58"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

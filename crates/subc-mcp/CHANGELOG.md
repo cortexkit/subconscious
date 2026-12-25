@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.58
+
+- The gateway rests while nothing changes, which saves battery. It asked the service for the list of all tools twice a second, from the first connected app on and also after the last one had closed. Now the service tells it when the list has changed, and it fetches the list only then. While no app is connected, it asks for nothing.
+- An app hears of new or removed tools sooner, mostly at once. When many modules start together, the list is fetched at most every half second.
+- With an older service that can't tell it of changes, the gateway asks every two seconds, and only while an app is connected.
+- An app's session no longer wakes twice a second to look for changed settings. It takes a change over at once.
+- After a restart of the service, or when a module didn't answer in time, a session tries again by itself to bring its tools up to date. Before, that could wait for the next tool call or the next change.
+
 ## 0.2.57
 
 - The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.

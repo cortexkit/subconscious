@@ -2029,6 +2029,49 @@ that aren't installed or haven't declared their settings here (state
 `waiting`, reason `guard_unavailable`); `module_id` narrows it to one module,
 installed or not.
 
+**After a new approval key.** A value stays in force on a computer after the
+device that signed its record was removed. A computer that is added later
+refuses that record (`signer_removed`), so the shared value would be missing
+there without a word. When a person's device gets a new approval key, the app
+therefore signs the same values once more. `config.fleet_renew` prepares these
+records:
+
+```json
+{"op":"config.fleet_renew","signer":"<fingerprint of the old key>","after":"<subject_key>"}
+```
+
+```json
+{"op":"config.fleet_renew","renewals":[{"module_id":"a","pointer":"/limit","record":{"kind":"fleet-setting/v1","id":"…"},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}],"next":"<subject_key>"}
+```
+
+It is admitted like `config.fleet_status` and changes nothing here. `signer` is
+the fingerprint as in the key book: 64 lowercase hex digits. A subject is
+listed when all of this holds:
+
+- the record this computer holds for it was signed by that key, however long
+  ago the key was removed;
+- the record sets a value (`{"set": …}`), so a clear isn't renewed;
+- the value applies here (state `applied` or `applied_overridden`);
+- no newer record is pending for it. The value that applies here isn't the
+  person's newest one then.
+
+`record`, `record_b64url`, `payload_b64url` and `subject_key` are as in the
+reply to a fleet edit: an unsigned record with a new id, chained to the newest
+record this computer knows for the subject. The payload has the bytes of the
+held one, so the value can't change on the way. The app shows the person the
+settings with their values and signs only what the person confirms: a lost
+device may have signed something that the person never wanted.
+
+Renewals come in the order of `subject_key`. A reply holds at most 64 of them
+and at most 2 MiB. `next` is there when more follow; send it as `after`. Each
+call makes new record ids, so sign what one round of calls returned. Refusals:
+`invalid_params` (`signer` isn't 64 lowercase hex digits, or `after` isn't 32),
+`fleet_unavailable` (no fleet records have been delivered yet) and
+`config_unavailable`. A daemon before 0.73.3 answers `unknown_control_op`.
+
+A shared value for a module that isn't installed here isn't listed, because it
+doesn't apply here. A computer that has the module lists it.
+
 ### Fonso policy trust root
 
 These channel-0 requests reject unknown fields. `server.describe` advertises the

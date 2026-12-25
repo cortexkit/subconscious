@@ -1768,13 +1768,59 @@ async fn config_delivery_replacement_warmup_uses_spawn_not_late_registration_and
             )
             .unwrap()
             .unwrap();
-        tokio::time::advance(Duration::from_secs(119)).await;
+        tokio::time::advance(Duration::from_secs(70)).await;
         let connection = ConnectionId::new(30);
         rig.declare(&owner, connection.get());
         owner.registered(connection, &spawn).unwrap();
         let view = pending(&owner, connection);
         owner.ready(connection, "a", 2).unwrap();
-        tokio::time::advance(elapsed - Duration::from_secs(119)).await;
+        tokio::time::advance(elapsed - Duration::from_secs(70)).await;
+        assert_eq!(applied(&owner, connection, &view, true).unwrap(), expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn config_delivery_module_that_declares_after_its_warmup_gets_time_from_then_on() {
+    let hour = Duration::from_secs(3600);
+    for (wait, elapsed, expected) in [
+        // Shortly before the deadline of the start, and long after it.
+        (
+            Duration::from_secs(134),
+            Duration::from_secs(59),
+            AppliedDisposition::Active,
+        ),
+        (hour, Duration::from_secs(59), AppliedDisposition::Active),
+        (
+            hour,
+            Duration::from_secs(60),
+            AppliedDisposition::Failed {
+                generation: 2,
+                restore: Some(1),
+                keep_running: false,
+            },
+        ),
+    ] {
+        let (rig, owner) = rig();
+        applied(&owner, INCUMBENT, &pending(&owner, INCUMBENT), true).unwrap();
+        approve_kinds(&rig, &owner, &[subc_config::ApplyKind::ModuleRestart]);
+        let spawn = owner
+            .delivery_spawned_in_slot(
+                "a",
+                tokio::time::Instant::now(),
+                Duration::from_secs(120),
+                Duration::from_secs(5),
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        let connection = ConnectionId::new(30);
+        tokio::time::advance(wait).await;
+        rig.declare(&owner, connection.get());
+        let view = pending(&owner, connection);
+        // The service can take note of the registration after the module has asked.
+        owner.registered(connection, &spawn).unwrap();
+        owner.ready(connection, "a", 2).unwrap();
+        tokio::time::advance(elapsed).await;
         assert_eq!(applied(&owner, connection, &view, true).unwrap(), expected);
     }
 }

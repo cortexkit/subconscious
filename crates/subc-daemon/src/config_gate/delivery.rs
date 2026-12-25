@@ -15,6 +15,10 @@ mod projects;
 
 pub(crate) const CONFIG_LIVE_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CONFIG_WARMUP_SLACK: Duration = Duration::from_secs(10);
+/// A module may declare its settings long after its start: a vault on a server
+/// waits for a person to type its password. From then on it has at least this
+/// long, because the health probe that must follow can be half a minute away.
+pub(crate) const CONFIG_LATE_DECLARATION: Duration = Duration::from_secs(60);
 
 #[allow(clippy::too_many_arguments)]
 fn allocate_spawn(
@@ -727,7 +731,10 @@ pub(super) fn bind_get(
                     .children
                     .get(&connection)
                     .filter(|warmup| warmup.generation == pending.generation)
-                    .map(|warmup| warmup.deadline);
+                    .map(|warmup| {
+                        let declared = tokio::time::Instant::now();
+                        warmup.deadline.max(declared + CONFIG_LATE_DECLARATION)
+                    });
             }
             attempt.ready &= super::route_policy::ready(state, module, pending.generation)?;
             attempt.spawn = state.delivery.children.get(&connection).cloned();
@@ -1630,7 +1637,7 @@ impl RuntimeOwner {
             .filter(|bound| bound.module == spawn.module && bound.generation == spawn.generation)
         {
             if bound.transition.requires_spawn() {
-                bound.deadline = Some(spawn.deadline);
+                bound.deadline = bound.deadline.max(Some(spawn.deadline));
             }
         }
         Ok(())

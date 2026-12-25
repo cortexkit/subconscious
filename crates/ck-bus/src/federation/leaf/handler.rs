@@ -20,7 +20,7 @@ use subc_protocol::{
         ManagementOperation, ManagementOperationKind, ModuleManifest, OperationDelivery,
         ProviderRole,
     },
-    session::HealthReport,
+    session::{HealthReport, HealthStatus},
     ModuleHelloAckBody, Principal,
 };
 
@@ -247,7 +247,9 @@ impl<H: ModuleHandler> ModuleHandler for LeafHandler<H> {
     }
 
     /// The wrapped answer, with the `fed.` entries added to its metrics. Status, detail
-    /// and every existing metric are passed through unchanged.
+    /// and every existing metric are passed through unchanged. The bus on this computer
+    /// works without its hub, so a hub that can't be reached never changes the status. It
+    /// only gives a report without a trouble of its own a sentence for the person.
     async fn health(&self) -> HealthReport {
         let mut report = self.inner.health().await;
         let mut fed = self.area.health_metrics();
@@ -258,6 +260,9 @@ impl<H: ModuleHandler> ModuleHandler for LeafHandler<H> {
             Some(Value::Object(metrics)) => metrics.extend(fed),
             Some(_) => {}
             None => report.metrics = Some(Value::Object(fed)),
+        }
+        if report.status == HealthStatus::Ok && report.summary.is_none() {
+            report.summary = self.area.health_summary();
         }
         report
     }

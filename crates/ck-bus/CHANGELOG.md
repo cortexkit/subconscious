@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.99
+
+- When this computer can't reach your main computer, the Message Bus says so and why. For
+  example: "Not connected to your main computer. This computer is signed out of CortexKit,
+  so it only reaches computers on the same network. To sign in, run ck account login."
+  `ck health ckbus` shows it. The bus itself still counts as healthy, because it works
+  without the other computer. That you are signed out is only known with a version of
+  Connected Devices that says so. With an older one, the sentence is that shared projects
+  don't change here until the main computer can be reached again.
+- For apps, `ckbus.hub_status` has the optional member `not_connected` with the reason,
+  `signed_out` or `peer_away`. It is there only while a hub that was connected before can't
+  be reached.
+
 ## 0.13.98
 
 - After most starts of the service the message bus is ready 10 seconds sooner. When the

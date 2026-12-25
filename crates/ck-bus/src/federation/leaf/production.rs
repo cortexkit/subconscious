@@ -8,10 +8,11 @@ use serde_json::{json, Value};
 use subc_client_rs::consumer::{
     CallError, CallOptions, ConsumerOptions, SubcConsumer, SubscribeOptions,
 };
+use subc_control::HubUnreachableReason;
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::sync::{mpsc, watch, OnceCell};
 
-use super::seams::{Callosum, FederationAccounts, LeafLinks, LocalHub, PeerIssuer};
+use super::seams::{BridgeRefusal, Callosum, FederationAccounts, LeafLinks, LocalHub, PeerIssuer};
 use crate::{
     bootstrap::federation_account::ensure_federation_account,
     bootstrap::{plane::LeafLink, store::Store, Ready},
@@ -63,6 +64,17 @@ impl SubcFederation {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        self.request(module_id, method, params)
+            .await
+            .map_err(|failure| failure.message)
+    }
+
+    async fn request(
+        &self,
+        module_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CallFailure> {
         let consumer = self.consumer().await?;
         let reply = consumer
             .call(
@@ -77,10 +89,47 @@ impl SubcFederation {
                 },
             )
             .await
-            .map_err(|error| describe(module_id, method, &error))?;
+            .map_err(|error| CallFailure::new(module_id, method, &error))?;
         let value: Value = serde_json::from_slice(&reply)
             .map_err(|error| format!("{method} reply is not JSON: {error}"))?;
         Ok(unwrap_result(value))
+    }
+}
+
+/// A call that gave no reply.
+struct CallFailure {
+    message: String,
+    /// What the module's refusal says beside its code and message.
+    detail: Option<Value>,
+}
+
+impl CallFailure {
+    fn new(module_id: &str, method: &str, error: &CallError) -> Self {
+        Self {
+            message: describe(module_id, method, error),
+            detail: match error {
+                CallError::Module(refusal) => refusal.detail.clone(),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl From<String> for CallFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            detail: None,
+        }
+    }
+}
+
+impl From<CallFailure> for BridgeRefusal {
+    fn from(failure: CallFailure) -> Self {
+        Self {
+            reason: HubUnreachableReason::read(failure.detail.as_ref()),
+            message: failure.message,
+        }
     }
 }
 
@@ -144,9 +193,9 @@ impl Callosum for SubcFederation {
         Ok(serde_json::to_vec(&value).expect("a JSON value encodes"))
     }
 
-    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal> {
         let value = self
-            .call(
+            .request(
                 CALLOSUM_MODULE_ID,
                 "callosum.leaf_bridge_open",
                 json!({ "fingerprint": fingerprint }),
@@ -156,7 +205,7 @@ impl Callosum for SubcFederation {
             .as_u64()
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port != 0)
-            .ok_or_else(|| format!("callosum.leaf_bridge_open answered no port: {value}"))
+            .ok_or_else(|| format!("callosum.leaf_bridge_open answered no port: {value}").into())
     }
 }
 
@@ -304,5 +353,40 @@ mod tests {
             peer_ckbus_module("0123456789abcdef0123456789abcdef"),
             "fed:0123456789abcdef0123456789abcdef:ckbus"
         );
+    }
+
+    /// The first two bodies are the ones callosum publishes for a computer that has no
+    /// session with its hub computer. An older callosum sends the same code without a
+    /// detail.
+    #[test]
+    fn a_refused_bridge_keeps_callosums_reason() {
+        use HubUnreachableReason::{PeerAway, SignedOut};
+        for (body, reason) in [
+            (
+                r#"{"code":"fed_bridge_unsupported","detail":{"reason":"signed_out"},"message":"this computer is not connected to the hub computer"}"#,
+                SignedOut,
+            ),
+            (
+                r#"{"code":"fed_bridge_unsupported","detail":{"reason":"peer_away"},"message":"this computer is not connected to the hub computer"}"#,
+                PeerAway,
+            ),
+            (
+                r#"{"code":"fed_bridge_unsupported","detail":{"reason":"a_later_word"},"message":"no"}"#,
+                PeerAway,
+            ),
+            (
+                r#"{"code":"fed_bridge_unsupported","message":"this computer is not connected to the hub computer"}"#,
+                PeerAway,
+            ),
+        ] {
+            let error = CallError::Module(serde_json::from_str(body).unwrap());
+            let failure = CallFailure::new("callosum", "callosum.leaf_bridge_open", &error);
+            let refusal = BridgeRefusal::from(failure);
+            assert_eq!(refusal.reason, reason, "{body}");
+            assert!(
+                refusal.message.contains("fed_bridge_unsupported"),
+                "{refusal:?}"
+            );
+        }
     }
 }

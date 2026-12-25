@@ -45,7 +45,7 @@ use crate::{
     federation::{
         leaf::{
             hub::HubView,
-            seams::{Callosum, LocalHub},
+            seams::{BridgeRefusal, Callosum, LocalHub},
         },
         test_support::KeyVault,
     },
@@ -67,8 +67,8 @@ impl Callosum for NoCallosum {
     async fn hub_read(&self) -> Result<Vec<u8>, String> {
         Err("no read in these tests".into())
     }
-    async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, String> {
-        Err("no bridge".into())
+    async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, BridgeRefusal> {
+        Err("no bridge".to_string().into())
     }
 }
 

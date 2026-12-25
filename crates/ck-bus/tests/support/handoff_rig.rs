@@ -1605,6 +1605,7 @@ async fn handoff_starts_at_once_when_a_hub_credential_request_gets_the_key() {
             hub: None,
             linked: true,
             state: "ok",
+            not_connected: None,
         }),
     };
     for (root, pair) in [

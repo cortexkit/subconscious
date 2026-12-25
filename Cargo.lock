@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.98"
+version = "0.13.99"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.22"
+version = "0.52.23"
 dependencies = [
  "serde",
  "serde_json",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.39"
+version = "0.25.40"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

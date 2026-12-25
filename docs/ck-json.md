@@ -239,7 +239,8 @@ it does not invent PID, uptime or build fields from other sources.
 
 ```text
 {computers:[{name:string, fingerprint:string, this_computer:boolean,
-             state:string, hub_id:string|null, entorhinal_state:string|null}],
+             state:string, message?:string, hub_id:string|null,
+             entorhinal_state:string|null}],
  new_hub_id:string|null, hub_fingerprint?:string}
 ```
 
@@ -257,6 +258,9 @@ are blocked and need operator attention, or `backfill_incomplete` when the
 local registry copy has not caught up.
 `join_pending` means the computer is waiting to join a fleet. The
 `entorhinal_state` field is null if no answer was read.
+`message` (since `ck` 0.25.40) is a finished sentence for a person that says why
+this computer isn't connected to its hub. Only the local computer's row can have
+it, with the state `unknown`, and only when the Message Bus gave the reason.
 
 | `state` | Meaning |
 | --- | --- |

@@ -239,6 +239,7 @@ async fn hub_credential_issued_by_ckbus_runs_the_real_memory_probes() {
                     generation: "17".into(),
                 }),
                 state: if linked { "ok" } else { "unreachable" },
+                not_connected: None,
             }
         }),
     }));

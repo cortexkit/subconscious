@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.23
+
+- Add `HubUnreachableReason`: why this computer isn't connected to the person's main computer, read from the word that the Message Bus and Connected Devices send, and the one sentence for each reason.
+
 ## 0.52.22
 
 - Add `StoppedReason::store_unreadable()`: the one sentence for a service that can't read its approved settings.

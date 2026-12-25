@@ -1237,7 +1237,7 @@ mod leaf_link {
             leaf::{
                 area::{LeafArea, LeafDeps, Timing},
                 seams::{
-                    AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, LocalHub,
+                    AlwaysQuiet, BridgeRefusal, Callosum, FederationAccounts, LeafLinks, LocalHub,
                     LocalHubIdentity, NoHubCredentials, NoLocalHub, PeerIssuer,
                 },
             },
@@ -1973,10 +1973,10 @@ mod leaf_link {
             Ok(self.body.clone())
         }
 
-        async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+        async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal> {
             assert_eq!(fingerprint, HUB_FINGERPRINT);
             self.bridge_port
-                .ok_or_else(|| "no peer hub bridge".to_string())
+                .ok_or_else(|| "no peer hub bridge".to_string().into())
         }
     }
 
@@ -3416,9 +3416,9 @@ mod leaf_link {
         }
 
         /// Like callosum's, a bridge port carries one connection and then stops listening.
-        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, String> {
+        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, BridgeRefusal> {
             if self.bridges_down.load(Ordering::SeqCst) {
-                return Err("the hub computer is not connected".into());
+                return Err("the hub computer is not connected".to_string().into());
             }
             self.bridges.fetch_add(1, Ordering::SeqCst);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

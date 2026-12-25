@@ -750,6 +750,125 @@ async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation()
     }
 }
 
+fn unreachable_bus(not_connected: Value) -> Value {
+    let mut bus = bus(Some(NEW), "unreachable");
+    bus["result"]["not_connected"] = not_connected;
+    bus
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
+    let signed_out = "This computer is signed out of CortexKit, so it only reaches computers on the same network. To sign in, run ck account login.";
+    let away = "Projects shared with it don't change here until it can be reached again.";
+    for (name, not_connected, shown) in [
+        (
+            json!("Studio"),
+            json!({"reason":"signed_out"}),
+            format!("Not connected to Studio. {signed_out}"),
+        ),
+        (
+            json!("Studio"),
+            json!({"reason":"peer_away"}),
+            format!("Not connected to Studio. {away}"),
+        ),
+        (
+            json!("Studio"),
+            json!({"reason":"a_later_word","more":[1]}),
+            format!("Not connected to Studio. {away}"),
+        ),
+        (
+            json!("Studio"),
+            json!(true),
+            format!("Not connected to Studio. {away}"),
+        ),
+        (
+            Value::Null,
+            json!({"reason":"signed_out"}),
+            format!("Not connected to your main computer. {signed_out}"),
+        ),
+    ] {
+        for json in [false, true] {
+            let mut calls = Calls::default();
+            let mut devices = roster(peer_hub(), "away");
+            devices["devices"][0]["name"] = name.clone();
+            calls.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
+            calls.sample(
+                false,
+                unreachable_bus(not_connected.clone()),
+                registry(Some(NEW), "installed"),
+            );
+            let (result, out, err) = calls.run(Action::Status, json).await;
+            result.unwrap();
+            assert!(err.is_empty());
+            if json {
+                let row = &serde_json::from_str::<Value>(&out).unwrap()["computers"][0];
+                assert_eq!(row["state"], "unknown");
+                assert_eq!(row["message"], shown);
+            } else {
+                let hub = name.as_str().unwrap_or("unnamed");
+                assert_eq!(
+                    out,
+                    format!(
+                        "Computer | State\nDesk (this computer) | {shown}\n{hub} | is the hub, offline\n"
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_reads_as_before_without_a_reason_for_this_computer() {
+    // An older bus, which sends no reason.
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "away");
+    calls.sample(
+        false,
+        bus(Some(NEW), "unreachable"),
+        registry(Some(NEW), "installed"),
+    );
+    let (result, out, _) = calls.run(Action::Status, false).await;
+    result.unwrap();
+    assert_eq!(
+        out,
+        "Computer | State\nDesk (this computer) | hub link unknown\nStudio | is the hub, offline\n"
+    );
+
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "away");
+    calls.sample(
+        false,
+        bus(Some(NEW), "unreachable"),
+        registry(Some(NEW), "installed"),
+    );
+    let (result, out, _) = calls.run(Action::Status, true).await;
+    result.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["computers"][0],
+        json!({"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"unknown","hub_id":NEW,"entorhinal_state":"installed"})
+    );
+
+    // The reason of another computer, whose sentence would speak of this one.
+    let mut calls = Calls::default();
+    calls.roster(self_hub(), "established");
+    calls.sample(
+        false,
+        bus(Some(NEW), "ok"),
+        registry(Some(NEW), "installed"),
+    );
+    calls.sample(
+        true,
+        unreachable_bus(json!({"reason":"signed_out"})),
+        registry(Some(NEW), "installed"),
+    );
+    let (result, out, _) = calls.run(Action::Status, false).await;
+    result.unwrap();
+    assert_eq!(
+        out,
+        "Computer | State\nDesk (this computer) | is the hub\nStudio | hub link unknown\n"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn hosted_fails_before_opening_a_connection() {
     let error = run(

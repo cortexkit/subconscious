@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.40
+
+- `ck hub status` says why this computer isn't connected to your main computer, for example because it is signed out of CortexKit, and what to do. It said "hub link unknown". This needs `ck-bus` 0.13.99; with an older one, the words stay as they were. With `--json`, the sentence is the new optional member `message` of this computer's row.
+
 ## 0.25.39
 
 - When setup updates an older CortexKit and you say that this is your first computer, it offers to make a recovery key. It told you to bring the key from your other computer.

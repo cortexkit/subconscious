@@ -31,6 +31,7 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_bus_naming::federation::HubName;
 use serde_json::{json, Map, Value};
+use subc_control::HubUnreachableReason;
 use tokio::{
     sync::{mpsc, watch, Notify},
     time::Instant,
@@ -332,6 +333,8 @@ struct Inner {
     grant_check_failure: Option<String>,
     bridge: Option<u16>,
     bridge_retry: Retry,
+    /// Why callosum last opened no bridge, until the link is up.
+    bridge_refused: Option<HubUnreachableReason>,
     link: LinkTrack,
     /// The live connection the last usable leaf report showed.
     seen_link: Option<LinkId>,
@@ -380,6 +383,7 @@ impl Inner {
             grant_check_failure: None,
             bridge: None,
             bridge_retry: Retry::default(),
+            bridge_refused: None,
             link: LinkTrack::default(),
             seen_link: None,
             signed,
@@ -419,6 +423,13 @@ impl Inner {
             // An established link is down, or Callosum stopped answering after a link.
             hub_unavailable_reason::UNREACHABLE
         }
+    }
+
+    /// Why the hub can't be reached. Only for a hub this computer was linked to before: a
+    /// first link or a move that is still being set up isn't a connection that was lost.
+    fn not_connected(&self) -> Option<HubUnreachableReason> {
+        self.bridge_refused
+            .filter(|_| self.hub_state() == hub_unavailable_reason::UNREACHABLE)
     }
 
     fn never_linked(&self) -> bool {
@@ -512,6 +523,7 @@ impl Inner {
         self.forget_grant();
         self.bridge = None;
         self.bridge_retry = Retry::default();
+        self.bridge_refused = None;
         self.link = LinkTrack::default();
         self.kick = None;
         self.reconnect_retry = Retry::default();
@@ -643,7 +655,15 @@ impl LeafArea {
             hub,
             linked: state == "ok",
             state,
+            not_connected: inner.not_connected(),
         }
+    }
+
+    /// What health tells a person while the hub can't be reached. Callosum doesn't tell
+    /// ck-bus the names of the computers.
+    pub fn health_summary(&self) -> Option<String> {
+        let reason = self.inner().not_connected()?;
+        Some(reason.sentence(None))
     }
 
     /// The `fed.` entries health carries. They never change the module's status: the
@@ -934,6 +954,16 @@ impl LeafArea {
             _ => return,
         };
         if !self.ensure_credential(now, &hub, &key, pin).await {
+            // The credential comes from the hub computer, so without a way there it fails
+            // first, and that failure can't say why. A refused bridge does. After a restart
+            // this computer holds no credential and would otherwise never learn the reason.
+            if let HubView::Peer { fingerprint, .. } = &hub {
+                let linked_before =
+                    self.inner().last_linked_hub.as_deref() == Some(fingerprint.as_str());
+                if linked_before {
+                    self.ensure_bridge(now, fingerprint, false).await;
+                }
+            }
             return self.settle("waiting_credential", false);
         }
         let polled = self.poll_link(now, &account).await;
@@ -1253,6 +1283,11 @@ impl LeafArea {
         match accepted {
             Ok(credential) => {
                 let replaces = inner.credential.is_some();
+                if !replaces {
+                    // The hub computer has just answered, so a wait after refused bridges
+                    // is out of date.
+                    inner.bridge_retry = Retry::default();
+                }
                 let renew_in = credential.renew_in(unix);
                 log_event(
                     "ckbus.federation.leaf_credential",
@@ -1303,6 +1338,7 @@ impl LeafArea {
                     if inner.link.reaches_loopback(port) {
                         inner.link.bridge_down_since = None;
                         inner.bridge_retry.succeeded();
+                        inner.bridge_refused = None;
                     } else {
                         inner.link.bridge_down_since.get_or_insert(now);
                     }
@@ -1367,12 +1403,22 @@ impl LeafArea {
                 inner.bridge_retry.succeeded();
                 // The new port gets its own grace period to bring the link up.
                 inner.link.bridge_down_since = Some(now);
+                if inner.bridge_refused.is_some() {
+                    // The hub computer was reached, so if the link still doesn't come up,
+                    // this computer's account isn't the cause.
+                    inner.bridge_refused = Some(HubUnreachableReason::PeerAway);
+                }
             }
-            Err(reason) => {
+            Err(refusal) => {
                 log_event(
                     "ckbus.federation.bridge_unavailable",
-                    json!({ "hub": fingerprint, "reason": reason }),
+                    json!({
+                        "hub": fingerprint,
+                        "reason": refusal.message,
+                        "not_connected": refusal.reason.as_str(),
+                    }),
                 );
+                inner.bridge_refused = Some(refusal.reason);
                 inner.bridge_retry.failed(now);
             }
         }
@@ -1495,8 +1541,8 @@ impl LeafArea {
                 // The same port again gives the engine nothing to apply, so the server
                 // has to close the connection itself.
                 Ok(_) => {}
-                Err(error) => {
-                    log("bridge", &error);
+                Err(refusal) => {
+                    log("bridge", &refusal.message);
                     inner.reconnect_retry.failed(now);
                     return;
                 }

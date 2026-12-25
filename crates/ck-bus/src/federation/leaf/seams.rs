@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use subc_control::HubUnreachableReason;
 use tokio::sync::mpsc;
 
 use crate::{
@@ -11,6 +12,24 @@ use crate::{
     credentials::refusal::KeyFailure,
     issuance::{HubChange, HubCredentials},
 };
+
+/// Why callosum opened no bridge. Whatever isn't known to be about this computer's own
+/// account counts as a hub computer that is away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeRefusal {
+    pub reason: HubUnreachableReason,
+    /// For the log.
+    pub message: String,
+}
+
+impl From<String> for BridgeRefusal {
+    fn from(message: String) -> Self {
+        Self {
+            reason: HubUnreachableReason::PeerAway,
+            message,
+        }
+    }
+}
 
 /// Callosum's hub row and its relay bridge.
 #[async_trait]
@@ -22,7 +41,7 @@ pub trait Callosum: Send + Sync {
     async fn hub_read(&self) -> Result<Vec<u8>, String>;
     /// `callosum.leaf_bridge_open {fingerprint}`: a loopback port that carries the leaf
     /// link through callosum's session with the hub computer.
-    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String>;
+    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal>;
 }
 
 /// The hub computer's ck-bus, reached through callosum's re-export of its shared ops.

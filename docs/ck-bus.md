@@ -533,6 +533,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
 
     The health metric `fed.hub_state` is `ok` when the hub link is up, and otherwise
     reports the reason the link is unavailable. Having no hub does not degrade local-bus health.
+    A hub that can't be reached doesn't either: the status stays `ok`. While
+    `ckbus.hub_status` has `not_connected`, the health `summary` of a bus without a
+    trouble of its own says so in one sentence, without the hub computer's name, which
+    ck-bus doesn't know. `ck hub status` knows it and says the same sentence with it.
     The live health probe also reports `fed.hub_never_linked`, a boolean that is true
     only when ck-bus has no record of a successful link to any hub and its link
     history is readable. `not_set_up` alone does not distinguish a first install
@@ -560,6 +564,15 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the
     digest of the permissions that computer would be issued now. Only that computer gets
     it. It is absent when this computer serves no hub, and from a ck-bus before 0.13.78.
+    While a hub that this computer was linked to before can't be reached (`state` is
+    `unreachable`) and Callosum has refused a bridge to it, the answer also has
+    `"not_connected": {"reason": "signed_out" | "peer_away"}`. `signed_out` means that this
+    computer isn't signed in to the person's CortexKit account; `peer_away` is every other
+    cause. Read an unknown or missing word as `peer_away`. The member comes from the
+    `detail.reason` of the last refused `callosum.leaf_bridge_open`. It goes when the link
+    is up, when the hub changes and when this computer has no hub any more; a bridge that
+    opened turns `signed_out` into `peer_away` until then. A ck-bus before 0.13.99 never
+    sends it.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user

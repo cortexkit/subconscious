@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.39"
+version = "0.25.40"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -130,7 +130,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.52.22" }
+subc-control = { path = "../subc-control", version = "0.52.23" }
 subc-config = { path = "../subc-config", version = "0.2.18" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.29" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.7" }

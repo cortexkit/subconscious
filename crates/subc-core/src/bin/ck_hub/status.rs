@@ -2,6 +2,7 @@ use std::io::Write;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use subc_control::HubUnreachableReason;
 
 use super::{
     callosum, format_json_output, join::Name, message, output_line, terminal_safe_string,
@@ -404,6 +405,10 @@ pub(super) struct BusStatus {
     hub: Option<BusHub>,
     linked: bool,
     state: BusState,
+    /// Why its main computer can't be reached. An older bus doesn't send it. Kept
+    /// as sent, so that a form this version doesn't know can't make the rest of
+    /// the answer unreadable.
+    not_connected: Option<Value>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -422,6 +427,12 @@ impl BusStatus {
 
     fn is_linked(&self) -> bool {
         self.state == BusState::Ok && self.linked
+    }
+
+    fn not_connected(&self) -> Option<HubUnreachableReason> {
+        self.not_connected
+            .as_ref()
+            .map(|sent| HubUnreachableReason::read(Some(sent)))
     }
 
     pub(super) fn linked_id(&self) -> Option<&str> {
@@ -568,6 +579,9 @@ struct ComputerProgress {
     fingerprint: String,
     this_computer: bool,
     state: State,
+    /// Shown instead of the state's own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     hub_id: Option<String>,
     entorhinal_state: Option<RegistryState>,
 }
@@ -583,6 +597,7 @@ impl ComputerProgress {
                 Tunnel::Connecting => State::Connecting,
                 Tunnel::Offline => State::Offline,
             },
+            message: None,
             hub_id: None,
             entorhinal_state: None,
         }
@@ -666,9 +681,12 @@ impl Progress {
             output_line(out, format_args!("Computer | State"))?;
             for row in &self.computers {
                 let state = if self.hub_fingerprint.is_some() && row.state == State::Offline {
-                    "offline"
+                    "offline".to_owned()
                 } else {
-                    row.state.text()
+                    match &row.message {
+                        Some(message) => terminal_safe_string(message),
+                        None => row.state.text().to_owned(),
+                    }
                 };
                 let role = if self.hub_fingerprint.as_deref() == Some(&row.fingerprint)
                     && row.state != State::IsTheHub
@@ -695,6 +713,8 @@ pub(super) enum ProgressContext {
 enum SampleView<'a> {
     Settled {
         hub_fingerprint: &'a str,
+        /// The name the person gave the hub computer.
+        hub_name: Option<&'a str>,
         hub_id: Option<&'a str>,
     },
     Progress {
@@ -755,6 +775,9 @@ pub(super) async fn read_progress(
         }
         SampleView::Settled {
             hub_fingerprint,
+            hub_name: roster
+                .computer_by_fingerprint(hub_fingerprint)
+                .and_then(|hub| hub.name.as_deref()),
             hub_id: target_hub_id.as_deref(),
         }
     } else {
@@ -800,6 +823,7 @@ fn apply_sample(
     let (new_hub_id, context) = match view {
         SampleView::Settled {
             hub_fingerprint,
+            hub_name,
             hub_id,
         } => {
             row.state = if row.fingerprint == hub_fingerprint {
@@ -811,6 +835,14 @@ fn apply_sample(
             } else {
                 State::Unknown
             };
+            // The sentences speak of this computer, so another computer's row
+            // keeps the short words.
+            if row.this_computer && row.state == State::Unknown {
+                row.message = bus
+                    .as_ref()
+                    .and_then(BusStatus::not_connected)
+                    .map(|reason| reason.sentence(hub_name));
+            }
             return;
         }
         SampleView::Progress {

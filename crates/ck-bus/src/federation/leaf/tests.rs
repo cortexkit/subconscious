@@ -15,6 +15,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use nkeys::KeyPair;
 use serde_json::{json, Value};
 use subc_client_rs::{HandlerOutcome, ModuleHandler, RequestCtx};
+use subc_control::HubUnreachableReason;
 use subc_protocol::{
     manifest::ModuleManifest,
     session::{HealthReport, HealthStatus},
@@ -27,8 +28,8 @@ use super::{
     handler::{admitted, advertise, LeafHandler},
     hub::{Candidate, HubView},
     seams::{
-        AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, LocalHub, LocalHubIdentity,
-        NoLocalHub, OutboundQuiet, PeerIssuer,
+        AlwaysQuiet, BridgeRefusal, Callosum, FederationAccounts, LeafLinks, LocalHub,
+        LocalHubIdentity, NoLocalHub, OutboundQuiet, PeerIssuer,
     },
     sign_code,
 };
@@ -73,6 +74,7 @@ struct FakeCallosum {
     watch_up: AtomicBool,
     reads: AtomicUsize,
     bridges: Mutex<Vec<String>>,
+    /// A refusal's text is also the reason word it carries.
     bridge_results: Mutex<VecDeque<Result<u16, &'static str>>>,
 }
 
@@ -97,14 +99,17 @@ impl Callosum for FakeCallosum {
         Ok(br#"{"hub":null}"#.to_vec())
     }
 
-    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal> {
         self.bridges.lock().unwrap().push(fingerprint.to_string());
         self.bridge_results
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or(Ok(49152))
-            .map_err(str::to_string)
+            .map_err(|text| BridgeRefusal {
+                reason: HubUnreachableReason::read(Some(&json!({ "reason": text }))),
+                message: text.to_string(),
+            })
     }
 }
 
@@ -1647,6 +1652,151 @@ fn the_watch_is_advertised_as_a_watch() {
         subc_protocol::manifest::ProviderRole::ManagementSurface { operations, .. }
             if operations.iter().any(|op| op.name == "ckbus.leaf_sign")
     )));
+}
+
+/// What a person reads about a bus that itself works.
+async fn summary(fixture: &Fixture) -> Option<String> {
+    let report = LeafHandler::new(Up, fixture.area.clone(), "ckbus".into())
+        .health()
+        .await;
+    assert_eq!(
+        report.status,
+        HealthStatus::Ok,
+        "the bus works without its hub"
+    );
+    report.summary
+}
+
+const SIGNED_OUT: &str = "Not connected to your main computer. This computer is signed out of CortexKit, so it only reaches computers on the same network. To sign in, run ck account login.";
+const PEER_AWAY: &str = "Not connected to your main computer. Projects shared with it don't change here until it can be reached again.";
+
+#[tokio::test]
+async fn a_refused_bridge_says_why_until_the_link_is_back() {
+    let fixture = Fixture::new();
+    fixture.linked(&[]).await;
+    assert_eq!(summary(&fixture).await, None);
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Err("signed_out"), Err("a_later_word"), Err("signed_out")]);
+    fixture.at(2).await;
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(summary(&fixture).await, None, "no bridge was refused yet");
+
+    fixture.at(12).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": PIN, "generation": "7"}, "linked": false, "state": "unreachable",
+            "not_connected": {"reason": "signed_out"},
+        })
+    );
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+    // A bus that doesn't work is the worse problem.
+    let failing = LeafHandler::new(Inner, fixture.area.clone(), "ckbus".into())
+        .health()
+        .await;
+    assert_eq!(failing.status, HealthStatus::Failing);
+    assert_eq!(failing.summary, None);
+
+    fixture.at(13).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(PEER_AWAY));
+    fixture.at(15).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+
+    // The next bridge opens. Until it carries the link, only the account is ruled out.
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(19).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json()["not_connected"],
+        json!({"reason": "peer_away"})
+    );
+    fixture.links.reconnected(NEW_PORT);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(20).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({"hub": {"id": PIN, "generation": "7"}, "linked": true, "state": "ok"})
+    );
+    // The next interruption starts without the reason of the last one.
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(21).await;
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    assert_eq!(summary(&fixture).await, None);
+}
+
+/// A restarted bus holds no credential from the hub computer, and gets none while that
+/// computer can't be reached.
+#[tokio::test]
+async fn a_restarted_bus_says_why_without_a_credential_and_forgets_it_with_the_hub() {
+    let store_dir = tempfile::tempdir().unwrap();
+    Store::new(store_dir.path().to_path_buf())
+        .write_last_linked_hub(HUB)
+        .unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    let refuse = || fixture.next_bridges(&[Err("signed_out")]);
+    refuse();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "waiting_credential");
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+
+    fixture.area.apply_hub(HubView::None);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+
+    refuse();
+    fixture.at(1).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+    move_to_peer(&fixture);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+}
+
+/// Once the hub computer has issued the credential it can be reached, so the bridge is
+/// opened at once and not after the wait of the refusals before.
+#[tokio::test]
+async fn a_new_credential_ends_the_wait_after_refused_bridges() {
+    let store_dir = tempfile::tempdir().unwrap();
+    Store::new(store_dir.path().to_path_buf())
+        .write_last_linked_hub(HUB)
+        .unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    fixture.next_bridges(&[Err("signed_out"), Err("signed_out")]);
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    fixture.at(1).await;
+    assert_eq!(fixture.bridges(), 2);
+    assert_eq!(fixture.remotes().len(), 0);
+    fixture.at(3).await;
+    assert_eq!(fixture.remotes().len(), 1);
+}
+
+/// A first link that is still being set up is nothing a person has lost.
+#[tokio::test]
+async fn a_first_link_that_is_refused_says_nothing() {
+    let fixture = Fixture::new();
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    fixture.next_bridges(&[Err("signed_out")]);
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(fixture.bridges(), 0, "no bridge before the credential");
+    fixture.at(1).await;
+    assert_eq!(fixture.bridges(), 1);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    assert_eq!(summary(&fixture).await, None);
+}
+
+/// A bus without a trouble of its own.
+struct Up;
+
+#[async_trait]
+impl ModuleHandler for Up {
+    async fn handle(&self, _ctx: RequestCtx, _body: Vec<u8>) -> HandlerOutcome {
+        unreachable!()
+    }
 }
 
 struct Inner;

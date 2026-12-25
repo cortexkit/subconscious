@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.2
+
+- A managed call no longer fails because another call had a shorter `timeoutMs`.
+  When two calls wait for the same route, for example while a module restarts,
+  and the first one's time runs out, the other goes on for its own time. A
+  refusal that can't be retried still ends both.
+
 ## 0.30.1
 
 - `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of

@@ -855,8 +855,10 @@ class RouteOpenGate {
 class RouteOpenRefusals {
   best: SubcError | undefined;
   last: SubcError | undefined;
+  count = 0;
 
   record(refusal: SubcError): void {
+    this.count += 1;
     this.last = refusal;
     // At equal rank the newer refusal wins: it describes the target's latest state.
     if (!this.best || routeOpenRefusalRank(refusal) >= routeOpenRefusalRank(this.best)) {
@@ -864,6 +866,11 @@ class RouteOpenRefusals {
     }
   }
 }
+
+// Errors of openings that ended only because the deadline of the call that
+// started them ran out, with the refusals seen until then. The route may still
+// open, so a call that shared such an opening and has time left tries again.
+const expiredOpenings = new WeakMap<SubcCallError, RouteOpenRefusals>();
 
 interface CachedRoute {
   key: string;
@@ -1981,46 +1988,68 @@ export class SubcClient {
     const reverseRequests = opts.reverseRequests ?? new ReverseRequestRegistry();
     reverseRequests.seal();
     const key = routeCacheKey(target, identity, consumerIdentity, reverseRequests.capabilities(), scope);
-    let cached = this.routes.get(key);
-    if (!cached) {
-      cached = {
-        key,
-        moduleId,
-        target,
-        identity,
-        scope,
-        consumerIdentity,
-        reverseRequests,
-        handle: null,
-        opening: null,
-      };
-      this.routes.set(key, cached);
-    }
-    if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
-    if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
     // The retries end at the retry deadline or at the call's own timeoutMs,
     // whichever comes first. Without timeoutMs the call has no overall deadline
     // here: the default request timeout bounds only the response wait.
     const startedAt = this.opts.now();
     const callDeadline = opts.timeoutMs === undefined ? undefined : startedAt + opts.timeoutMs;
-    if (!cached.opening) {
-      const retryDeadline = startedAt + this.opts.routeOpenRetryDeadlineMs;
-      const deadline = callDeadline === undefined ? retryDeadline : Math.min(retryDeadline, callDeadline);
-      cached.opening = this.openCachedRoute(cached, deadline).finally(() => {
-        cached.opening = null;
-      });
-      return cached.opening;
+    const retryDeadline = startedAt + this.opts.routeOpenRetryDeadlineMs;
+    const deadline = callDeadline === undefined ? retryDeadline : Math.min(retryDeadline, callDeadline);
+    let refusals = new RouteOpenRefusals();
+    for (;;) {
+      let cached = this.routes.get(key);
+      if (!cached) {
+        cached = {
+          key,
+          moduleId,
+          target,
+          identity,
+          scope,
+          consumerIdentity,
+          reverseRequests,
+          handle: null,
+          opening: null,
+        };
+        this.routes.set(key, cached);
+      }
+      if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
+      if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
+      if (!cached.opening) {
+        const entry = cached;
+        entry.opening = this.openCachedRoute(entry, deadline, refusals).finally(() => {
+          entry.opening = null;
+        });
+        return entry.opening;
+      }
+      // Another call is already opening this route, on its own deadline. Share its
+      // result, but never wait past this call's own timeout for it.
+      try {
+        return await (callDeadline === undefined
+          ? cached.opening
+          : this.awaitOpeningUntil(cached.opening, callDeadline, moduleId, refusals));
+      } catch (error) {
+        // The other call's time ran out, not this one's: go round again and open
+        // the route on this call's own time. Every other failure counts for both,
+        // and a closed route or an aborted call must not open anything new.
+        const seen = error instanceof SubcCallError ? expiredOpenings.get(error) : undefined;
+        if (!seen || cached.closed || opts.signal?.aborted || this.opts.now() >= deadline) throw error;
+        refusals = seen;
+      }
     }
-    // Another call is already opening this route, on its own deadline. Share its
-    // result, but never wait past this call's own timeout for it.
-    if (callDeadline === undefined) return cached.opening;
-    return this.awaitOpeningUntil(cached.opening, callDeadline);
   }
 
-  private awaitOpeningUntil(opening: Promise<RouteHandle>, deadline: number): Promise<RouteHandle> {
+  private awaitOpeningUntil(
+    opening: Promise<RouteHandle>,
+    deadline: number,
+    moduleId: string,
+    refusals: RouteOpenRefusals,
+  ): Promise<RouteHandle> {
     return new Promise<RouteHandle>((resolve, reject) => {
       const timer = setTimeout(
-        () => reject(this.notSentCallError("call deadline elapsed waiting for another call's route.open")),
+        // Refusals from an earlier opening this call shared say more than its own timeout.
+        () => reject(refusals.last
+          ? this.routeOpenRetryExhausted(moduleId, refusals)
+          : this.notSentCallError("call deadline elapsed waiting for another call's route.open")),
         Math.max(0, deadline - this.opts.now()),
       );
       opening.then(
@@ -2036,10 +2065,8 @@ export class SubcClient {
     });
   }
 
-  private async openCachedRoute(cached: CachedRoute, deadline: number): Promise<RouteHandle> {
+  private async openCachedRoute(cached: CachedRoute, deadline: number, refusals: RouteOpenRefusals): Promise<RouteHandle> {
     let routeRetryDelay = this.opts.reconnectBackoff.baseMs;
-    let routeRetryAttempt = 0;
-    const refusals = new RouteOpenRefusals();
     for (;;) {
       if (cached.closed) throw this.routeClosedDuringOpen();
       if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
@@ -2051,11 +2078,11 @@ export class SubcClient {
       if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
       // Do not start a zero-budget control call after the last retry sleep: its
       // local timeout would hide the daemon refusal that exhausted the deadline.
-      if (this.opts.now() >= deadline) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+      if (this.opts.now() >= deadline) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
 
       // Waiting for a free slot spends the same deadline as retrying refusals.
       const release = await this.routeOpenGate.acquire(Math.max(0, deadline - this.opts.now()));
-      if (!release) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+      if (!release) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
       let outcome: { handle: RouteHandle } | { error: unknown };
       try {
         outcome = {
@@ -2101,7 +2128,6 @@ export class SubcClient {
         // failed managed callers with module_reloading. A restart legitimately
         // keeps routes refused for about a minute; the backoff cap below bounds
         // retry pressure instead.
-        routeRetryAttempt += 1;
         refusals.record(error);
         const remaining = deadline - this.opts.now();
         if (remaining > 0) {
@@ -2112,7 +2138,7 @@ export class SubcClient {
           routeRetryDelay = Math.min(routeRetryDelay * 2, this.opts.reconnectBackoff.capMs);
           continue;
         }
-        throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+        throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
       }
       // route.open's control call is bounded by the same deadline, so the last
       // attempt can time out locally with only a millisecond or two left. The
@@ -2121,8 +2147,10 @@ export class SubcClient {
       // The real control timer can expire before the injected retry clock moves;
       // its timeout alone proves that the route-open budget has elapsed.
       if (!this.closeStarted && error instanceof SubcError && error.code === REQUEST_DEADLINE_MARKER) {
-        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
-        throw this.notSentCallError(`route.open for module ${cached.moduleId} got no answer before its deadline`, error);
+        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
+        const expired = this.notSentCallError(`route.open for module ${cached.moduleId} got no answer before its deadline`, error);
+        expiredOpenings.set(expired, refusals);
+        throw expired;
       }
       throw this.terminalCallError(`route.open failed for module ${cached.moduleId}`, error);
     }
@@ -2134,20 +2162,24 @@ export class SubcClient {
    * describes the most informative refusal seen, so a module that was reloading
    * is not reported as admission pressure on the client's own connection.
    */
-  private routeOpenRetryExhausted(moduleId: string, attempts: number, refusals: RouteOpenRefusals): SubcCallError {
-    const { best, last } = refusals;
+  private routeOpenRetryExhausted(moduleId: string, refusals: RouteOpenRefusals): SubcCallError {
+    const { best, last, count } = refusals;
     if (!best || !last) {
-      return this.notSentCallError(
+      const unopened = this.notSentCallError(
         `route.open for module ${moduleId} waited until its deadline for one of ${MAX_ROUTE_OPENS_IN_FLIGHT} route.open slots on this connection`,
       );
+      expiredOpenings.set(unopened, refusals);
+      return unopened;
     }
     const recent = last === best ? "" : `; the most recent refusal was ${describeRouteOpenRefusal(last)}`;
-    return new SubcCallError(
+    const exhausted = new SubcCallError(
       "not_sent",
-      `route.open failed for module ${moduleId}: ${describeRouteOpenRefusal(best)} (retry deadline exhausted after ${attempts} attempts${recent})`,
+      `route.open failed for module ${moduleId}: ${describeRouteOpenRefusal(best)} (retry deadline exhausted after ${count} attempts${recent})`,
       last.code,
       last,
     );
+    expiredOpenings.set(exhausted, refusals);
+    return exhausted;
   }
 
   // Stamped by dispatch() on every inbound frame; read by the liveness probe.

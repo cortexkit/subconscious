@@ -55,6 +55,8 @@ interface FakeStats {
   // does NOT trigger a reconnect (count stays 1).
   connections: number;
   closedConnections: number;
+  // Channels the client closed with GOODBYE, in order.
+  goodbyes: number[];
 }
 
 interface FakeDaemonOptions {
@@ -139,6 +141,7 @@ function newStats(): FakeStats {
     routeOpenBodies: [],
     connections: 0,
     closedConnections: 0,
+    goodbyes: [],
   };
 }
 
@@ -1937,6 +1940,109 @@ describe("managed route.open across a module restart", () => {
   });
 });
 
+describe("two calls that share one route.open", () => {
+  const RELOADING = { code: "module_reloading", message: "module is reloading" };
+
+  async function connectTo(options: Omit<FakeDaemonOptions, "stats">): Promise<{ client: SubcClient; stats: FakeStats }> {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ ...options, stats });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF });
+    return { client, stats };
+  }
+
+  test("a patient call opens the route itself when the other call's time ends in refusals", async () => {
+    let back = false;
+    const { client, stats } = await connectTo({ onRouteOpen: (_moduleId, answer) => void answer(back ? undefined : RELOADING) });
+    try {
+      const short = rejectionOf(client.call("restarting", "status", {}, { timeoutMs: 150 }));
+      const patient = client.call<unknown>("restarting", "work", {});
+      expect(await short).toMatchObject({ kind: "not_sent", code: "module_reloading" });
+      back = true;
+      expect(await patient).toEqual({ method: "work", params: {} });
+      expect(stats.dataRequests).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a patient call opens the route itself when the other call's open got no answer", async () => {
+    let late: (() => Promise<void>) | undefined;
+    const { client, stats } = await connectTo({
+      onRouteOpen: (_moduleId, answer) => {
+        if (late) void answer();
+        else late = () => answer();
+      },
+    });
+    try {
+      const short = rejectionOf(client.call("slow", "status", {}, { timeoutMs: 150 }));
+      const patient = client.call<unknown>("slow", "work", {}, { timeoutMs: 5_000 });
+      expect(await short).toMatchObject({ kind: "not_sent", code: "request_deadline" });
+      expect(await patient).toEqual({ method: "work", params: {} });
+      expect(stats.routeOpens).toBe(2);
+      // The first open is answered after all: that route is closed, not kept beside the other.
+      await late!();
+      await waitFor(() => stats.goodbyes.length === 1, "the late route to be closed");
+      expect(stats.goodbyes).toEqual([42]);
+      expect(stats.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a final refusal counts for both calls", async () => {
+    const { client, stats } = await connectTo({ routeOpenError: { code: "unknown_module", message: "no such module" } });
+    try {
+      const outcomes = await Promise.all([
+        rejectionOf(client.call("absent", "status", {}, { timeoutMs: 5_000 })),
+        rejectionOf(client.call("absent", "work", {})),
+      ]);
+      for (const outcome of outcomes) expect(outcome).toMatchObject({ kind: "terminal", code: "unknown_module" });
+      expect(stats.routeOpens).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a call that was aborted while it waited ends with the other call", async () => {
+    const { client, stats } = await connectTo({ onRouteOpen: () => {} });
+    const abort = new AbortController();
+    try {
+      const short = rejectionOf(client.call("slow", "status", {}, { timeoutMs: 150 }));
+      const aborted = rejectionOf(client.call("slow", "work", {}, { signal: abort.signal }));
+      await waitFor(() => stats.routeOpens === 1, "the shared route.open");
+      abort.abort();
+      expect(await short).toMatchObject({ kind: "not_sent" });
+      expect(await aborted).toMatchObject({ kind: "not_sent" });
+      await client.catalogList();
+      expect(stats.routeOpens).toBe(1);
+      expect(stats.dataRequests).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a session closed while its route opens is not opened again by the waiting call", async () => {
+    let late: (() => Promise<void>) | undefined;
+    const { client, stats } = await connectTo({ onRouteOpen: (_moduleId, answer) => { late = () => answer(); } });
+    try {
+      const short = rejectionOf(client.call("slow", "status", {}, { timeoutMs: 150 }));
+      const patient = rejectionOf(client.call("slow", "work", {}));
+      await waitFor(() => stats.routeOpens === 1, "the shared route.open");
+      await client.closeManagedRoute({ kind: "management_surface", module_id: "slow" }, IDENTITY);
+      expect(await short).toMatchObject({ kind: "not_sent" });
+      expect(await patient).toMatchObject({ kind: "not_sent" });
+      await late!();
+      await waitFor(() => stats.goodbyes.length === 1, "the late route to be closed");
+      expect(stats.routeOpens).toBe(1);
+      expect(stats.dataRequests).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe("scoped route opens", () => {
   const scope: RouteScope = { owner: { kind: "reserved", module_id: "session-owner" }, ref: "session-α", scopeEpoch: 7 };
 
@@ -2258,6 +2364,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
   for (;;) {
     const frame = await readFrame(reader, deadline);
     if (deaf) continue;
+    if (frame.header.ty === FrameType.Goodbye) options.stats.goodbyes.push(frame.header.channel);
     if (frame.header.ty === FrameType.Ping && frame.header.channel === 0) {
       // The real daemon always answers channel-0 Pings (subc-core control.rs);
       // the liveness probe's exonerate arm depends on it.

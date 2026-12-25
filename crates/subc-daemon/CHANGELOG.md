@@ -37,7 +37,6 @@
 - With Settings protection on, an update of the service without a restart keeps the modules running. Until now it started every one of them again, because the running service handed over nothing about their approval. The first update from an older version still does that once.
 - New setting `proxy` in `daemon.jsonc`: the proxy that modules take to the internet, and the servers that go direct. The service reads it at every module start and sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, on macOS and Linux in both spellings, and takes `ALL_PROXY` away. A variable in the module's own `env` wins. Without the setting nothing changes. An address with a name or password is refused. A value that can't be used doesn't stop the service.
 - With Settings protection on, every change of `proxy` asks, also taking it away, unless settings changes apply without asking. "Verify it's you" shows the whole setting, alone, beside added, repaired or removed modules, and when protection is turned on. `config.apply` answers `restart_required: true` for it.
-- Programs that aren't modules can read the signed list of CortexKit signing keys with `trust.keys_get`, too, with the same request and reply as modules. Every client may read the stored list. Only a connection of the desktop app may have it refreshed; others get `operator_carrier_required`. Still only in a service built with the `key-list` feature and given a source for the list. Any other service answers `unknown_control_op`.
 
 ## 0.73.0
 

@@ -187,7 +187,7 @@ fn without_anybody_to_ask_it_stays_off_and_says_what_helps() {
     });
     assert_eq!(
         outcome.line().unwrap(),
-        "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck x`."
+        "Settings protection is off for now. Set it up with `ck x`."
     );
     let (on, reason) = outcome.state().unwrap();
     assert!(!on && !reason.unwrap().contains('`'), "an app shows this");

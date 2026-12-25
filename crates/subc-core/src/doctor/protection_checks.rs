@@ -64,7 +64,7 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
         Standing::NobodyToAsk(what_helps) => (
             OFF,
             Severity::Info,
-            format!("Settings protection is off, because nobody can be asked on this computer yet. {what_helps}"),
+            format!("Settings protection is off for now. {what_helps}"),
             None,
             vec![what_helps],
         ),

@@ -479,7 +479,7 @@ fn both_closing_pages_say_whether_settings_protection_is_on() {
         ),
         (
             TurnOn::NobodyToAsk("Set it up with `ck setup operator-prompt`.".into()),
-            "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck setup operator-prompt`.",
+            "Settings protection is off for now. Set it up with `ck setup operator-prompt`.",
         ),
     ] {
         let scratch = ScratchDir::new("setup-closing-protection");

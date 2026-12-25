@@ -631,7 +631,7 @@ impl TurnOn {
                 Some(line)
             }
             Self::NobodyToAsk(what_helps) => Some(format!(
-                "Settings protection is off, because nobody can be asked on this computer yet. {what_helps}"
+                "Settings protection is off for now. {what_helps}"
             )),
             Self::Failed(_) => Some(format!("Settings protection is off. {WHERE}")),
             Self::AlreadyOn | Self::TurnedOff | Self::Unknown => None,

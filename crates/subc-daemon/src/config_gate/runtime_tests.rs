@@ -194,7 +194,8 @@ async fn config_recovery_allowlist_precedes_probed_and_legacy_ops() {
         let body: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
         assert_eq!(body["code"], "config_gated", "{op}: {body}");
         assert_eq!(
-            body["message"], subc_control::StoppedReason::store_unreadable().message,
+            body["message"],
+            subc_control::StoppedReason::store_unreadable().message,
             "{op}: {body}"
         );
         assert_eq!(std::fs::read(&store).unwrap(), b"tampered", "{op}");

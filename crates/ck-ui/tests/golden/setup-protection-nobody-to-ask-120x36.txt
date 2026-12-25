@@ -13,8 +13,8 @@
   ╭─ Summary ────────────────────────────────────────────────────────────────────────────────────────────────────────╮  
   │                                                                                                                  │  
   │  Done. 6 of 6 parts are installed and healthy.                                                                   │  
-  │  Settings protection is off, because nobody can be asked on this computer yet. CortexKit can't ask whether       │  
-  │  it's you yet. Set it up with `ck setup operator-prompt`. It needs your administrator password once.             │  
+  │  Settings protection is off for now. CortexKit can't ask whether it's you yet. Set it up with `ck setup          │  
+  │  operator-prompt`. It needs your administrator password once.                                                    │  
   │  Settings were written to ~/.config/cortexkit/subc.jsonc.                                                        │  
   │  Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log                                              │  
   │                                                                                                                  │  

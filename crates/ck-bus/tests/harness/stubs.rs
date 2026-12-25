@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, Mutex},
 };
 
@@ -26,36 +26,10 @@ pub const CLAUSTRUM_OPERATIONS: &[&str] = &[
 
 pub const CALLOSUM_OPERATIONS: &[&str] = &["callosum.hub_read"];
 
-#[derive(Clone, Default)]
-pub struct StubReplyTable {
-    replies: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
-}
-
-impl StubReplyTable {
-    pub fn record_json(&self, operation: &str, body: Value) {
-        self.replies
-            .lock()
-            .expect("stub reply table lock must remain usable")
-            .insert(
-                operation.to_string(),
-                serde_json::to_vec(&body).expect("recorded stub reply must encode"),
-            );
-    }
-
-    fn reply(&self, operation: &str) -> Option<Vec<u8>> {
-        self.replies
-            .lock()
-            .expect("stub reply table lock must remain usable")
-            .get(operation)
-            .cloned()
-    }
-}
-
 #[derive(Clone)]
 pub struct StubRecorder {
     module_id: &'static str,
     operations: Arc<BTreeSet<String>>,
-    replies: StubReplyTable,
     principals: Arc<Mutex<Vec<Option<Principal>>>>,
 }
 
@@ -64,7 +38,6 @@ impl StubRecorder {
         Self {
             module_id,
             operations: Arc::new(operations.iter().map(|op| (*op).to_string()).collect()),
-            replies: StubReplyTable::default(),
             principals: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -119,10 +92,6 @@ impl StubRecorder {
         self.operations.as_ref().clone()
     }
 
-    pub fn replies(&self) -> StubReplyTable {
-        self.replies.clone()
-    }
-
     pub fn observed_principals(&self) -> Vec<Option<Principal>> {
         self.principals
             .lock()
@@ -160,16 +129,13 @@ impl ModuleHandler for StubRecorder {
                 ),
             };
         }
-        match self.replies.reply(&operation) {
-            Some(body) => HandlerOutcome::Response(body),
-            None => HandlerOutcome::ErrorWithDetail {
-                code: "stub_reply_shape_unrecorded".to_string(),
-                message: format!(
-                    "{} harness stub has no recorded reply shape for {operation}",
-                    self.module_id
-                ),
-                detail: json!({"module_id": self.module_id, "op": operation}),
-            },
+        HandlerOutcome::ErrorWithDetail {
+            code: "stub_reply_shape_unrecorded".to_string(),
+            message: format!(
+                "{} harness stub has no recorded reply shape for {operation}",
+                self.module_id
+            ),
+            detail: json!({"module_id": self.module_id, "op": operation}),
         }
     }
 
@@ -209,24 +175,4 @@ pub fn operation_names(entry: &subc_control::CatalogEntry) -> BTreeSet<String> {
             _ => Vec::new(),
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::StubReplyTable;
-    use serde_json::json;
-
-    #[test]
-    fn reply_shape_registration_seam_round_trips_recorded_bytes() {
-        let table = StubReplyTable::default();
-        table.record_json("credential.get", json!({"fixture": "shape"}));
-        let reply = table
-            .reply("credential.get")
-            .expect("observable recorded stub reply must be retrievable");
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&reply).unwrap(),
-            json!({"fixture": "shape"}),
-            "observable stub reply table must preserve the recorded JSON shape"
-        );
-    }
 }

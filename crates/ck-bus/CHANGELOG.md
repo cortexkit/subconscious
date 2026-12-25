@@ -2,7 +2,13 @@
 
 ## 0.13.96
 
-- Tested with `subc-daemon` 0.73.1. Nothing else changes.
+- When another program holds one of the message hub's two ports, the hub moves to two
+  other ports by itself. Before, it stayed failed for good, for example when two people
+  set CortexKit up on one computer at the same time. Only the ports change: the accounts,
+  the certificate and the logins of the other computers stay. The hub moves at most once
+  in 60 seconds.
+- New op `ckbus.hub_port_taken`, with which the hub's server reports a taken port.
+- Tested with `subc-daemon` 0.73.1.
 
 ## 0.13.95
 

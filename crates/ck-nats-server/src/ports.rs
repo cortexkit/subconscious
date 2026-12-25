@@ -29,7 +29,7 @@ pub(crate) enum Report {
     Unchanged,
     /// ck-bus can't be reached right now.
     Unavailable,
-    /// ck-bus doesn't know the request, as before version 0.13.96, or refuses it.
+    /// ck-bus refuses the request. An older one that doesn't know it answers like this, too.
     Refused(String),
 }
 
@@ -104,4 +104,90 @@ fn admin_port(config: &str) -> Option<u16> {
         .0
         .parse()
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    /// Waits for a port that is taken until `free_after`, while ck-bus answers with
+    /// `answers` in turn. Returns when the wait ended and when each report was made, in
+    /// seconds, and how often the port was looked at.
+    async fn waited(
+        free_after: u64,
+        answers: &[Report],
+    ) -> (Option<u64>, Vec<u64>, usize, Option<u16>) {
+        let began = Instant::now();
+        let looks = Cell::new(0);
+        let reports = RefCell::new(Vec::new());
+        let shown = TakenPort::default();
+        let wait = wait(
+            || {
+                looks.set(looks.get() + 1);
+                (began.elapsed() < Duration::from_secs(free_after)).then_some(17852)
+            },
+            &shown,
+            |port| {
+                assert_eq!(port, 17852);
+                assert_eq!(shown.get(), Some(17852));
+                let mut reports = reports.borrow_mut();
+                let answer = answers[reports.len()].clone();
+                reports.push(began.elapsed().as_secs());
+                async { answer }
+            },
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(1_000), wait).await;
+        let ended = ended.ok().map(|()| began.elapsed().as_secs());
+        (ended, reports.take(), looks.get(), shown.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_free_port_is_not_waited_for_and_a_taken_one_is_looked_at_every_second() {
+        assert_eq!(waited(0, &[]).await, (Some(0), vec![], 1, None));
+        assert_eq!(waited(5, &[]).await, (Some(5), vec![], 6, None));
+        assert_eq!(waited(15, &[]).await, (Some(15), vec![], 16, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_stays_taken_is_reported_after_15_seconds() {
+        // After a move the next state decides, not this wait.
+        assert_eq!(
+            waited(20, &[Report::Moved]).await,
+            (None, vec![15], 16, Some(17852))
+        );
+        // Without one, the ports are looked at again.
+        assert_eq!(
+            waited(40, &[Report::Unchanged, Report::Unavailable]).await,
+            (Some(40), vec![15, 30], 43, None)
+        );
+        // Nobody moves the hub, so its engine is started as if nobody had looked.
+        let refused = Report::Refused("unknown".into());
+        assert_eq!(
+            waited(1_000, &[refused]).await,
+            (Some(15), vec![15], 16, Some(17852))
+        );
+    }
+
+    #[test]
+    fn the_leaf_port_and_the_one_in_the_configuration_are_both_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("server.conf");
+        let hold = || TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
+        let (leaf, admin) = (hold(), hold());
+        let (leaf_port, admin_port) = (port(&leaf), port(&admin));
+        std::fs::write(
+            &config,
+            format!("# ck-bus\nlisten: \"127.0.0.1:{admin_port}\"\nmax_control_line: 65536\n"),
+        )
+        .unwrap();
+        assert_eq!(taken(leaf_port, &config), Some(leaf_port));
+        drop(leaf);
+        assert_eq!(taken(leaf_port, &config), Some(admin_port));
+        drop(admin);
+        assert_eq!(taken(leaf_port, &config), None);
+        assert_eq!(taken(leaf_port, &dir.path().join("none")), None);
+    }
 }

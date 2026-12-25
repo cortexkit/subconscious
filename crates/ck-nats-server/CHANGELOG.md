@@ -6,6 +6,10 @@
 
 ## 0.1.28
 
+- The message hub starts its engine only when both of its ports are free. It looks at a
+  taken port for 15 seconds and then asks the message bus for other ports, instead of
+  failing again and again. Health names the port meanwhile. This needs `ck-bus` 0.13.96;
+  with an older one the hub starts as before.
 - Settings protection can be turned on. This module has no settings, but refused every
   question about them, and the service took that for a refusal of the whole plan.
 

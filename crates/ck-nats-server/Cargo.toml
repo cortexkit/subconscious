@@ -23,6 +23,7 @@ cortexkit-windows-program-info = "0.1"
 cortexkit-doctor-conformance = "=0.7.0"
 subc-transport = { path = "../subc-transport", version = "0.20.3" }
 tempfile = "3"
+tokio = { version = "1", features = ["net", "test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

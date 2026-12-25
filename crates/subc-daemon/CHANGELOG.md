@@ -1,13 +1,6 @@
 # Changelog
 
-## 0.74.2
-
-- On Linux, approvals in Alfonso that ask "Verify it's you" work again. The service refused each of them with "Only a trusted Alfonso Desktop connection can request app confirmation.", although Alfonso had been opened as it should. If Alfonso ends or loses its trust while the question is open, your answer doesn't count.
-- On Linux, ordinary settings changes in Alfonso no longer ask where they don't ask on a Mac: a change that only makes a rule stricter, or one of an ordinary setting. Dangerous changes still ask. This holds for a released Alfonso, never for a test build.
-- On Linux, questions say "requested by Alfonso" when Alfonso asked. They said "a local program". Actions that Alfonso may do without a question on a Mac, such as restarting a module, no longer ask on Linux either, unless your settings want a question each time.
-- After a power loss in the middle of an update, the service reports that update as cut off, with the time when it began. When its first lines were lost with the power, it named the update before it.
-
-## 0.74.1
+## 0.75.0
 
 - Turning Settings protection on ends within seconds, also with 25 modules and while other programs ask the service a lot. Until now the service could stay busy with itself for good: the modules that it had stopped never came back, and it used a whole core.
 - With Settings protection on, a service in peace uses about as little of the processor as without it. It looks at its approved settings again only when something changed.
@@ -22,6 +15,11 @@
 - Settings protection can be turned off whatever the modules do. Until now, `ck config protect off` failed while a module was off and its settings file had changed, or when a module refused its file.
 - With Settings protection on, a Credential Vault that waits for its password can be unlocked at any time after its start. If its program or a setting had just changed, the service counted the time for its answer from the start, took a late unlock for a failure, and stopped the vault at once.
 - Changed settings can be approved on this computer while another module is off. Until now, one module that was off, stopped or failed, and whose settings file had changed, made every `config.plan` fail with `module_review_unavailable`. The plan now goes on without that module's files, also when such a file has a mistake. They stay as they were approved last, and the change can be approved once the module runs. `waiting_modules` in the answer names each of these modules with its files and a sentence. If nothing else changed, the answer has `nothing_to_approve`, and nobody is asked. A module that runs and refuses its settings still stops the plan.
+- On Linux, approvals in Alfonso that ask "Verify it's you" work again. The service refused each of them with "Only a trusted Alfonso Desktop connection can request app confirmation.", although Alfonso had been opened as it should. If Alfonso ends or loses its trust while the question is open, your answer doesn't count.
+- On Linux, ordinary settings changes in Alfonso no longer ask where they don't ask on a Mac: a change that only makes a rule stricter, or one of an ordinary setting. Dangerous changes still ask. This holds for a released Alfonso, never for a test build.
+- On Linux, questions say "requested by Alfonso" when Alfonso asked. They said "a local program". Actions that Alfonso may do without a question on a Mac, such as restarting a module, no longer ask on Linux either, unless your settings want a question each time.
+- After a power loss in the middle of an update, the service reports that update as cut off, with the time when it began. When its first lines were lost with the power, it named the update before it.
+- `SuperviseError::ConfigDeliveryDeferred` also carries the reason why the module has to wait.
 
 ## 0.74.0
 

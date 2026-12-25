@@ -272,12 +272,18 @@ async fn many_modules_go_on_when_one_takes_no_settings() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     rig.wait_for(&others, SECONDS_AWAY).await;
-    let store = fs::read(rig.data().join("config-store/approved.json")).unwrap();
-    let store: Value = serde_json::from_slice(&store).unwrap();
-    assert_eq!(
-        store["body"]["generations"]["1"]["generation"]["never_redeliver"],
-        json!([DEAF])
-    );
+    // The service writes that down right after it has named the module.
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let store = fs::read(rig.data().join("config-store/approved.json")).unwrap();
+        let store: Value = serde_json::from_slice(&store).unwrap();
+        let noted = &store["body"]["generations"]["1"]["generation"]["never_redeliver"];
+        if *noted == json!([DEAF]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "written down: {noted}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     step("the computer starts again, and the module still takes nothing");
     rig.cut_power();
     rig.start_service();
@@ -304,12 +310,19 @@ async fn many_modules_go_on_when_one_takes_no_settings() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn many_modules_start_after_a_power_cut_at_each_step() {
-    const RECONCILED: &str = "approved daemon entry reconciled";
-    const DELIVERED: &str = "result=delivered generation=1 status=pending";
-    const STOPPED: &str = "the approval replaces the running process";
+    const RECONCILED: &[&str] = &["approved daemon entry reconciled"];
+    // Each approval has a higher number than the one before it.
+    const DELIVERED: &[&str] = &["result=delivered generation=", "status=pending"];
+    const STOPPED: &[&str] = &["the approval replaces the running process"];
     let rig = Rig::with_many_modules().await;
+    let times = |parts: &[&str]| {
+        rig.whole_log()
+            .lines()
+            .filter(|line| parts.iter().all(|part| line.contains(part)))
+            .count()
+    };
     for (title, line, count) in [
-        ("the approval is written", "", 0),
+        ("the approval is written", &[][..], 0),
         ("the first settings are delivered", DELIVERED, 1),
         ("the first module is through", RECONCILED, 1),
         ("the first process is stopped", STOPPED, 1),
@@ -318,7 +331,7 @@ async fn many_modules_start_after_a_power_cut_at_each_step() {
         ("every module is through", RECONCILED, ALL),
     ] {
         step(title);
-        let seen = rig.whole_log().matches(line).count();
+        let seen = times(line);
         let revision = |rig: &Rig| {
             fs::read(rig.data().join("config-store/approved.json"))
                 .ok()
@@ -330,19 +343,11 @@ async fn many_modules_start_after_a_power_cut_at_each_step() {
             ask(&connection, "desktop-app", json!({"op": "config.stamp"})).await
         });
         let deadline = Instant::now() + LIMIT;
-        while revision(&rig) != json!(true)
-            || (!line.is_empty() && rig.whole_log().matches(line).count() < seen + count)
-        {
+        while revision(&rig) != json!(true) || times(line) < seen + count {
             assert!(
                 Instant::now() < deadline,
-                "{title} never happened; {} times {line:?}, last deliveries: {:?}",
-                rig.whole_log().matches(line).count() - seen,
-                rig.whole_log()
-                    .lines()
-                    .rev()
-                    .filter(|line| line.contains("result=delivered") || line.contains(RECONCILED))
-                    .take(4)
-                    .collect::<Vec<_>>()
+                "{title} never happened; {} times {line:?}",
+                times(line) - seen
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

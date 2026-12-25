@@ -97,7 +97,7 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, and from either of them to Antigravity. Other changes, such as to or from Model Runner or Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
-**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, and the old chat stays as it was. In very old chats, single messages of yours can be missing. Chats from Pi can't be brought in yet.
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 

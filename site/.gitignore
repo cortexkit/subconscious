@@ -4,6 +4,7 @@
 # generated content
 /.source/
 /content/docs/
+/public/_redirects
 /.assembled/
 
 # test & build

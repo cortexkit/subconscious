@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.24
+
+- `operator_prompt::refusal_sentence` has a sentence for `provider_stuck`: an earlier "Verify it's you" question is still open on the screen, and the person has to cancel it there.
+
 ## 0.52.23
 
 - A new code in `stopped`, `start_waits`: the service has put a module's start off for more than about ten seconds and keeps trying. `message` names the reason. It isn't a refusal, so the module's `state` stays what it is.

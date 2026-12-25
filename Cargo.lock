@@ -4234,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.23"
+version = "0.52.24"
 dependencies = [
  "serde",
  "serde_json",

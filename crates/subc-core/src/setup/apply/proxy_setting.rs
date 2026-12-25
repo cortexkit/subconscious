@@ -235,4 +235,87 @@ mod tests {
         let setting = ProxySetting::in_settings(&settings).unwrap();
         assert_eq!(setting.direct().len(), proxy_setting::DIRECT_LIMIT);
     }
+
+    /// The proxy is all that this run would change, and the person says no.
+    #[cfg(unix)]
+    #[test]
+    fn a_no_to_the_proxy_alone_puts_the_settings_file_back() {
+        use crate::setup::{
+            apply::{module_steps_tests, tests::backend_without_user_manager},
+            owner_control::{
+                tests::{exchange, script},
+                ModuleControl,
+            },
+        };
+        use std::sync::{Arc, Mutex};
+        use subc_protocol::FrameType;
+
+        const DIGEST: &str =
+            "sha256:0a139b1c92dc2f20e91d7bc0dcc2db023c72729474779ca63472774518e6e3a1";
+        const MINE: &str = "{\n  // Mine.\n  \"question_details\": true\n}\n";
+
+        for before in [Some(MINE), None] {
+            let root = cortexkit_test_support::ScratchDir::new("no-proxy");
+            let mut backend = backend_without_user_manager(&root);
+            backend.inventory = module_steps_tests::inventory(root.path());
+            let path = backend.paths.config_path.with_file_name("daemon.jsonc");
+            if let Some(text) = before {
+                fs::write(&path, text).unwrap();
+            }
+
+            // A service with Settings protection on. It sees the new file before it asks.
+            let connection = root.join("connection.json");
+            let written = path.clone();
+            let service = script(&connection, &root.join("s.sock"), move |mut stream| {
+                Box::pin(async move {
+                    let status = json!({"op": "config.status", "status": {
+                        "approval": {"on": true, "since_ms": 7, "channel": "os_prompt"}}});
+                    let request = json!({"op": "config.status"});
+                    exchange(&mut stream, request, FrameType::Response, status).await;
+                    let setting = ProxySetting::in_file(&written).unwrap();
+                    assert_eq!(setting.unwrap().address(), ADDRESS);
+                    let plan = json!({"op": "config.plan", "view": {"digest": DIGEST,
+                        "plan": {"changeset": {"fields": [{"path": "/proxy/address"}]}}}});
+                    let request = json!({"op": "config.plan"});
+                    exchange(&mut stream, request, FrameType::Response, plan).await;
+                    let no = json!({"code": "approval_declined", "message": "no"});
+                    let request = json!({"op": "config.apply", "digest": DIGEST});
+                    exchange(&mut stream, request, FrameType::Error, no).await;
+                })
+            });
+            backend.module_control =
+                Some(ModuleControl::new(Some(&connection), "ck setup").unwrap());
+            backend.runtime_status.live = true;
+
+            let text = before.unwrap_or_default().to_owned();
+            let proxy = NewProxy {
+                file: ConfigChange {
+                    path: path.clone(),
+                    after: with_proxy(&text, ADDRESS, &[]).unwrap(),
+                    before: text,
+                },
+                address: ADDRESS.into(),
+            };
+            let notices = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&notices);
+            let result = presentation::with_test_listener(
+                Arc::new(move |event| {
+                    if let presentation::SetupEvent::Notice { line } = event {
+                        seen.lock().unwrap().push(line);
+                    }
+                }),
+                || backend.save_proxy_alone(proxy),
+            );
+            service.join().unwrap();
+
+            assert_eq!(result, Ok(()), "everything else of the run went well");
+            let notices = notices.lock().unwrap();
+            let [line] = &notices[..] else {
+                panic!("{notices:?}")
+            };
+            assert!(line.ends_with("The proxy wasn't saved."), "{line}");
+            assert_eq!(fs::read_to_string(&path).ok().as_deref(), before);
+            assert!(!backend.inventory.transaction_is_open());
+        }
+    }
 }

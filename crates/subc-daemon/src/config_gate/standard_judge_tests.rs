@@ -925,6 +925,37 @@ fn a_change_after_the_plan_makes_it_stale() {
     assert_eq!(error.code, "plan_stale");
 }
 
+/// The one question about the proxy covers nothing else. What changes here isn't
+/// part of the approved bytes, so only the new look at the installation finds it.
+#[test]
+fn a_proxy_in_the_question_excuses_no_other_change() {
+    let computer = computer!(a_proxy_in_the_question_excuses_no_other_change);
+    computer.write_settings(
+        DAEMON_SETTINGS_MODULE,
+        r#"{"proxy": {"address": "http://proxy.example:8080"}}"#,
+    );
+    let owner = computer.owner();
+    let facts = person(true);
+    let view = plan(&owner, PlanKind::Stamp);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    let ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt { prompt, .. }) = &challenge else {
+        panic!("expected the question that names the proxy")
+    };
+    assert!(
+        prompt.starts_with(
+            "Turn on Settings protection, and use the proxy http://proxy.example:8080"
+        ),
+        "{prompt}"
+    );
+    // The installed program of a module is withdrawn, so it's no current release.
+    computer.keep_list_with(2, |components| {
+        components["aft"]["min_version"] = json!("1.0.1")
+    });
+    let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    assert!(!owner.status().unwrap().approval.unwrap().on);
+}
+
 #[test]
 fn the_evidence_belongs_to_one_attempt() {
     let computer = computer!(the_evidence_belongs_to_one_attempt);

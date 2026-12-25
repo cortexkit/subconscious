@@ -28,6 +28,7 @@ use super::{
 mod backup;
 pub(super) mod check_report;
 mod planning;
+mod progress;
 pub(super) mod record;
 pub(super) mod stream;
 mod undo_command;
@@ -614,6 +615,9 @@ async fn look(
     Ok(())
 }
 
+/// The update itself doesn't touch the extension's folder; `ck setup` does.
+const OLD_EXTENSION: &str = "If you use Browser and Computer Use in your own Chrome, run `ck setup` to give its extension the new version, too.";
+
 /// Whether the running service hands over to its new version and doesn't stop.
 fn goes_in_place(planned: &Planned) -> bool {
     let connection = planned.connection.as_deref();
@@ -937,6 +941,7 @@ async fn apply_command(
         plan,
         off: _,
         waiting,
+        old_extension,
         has_vault,
         backup: backup_plan,
         preview,
@@ -1077,12 +1082,20 @@ async fn apply_command(
         if let Some(run) = run.filter(|_| !preview.parts.is_empty()) {
             run.phase(Phase::Download(preview.parts.len()));
         }
-        setup::prefetch(preview, &mut |part, done, total| {
+        let sizes = preview.parts.iter().map(|part| part.download_bytes());
+        let mut progress = (!json).then(|| progress::Downloads::at_stdout(sizes));
+        let downloads = setup::prefetch(preview, &mut |part, done, total| {
             if let Some(recorder) = &mut recorder {
                 recorder.downloading(part, done, total);
             }
-        })
-        .map(Some)
+            if let Some(progress) = &mut progress {
+                progress.part(part, done, total);
+            }
+        });
+        if let Some(progress) = progress {
+            progress.end(downloads.is_ok());
+        }
+        downloads.map(Some)
     });
     // Then the service says which new programs it will start, before the first
     // module stops.
@@ -1226,6 +1239,9 @@ async fn apply_command(
                 protect(subc, summary, run, out);
             }
             name_not_running(report, summary, out);
+            if old_extension {
+                out.line(OLD_EXTENSION);
+            }
             let undo_refused = undo_refusal().is_some();
             if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));

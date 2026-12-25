@@ -71,6 +71,8 @@ pub(super) struct Planned {
     pub off: OffModules,
     /// Parts that the update will leave out, as far as the release list tells.
     pub waiting: Vec<setup::needs_approval::NeedsApproval>,
+    /// The Chrome extension in CortexKit's folder is older than the one in the list.
+    pub old_extension: bool,
     pub has_vault: bool,
     pub backup: setup::UpgradeBackupPlan,
     /// The same plan in the words of a review, or why there is none.
@@ -294,14 +296,12 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let cerebellum = discovered
         .iter()
         .find(|item| item.target.module_id() == Some("cerebellum"));
-    if let Some(module) = cerebellum.filter(|_| plan.is_authorized()) {
-        if module
+    let old_extension = match cerebellum.filter(|_| plan.is_authorized()) {
+        Some(module) => module
             .chrome_extension_refresh_needed(&index)
-            .map_err(Stopped::installation)?
-        {
-            out.line("run ck setup to refresh the Chrome extension");
-        }
-    }
+            .map_err(Stopped::installation)?,
+        None => false,
+    };
     let backup = setup::plan_backup(&plan, &discovered, &index, connection.as_deref(), check)
         .map_err(Stopped::installation)?;
     Ok(Planning::Planned(Box::new(Planned {
@@ -317,6 +317,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             start_again,
         },
         waiting,
+        old_extension,
         has_vault,
         backup,
         preview,

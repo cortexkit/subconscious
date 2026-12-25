@@ -42,6 +42,11 @@ pub struct Part {
 }
 
 impl Part {
+    /// How much an update of this part downloads.
+    pub fn download_bytes(&self) -> u64 {
+        self.download_bytes
+    }
+
     fn value(&self) -> Value {
         json!({
             "component": self.component, "name": self.name, "module_id": self.module_id,

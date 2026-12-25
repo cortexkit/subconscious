@@ -422,7 +422,7 @@ fn desktop_entry_runs_the_apps_launcher_once_there_is_one() {
     };
     let through_ck = format!("\"{}\" app open alfonso-desktop", place.ck.display());
     let launcher = place.app.with_file_name(LINUX_LAUNCHER);
-    let mut write = |inventory: &mut Inventory| {
+    let write = |inventory: &mut Inventory| {
         inventory.start_transaction().unwrap();
         place_menu(&place, inventory, Some(&candidate)).unwrap();
         inventory

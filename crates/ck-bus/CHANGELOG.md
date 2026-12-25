@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.94
+## 0.13.95
 
 - When this computer's hub becomes another one, the modules' credentials for the old hub
   end at once and their hub connections are closed, before the link goes to the new hub.
@@ -8,6 +8,9 @@
   Before, a module read the new hub for up to ten minutes and still believed it was the
   old one. A broken link that comes back to the same hub changes nothing, and neither do
   the credentials for this computer's own message bus.
+
+## 0.13.94
+
 - Built with cortexkit-doctor 0.7.0. Nothing else changes.
 - Windows shows this program as "Message Bus", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name.
 

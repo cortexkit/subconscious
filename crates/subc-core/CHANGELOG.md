@@ -8,7 +8,6 @@
 - Windows: setup works when the name of your account folder has a letter such as ü or ł, or letters of another alphabet. Windows was told a damaged path, and the service never started.
 - Windows: when the install command fails, the PowerShell window stays open with the reason. It closed at once.
 - Linux: `ck stack` and `ck setup --uninstall` understand systemd in every language.
-- CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.2). A computer on which nothing started any more because of this starts again after the update.
 - When CortexKit can't read its approved settings and so starts no modules, `ck` and `ck doctor` say that and what to do. `ck` said that the service was stopped, and `ck doctor` that it couldn't check the modules' health.
 - Linux: an app can set up "Verify it's you" with a button, also on a computer that was set up over SSH. The app asks the same question as Setup does at its end, and Linux asks for the administrator's password in its own window. What else is missing there is on the same page: the setting for saved keys and Alfonso, and bubblewrap. If settings protection waited for this, it goes on right after it. Until now, the app could only name a command for the terminal. For apps, the command is `ck setup operator-prompt --stream`, and `docs/ck-json.md` describes its lines.
 - When Settings protection can't go on yet, the end of Setup and `ck doctor` say why once and not twice.

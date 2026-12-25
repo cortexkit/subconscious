@@ -765,7 +765,10 @@ fn protection_goes_on_with_one_question_that_names_the_proxy() {
     // A proxy that can't be used has no name for the question, so a yes would hide it.
     computer.write_settings("daemon", r#"{"proxy": {"address": "ftp://proxy.example"}}"#);
     let view = plan(&owner, PlanKind::Stamp);
-    assert!(view.not_standard.iter().any(super::super::proxy_change::is_proxy));
+    assert!(view
+        .not_standard
+        .iter()
+        .any(crate::config_gate::proxy_change::is_proxy));
     assert_eq!(
         begin(&owner, &view, &facts).err().unwrap().code,
         "approval_surface_unavailable"

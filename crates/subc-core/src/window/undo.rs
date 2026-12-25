@@ -44,6 +44,10 @@ impl From<&UndoReport> for UndoAnswer {
 }
 
 /// What the person has agreed to: the undo of one update.
+///
+/// It lies in a file of the install home for a moment, and the process that does
+/// the work believes it. That gives nobody a new power: whoever can write there
+/// can also replace CortexKit's programs, which is all that an undo does.
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Confirmed {
     update: String,

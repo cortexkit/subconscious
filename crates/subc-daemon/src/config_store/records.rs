@@ -391,15 +391,21 @@ fn daemon_config(entry: &HistoryEntry) -> Option<crate::daemon_config::DaemonCon
         .map(|(config, _)| config)
 }
 
-/// A failed or never-redeliver generation is never booted again.
-pub(crate) fn generation_failed(entry: &HistoryEntry) -> bool {
-    entry.outcome == "failed"
-        || !entry.generation.never_redeliver.is_empty()
-        || entry
-            .generation
-            .module_states
-            .values()
-            .any(|state| *state == subc_config::GenerationState::Failed)
+/// The daemon itself failed with this generation: a restart into it never
+/// became ready. It is never booted again.
+///
+/// A module that failed with the generation doesn't count. The module's own
+/// version pointers keep that failure, and the daemon's settings of the same
+/// generation work without the module. Counting it here would leave nothing to
+/// boot if the module fails in the first approved generation.
+fn daemon_failed(entry: &HistoryEntry) -> bool {
+    entry
+        .generation
+        .never_redeliver
+        .iter()
+        .any(|module| module == DAEMON_MODULE)
+        || entry.generation.module_states.get(DAEMON_MODULE)
+            == Some(&subc_config::GenerationState::Failed)
 }
 
 fn bootable(entry: &HistoryEntry) -> bool {
@@ -409,7 +415,7 @@ fn bootable(entry: &HistoryEntry) -> bool {
             .delivery
             .as_ref()
             .is_some_and(|delivery| delivery.daemon.is_some())
-        && !generation_failed(entry)
+        && !daemon_failed(entry)
 }
 
 impl StoreBody {
@@ -540,7 +546,8 @@ impl StoreBody {
 
     /// The last active daemon generation: what an ordinary start boots. It is
     /// the newest bootable generation before the first one awaiting a daemon
-    /// restart, so failed generations fall back to an earlier one.
+    /// restart, so a generation whose restart failed falls back to an earlier
+    /// one.
     pub(crate) fn active_daemon_generation(&self) -> Option<u64> {
         let limit = self.daemon.awaiting_restart.unwrap_or(u64::MAX);
         self.generations

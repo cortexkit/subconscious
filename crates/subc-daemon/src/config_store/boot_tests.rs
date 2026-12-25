@@ -56,8 +56,10 @@ fn config_daemon_boot_takes_a_committed_generation_without_restart_fields() {
     assert_eq!(store.body().unwrap().restart_candidate(), None);
 }
 
+/// The daemon's settings of a generation were in force from its approval on. A
+/// module that refused its own settings doesn't take them back at a restart.
 #[test]
-fn config_daemon_boot_never_selects_a_failed_newest_generation() {
+fn config_daemon_boot_keeps_a_generation_in_which_only_a_module_failed() {
     let rig = Rig::new();
     let mut store = rig.open(false);
     approve(&mut store, CommitKind::Stamp, "1", false);
@@ -65,8 +67,88 @@ fn config_daemon_boot_never_selects_a_failed_newest_generation() {
     approve(&mut store, CommitKind::Approved, "2", false);
     store.record_delivery(&tuple(), 2, false).unwrap();
     let mut restarted = rig.open(false);
-    assert_eq!(restarted.select_boot_generation().unwrap(), 1);
-    assert_eq!(restarted.body().unwrap().restart_candidate(), None);
+    assert_eq!(restarted.select_boot_generation().unwrap(), 2);
+    let body = restarted.body().unwrap();
+    assert_eq!(body.restart_candidate(), None);
+    let versions = body.user_versions(&tuple().module).unwrap();
+    assert_eq!((versions.active, versions.pending), (Some(1), None));
+}
+
+/// The approval that turns Settings protection on is the only generation with
+/// daemon settings. The releases that are recorded after it have none.
+#[test]
+fn config_daemon_boots_the_first_generation_after_one_module_failed() {
+    use subc_config::GenerationState;
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        let modules: Vec<_> = (0..25)
+            .map(|n| Tuple {
+                module: format!("module-{n:02}"),
+                project: None,
+            })
+            .collect();
+        let mut stamp = daemon_entry(CommitKind::Stamp, "1", false);
+        stamp.tuples = modules.iter().cloned().collect();
+        for tuple in &modules {
+            stamp
+                .generation
+                .module_states
+                .insert(tuple.module.clone(), GenerationState::Pending);
+        }
+        store
+            .commit_generation(stamp, snapshot(1, 1), snapshot(1, 1), 12)
+            .unwrap();
+        for tuple in &modules[..23] {
+            store.record_delivery(tuple, 1, true).unwrap();
+        }
+        store.record_delivery(&modules[23], 1, false).unwrap();
+        for _ in 0..16 {
+            let mut release = entry(CommitKind::DeclarationApproval);
+            release.generation.approval_channel = subc_config::ApprovalChannel::Release;
+            release.tuples.clear();
+            store
+                .commit_generation(release, snapshot(1, 1), snapshot(1, 1), 12)
+                .unwrap();
+        }
+        assert_eq!(store.assign_daemon_restart().unwrap(), None);
+        drop(store);
+
+        let mut restarted = rig.open(sealed);
+        assert_eq!(restarted.select_boot_generation().unwrap(), 1);
+        assert_eq!(restarted.loaded_status().state, StoreState::Stamped);
+        let body = restarted.body().unwrap();
+        let states = &body.generations[&1].generation.module_states;
+        assert_eq!(states[&modules[23].module], GenerationState::Failed);
+        assert_eq!(states[&modules[24].module], GenerationState::Pending);
+        // A recorded refusal isn't delivered again; an open delivery goes on.
+        let versions = |index: usize| {
+            let versions = body.user_versions(&modules[index].module).unwrap();
+            (versions.active, versions.pending)
+        };
+        assert_eq!(versions(0), (Some(1), None));
+        assert_eq!(versions(23), (None, None));
+        assert_eq!(versions(24), (None, Some(1)));
+    }
+}
+
+/// A module's refusal must not hide that the restart itself failed.
+#[test]
+fn config_daemon_restart_that_failed_stays_refused_beside_a_failed_module() {
+    let rig = Rig::new();
+    let mut store = rig.open(false);
+    approve(&mut store, CommitKind::Stamp, "1", false);
+    store.record_delivery(&tuple(), 1, false).unwrap();
+    approve(&mut store, CommitKind::Approved, "2", true);
+    store.record_delivery(&tuple(), 2, false).unwrap();
+    assert_eq!(store.assign_daemon_restart().unwrap(), Some(2));
+    drop(store);
+    assert_eq!(rig.open(false).select_boot_generation().unwrap(), 2);
+    // That start ended before it was ready.
+    let mut next = rig.open(false);
+    assert_eq!(next.select_boot_generation().unwrap(), 1);
+    assert_eq!(next.assign_daemon_restart().unwrap(), None);
+    assert_eq!(rig.open(false).select_boot_generation().unwrap(), 1);
 }
 
 #[test]

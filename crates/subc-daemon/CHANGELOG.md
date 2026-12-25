@@ -2,6 +2,7 @@
 
 ## 0.73.2
 
+- The service starts again after one module didn't take its settings when Settings protection went on. Until now that one module spoiled the approval for the service itself: the next start found nothing approved, started no module and said that the approved settings can't be read. The module's failure stays with the module. A computer that is in this state already starts again with this version. Approved settings whose restart failed are still never started again.
 - Where a module's running program isn't confirmed yet, the reason why Settings protection is off names the command that helps.
 - A service that can't read its approved settings answers `supervisor.health`, so `ck` and `ck doctor` can show the state of the modules. Its refusals (`config_gated`) say what is wrong and what to do.
 - `server.describe` lists `operator-prompt-setup/v1` on every system: the `ck` installed with this service has `ck setup operator-prompt --stream`, with which an app sets up "Verify it's you", the setting for saved keys, and bubblewrap. Modules don't get it in `HELLO_ACK`.

@@ -392,6 +392,15 @@ async fn unstamped_launch_carries_capture_birth_and_shared_authority() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn a_program_that_runs_others_code_is_proven_without_an_origin() {
+    // The test runner sets loader variables, and a program with them isn't proven.
+    if crate::program_origin::unstamped::tests::release_test_sandbox(concat!(
+        module_path!(),
+        "::a_program_that_runs_others_code_is_proven_without_an_origin"
+    ))
+    .is_none()
+    {
+        return;
+    }
     let root = cortexkit_test_support::ScratchDir::new("others-code-launch");
     #[cfg(unix)]
     let (source, name, args) = (

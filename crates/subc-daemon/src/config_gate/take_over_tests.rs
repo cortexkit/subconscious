@@ -927,11 +927,10 @@ async fn a_live_setting_reaches_the_process_that_keeps_running() {
 }
 
 /// The exit of a process that hadn't taken its settings yet is recorded before
-/// the module starts again. The service's delivery worker does that, which this
-/// fixture doesn't have.
-fn record_exits(service: &Service) {
+/// the module starts again. The running service does that beside the supervisor.
+async fn record_exits(service: &Service) {
     for exited in service.owner.delivery_exits().unwrap() {
-        service.owner.delivery_record_exit(&exited).unwrap();
+        assert!(service.handler.record_config_exit_for_test(exited).await);
     }
 }
 
@@ -949,7 +948,7 @@ async fn a_process_that_kept_running_starts_again_only_as_approved() {
     kill(chat.pid);
     let started_again = async {
         loop {
-            record_exits(&service);
+            record_exits(&service).await;
             let status = chat.module.status().unwrap();
             if status.process_alive && status.pid.is_some_and(|pid| pid != chat.pid) {
                 break;
@@ -975,12 +974,24 @@ async fn a_process_that_kept_running_starts_again_only_as_approved() {
     // The process still runs what was approved.
     assert_eq!(spawn.check(), Ok(()));
     kill(aft.pid);
-    until(|| {
-        record_exits(&service);
-        let status = aft.module.status().unwrap();
-        !status.process_alive && status.state == ModuleState::Stopped
-    })
-    .await;
+    let stopped = async {
+        loop {
+            record_exits(&service).await;
+            let status = aft.module.status().unwrap();
+            if !status.process_alive && status.state == ModuleState::Stopped {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(20), stopped).await;
+    assert!(
+        result.is_ok(),
+        "the module didn't stop: {:?}; {:?}; put off: {:?}",
+        aft.module.status(),
+        aft.module.terminal_history(),
+        service.owner.put_off_reasons_for_test()
+    );
     assert!(!spawn.authority.alive());
     assert!(service.owner.exit_is_held(AFT_ID));
     service.stop().await;

@@ -571,6 +571,7 @@ impl SupervisedModule {
 
 pub(super) fn cancel_deferred_reload(
     runtime: &SupervisorRuntimeConfig,
+    snapshot: &SharedSnapshot,
     module_id: &str,
     reason: &str,
 ) {
@@ -580,10 +581,19 @@ pub(super) fn cancel_deferred_reload(
         .unwrap_or_else(|p| p.into_inner())
         .take()
     {
-        let _ = reply.send(Err(SuperviseError::ReloadFailed {
-            module_id: module_id.to_string(),
-            reason: reason.to_string(),
-        }));
+        let module_id = module_id.to_string();
+        // Whoever switched the module off meanwhile is the reason, as for a reload
+        // that comes after it.
+        let _ = reply.send(Err(
+            if lock_snapshot(snapshot).is_ok_and(|state| !state.enabled) {
+                SuperviseError::Disabled { module_id }
+            } else {
+                SuperviseError::ReloadFailed {
+                    module_id,
+                    reason: reason.to_string(),
+                }
+            },
+        ));
     }
 }
 

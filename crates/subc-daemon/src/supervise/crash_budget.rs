@@ -421,7 +421,12 @@ pub(super) fn schedule_respawn(
     daemon_initiated: bool,
     observed_cause: Option<observed_health::RestartCause>,
 ) -> Result<(), SuperviseError> {
-    cancel_deferred_reload(runtime, module_id, "respawn superseded by another restart");
+    cancel_deferred_reload(
+        runtime,
+        snapshot,
+        module_id,
+        "respawn superseded by another restart",
+    );
     update_snapshot(snapshot, Some(module_id), |state| {
         state.respawn_pending = true
     })?;

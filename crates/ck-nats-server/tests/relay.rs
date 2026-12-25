@@ -64,7 +64,7 @@ struct Fixture {
 }
 
 async fn send(stream: &mut TcpStream, ty: FrameType, channel: u16, corr: u64, body: Value) {
-    let body = if ty == FrameType::Goodbye {
+    let body = if matches!(ty, FrameType::Goodbye | FrameType::Pong) {
         vec![]
     } else {
         serde_json::to_vec(&body).unwrap()

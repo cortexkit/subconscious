@@ -233,6 +233,7 @@ pub(super) async fn supervise_loop(
             pending_respawn = None;
             cancel_deferred_reload(
                 &runtime,
+                &snapshot,
                 &spec.module_id,
                 "respawn cancelled by a supervisor command",
             );
@@ -249,6 +250,7 @@ pub(super) async fn supervise_loop(
         {
             cancel_deferred_reload(
                 &runtime,
+                &snapshot,
                 &spec.module_id,
                 "respawn cancelled before a replacement was spawned",
             );

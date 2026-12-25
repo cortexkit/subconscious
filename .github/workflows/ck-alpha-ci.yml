@@ -179,12 +179,13 @@ jobs:
 
       # The tests put their homes into the folder for temporary files. Here its name has
       # letters that no single old Windows code page knows together. The skipped test
-      # compiles C# there itself, which Windows PowerShell can't do.
+      # compiles C# there itself, which Windows PowerShell can't do. The folder lies in
+      # the account's own one, because setup refuses a home that other accounts can open.
       - name: Set up and undo an update in a folder with other letters
         if: ${{ matrix.platform == 'windows' }}
         shell: pwsh
         run: |
-          $folder = Join-Path $env:RUNNER_TEMP "J`u{fc}rgen `u{142} `u{65e5}`u{672c}"
+          $folder = Join-Path $env:LOCALAPPDATA "Temp\J`u{fc}rgen `u{142} `u{65e5}`u{672c}"
           New-Item -ItemType Directory -Path $folder | Out-Null
           $env:TEMP = $folder
           $env:TMP = $folder

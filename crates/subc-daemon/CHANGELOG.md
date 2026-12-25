@@ -4,6 +4,8 @@
 
 - Shared settings live on after a new approval key. A computer that joined after the old key was removed refused the values that this key had signed, so it could miss a spending limit without a word. The new operation `config.fleet_renew` prepares exactly these values as new records for the app: the person checks them, signs them with the new key, and every computer takes them. The value itself can't change on the way, and an edit that the person makes at the same time wins.
 - "Verify it's you" says "requested by Alfonso" for every part of CortexKit. For some parts, such as when you add a project, it said "requested by a local program" although the request came from Alfonso.
+- A reload that waits for a module's new settings and is overtaken by switching the module off answers `module_disabled`, as a reload after it does. It said `reload_failed`.
+- `config_store::ProjectWriteBackIntent` is non-exhaustive, so a new member no longer breaks code that uses this library.
 
 ## 0.73.2
 

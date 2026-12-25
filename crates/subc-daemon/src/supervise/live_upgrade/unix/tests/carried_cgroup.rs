@@ -6,6 +6,17 @@ use crate::{
 };
 use subc_protocol::{FrameType, ModuleHelloAckBody};
 
+/// Like `wait_until`, naming what did not happen.
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(20), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not in time: {what}"));
+}
+
 /// The real writer hands over a module that keeps its cgroup, the real reader
 /// takes it with its container, and can hand both over again. The container
 /// then still is what it was: a restart leaves the helper in it running, and
@@ -33,7 +44,7 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
         .runtime_config();
     let child = spawn_child_async(&spec, &old_runtime).await.unwrap();
     let pid = child.pid;
-    wait_until(|| scratch.join("started").is_file()).await;
+    until("the module started", || scratch.join("started").is_file()).await;
     let registration = old_handle.registration_for_test(id).unwrap();
     let mut peer = wire_registration(&router, &auth, &info, registration).await;
     let ack = wire_hello(&mut peer, id, None).await;
@@ -82,7 +93,7 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
     let registry = Arc::new(Registry::default());
     let handle = SupervisorHandle::new();
     handle.begin_resume_report("attempt".into(), 1, [id.into()]);
-    let restart = RestartPolicy::new(0, Duration::from_secs(60));
+    let restart = RestartPolicy::new(3, Duration::from_millis(5));
     let supervisor = Supervisor::new_for_test(registry.clone(), restart)
         .with_handle(handle.clone())
         .with_cgroup_placement(Some(cgroups.placement.clone()));
@@ -96,7 +107,8 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
             spec,
             true,
             HealthConfig::default(),
-            Some(0),
+            // Enough for the program to end by SIGTERM.
+            Some(10_000),
             restart,
             Duration::from_secs(30),
         )
@@ -130,7 +142,10 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
         .unwrap();
     let ack = wire_hello(&mut peer, id, Some(&token)).await;
     assert_eq!(ack.header.ty, FrameType::HelloAck);
-    wait_until(|| handle.upgrade_state.disposition(id) == Some(Disposition::Resumed)).await;
+    until("the module resumed", || {
+        handle.upgrade_state.disposition(id) == Some(Disposition::Resumed)
+    })
+    .await;
 
     let attempt = handle.begin_upgrade().unwrap();
     let mut selected = attempt.select().await.unwrap();
@@ -149,13 +164,16 @@ async fn a_resumed_carried_cgroup_can_be_handed_over_again_and_keeps_its_helper(
         let module = module.clone();
         async move { module.restart(None).await }
     });
-    wait_until(|| module.status().unwrap().pid.is_some_and(|now| now != pid)).await;
+    until("the module restarted", || {
+        module.status().unwrap().pid.is_some_and(|now| now != pid)
+    })
+    .await;
     assert!(helper_runs(), "a restart keeps what runs in the container");
     let rows = live_children::read_record_entries(&path).unwrap().0;
     assert_eq!(rows.iter().find(is_container), Some(&container));
     restarting.abort();
     module.stop().await.unwrap();
-    wait_until(|| !helper_runs()).await;
+    until("the helper ended", || !helper_runs()).await;
     assert!(!folder.exists());
     assert!(live_children::read_record_entries(&path)
         .unwrap()

@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.54"
+version = "0.9.55"
 dependencies = [
  "chrono",
  "ck-ui",

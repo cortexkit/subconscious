@@ -25,6 +25,7 @@
 - Every `ck` command that asks the service answers about 40 ms sooner. On Linux, `ck health` took 51 ms and now takes 9.
 - A command such as `ck auth` works again once its program answers. When the first start of the program took longer than two seconds, `ck` remembered that as a no and refused the command until the program's next update.
 - `ck --help` appears at once. It started every CortexKit program each time, one after another. Now it remembers their answers, asks only new and updated programs, all at the same time, and waits two seconds at most. A program that answers later is missing from that page only.
+- `ck` without a command uses less power while nobody types (`ck-ui` 0.9.55).
 
 ## 0.25.38
 

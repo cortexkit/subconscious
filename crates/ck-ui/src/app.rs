@@ -1855,18 +1855,36 @@ fn forward_requests(
 /// The shortest time between two frames: at most 60 a second.
 const FRAME: Duration = Duration::from_micros(16_667);
 
-async fn next_terminal_event(next_poll: &mut tokio::time::Instant) -> io::Result<Event> {
+/// How long to wait before asking for input again, `quiet` after the last input:
+/// a sixtieth of a second while the person types, then ten times a second.
+fn input_pause(quiet: Duration) -> Duration {
+    if quiet < Duration::from_secs(1) {
+        FRAME
+    } else {
+        Duration::from_millis(100)
+    }
+}
+
+/// When to ask for input.
+struct InputPoll {
+    next: tokio::time::Instant,
+    last_input: tokio::time::Instant,
+}
+
+async fn next_terminal_event(poll: &mut InputPoll) -> io::Result<Event> {
     // Dropping crossterm's EventStream wakes the terminal reader and can
     // interrupt the next screen's cursor or background-color query. Poll
     // here instead, waiting between polls only when there is no input.
     loop {
-        if *next_poll > tokio::time::Instant::now() {
-            tokio::time::sleep_until(*next_poll).await;
+        if poll.next > tokio::time::Instant::now() {
+            tokio::time::sleep_until(poll.next).await;
         }
+        let now = tokio::time::Instant::now();
         if event::poll(Duration::ZERO)? {
+            poll.last_input = now;
             return event::read();
         }
-        *next_poll = tokio::time::Instant::now() + FRAME;
+        poll.next = now + input_pause(now - poll.last_input);
     }
 }
 
@@ -1960,7 +1978,11 @@ async fn event_loop<W: Write, R: RawMode>(
     let size = terminal.size()?;
     app.size = (size.width, size.height);
 
-    let mut next_input_poll = tokio::time::Instant::now();
+    let started = tokio::time::Instant::now();
+    let mut input = InputPoll {
+        next: started,
+        last_input: started,
+    };
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
@@ -1994,7 +2016,7 @@ async fn event_loop<W: Write, R: RawMode>(
                 dirty = false;
                 last_draw = tokio::time::Instant::now();
             }
-            event = next_terminal_event(&mut next_input_poll) => {
+            event = next_terminal_event(&mut input) => {
                 let event = event?;
                 let size = terminal.size()?;
                 let snap = rx.borrow().clone();
@@ -2040,6 +2062,15 @@ mod tests {
     use super::*;
     use crate::live::schedule::Showing;
     use crate::live::{assemble, State};
+
+    #[test]
+    fn input_is_asked_for_often_only_within_a_second_after_the_last_input() {
+        let slow = Duration::from_millis(100);
+        assert_eq!(input_pause(Duration::ZERO), FRAME);
+        assert_eq!(input_pause(Duration::from_millis(999)), FRAME);
+        assert_eq!(input_pause(Duration::from_secs(1)), slow);
+        assert_eq!(input_pause(Duration::from_secs(3600)), slow);
+    }
 
     #[test]
     fn add_a_computer_checks_account_before_listing_or_handing_off_to_join() {

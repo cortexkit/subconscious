@@ -20,6 +20,11 @@
 - Setting the clock, on this computer or on the hub's, no longer interrupts sharing. The
   sign-ins to the hub and to the message server are renewed by the time that has really
   passed, and a message that arrives twice is still recognised.
+- Alfonso can show which quick session on OpenCode 2, Claude Code or Pi is working and when
+  it was last used: Agent Coordination may read when a turn of Third-Party Harnesses starts
+  and ends (`cortexkit-bus-naming` 0.5.33).
+- A hub takes the records of a "Don't allow" that counts on all your computers, and of its
+  end (`cortexkit-bus-naming` 0.5.32). The parts that write them come later.
 
 ## 0.13.98
 

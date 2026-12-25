@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     process::Stdio,
     sync::{
@@ -20,7 +21,7 @@ use subc_transport::{
     connection_file::{
         generate_daemon_id, generate_key, write_atomic, ConnectionInfo, Endpoint, SCHEMA_VERSION,
     },
-    read_frame, write_frame,
+    read_frame, write_frame, FrameIoError,
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -381,9 +382,13 @@ async fn fake_bus(
                 None => return,
             },
             frame = read_frame(&mut stream) => {
-                let Some(frame) = frame.unwrap() else { return };
+                // The program may leave while an answer to its ping is on the way. The
+                // system then resets the connection.
+                let left = matches!(&frame, Err(FrameIoError::Io(error)) if error.kind() == ErrorKind::ConnectionReset);
+                let Some(frame) = (if left { None } else { frame.unwrap() }) else { return };
                 if frame.header.ty == FrameType::Ping {
-                    send(&mut stream,FrameType::Pong,0,frame.header.corr,Value::Null).await;
+                    let pong = Frame::build(FrameType::Pong,Flags::new(false,Priority::Interactive,false),0,0,frame.header.corr,vec![]).unwrap();
+                    if write_frame(&mut stream,&pong).await.is_err() { return }
                     continue;
                 }
                 if frame.header.ty != FrameType::Request { continue; }

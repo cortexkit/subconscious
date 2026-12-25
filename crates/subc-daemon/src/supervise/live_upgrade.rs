@@ -5345,6 +5345,22 @@ mod unix {
             .expect("upgrade condition did not hold");
         }
 
+        /// Begins an upgrade once the started modules can be stopped by their
+        /// records and the service has finished with their start.
+        async fn begin_upgrade(
+            supervisor: &Supervisor,
+            handle: &SupervisorHandle,
+        ) -> UpgradeAttempt {
+            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
+            let mut attempt = None;
+            wait_until(|| {
+                attempt = handle.begin_upgrade().ok();
+                attempt.is_some()
+            })
+            .await;
+            attempt.unwrap()
+        }
+
         async fn install_test_adoptee(
             wait_test: TestWait,
             invalid_image: bool,
@@ -6507,8 +6523,7 @@ mod unix {
                     .unwrap()
             });
             wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
-            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
-            let attempt = handle.begin_upgrade().unwrap();
+            let attempt = begin_upgrade(&supervisor, &handle).await;
             for result in attempt.stop_restarting(ids[..2].to_vec()).await.values() {
                 result.as_ref().unwrap();
             }
@@ -6563,8 +6578,7 @@ mod unix {
                 supervisor.supervise_configured(spec, true).unwrap()
             });
             wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
-            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
-            let attempt = handle.begin_upgrade().unwrap();
+            let attempt = begin_upgrade(&supervisor, &handle).await;
             attempt.stop_restarting(vec!["stopped".into()]).await["stopped"]
                 .as_ref()
                 .unwrap();
@@ -6594,9 +6608,8 @@ mod unix {
             let program = spec.program.clone();
             let module = supervisor.supervise_configured(spec, true).unwrap();
             wait_until(|| module.status().unwrap().process_alive).await;
-            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
+            let attempt = begin_upgrade(&supervisor, &handle).await;
             let started = module.status().unwrap().spawn_generation;
-            let attempt = handle.begin_upgrade().unwrap();
             attempt.stop_restarting(vec!["a".into()]).await["a"]
                 .as_ref()
                 .unwrap();

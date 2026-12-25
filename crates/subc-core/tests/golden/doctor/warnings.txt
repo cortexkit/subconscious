@@ -3,7 +3,7 @@ ck doctor · this computer · 10:24
 3 things need attention
   ! vault: The Anthropic account "work" needs signing in again.
       Run: ck doctor --fix
-  ! indexer was unhealthy after Updated Indexer at 10:24.
+  ! indexer was unhealthy after an update (Updated Indexer at 10:24).
       Undo it: ck upgrade --undo
   ! search's check exited without a report.
       Run: ck upgrade

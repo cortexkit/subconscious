@@ -73,16 +73,9 @@ pub(super) fn classify(
             {
                 for (module, sample) in &meta.health {
                     if let Some(sampled_ms) = sample.first_unhealthy_ms {
-                        let mut summary = format!("{module} was unhealthy after {}", meta.title);
-                        if !newest {
-                            summary.push_str(&format!(
-                                ". Undo takes newer updates first: {}",
-                                newer.join(", ")
-                            ));
-                        }
                         result.findings.push(Finding::new(
                             "window.unhealthy_update", Layer::Window, Severity::Warning,
-                            summary,
+                            format!("{module} was unhealthy after an update ({})", meta.title),
                             json!({"window_id": snapshot.id, "title": meta.title, "module": module, "first_unhealthy_ms": sampled_ms}),
                         ).for_subject(format!("{}:{module}", snapshot.id)));
                         offer = true;
@@ -242,4 +235,25 @@ fn sweep_finding(
         format!("Couldn't check saved updates: {error}"),
         json!({"error": error}),
     ))
+}
+
+/// An update that can't be taken back by itself any more, because a newer one
+/// followed, is only a note once the module it troubled is well again: nobody
+/// has to do anything.
+pub(super) fn settle_older_updates(findings: &mut [Finding], offer: Option<&Offer>) {
+    let troubled: std::collections::BTreeSet<_> = findings
+        .iter()
+        .filter(|finding| finding.layer != Layer::Window && finding.severity != Severity::Info)
+        .map(|finding| finding.owner.clone())
+        .collect();
+    for finding in findings {
+        if finding.id == "window.unhealthy_update"
+            && offer.is_none_or(|offer| finding.evidence["window_id"] != offer.window_id)
+            && finding.evidence["module"]
+                .as_str()
+                .is_some_and(|module| !troubled.contains(module))
+        {
+            finding.severity = Severity::Info;
+        }
+    }
 }

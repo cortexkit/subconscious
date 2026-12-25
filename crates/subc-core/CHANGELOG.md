@@ -10,6 +10,7 @@
 - With a saved proxy, `ck config protect on` turns Settings protection on with one question that names it. Setup's last page and `ck doctor` say so.
 - `ck config apply` names `ck stack restart` when a change counts only after a restart.
 - A failed `ck upgrade` says in one sentence what is updated and what isn't, then the reason, and names the log that has every step. Before, it listed all steps.
+- `ck doctor` names the part by its name when it was unhealthy after an update. If a newer update followed and the part is well again, that is a note and no longer a warning.
 
 ## 0.25.37
 

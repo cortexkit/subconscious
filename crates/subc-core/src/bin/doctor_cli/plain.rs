@@ -428,8 +428,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     };
     let module_status = || format!("ck module status {id}");
     let module_logs = || format!("ck module stderr {id}");
-    let undo = || {
-        let row = P::say(&finding.summary);
+    let undo = |message: &str| {
+        let row = P::say(message);
         match &report.offer {
             Some(offer) if text("window_id") == Some(offer.window_id.as_str()) => {
                 row.command("Undo it", &offer.command)
@@ -535,7 +535,12 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(format!("Only {space:.1} GB is free on the disk holding the stack's data. Free some space before updating"))
         }
         (Layer::Disk, "disk.folder_permissions") => P::say("The stack's data, settings or connection files are accessible to other users. Restrict access to the affected location"),
-        (Layer::Window, "window.unhealthy_update" | "window.interrupted" | "window.revert_interrupted") => undo(),
+        (Layer::Window, "window.unhealthy_update") => {
+            let module = text("module").map_or(owner, |module| report_module_name(report, module));
+            let title = text("title").unwrap_or_default();
+            undo(&format!("{module} was unhealthy after an update ({title})"))
+        }
+        (Layer::Window, "window.interrupted" | "window.revert_interrupted") => undo(&finding.summary),
         (Layer::Window, "window.reverting") if finding.severity == Severity::Warning => P::say(&finding.summary).run("ck upgrade --undo --list"),
         (Layer::Module, "module.hub_not_set_up") => {
             let row = P::say("This computer has no shared hub yet, so rooms, Fonso locations and memory can't be shared");

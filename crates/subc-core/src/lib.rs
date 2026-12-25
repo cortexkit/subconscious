@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apart;
 #[doc(hidden)]
 pub mod cli_output;
 

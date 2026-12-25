@@ -560,7 +560,13 @@ impl Rig {
             .output()
             .unwrap();
         println!("\n$ ck {}   (cut off at {point})", args.join(" "));
-        assert_eq!(output.status.code(), Some(86), "{output:?}");
+        // The process that does the work ends there, and the one that asked says so.
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("The undo ended before it was finished."),
+            "{said}"
+        );
     }
 
     fn command(&self, args: &[&str]) -> Command {

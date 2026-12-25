@@ -1941,6 +1941,10 @@ confirm it. The next `undo` then concerns the update before it. If the version
 was installed in the meantime, `undo` succeeds with neither member and changes
 nothing.
 
+Once the person has agreed, `undo` runs in a process of its own and goes on when
+the command that started it ends. After Ctrl-C, the command prints nothing to
+stdout and exits 130.
+
 Exit 0 means success (`error:null`); exit 2 means refusal. `none_open`
 means there is no open update to undo or forget. If CortexKit has already
 deleted the old programs of the newest update, `message` says so. `refused` covers other

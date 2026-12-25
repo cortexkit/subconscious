@@ -7,8 +7,9 @@ pub(crate) mod named_port;
 mod report;
 mod restart;
 
+pub use crate::apart::Seen as RestartWorker;
 pub use report::*;
-pub use restart::{RestartAnswer, RestartProgress, RestartRequest, Seen as RestartWorker};
+pub use restart::{RestartAnswer, RestartProgress, RestartRequest};
 
 use std::{
     collections::BTreeMap,

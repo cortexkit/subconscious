@@ -20,7 +20,7 @@ use std::{
 
 use super::{
     journal::{self, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
-    undo::{require_installer_idle, UndoCandidate},
+    undo::{require_installer_idle, Confirmed, UndoCandidate, CHANGED},
     Windows,
 };
 use crate::{
@@ -43,6 +43,7 @@ impl Windows {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
                 in_place: RefCell::new(None),
+                confirmed: None,
             },
         )
     }
@@ -66,10 +67,13 @@ impl Windows {
         result
     }
 
+    /// `confirmed` is what the person said yes to in the process that asked.
+    /// Without it, this one asks.
     pub(super) fn undo_revert(
         &self,
         plan: &UndoCandidate,
         in_place: Option<Box<dyn InPlaceService>>,
+        confirmed: Option<&Confirmed>,
         restored: &mut Vec<PathBuf>,
     ) -> RevertResult {
         self.undo_revert_with(
@@ -78,9 +82,70 @@ impl Windows {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
                 in_place: RefCell::new(in_place),
+                confirmed,
             },
             restored,
         )
+    }
+
+    /// Check everything that can be checked before anything stops, and ask the
+    /// person. Returns the question, if there was one.
+    pub(super) fn ask_undo(
+        &self,
+        plan: &UndoCandidate,
+        in_place: Option<Box<dyn InPlaceService>>,
+        restored: &mut Vec<PathBuf>,
+    ) -> Result<Option<String>, String> {
+        self.ask_undo_with(
+            plan,
+            &System {
+                windows: self,
+                stack: Stack::current(self.connection.as_deref()),
+                in_place: RefCell::new(in_place),
+                confirmed: None,
+            },
+        )
+        .inspect_err(|_| {
+            // An earlier try may have put files back before it was cut off.
+            self.read_restored(plan, &mut RevertResult::default(), restored);
+        })
+    }
+
+    fn ask_undo_with(
+        &self,
+        update: &UndoCandidate,
+        env: &impl Environment,
+    ) -> Result<Option<String>, String> {
+        self.check_before_stop(update, env)?;
+        let _stack = env.lock_for(true)?;
+        self.how_to_undo(update, env)?.confirm(update, env)
+    }
+
+    fn check_before_stop(
+        &self,
+        update: &UndoCandidate,
+        env: &impl Environment,
+    ) -> Result<(), String> {
+        update.require_idle(|owner| env.liveness(owner))?;
+        require_installer_idle(&self.root)?;
+        self.check_undo(update, env)
+    }
+
+    fn how_to_undo(&self, update: &UndoCandidate, env: &impl Environment) -> Result<How, String> {
+        let plan = &update.snapshot;
+        let mut how = How {
+            person_stopped: env.person_stopped_for_upgrade()?,
+            ..How::default()
+        };
+        if !how.person_stopped {
+            let dir = journal::dir(&self.root, &plan.id)?;
+            how.earlier = env.earlier_service(&self.root, &dir, plan, update.metadata.as_ref());
+            // An undo that was cut off finishes the simple way.
+            how.takes_back = !plan.put_back_began
+                && plan.restored.is_none()
+                && how.earlier.as_ref().is_some_and(|it| env.takes_back(it));
+        }
+        Ok(how)
     }
 
     /// Why an undo of the newest update would be refused now, as one sentence for
@@ -95,6 +160,7 @@ impl Windows {
                 stack: Stack::current(self.connection.as_deref()),
                 // Nothing is handed over here, and no check asks for it.
                 in_place: RefCell::new(None),
+                confirmed: None,
             },
         )
     }
@@ -138,6 +204,17 @@ impl Windows {
         if let Err(error) = self.execute(&plan.snapshot, Some(plan), env, &mut result) {
             result.report.message = Some(error);
         }
+        self.read_restored(plan, &mut result, restored);
+        result
+    }
+
+    /// Read what is undone by now, also by an earlier try.
+    fn read_restored(
+        &self,
+        plan: &UndoCandidate,
+        result: &mut RevertResult,
+        restored: &mut Vec<PathBuf>,
+    ) {
         if let Ok(snapshot) = journal::snapshot(&self.root, &plan.snapshot.id) {
             result.read_snapshot(&snapshot);
             let metadata = journal::dir(&self.root, &snapshot.id)
@@ -150,7 +227,6 @@ impl Windows {
                 _ => result.report.restored.clone(),
             };
         }
-        result
     }
 
     fn execute(
@@ -162,9 +238,7 @@ impl Windows {
     ) -> Result<(), String> {
         let platform = env.platform();
         if let Some(update) = update {
-            update.require_idle(|owner| env.liveness(owner))?;
-            require_installer_idle(&self.root)?;
-            self.check_undo(update, env)?;
+            self.check_before_stop(update, env)?;
         } else {
             env.confirm(&prompt(plan, platform))?;
         }
@@ -172,28 +246,17 @@ impl Windows {
         // The service program of the version before, if it can take over while
         // the service runs. The question for the person and the undo itself
         // both follow from this one answer.
-        let mut earlier = None;
-        let mut takes_back = false;
-        let person_stopped = if let Some(update) = update {
-            let person_stopped = env.person_stopped_for_upgrade()?;
-            if !person_stopped {
-                let dir = journal::dir(&self.root, &plan.id)?;
-                earlier = env.earlier_service(&self.root, &dir, plan, update.metadata.as_ref());
-                // An undo that was cut off finishes the simple way.
-                takes_back = !plan.put_back_began
-                    && plan.restored.is_none()
-                    && earlier.as_ref().is_some_and(|it| env.takes_back(it));
+        let How {
+            person_stopped,
+            earlier,
+            takes_back,
+        } = match update {
+            Some(update) => {
+                let how = self.how_to_undo(update, env)?;
+                how.confirm(update, env)?;
+                how
             }
-            if env.undo_needs_confirmation() {
-                env.confirm_undo(&update.prompt(
-                    platform == RuntimePlatform::Windows,
-                    person_stopped,
-                    takes_back,
-                ))?;
-            }
-            person_stopped
-        } else {
-            false
+            None => How::default(),
         };
         let _update_lock = if let Some(update) = update {
             let lock = self.update_lock()?;
@@ -528,6 +591,35 @@ impl Windows {
     }
 }
 
+/// How an undo treats the service.
+#[derive(Default)]
+struct How {
+    /// The person had stopped CortexKit, and it stays so.
+    person_stopped: bool,
+    earlier: Option<in_place::Earlier>,
+    takes_back: bool,
+}
+
+impl How {
+    /// Ask the person, if that is needed. Returns the question.
+    fn confirm(
+        &self,
+        update: &UndoCandidate,
+        env: &impl Environment,
+    ) -> Result<Option<String>, String> {
+        if !env.undo_needs_confirmation() {
+            return Ok(None);
+        }
+        let question = update.prompt(
+            env.platform() == RuntimePlatform::Windows,
+            self.person_stopped,
+            self.takes_back,
+        );
+        env.confirm_undo(&question)?;
+        Ok(Some(question))
+    }
+}
+
 /// `text` whose first line has a capital letter and a period. The lines after
 /// it are for a problem report.
 fn sentence(text: &str) -> String {
@@ -755,6 +847,8 @@ struct System<'a> {
     windows: &'a Windows,
     stack: Result<Stack, String>,
     in_place: RefCell<Option<Box<dyn InPlaceService>>>,
+    /// What the person said yes to in another process.
+    confirmed: Option<&'a Confirmed>,
 }
 
 impl Environment for System<'_> {
@@ -787,6 +881,15 @@ impl Environment for System<'_> {
         Ok(Box::new(locked))
     }
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
+        if let Some(confirmed) = self.confirmed {
+            // The question names all that this undo does and everything that
+            // gets lost, so a yes to another question is none to this one.
+            return if confirmed.question.as_deref() == Some(text) {
+                Ok(())
+            } else {
+                Err(CHANGED.into())
+            };
+        }
         eprintln!("Waiting for you to verify it's you on this computer to undo the update.");
         #[cfg(feature = "test-support")]
         if std::env::var_os("CK_TEST_UPGRADE_UNDO_PRESENCE").is_some() {

@@ -117,9 +117,12 @@ pub(super) async fn show(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Undo {
     Restore,
+    /// Do the work of another `ck` that has asked the person. It left the
+    /// request with this token.
+    Finish(String),
     List,
     Forget,
 }
@@ -141,6 +144,15 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
             return record::parse(flag, args).map(Command::UpgradeRecord);
         }
+    }
+    if let Some(token) = undo_command::request_of(tail) {
+        return Ok(Command::Upgrade {
+            check: false,
+            dry_run: false,
+            verbose: false,
+            backup: None,
+            undo: Some(Undo::Finish(token)),
+        });
     }
     let (mut check, mut dry_run, mut verbose, mut undo, mut list, mut forget) =
         (false, false, false, false, false, false);
@@ -259,8 +271,9 @@ pub(super) async fn upgrade_command(
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
     if let Some(undo) = undo {
+        let restores = matches!(undo, Undo::Restore);
         let result = undo_command::run(subc, undo, options.json).await;
-        if matches!(undo, Undo::Restore) {
+        if restores {
             super::app_cli::tell_service(subc).await;
         }
         return result;

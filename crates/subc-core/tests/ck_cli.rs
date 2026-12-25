@@ -109,6 +109,9 @@ mod upgrade_run;
 mod upgrade_run_service;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
+#[cfg(target_os = "linux")]
+#[path = "ck_cli/upgrade_undo_apart.rs"]
+mod upgrade_undo_apart;
 #[path = "ck_cli/upgrade_undo_list.rs"]
 mod upgrade_undo_list;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

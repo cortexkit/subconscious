@@ -274,8 +274,8 @@ jobs:
   #
   # GitHub-hosted test runners. Start the unpartitioned checks independently:
   # none consumes output from a nextest partition.
-  test-checks:
-    name: Test checks (${{ matrix.os }})
+  lint:
+    name: Lint (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -288,12 +288,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The Ubuntu leg builds the whole workspace from scratch, plus the kernel
-      # cgroup, polkit and claustrum fixtures. On 6 Dec 2026 it ran out of disk
-      # on the hosted runner ("No space left on device" from the runner's own
-      # log, so the job lost its log too). Removing preinstalled SDKs this
-      # workspace never uses frees roughly 20 GB before the build starts. The
-      # df lines record the headroom in each run's log.
+      # These Ubuntu jobs build most of the workspace from scratch. On 6 Dec 2026,
+      # when they were still one job, it ran out of disk on the hosted runner
+      # ("No space left on device" from the runner's own log, so the job lost its
+      # log too). Removing preinstalled SDKs this workspace never uses frees
+      # roughly 20 GB before the build starts. The df lines record the headroom in
+      # each run's log.
       - name: Free runner disk
         if: ${{ matrix.os == 'ubuntu' }}
         shell: bash
@@ -376,12 +376,104 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           bash scripts/gate.sh lint musl
 
-      - name: Published wire decoder compatibility
+      # A generated file edited by hand is invisible to every test: the suite
+      # passes, and the only symptom is that the generator rewrites the file on
+      # the next build. A sibling repo hit this with a Cargo.lock entry written
+      # at a different indent than cargo emits — green gate, and a tree that
+      # dirtied itself on every build, which would have blocked that repo's own
+      # mason dispatch (it refuses a dirty parent checkout). By this point the
+      # steps above have built every target, so anything cargo intended to
+      # rewrite has been rewritten.
+      #
+      # Compares against the snapshot rather than requiring an empty tree, so
+      # the delta is attributable to the build. Pre-existing changes appear in
+      # both snapshots and cancel; only what the build touched survives.
+      - name: Build did not modify tracked files
         if: ${{ !cancelled() }}
-        run: bash scripts/gate.sh test published-wire-compat
+        run: |
+          git status --porcelain | sort > "$RUNNER_TEMP/tree-after.txt"
+          if ! diff -q "$RUNNER_TEMP/tree-before.txt" "$RUNNER_TEMP/tree-after.txt" >/dev/null; then
+            echo "the build rewrote tracked files:" >&2
+            diff "$RUNNER_TEMP/tree-before.txt" "$RUNNER_TEMP/tree-after.txt" >&2 || true
+            git diff >&2
+            exit 1
+          fi
+        shell: bash
+
+      # Seven repos consume this repo's crates BY RELATIVE PATH and float to its
+      # HEAD. A path dependency is recorded in their Cargo.lock as a bare version
+      # string with no source and no checksum, so `--locked` over there cannot see
+      # that the code moved -- only that the version did. Measured when this was
+      # found: subc-protocol had 5 source commits in 30 days and 0 version bumps.
+      #
+      # Linux only: the check reads git history, which is platform-independent,
+      # and running it twice would report the same violation twice.
+      - name: Cross-repo crates moved with their versions
+        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        run: |
+          # A push to master compares against its own before-state; a PR against
+          # its base. A push to any other branch compares against where it left
+          # master: it reaches siblings only when it lands there, and comparing
+          # against its own previous push would demand a new version for every
+          # push of code that was never released.
+          # All are fetched shallow by default, so deepen enough to resolve them.
+          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          elif [ "${{ github.ref }}" != "refs/heads/master" ]; then
+            git fetch --unshallow origin 2>/dev/null || git fetch origin || true
+            git fetch origin master:refs/remotes/origin/master || true
+            BASE="$(git merge-base refs/remotes/origin/master HEAD || true)"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          # An all-zero or empty before-sha means a new branch or a force push,
+          # where there is no meaningful base. Skip LOUDLY: silence here would be
+          # indistinguishable from a pass.
+          case "$BASE" in
+            ""|0000000000000000000000000000000000000000)
+              echo "no resolvable base for this event -- version drift NOT checked"
+              exit 0
+              ;;
+          esac
+          # Deepen until BASE and HEAD actually CONNECT, not until a fetch
+          # succeeds: a depth-50 fetch of BASE can succeed while the shallow
+          # boundary still separates it from a depth-1 HEAD, and merge-base
+          # then fails on two perfectly valid SHAs (bit us on the first
+          # GitHub-runner push after the Blacksmith migration).
+          git fetch --depth=50 origin "$BASE" 2>/dev/null || true
+          if ! git merge-base "$BASE" HEAD >/dev/null 2>&1; then
+            git fetch --unshallow origin 2>/dev/null || git fetch --depth=2147483647 origin || true
+          fi
+          GATE_BASE="$BASE" bash scripts/gate.sh fast versions
+        shell: bash
+
+  # What needs a real Linux kernel, root or a desktop service, so no other runner
+  # and no build server can run it.
+  linux-system-tests:
+    name: Kernel, sandbox and desktop service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free runner disk
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Install GTK for workspace builds
+        uses: ./.github/actions/install-menu-gtk
+
+      # See the lint job for what this comparison finds.
+      - name: Snapshot tree state
+        run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
+        shell: bash
 
       - name: Non-root Linux app stamp and bind withdrawal, with and without SO_PEERPIDFD
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:
           SUBC_REQUIRE_LINUX_APP_STAMP: '1'
@@ -389,7 +481,7 @@ jobs:
 
       # The kernel must go once through all its PIDs, so give it few of them.
       - name: A reused PID never makes an old connection the Linux app's
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         env:
           SUBC_TEST_REUSE_PIDS: '1'
@@ -401,7 +493,7 @@ jobs:
       # sandbox tests run. The variable turns a skip into a failure, and the
       # count makes a renamed or empty test file fail as well.
       - name: Confined MCP servers under the real sandbox
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 15
         shell: bash
         env:
@@ -426,7 +518,7 @@ jobs:
 
       # Root can create cgroup v2 directories under /sys/fs/cgroup; require these tests so they cannot skip in CI.
       - name: Kernel cgroup tests
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -466,13 +558,13 @@ jobs:
       # Run as the runner user inside its own delegated unit, not as root. The
       # required flag makes a missing or unusable delegation fail rather than skip.
       - name: Carried kernel cgroup tests
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: bash scripts/test-carried-cgroups.sh
 
       # Require the root fixture rather than allowing a missing agent to skip CI.
       - name: Real polkit operator prompt
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         shell: bash
         run: |
@@ -505,14 +597,14 @@ jobs:
             "$runnable/linux_polkit" "$test_name" --exact --nocapture
 
       - name: Cache pinned ck-auth archive
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ck-auth.zip
           key: ck-auth-linux-x64-64245680ce56fd31dd07813a2100d065aba4cce5b98ab29245ea3f2bfb7892fa
       # The ignored download test is mandatory here; guard discovery and the run count.
       - name: Published claustrum bootstrap
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         shell: bash
         env:
@@ -603,6 +695,55 @@ jobs:
           test "$status" -eq 0
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' <<< "$output"
 
+      - name: Build did not modify tracked files
+        if: ${{ !cancelled() }}
+        run: |
+          git status --porcelain | sort > "$RUNNER_TEMP/tree-after.txt"
+          if ! diff -q "$RUNNER_TEMP/tree-before.txt" "$RUNNER_TEMP/tree-after.txt" >/dev/null; then
+            echo "the build rewrote tracked files:" >&2
+            diff "$RUNNER_TEMP/tree-before.txt" "$RUNNER_TEMP/tree-after.txt" >&2 || true
+            git diff >&2
+            exit 1
+          fi
+        shell: bash
+
+  doc-tests:
+    name: Doc and wire compatibility tests (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu
+            runner: ubuntu-latest
+          - os: windows
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free runner disk
+        if: ${{ matrix.os == 'ubuntu' }}
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Install GTK for workspace builds
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/install-menu-gtk
+
+      # See the lint job for what this comparison finds.
+      - name: Snapshot tree state
+        run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
+        shell: bash
+
+      - name: Published wire decoder compatibility
+        if: ${{ !cancelled() }}
+        run: bash scripts/gate.sh test published-wire-compat
+
       # --all-targets does NOT include doctests, despite the name: it expands to
       # --lib --bins --tests --benches --examples. So a doc example that stops
       # compiling leaves the gate green. The workspace has no runnable doc
@@ -620,18 +761,6 @@ jobs:
         timeout-minutes: 90
         run: bash scripts/checks/test-scratch-fence.sh
 
-      # A generated file edited by hand is invisible to every test: the suite
-      # passes, and the only symptom is that the generator rewrites the file on
-      # the next build. A sibling repo hit this with a Cargo.lock entry written
-      # at a different indent than cargo emits — green gate, and a tree that
-      # dirtied itself on every build, which would have blocked that repo's own
-      # mason dispatch (it refuses a dirty parent checkout). By this point the
-      # steps above have built every target, so anything cargo intended to
-      # rewrite has been rewritten.
-      #
-      # Compares against the snapshot rather than requiring an empty tree, so
-      # the delta is attributable to the build. Pre-existing changes appear in
-      # both snapshots and cancel; only what the build touched survives.
       - name: Build did not modify tracked files
         if: ${{ !cancelled() }}
         run: |
@@ -642,53 +771,6 @@ jobs:
             git diff >&2
             exit 1
           fi
-        shell: bash
-
-      # Seven repos consume this repo's crates BY RELATIVE PATH and float to its
-      # HEAD. A path dependency is recorded in their Cargo.lock as a bare version
-      # string with no source and no checksum, so `--locked` over there cannot see
-      # that the code moved -- only that the version did. Measured when this was
-      # found: subc-protocol had 5 source commits in 30 days and 0 version bumps.
-      #
-      # Linux only: the check reads git history, which is platform-independent,
-      # and running it twice would report the same violation twice.
-      - name: Cross-repo crates moved with their versions
-        if: ${{ !cancelled() && matrix.os == 'ubuntu' }}
-        run: |
-          # A push to master compares against its own before-state; a PR against
-          # its base. A push to any other branch compares against where it left
-          # master: it reaches siblings only when it lands there, and comparing
-          # against its own previous push would demand a new version for every
-          # push of code that was never released.
-          # All are fetched shallow by default, so deepen enough to resolve them.
-          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-          elif [ "${{ github.ref }}" != "refs/heads/master" ]; then
-            git fetch --unshallow origin 2>/dev/null || git fetch origin || true
-            git fetch origin master:refs/remotes/origin/master || true
-            BASE="$(git merge-base refs/remotes/origin/master HEAD || true)"
-          else
-            BASE="${{ github.event.before }}"
-          fi
-          # An all-zero or empty before-sha means a new branch or a force push,
-          # where there is no meaningful base. Skip LOUDLY: silence here would be
-          # indistinguishable from a pass.
-          case "$BASE" in
-            ""|0000000000000000000000000000000000000000)
-              echo "no resolvable base for this event -- version drift NOT checked"
-              exit 0
-              ;;
-          esac
-          # Deepen until BASE and HEAD actually CONNECT, not until a fetch
-          # succeeds: a depth-50 fetch of BASE can succeed while the shallow
-          # boundary still separates it from a depth-1 HEAD, and merge-base
-          # then fails on two perfectly valid SHAs (bit us on the first
-          # GitHub-runner push after the Blacksmith migration).
-          git fetch --depth=50 origin "$BASE" 2>/dev/null || true
-          if ! git merge-base "$BASE" HEAD >/dev/null 2>&1; then
-            git fetch --unshallow origin 2>/dev/null || git fetch --depth=2147483647 origin || true
-          fi
-          GATE_BASE="$BASE" bash scripts/gate.sh fast versions
         shell: bash
 
   test-ubuntu:
@@ -725,6 +807,24 @@ jobs:
       suite: daemon
       partitions: '["slice:1/2", "slice:2/2"]'
 
+  lint-macos:
+    name: Lint (macos)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+      # Code that only macOS compiles is linted nowhere else, so a method that lost
+      # its last macOS caller would go unnoticed. Its verdict doesn't depend on the
+      # version of macOS.
+      - name: Clippy for the macOS code
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   # The daemon starts, checks and reports modules differently on macOS: through
   # a launcher that the module's own program then replaces, with code signature
   # checks, and with /tmp and /var being symlinks. Tests written on Linux can
@@ -743,10 +843,8 @@ jobs:
         include:
           - name: macos daemon library
             runner: macos-latest
-            clippy: true
           - name: macos 15 daemon library
             runner: macos-15
-            clippy: false
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -755,24 +853,16 @@ jobs:
         run: sw_vers
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          components: clippy
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: nextest@0.9.152
-      # Code that only macOS compiles is linted nowhere else, so a method that lost
-      # its last macOS caller would go unnoticed. Its verdict doesn't depend on the
-      # version of macOS.
-      - name: Clippy for the macOS code
-        if: ${{ matrix.clippy }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Daemon library tests
         run: scripts/test-daemon-lib.sh --nextest
 
   test-verdict:
     name: Test verdict
     if: ${{ always() }}
-    needs: [test-checks, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
+    needs: [lint, lint-macos, linux-system-tests, doc-tests, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -117,12 +117,14 @@ pub enum CgroupPlacementConfig {
     Root(PathBuf),
 }
 
-/// Supplies the exact UTF-8 envelope for registered modules to verify themselves.
+/// Supplies the exact UTF-8 envelope for modules and clients to verify themselves.
 /// The daemon calls this source on blocking workers, not its async I/O threads.
 #[cfg(feature = "key-list")]
 pub trait KeyListSource: std::fmt::Debug + Send + Sync + 'static {
     /// `Ok(None)` means no list has been stored, not that it could not be read.
     fn local(&self) -> Result<Option<String>, KeyListReadError>;
+    /// Several callers can ask at once. The source makes one request for all of
+    /// them and limits how often it asks; the daemon passes every call on.
     fn refresh(&self) -> (Option<String>, subc_protocol::session::TrustKeysRefresh);
 }
 

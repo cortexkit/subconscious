@@ -217,7 +217,7 @@ impl ControlHandler {
         };
         body.write_all(b"],\"subc_ops\":")
             .map_err(|err| encode_error(&err))?;
-        serde_json::to_writer(&mut body, &subc_ops()).map_err(|err| encode_error(&err))?;
+        serde_json::to_writer(&mut body, &self.client_ops()).map_err(|err| encode_error(&err))?;
         write!(&mut body, ",\"catalog_complete\":{complete}}}")
             .map_err(|err| encode_error(&err))?;
         Ok((body.bytes, has_entry))
@@ -609,7 +609,7 @@ impl ControlHandler {
             modules.extend(self.catalog_entry(corr, &id, module_id.is_some())?);
         }
         Ok(
-            subc_control::CatalogListReply::new(generation, modules, subc_ops())
+            subc_control::CatalogListReply::new(generation, modules, self.client_ops())
                 .with_catalog_complete(Some(read.complete)),
         )
     }

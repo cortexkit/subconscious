@@ -1,4 +1,4 @@
-//! The module request for the daemon's signed list of CortexKit signing keys.
+//! The request for the daemon's signed list of CortexKit signing keys.
 
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -15,20 +15,25 @@ use crate::{CatalogUpdateError, ModuleHandle, ModuleHandleShared, CATALOG_UPDATE
 
 /// The daemon gives a refresh 30 seconds of network time. The rest covers its
 /// store locks and, on Windows, starting the download helper.
-const REFRESH_TIMEOUT: Duration = Duration::from_secs(45);
+pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Why [`ModuleHandle::trust_keys_get`] returned no reply. The module's
-/// connection stays open unless the error is [`Self::ConnectionClosed`].
+/// Why [`ModuleHandle::trust_keys_get`] or
+/// [`SubcConsumer::trust_keys_get`](crate::SubcConsumer::trust_keys_get)
+/// returned no reply. The connection stays open unless the error is
+/// [`Self::ConnectionClosed`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TrustKeysError {
-    /// This connection's daemon did not advertise the operation. Nothing was sent.
+    /// This connection's daemon does not serve the operation. A module learns
+    /// that from the daemon's advertisement and sends nothing. A consumer sends
+    /// the request, and the daemon answers that it doesn't know it.
     Unsupported,
     /// The daemon's own error, with its code, message and detail. An announced
     /// service upgrade refuses the call here with `module_reloading` and
     /// `detail.reason` `daemon_upgrade`, before anything is sent.
     Refused(Box<ErrorBody>),
-    /// The connection closed before the reply arrived.
+    /// The connection closed before the reply arrived, or a consumer could not
+    /// connect.
     ConnectionClosed,
     /// No reply arrived in time.
     Timeout,
@@ -52,7 +57,7 @@ impl TrustKeysError {
         }
     }
 
-    fn malformed(error: impl fmt::Display) -> Self {
+    pub(crate) fn malformed(error: impl fmt::Display) -> Self {
         Self::Protocol(error.to_string())
     }
 }
@@ -146,19 +151,7 @@ pub(crate) async fn get(
     .await
     .map_err(|_| TrustKeysError::Timeout)??;
     match reply.header.ty {
-        FrameType::Response => {
-            let reply: TrustKeysReply =
-                serde_json::from_slice(&reply.body).map_err(TrustKeysError::malformed)?;
-            // A stored list must never pass for a refreshed one: the caller
-            // decides about new installs from the refresh outcome.
-            if refresh != matches!(reply.result, TrustKeysResult::Refreshed { .. }) {
-                return Err(TrustKeysError::Protocol(format!(
-                    "reply {:?} does not answer refresh={refresh}",
-                    reply.result
-                )));
-            }
-            Ok(reply)
-        }
+        FrameType::Response => read_reply(&reply.body, refresh),
         FrameType::Error => {
             let body = serde_json::from_slice(&reply.body).map_err(TrustKeysError::malformed)?;
             Err(TrustKeysError::Refused(Box::new(body)))
@@ -167,6 +160,19 @@ pub(crate) async fn get(
             "unexpected terminal frame: {other:?}"
         ))),
     }
+}
+
+pub(crate) fn read_reply(body: &[u8], refresh: bool) -> Result<TrustKeysReply, TrustKeysError> {
+    let reply: TrustKeysReply = serde_json::from_slice(body).map_err(TrustKeysError::malformed)?;
+    // A stored list must never pass for a refreshed one: the caller decides
+    // about new installs from the refresh outcome.
+    if refresh != matches!(reply.result, TrustKeysResult::Refreshed { .. }) {
+        return Err(TrustKeysError::Protocol(format!(
+            "reply {:?} does not answer refresh={refresh}",
+            reply.result
+        )));
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

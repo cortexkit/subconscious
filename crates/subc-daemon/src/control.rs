@@ -116,6 +116,7 @@ pub use route_open::DEFAULT_ROUTE_BIND_BREAKER_THRESHOLD;
 pub use route_open::DEFAULT_ROUTE_BIND_RELAY_TIMEOUT;
 
 mod server_describe;
+#[cfg(test)]
 use server_describe::subc_ops;
 use server_describe::CAP_ADMISSION_FACTS_RELAY;
 use server_describe::CAP_CHANNEL_LIFECYCLE;
@@ -1073,8 +1074,9 @@ impl ControlHandler {
     }
 
     pub(crate) fn defers_privileged_control(&self, ctx: &RouteCtx, frame: &Frame) -> bool {
-        // A key-list refresh can wait 30 seconds for the network. The module's
-        // other frames, health replies included, must not wait behind it.
+        // A key-list refresh can wait 30 seconds for the network. The other
+        // frames of the module or app that asked, health replies included, must
+        // not wait behind it.
         #[cfg(feature = "key-list")]
         if frame.header.channel == 0
             && frame.header.ty == FrameType::Request
@@ -1651,6 +1653,15 @@ impl ControlHandler {
                     return result;
                 }
 
+                #[cfg(feature = "key-list")]
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
+                {
+                    return self
+                        .handle_client_trust_keys_get(ctx.connection_id, frame)
+                        .await;
+                }
                 if is_known_module_request_op(&frame.body) {
                     let is_agents = serde_json::from_slice::<ControlOpProbe>(&frame.body)
                         .is_ok_and(|probe| probe.op == "supervisor.agent_commands");

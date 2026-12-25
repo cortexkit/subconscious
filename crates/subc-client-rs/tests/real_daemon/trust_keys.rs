@@ -1,12 +1,13 @@
 use super::*;
 use std::io::{Read, Write};
-use subc_client_rs::{TrustKeysRefresh, TrustKeysResult, TrustKeysSource};
+use subc_client_rs::{TrustKeysError, TrustKeysRefresh, TrustKeysResult, TrustKeysSource};
 
 /// The list a daemon built for tests starts with.
 const BUILT_IN: &str = include_str!("../../../subc-core/src/setup/key_list/test-bundle.json");
 
 /// Answer every request with "not modified", the server's reply when the
-/// stored list is already the newest, and record the request.
+/// stored list is already the newest, and record the request. The answer takes
+/// a moment, so that refreshes that start together overlap.
 fn unchanged_list_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -20,6 +21,7 @@ fn unchanged_list_server() -> (String, Arc<Mutex<Vec<String>>>) {
             let request = String::from_utf8_lossy(&request[..read]);
             let line = request.lines().next().unwrap_or_default();
             seen.lock().unwrap().push(line.to_owned());
+            std::thread::sleep(Duration::from_millis(500));
             stream
                 .write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n")
                 .unwrap();
@@ -87,10 +89,31 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
     assert_eq!(stored.envelope.as_deref(), Some(list));
     assert!(requests.lock().unwrap().is_empty(), "a plain read is local");
 
-    let refreshed = handle.trust_keys_get(true).await.unwrap();
-    let refresh = TrustKeysRefresh::Unchanged;
-    assert_eq!(refreshed.result, TrustKeysResult::Refreshed { refresh });
-    assert_eq!(refreshed.envelope.as_deref(), Some(list));
+    // A program that isn't a module gets the same list, but no refresh.
+    let consumer = SubcConsumer::connect(&daemon.connection_file, fast_consumer_options())
+        .await
+        .unwrap();
+    assert_eq!(consumer.trust_keys_get(false).await.unwrap(), stored);
+    let refused = consumer.trust_keys_get(true).await.unwrap_err();
+    assert!(matches!(refused, TrustKeysError::Refused(_)));
+    assert_eq!(refused.code(), Some("operator_carrier_required"));
+    assert!(requests.lock().unwrap().is_empty());
+    consumer.close().await;
+
+    // The daemon runs eight refreshes together. The two that wait for a place
+    // start after the request has ended and must not cause another one.
+    let calls: Vec<_> = (0..10)
+        .map(|_| {
+            let handle = handle.clone();
+            tokio::spawn(async move { handle.trust_keys_get(true).await })
+        })
+        .collect();
+    for call in calls {
+        let refreshed = call.await.unwrap().unwrap();
+        let refresh = TrustKeysRefresh::Unchanged;
+        assert_eq!(refreshed.result, TrustKeysResult::Refreshed { refresh });
+        assert_eq!(refreshed.envelope.as_deref(), Some(list));
+    }
     assert_eq!(
         *requests.lock().unwrap(),
         ["GET /.well-known/cortexkit-keys.json HTTP/1.1"]

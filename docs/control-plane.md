@@ -106,6 +106,7 @@ so over a second, client connection. Test:
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
+| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that serves it. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -289,6 +290,55 @@ unknown subscription gets `unknown_subscription`. Malformed requests get
 
 See the recorded [update vectors](../vectors/updates-v1/README.md) for reply
 and watch-frame samples.
+
+### Signing key list
+
+`trust.keys_get` returns CortexKit's signed list of signing keys. The daemon only
+delivers it: the caller verifies the signature itself before it uses a key. It
+serves clients and [modules](#5-module-requests-to-the-daemon) with the same
+request and the same reply:
+
+```json
+{"op":"trust.keys_get"}
+{"op":"trust.keys_get","envelope":"<signed list>","source":"local"}
+{"op":"trust.keys_get","refresh":true}
+{"op":"trust.keys_get","envelope":"<signed list>","refresh":"advanced"}
+```
+
+`envelope` holds the exact text of the signed list, or `null` if none is stored.
+A reply without a refresh has `source: "local"`. A reply to a refresh has the
+outcome in `refresh`:
+
+| `refresh` | Meaning |
+| --- | --- |
+| `advanced` | The daemon got a newer list and stored it. |
+| `unchanged` | The stored list is the newest, or the daemon asked less than a minute ago. |
+| `failed` | The daemon couldn't get or verify a list. `envelope` can still hold the older one. Don't approve anything new with it. |
+
+Who may do what:
+
+| Caller | Stored list | Refresh |
+| --- | --- | --- |
+| Any client that the daemon has authenticated, also a connection that a module opened with a `self`, `helper` or `relay` claim | yes | no: `operator_carrier_required` |
+| The desktop app, on a connection with a current `operator_app` mark for `alfonso-desktop` | yes | yes |
+| A registered module, unless it runs under another module's ID prefix | yes | yes |
+
+Refreshes that run at the same time share one request to the internet, whoever
+asked. After it ends, the daemon doesn't ask again for 60 seconds. A refresh in
+that time returns the stored list with `unchanged`, or `failed` if the last
+request failed. A refresh can take 30 seconds and doesn't hold up other requests.
+
+`busy` means that another program holds the store at the moment; try again.
+`local_state_damaged` means that the stored list can't be verified.
+
+Only a daemon that is built with the `key-list` feature and has a source for the
+list serves the operation and names it in `subc_ops`. Released daemons have
+neither. Every other daemon answers a client with `unknown_control_op`, as for any
+operation that it doesn't know. Samples are in
+[`trust-keys-get-v1`](../vectors/trust-keys-get-v1/README.md). Tests:
+`key_list_refresh_is_only_for_the_desktop_app` (`crates/subc-daemon/src/control/key_list_tests.rs`),
+`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`) and
+`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`).
 
 ### Module-control approval
 
@@ -3452,7 +3502,7 @@ They do not count other replies or timeouts as failures.
  | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
-| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. Served and listed only by a daemon built with the `key-list` feature and given a key-list source; released daemons have neither. |
+| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |

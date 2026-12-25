@@ -1669,6 +1669,36 @@ impl ControlHandler {
 }
 
 impl ControlHandler {
+    /// `trust.keys_get` from a connection that isn't a module's. The stored list
+    /// is public and signed, so every client may read it. Only the desktop app
+    /// may make the service ask the internet for a newer one.
+    #[cfg(feature = "key-list")]
+    pub(super) async fn handle_client_trust_keys_get(
+        &self,
+        connection: ConnectionId,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use subc_protocol::session::{TrustKeysGet, TRUST_KEYS_GET_OP};
+
+        if self.key_list_source.is_none() {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "unknown_control_op",
+                format!("unknown client control op: {TRUST_KEYS_GET_OP}"),
+            )?]);
+        }
+        let refresh = serde_json::from_slice::<TrustKeysGet>(&frame.body)
+            .is_ok_and(|request| request.refresh);
+        if refresh && !self.is_desktop_connection(connection).await? {
+            return Ok(vec![control_error_frame(
+                &frame,
+                error_codes::OPERATOR_CARRIER_REQUIRED,
+                "Only a trusted Alfonso Desktop connection can refresh the signing key list.",
+            )?]);
+        }
+        self.handle_trust_keys_get(frame).await
+    }
+
     #[cfg(feature = "key-list")]
     pub(super) async fn handle_trust_keys_get(
         &self,

@@ -33,7 +33,8 @@
 //! ([`ControlHandler::connection_is_current_launch`]).
 //!
 //! This module adds the two rules every row shares. A connection bound by a
-//! consumer claim (`self`, `helper` or `relay`) is never a registration, and a
+//! consumer claim (`self`, `helper` or `relay`) is never a registration (such a
+//! connection may send `trust.keys_get` as any other client may), and a
 //! registration channel whose spawn has been seen to exit carries no
 //! authority, even while its registry entry still awaits cleanup. Connections
 //! that registered over the launch nonce, or that no supervisor spawned, keep
@@ -133,6 +134,11 @@ impl ControlHandler {
             // A prefix-bound connection becomes the prefix child's
             // registration; ingress already limits it to brokered operations.
             if binding.prefix_module_id().is_some() {
+                return Ok(None);
+            }
+            // Any client may read the signing key list, so this one may, too.
+            #[cfg(feature = "key-list")]
+            if op == Some(subc_protocol::session::TRUST_KEYS_GET_OP) {
                 return Ok(None);
             }
             return control_error_frame(

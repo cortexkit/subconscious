@@ -125,6 +125,8 @@ mod config_ops;
 mod connection_facts;
 pub use connection_facts::ConnectionFacts;
 mod supervisor_ops;
+#[cfg(feature = "key-list")]
+mod trust_keys;
 mod updates;
 use catalog::decode_route_open_response;
 pub use {catalog::CatalogSubscription, config_ops::*, updates::UpdatesSubscription};

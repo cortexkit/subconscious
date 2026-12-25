@@ -9,8 +9,9 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 default = []
-# `ModuleHandle::trust_keys_get`, which fetches the daemon's signed list of
-# CortexKit signing keys. No released daemon serves that operation yet.
+# `trust_keys_get` on `ModuleHandle` and `SubcConsumer`, which fetches the
+# daemon's signed list of CortexKit signing keys. No released daemon serves that
+# operation yet.
 key-list = ["subc-protocol/key-list"]
 # A scripted stand-in daemon for a module's own tests. Enable it only in the
 # module's [dev-dependencies] entry for subc-client-rs, never in [dependencies],

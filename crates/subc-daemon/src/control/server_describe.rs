@@ -23,6 +23,17 @@ impl ControlHandler {
         self
     }
 
+    /// The operations that this service lists to its clients.
+    pub(super) fn client_ops(&self) -> Vec<String> {
+        #[cfg_attr(not(feature = "key-list"), allow(unused_mut))]
+        let mut ops = subc_ops();
+        #[cfg(feature = "key-list")]
+        if self.key_list_source.is_some() {
+            ops.push(subc_protocol::session::TRUST_KEYS_GET_OP.to_owned());
+        }
+        ops
+    }
+
     pub(super) fn handle_server_describe(&self, frame: Frame) -> Result<Vec<Frame>, RouterError> {
         self.refresh_capability_requirements();
         // A bare connection count is ambiguous between many clients holding a
@@ -102,7 +113,7 @@ impl ControlHandler {
         }
         let response = ClientControlResponse::ServerDescribe {
             protocol_ver: PROTOCOL_VERSION,
-            subc_ops: subc_ops(),
+            subc_ops: self.client_ops(),
             capabilities: self.describe_capabilities(),
             connected_clients: self.connected_clients.count(),
             counters: Some(counters),

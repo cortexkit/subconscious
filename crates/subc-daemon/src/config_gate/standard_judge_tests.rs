@@ -925,8 +925,9 @@ fn a_change_after_the_plan_makes_it_stale() {
     assert_eq!(error.code, "plan_stale");
 }
 
-/// The one question about the proxy covers nothing else. What changes here isn't
-/// part of the approved bytes, so only the new look at the installation finds it.
+/// The person agrees to turn protection on and to use the proxy, and to nothing else.
+/// The release list changes after the question. No settings file and no program does,
+/// so only the second check of the installation, before the approval counts, sees it.
 #[test]
 fn a_proxy_in_the_question_excuses_no_other_change() {
     let computer = computer!(a_proxy_in_the_question_excuses_no_other_change);

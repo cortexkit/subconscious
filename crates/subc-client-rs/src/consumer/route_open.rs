@@ -1,5 +1,6 @@
 use super::identity::CONSUMER_IDENTITY_CONFLICT;
 use super::*;
+use futures_util::FutureExt as _;
 use subc_control::{
     RouteOpenRequestExt, ROUTE_CLOSE_REASONS_CAPABILITY, ROUTE_OPEN_EXPECT_TARGET_CAPABILITY,
 };

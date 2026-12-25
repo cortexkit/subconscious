@@ -14,7 +14,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::FutureExt as _;
 use sha2::{Digest as _, Sha256};
 pub use subc_control::SupervisorEntry;
 use subc_control::{
@@ -92,6 +91,7 @@ mod cancellation;
 mod error;
 pub use error::{ConsumerError, ReconnectError};
 mod identity;
+mod liveness_ping;
 use identity::activity_read_body;
 mod reconnect;
 #[cfg(test)]
@@ -4511,28 +4511,10 @@ impl Shared {
                     (Some(corr), Some(writer)) => {
                         inner.next_corr = corr.checked_add(1);
                         let t0 = epoch_millis();
-                        let frame = Frame::build(
-                            FrameType::Ping,
-                            Flags::new(false, Priority::Interactive, false),
-                            0,
-                            0,
-                            corr,
-                            Vec::new(),
-                        )
-                        .expect("header-only PING is valid");
-                        // The first poll puts the Ping into the writer's queue, or in
-                        // line for it when it is full. Every request is registered
-                        // under this lock before it is queued, so one that isn't
-                        // pending yet is written after the Ping and can't hold it up.
-                        let mut send = Box::pin(tokio::task::unconstrained(async move {
-                            let command = WriteCommand {
-                                frame,
-                                pending: None,
-                            };
-                            writer.send(command).await
-                        }));
-                        let queued = send.as_mut().now_or_never().is_some();
-                        Some((inner.generation, t0, (!queued).then_some(send)))
+                        // Every request is registered under this lock before it is
+                        // queued, so one that isn't pending yet is written after the
+                        // Ping and can't hold it up.
+                        Some((inner.generation, t0, liveness_ping::queue(writer, corr)))
                     }
                     (None, _) | (_, None) => None,
                 }

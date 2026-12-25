@@ -23,6 +23,9 @@ public enum FedHelloCodec {
         if let connectionAttemptID {
             fields["connection_attempt_id"] = .string(connectionAttemptID)
         }
+        if let app = policy.appVersion {
+            fields["app_version"] = .object(["version": .string(app.version), "build": .string(app.build)])
+        }
         return FedFrame(type: FedFrameType.hello.rawValue, fields: fields)
     }
 

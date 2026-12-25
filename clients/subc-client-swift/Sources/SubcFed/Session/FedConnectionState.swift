@@ -54,6 +54,23 @@ public enum FedSessionRole: String, Sendable, Equatable {
     case replacement
 }
 
+/// The app's version and build number, as it tells them to a computer so that
+/// a person can see which build a device runs. It's only what the app says of
+/// itself: a computer may show it, but decides nothing by it.
+public struct FedAppVersion: Sendable, Equatable {
+    public let version: String
+    public let build: String
+
+    /// Nil unless both have 1 to 32 characters of `A-Z a-z 0-9 . _ + -`.
+    /// Connected Devices ignores any other, so it isn't sent.
+    public init?(version: String, build: String) {
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-")
+        guard [version, build].allSatisfy({ (1...32).contains($0.count) && $0.allSatisfy(allowed.contains) }) else { return nil }
+        self.version = version
+        self.build = build
+    }
+}
+
 /// Local hello policy values validated before dialing.
 public struct FedHelloPolicy: Sendable, Equatable {
     public var maxBodyBytes: UInt64
@@ -61,6 +78,9 @@ public struct FedHelloPolicy: Sendable, Equatable {
     public var keepaliveIntervalMs: UInt64
     public var deviceName: String
     public var features: [String]
+    /// Goes out in the hello of ordinary sessions, not of share sessions. Nil,
+    /// the default, sends nothing. Computers that don't know it ignore it.
+    public var appVersion: FedAppVersion?
     /// Whether sessions answer a computer that offers the quantum-safe
     /// exchange. On by default. Off makes this device look like an older
     /// version: it connects, and only the handshake's own key exchange protects

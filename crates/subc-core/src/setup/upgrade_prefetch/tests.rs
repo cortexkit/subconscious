@@ -110,7 +110,7 @@ fn unpacked_programs_wait_beside_two_archives_at_most() {
         at_request();
     });
     let assets = assets(&targets, &server);
-    let archive = assets[0].bytes;
+    let archive = assets.iter().map(|asset| asset.bytes).max().unwrap();
     let mut reported = Vec::new();
     let (downloads, failed) = download(&assets, true, false, &mut |part, bytes| {
         reported.push((part, bytes));
@@ -123,12 +123,12 @@ fn unpacked_programs_wait_beside_two_archives_at_most() {
     let peak = peak.load(Ordering::SeqCst);
     assert!((whole..=whole + 2 * archive).contains(&peak), "{peak}");
 
-    // One part after the other, each from nothing to its size. The sizes that
-    // are seen on the way depend on the line.
+    // One part after the other, each from nothing to its size. Which sizes in
+    // between are reported depends on how fast the download is.
     let ends: Vec<_> = (0..4)
-        .flat_map(|part| [(part, 0), (part, archive)])
+        .flat_map(|part| [(part, 0), (part, assets[part].bytes)])
         .collect();
-    reported.retain(|(_, bytes)| *bytes == 0 || *bytes == archive);
+    reported.retain(|(part, bytes)| *bytes == 0 || *bytes == assets[*part].bytes);
     reported.dedup();
     assert_eq!(reported, ends);
     assert_eq!(server.asked(), PROGRAMS);

@@ -173,7 +173,8 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
         if module.is_none() {
             daemon_build(&observation.facts)
         } else {
-            let digest = crate::setup::install_journal::files::program_digest(self.module_image)?;
+            let digest =
+                crate::setup::install_journal::files::remembered_program_digest(self.module_image)?;
             module_build(
                 self.expected_declaration,
                 &observation.facts,

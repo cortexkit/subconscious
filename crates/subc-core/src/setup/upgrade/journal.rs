@@ -196,7 +196,8 @@ impl SystemUpgradeBackend {
             activation::installed_daemon_build(candidate)?
         } else {
             Build::Image {
-                sha256: files::digest(candidate)?.ok_or("upgrade candidate is missing")?,
+                sha256: files::remembered_digest(candidate)?
+                    .ok_or("upgrade candidate is missing")?,
             }
         };
         let mut recovery = SystemRecovery {
@@ -460,7 +461,7 @@ impl SystemUpgradeBackend {
             .ok_or("no verified module candidate")?
             .candidate;
         let build = Build::Image {
-            sha256: files::digest(candidate)?.ok_or("upgrade candidate is missing")?,
+            sha256: files::remembered_digest(candidate)?.ok_or("upgrade candidate is missing")?,
         };
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {

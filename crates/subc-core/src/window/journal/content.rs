@@ -5,7 +5,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::setup::install_journal::{is_reparse_point, open_journal};
+use crate::setup::{
+    install_journal::{is_reparse_point, open_journal},
+    known_digests,
+};
 
 use super::{
     durable, entries,
@@ -25,13 +28,20 @@ pub fn file_info(path: &Path) -> Result<Option<fs::Metadata>, String> {
 
 /// Hash the bytes of a plain file without following a final symlink.
 pub fn file_digest(path: &Path) -> Result<Option<String>, String> {
+    digest_by(path, known_digests::read)
+}
+
+fn digest_by(
+    path: &Path,
+    hash: fn(&Path, &mut fs::File) -> io::Result<String>,
+) -> Result<Option<String>, String> {
     if file_info(path)?.is_none() {
         return Ok(None);
     }
     let mut file = subc_os::open_regular_nofollow(path).map_err(|error| error_at(path, error))?;
-    let mut digest = Sha256::new();
-    io::copy(&mut file, &mut digest).map_err(|error| error_at(path, error))?;
-    Ok(Some(format!("{:x}", digest.finalize())))
+    hash(path, &mut file)
+        .map(Some)
+        .map_err(|error| error_at(path, error))
 }
 
 /// Digest the bundle tree, using the installer's digest on Unix.
@@ -152,7 +162,10 @@ pub(crate) fn copy_checked(source: &Path, copy: &Path) -> Result<String, String>
     durable::file(copy, &staged)?;
     drop(staged);
     durable::parent(copy)?;
-    verify_copy(source, copy, file_digest)
+    // An undo relies on the copy, so its bytes are read in any case. They must
+    // match a source that this process may have read before.
+    let source_digest = |path: &Path| digest_by(path, known_digests::recall);
+    verify_copy(source, copy, source_digest, file_digest)
 }
 
 /// Transfer an already-created snapshot if its filesystem supports the rename.
@@ -196,15 +209,16 @@ pub(crate) fn bundle_copy_checked(source: &Path, copy: &Path) -> Result<String, 
     copy_bundle(source, copy)?;
     sync_tree(copy)?;
     durable::parent(copy)?;
-    verify_copy(source, copy, bundle_digest)
+    verify_copy(source, copy, bundle_digest, bundle_digest)
 }
 
 fn verify_copy(
     source: &Path,
     copy: &Path,
+    source_digest: impl Fn(&Path) -> Result<Option<String>, String>,
     digest: impl Fn(&Path) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
-    let expected = digest(source)?.ok_or_else(|| error_at(source, "source disappeared"))?;
+    let expected = source_digest(source)?.ok_or_else(|| error_at(source, "source disappeared"))?;
     let actual = digest(copy)?;
     if Some(expected.as_str()) != actual.as_deref() {
         return Err(error_at(

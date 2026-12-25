@@ -30,6 +30,6 @@
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":30,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
 {"component":"mc","schema":"ck.setup.event/v1","seq":31,"state":"done","text":"updated; it isn't running, as before the update","type":"part"}
 {"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":32,"state":"done","text":"ready; installed as soon as you close Alfonso","type":"part"}
-{"schema":"ck.setup.event/v1","seq":33,"text":"Context and Memory Manager still isn't running. Run ck doctor to see why and what you can do.","type":"notice"}
+{"schema":"ck.setup.event/v1","seq":33,"text":"Context and Memory Manager still isn't running, as before the update.","type":"notice"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":34,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"at_ms":1797955200000,"exit_code":0,"schema":"ck.setup.event/v1","seq":35,"type":"end","upgrade":{"app":{"state":"waiting","version":"0.2.0"},"not_running":[{"module_id":"magic-context","name":"Context and Memory Manager","sentence":"Context and Memory Manager still isn't running. Run ck doctor to see why and what you can do."}],"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}
+{"at_ms":1797955200000,"exit_code":0,"schema":"ck.setup.event/v1","seq":35,"type":"end","upgrade":{"app":{"state":"waiting","version":"0.2.0"},"not_running":[{"module_id":"magic-context","name":"Context and Memory Manager","sentence":"Context and Memory Manager still isn't running, as before the update."}],"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

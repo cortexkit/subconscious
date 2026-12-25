@@ -28,12 +28,12 @@ pub const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const EARLIER_DIR: &str = "earlier";
 const INBOX_PREFIX: &str = "HUB_INBOX_";
 /// NATS puts this folder under its `store_dir`.
-const JETSTREAM_DIR: &str = "jetstream";
+const NATS_JETSTREAM: &str = "jetstream";
 /// Where NATS prepares a snapshot, beside the accounts. It empties the folder at each start.
-const SNAPSHOT_STAGING_DIR: &str = ".snap-staging";
-const STREAMS_DIR: &str = "streams";
+const NATS_SNAPSHOT_STAGING: &str = ".snap-staging";
+const NATS_STREAMS: &str = "streams";
 /// Where NATS unpacks a restored snapshot, beside `streams`.
-const SNAPSHOTS_DIR: &str = "snapshots";
+const NATS_SNAPSHOTS: &str = "snapshots";
 
 /// Moves every stream of `hub_account` except the inboxes out of the server's store at
 /// `js_dir`, and says how many it moved. No server may run on that store. A move that stopped
@@ -104,7 +104,7 @@ fn streams_dir(js_dir: &Path, hub_account: &str) -> Result<Option<PathBuf>, Stri
     }
     let mut found = false;
     for name in folders(js_dir)? {
-        if name != JETSTREAM_DIR {
+        if name != NATS_JETSTREAM {
             return Err(unknown(js_dir, format!("unexpected folder {name:?}")));
         }
         found = true;
@@ -112,11 +112,11 @@ fn streams_dir(js_dir: &Path, hub_account: &str) -> Result<Option<PathBuf>, Stri
     if !found {
         return Ok(None);
     }
-    let accounts = js_dir.join(JETSTREAM_DIR);
+    let accounts = js_dir.join(NATS_JETSTREAM);
     let mut found = false;
     for name in folders(&accounts)? {
         let is_account = name.to_str().is_some_and(is_account_key);
-        if !is_account && name != SNAPSHOT_STAGING_DIR {
+        if !is_account && name != NATS_SNAPSHOT_STAGING {
             return Err(unknown(&accounts, format!("unexpected folder {name:?}")));
         }
         // Another account's streams stay. This hub's server doesn't know that account, so
@@ -129,12 +129,12 @@ fn streams_dir(js_dir: &Path, hub_account: &str) -> Result<Option<PathBuf>, Stri
     let account = accounts.join(hub_account);
     let mut found = false;
     for name in folders(&account)? {
-        if name != STREAMS_DIR && name != SNAPSHOTS_DIR {
+        if name != NATS_STREAMS && name != NATS_SNAPSHOTS {
             return Err(unknown(&account, format!("unexpected folder {name:?}")));
         }
-        found |= name == STREAMS_DIR;
+        found |= name == NATS_STREAMS;
     }
-    Ok(found.then(|| account.join(STREAMS_DIR)))
+    Ok(found.then(|| account.join(NATS_STREAMS)))
 }
 
 fn is_inbox(name: &std::ffi::OsStr) -> bool {

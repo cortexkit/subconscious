@@ -45,10 +45,11 @@ pub const LIVE_REWRITTEN: [&str; 9] = [
 /// serving. Revocation progress, resolver JWTs and JetStream data can change
 /// during a run. Only the directory's presence is compared; its children are
 /// not recorded.
-pub const LIVE_SUBTREES: [&str; 3] = [
+pub const LIVE_SUBTREES: [&str; 4] = [
     "revocation_progress", // revocation::progress::PROGRESS_DIR
     "jwt",                 // install::JWT_DIR (live broker resolver)
     "js",                  // install::JS_DIR (live broker JetStream store)
+    "earlier",             // federation::hub::earlier::EARLIER_DIR
 ];
 
 /// State files and trees not rewritten while serving, so any change to their

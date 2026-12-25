@@ -1547,6 +1547,63 @@ never get such a card.
   waiting. How long a card stays, and when the service asks again, is under
   [Approval cards on a paired device](#approval-cards-on-a-paired-device).
 
+#### Who changed a settings file
+
+The service sees that a file changed, not who changed it. Code Tools knows it for
+every Fonso, so it tells the service with `config.edit_note`:
+
+```json
+{"op": "config.edit_note", "path": "/home/you/.config/cortexkit/aft.jsonc",
+ "before": "sha256:…", "after": "sha256:…", "by": "tool",
+ "agent_id": "agent_…", "worker": false, "description": "Raise the output limit"}
+```
+
+- `before` and `after` are the SHA-256 of the file's bytes around the change, or
+  `null` where there was no file.
+- `by` is `tool` for a write, edit, move, delete or undo with a file tool, which is
+  exact. It is `command` for a command: the file changed while it ran, and nobody
+  knows more than that.
+- `agent_id` is the Fonso's id. It is absent for a quick session. `worker: true`
+  means that a worker of this Fonso did it.
+- `description` is optional: the command's own description, in the Fonso's words. The
+  service keeps one line of at most 300 characters and drops control characters.
+
+Only Code Tools may send it (`reserved:aft`), others get `caller_forbidden`. The op
+stands in the `HELLO_ACK`'s list of operations. The reply is
+`{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
+doesn't watch and for a note that changes nothing. Notes may come late and in any
+order. The service keeps the last 64 for each file, in memory only.
+
+**From notes to names.** For a changed file the service starts at the approved bytes
+and follows the notes from `before` to `after`. If they lead to what lies there now,
+everybody whose note is on such a way changed the file, and nobody else. If they
+don't, it follows them back from what lies there now as far as they go, names those,
+and says that somebody else changed it, too. So a missing note never puts another's
+change on a Fonso. After a restart of the service, no name is known.
+
+A plan for changed settings files then has two more optional members, in
+`config.plan_get` and on the phone card:
+
+```json
+"authors": [
+  {"agent_id": "agent_…", "by": "tool"},
+  {"agent_id": "agent_…", "by": "command", "worker": true, "description": "Tidy the settings"}],
+"field_authors": [{"authors": [0, 1]}, {"authors": [0], "others": true}, {"others": true}]
+```
+
+- `field_authors` has one row for every change, in the plan's order. The numbers point
+  into `authors`. A row names everybody who changed the change's file, because a file
+  is all that a note is about.
+- `others: true` means a person, a program, or somebody unknown. A plan about which
+  nothing at all is known has neither member.
+- For an author with `by: "command"`, say that the file changed while a command of
+  that Fonso ran, not that the Fonso changed it.
+- `description` is what the Fonso wrote. Show it as a quotation. It can say anything.
+- Neither member is part of the plan's digest or of what a person signs. Each is left
+  out of the phone card when it would take more than 16 KB.
+- A name that comes after the phone card was filed shows in `config.plan_get`, but the
+  card isn't filed again for a name alone.
+
 `status.pending_proposals` follows the files. It counts a change only while a file
 says something else than the approved one, so nothing waits once the file is put
 back, and a card for only that change is withdrawn. A change of comments or layout

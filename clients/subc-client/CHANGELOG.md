@@ -6,6 +6,8 @@
   When two calls wait for the same route, for example while a module restarts,
   and the first one's time runs out, the other goes on for its own time. A
   refusal that can't be retried still ends both.
+- After CortexKit restarts, a session has one route to a module again. Until now
+  a second one could stay open, which `closeManagedRoute` didn't close.
 
 ## 0.30.1
 

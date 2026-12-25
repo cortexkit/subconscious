@@ -2043,6 +2043,62 @@ describe("two calls that share one route.open", () => {
   });
 });
 
+describe("managed routes after a service restart", () => {
+  const TARGET = { kind: "management_surface", module_id: "m" } as const;
+
+  // A client whose first service stopped, and whose second one answers each
+  // route.open as `answer` says. The client hasn't connected to it yet.
+  async function restarted(
+    onRouteOpen: (open: number, answer: Parameters<NonNullable<FakeDaemonOptions["onRouteOpen"]>>[1]) => void,
+  ): Promise<{ client: SubcClient; stats: FakeStats }> {
+    const { connFile } = tempConnectionFile();
+    const first = await startFakeDaemon({ stats: newStats() });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF });
+    await client.call("m", "echo", { n: 1 });
+    await first.stop();
+    await waitFor(() => clientClosedErr(client) !== null, "client to observe the restart");
+    const stats = newStats();
+    const second = await startFakeDaemon({ stats, onRouteOpen: (_moduleId, answer) => onRouteOpen(stats.routeOpens, answer) });
+    writeConnectionFile(connFile, second.port);
+    return { client, stats };
+  }
+
+  for (const refusedFirst of [true, false]) {
+    test(`the session has one route, and closing it leaves none (${refusedFirst ? "module still starting" : "module ready"})`, async () => {
+      const { client, stats } = await restarted((open, answer) => {
+        void answer(refusedFirst && open === 1 ? { code: "module_reloading", message: "module is starting" } : undefined);
+      });
+      try {
+        for (const n of [2, 3, 4]) await client.call("m", "echo", { n });
+        expect(stats.dataRequests).toBe(3);
+        expect(stats.routeOpens).toBe(refusedFirst ? 2 : 1);
+        await client.closeManagedRoute(TARGET, IDENTITY);
+        await waitFor(() => stats.goodbyes.length === 1, "the route to be closed");
+        expect(stats.goodbyes).toEqual([41]);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  test("a session closed while its route opens after the restart keeps no route", async () => {
+    let accept: (() => Promise<void>) | undefined;
+    const { client, stats } = await restarted((_open, answer) => { accept = () => answer(); });
+    try {
+      const call = rejectionOf(client.call("m", "echo", { n: 2 }));
+      await waitFor(() => accept !== undefined, "the route.open after the restart");
+      await client.closeManagedRoute(TARGET, IDENTITY);
+      await accept!();
+      expect(await call).toMatchObject({ kind: "not_sent", code: "route_closed" });
+      await waitFor(() => stats.goodbyes.length === 1, "the route to be closed");
+      expect(stats.dataRequests).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe("scoped route opens", () => {
   const scope: RouteScope = { owner: { kind: "reserved", module_id: "session-owner" }, ref: "session-α", scopeEpoch: 7 };
 

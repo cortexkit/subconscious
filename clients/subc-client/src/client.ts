@@ -2366,7 +2366,8 @@ export class SubcClient {
     }
     for (const key of routeKeys) {
       const cached = this.routes.get(key);
-      if (!cached || cached.closed || cached.endReason !== undefined) continue;
+      // A call that is opening the route does it itself, on its own deadline.
+      if (!cached || cached.closed || cached.opening || cached.endReason !== undefined) continue;
       try {
         const handle = await this.routeOpen(cached.target, cached.identity, {
           scope: cached.scope,
@@ -2381,7 +2382,8 @@ export class SubcClient {
         cached.handle = handle;
       } catch (error) {
         if (isRouteOpenRefusal(error)) {
-          this.routes.delete(key);
+          // A call may have started its own opening of this route in the meantime.
+          if (!cached.opening) this.routes.delete(key);
           continue;
         }
         throw error;
@@ -2797,10 +2799,14 @@ export class SubcClient {
     this.routeEndReasons.clear();
     this.legacyChannelReasons.clear();
     this.routeModules.clear();
-    // Connection loss invalidates active routes. Keep only scope tombstones,
-    // whose session-ending decision must survive transport replacement.
+    // Connection loss invalidates active routes. Keep scope tombstones, whose
+    // session-ending decision must survive transport replacement, and entries that
+    // a call is opening: that call goes on with its entry after the reconnect, and
+    // if the cache had dropped it, the next call would open a second route and
+    // closeManagedRoute would not find the first.
     for (const [key, cached] of this.routes) {
-      if (cached.endReason === undefined) this.routes.delete(key);
+      if (cached.opening) cached.handle = null;
+      else if (cached.endReason === undefined) this.routes.delete(key);
     }
     for (const [key, pending] of this.pending) {
       this.rejectPending(key, pending, pending.handle ? routeError : err);

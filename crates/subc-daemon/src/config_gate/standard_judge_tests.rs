@@ -311,6 +311,7 @@ impl Computer {
         record.complete_image_proof(proven);
         let mut state = owner.lock().unwrap();
         let spawn = delivery::spawn_for_test(&mut state, module, record, None);
+        state.delivery.track_mark(&spawn);
         state.delivery.run_for_test(connection, spawn);
     }
 }
@@ -807,6 +808,12 @@ fn the_mcp_gateway_needs_the_proof_of_its_file_but_no_origin() {
     std::fs::write(&other, "\u{7f}ELF mine").unwrap();
     computer.run(&owner, connection, "subc-mcp", &other, true);
     assert_differs(&owner, &expected);
+
+    // Its program stays known when protection goes on, off and on again.
+    computer.run(&owner, connection, "subc-mcp", &gateway, true);
+    turn_on(&owner).unwrap();
+    turn_off(&owner);
+    asks_a_person(&owner);
 }
 
 /// Somebody could start another program in a module's place, let it declare

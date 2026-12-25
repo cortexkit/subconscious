@@ -7,7 +7,7 @@
 - On a Mac, the approval that turns Settings protection on also counts when the power goes out just before the keychain has noted it. The service started without any module then, until somebody approved again.
 - When the approved settings can't be verified at a start, the log says why.
 - A running module no longer counts as gone for a moment while somebody lists the modules. An approval of settings was refused then ("review requires the current admitted supervised channel"), and a card could miss the phone. The refusal of a module that really starts or ends names it.
-- `ck config protect on` turns Settings protection on again after `ck config protect off`, with "Verify it's you". It sent the person to Alfonso, which a server doesn't have.
+- `ck config protect on` turns Settings protection on again after `ck config protect off`, with "Verify it's you". It sent the person to Alfonso, which a server doesn't have. It also knows the MCP gateway's program still, so nothing has to be restarted first.
 - `server.describe` lists `settings-protection/v1`: an app may offer to turn Settings protection on. With an older service, modules could stay off after it.
 - While Settings protection is off, the service still knows which program each running module was started from. It forgot that when protection went off, so protection couldn't go on again before every module was restarted.
 - An approval of settings whose "Verify it's you" nobody answers in time is refused as `approval_declined`, no longer as `approval_surface_unavailable`. `ck config protect off` sent the person to Alfonso then, although only the time was up.

@@ -128,7 +128,7 @@ impl Rig {
 }
 
 async fn ask(connection: &Path, role: &str, request: Value) -> Option<Value> {
-    let published = read_with_local_endpoint(connection.to_owned()).ok()?;
+    let published = read_with_local_endpoint(connection).ok()?;
     let Some(LocalEndpoint::Unix { path }) = published.local_endpoint else {
         return None;
     };

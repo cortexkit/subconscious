@@ -299,17 +299,13 @@ async fn catalog_complete_lists_a_refused_module_as_failed_and_survives_a_failed
         .await
         .unwrap_err();
     assert!(failed.contains(COMPLETE_BUS), "{failed}");
-    // The rescan ended before it reached the second module.
-    let (ids, complete, before) = read_completeness(&handler);
-    assert_eq!((ids, complete), (vec![COMPLETE_BUS.to_owned()], false));
+    // The refusal didn't keep the second module from being added.
+    let (ids, complete, _) = read_completeness(&handler);
+    assert_eq!(ids, [COMPLETE_BUS, COMPLETE_NOTES]);
+    assert!(complete);
     let refused = only_entry(&handler, COMPLETE_BUS);
     assert_eq!(refused["state"], "failed");
     assert_eq!(refused["ready"], false);
-
-    let _notes = enter_module(&supervisor, &modules[1]).unwrap();
-    let (ids, complete, after) = read_completeness(&handler);
-    assert_eq!(ids, [COMPLETE_BUS, COMPLETE_NOTES]);
-    assert!(complete && after > before);
 
     // Once the daemon accepts the entry, a real row takes the place.
     declare_complete_config(&registry, &accepted);

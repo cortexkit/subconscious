@@ -1036,6 +1036,60 @@ async fn disabling_the_only_provider_of_a_required_capability_reports_a_warning(
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn modules_that_cannot_start_do_not_keep_the_other_changes_from_being_applied() {
+    let dir = ScratchDir::new("rescan-checked-failures");
+    let rig = Rig::new(&dir.join("subc.jsonc"), "rescan-checked-failures");
+    let sleeps = |enabled: bool| json!({"program": "/bin/sleep", "args": ["60"], "protocol": "none", "enabled": enabled});
+    rig.write(&doc(json!({
+        "a-broken": entry(false), "b-good": sleeps(false), "c-off": sleeps(true),
+        "d-broken": entry(false), "e-removed": sleeps(true),
+    })));
+    rig.apply_file().await;
+    let logged = rig.config_change_count().await;
+
+    let next = doc(json!({
+        "a-broken": entry(true), "b-good": sleeps(true), "c-off": sleeps(false),
+        "d-broken": entry(true), "f-new": sleeps(true),
+    }));
+    let expect = rig.preview(&next).await.unwrap().expect.unwrap();
+    rig.write(&next);
+    let reply = rig
+        .send(ClientControlRequest::SupervisorRescanChecked {
+            preview: false,
+            candidate: None,
+            expect: Some(expect),
+        })
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body["code"], "rescan_failed");
+    // The message names each module that failed, with its reason, and no other.
+    let message = body["message"].as_str().unwrap();
+    let failures = message.split("; ").collect::<Vec<_>>();
+    assert_eq!(failures.len(), 2, "{message}");
+    for (failure, module) in failures.iter().zip(["a-broken", "d-broken"]) {
+        assert!(
+            failure.contains(&format!(
+                "failed to apply module_id '{module}' enabled=true"
+            )) && failure.contains("subc-rescan-checked-test-missing-program"),
+            "{message}"
+        );
+    }
+
+    assert_eq!(
+        rig.supervised(),
+        ["a-broken", "b-good", "c-off", "d-broken", "f-new"]
+    );
+    assert!(rig.enabled("b-good") && rig.enabled("f-new") && !rig.enabled("c-off"));
+    // The rest of a rescan happens as well: here, its entry in the activity log.
+    assert_eq!(rig.config_change_count().await, logged + 1);
+    // Nothing is left over for a second rescan.
+    let again = rig.apply_file().await;
+    assert_eq!((again.unchanged, again.enabled_changes.len()), (5, 0));
+}
+
 #[tokio::test]
 async fn a_candidate_the_loader_refuses_is_refused_by_name_and_changes_nothing() {
     let dir = ScratchDir::new("rescan-checked-refused");

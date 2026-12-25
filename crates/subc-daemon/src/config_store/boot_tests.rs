@@ -345,3 +345,32 @@ fn config_store_present_but_malformed_opens_in_recovery_without_a_sealed_anchor(
         error_code(reopened.body(), StoreErrorCode::StoreUnverified);
     }
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn config_daemon_restart_on_a_full_disk_boots_the_active_generation_and_warms_up_later() {
+    let rig = Rig::new();
+    let mut store = rig.open(false);
+    approve(&mut store, CommitKind::Stamp, "1", false);
+    approve(&mut store, CommitKind::Approved, "2", true);
+    store.assign_daemon_restart().unwrap();
+    drop(store);
+    let mut full = rig.open(false);
+    full.set_test_publication_failure(disk::PausePoint::BeforeRename);
+    assert_eq!(full.select_boot_generation().unwrap(), 1);
+    assert_eq!(full.status().state, StoreState::Stamped);
+    drop(full);
+    let mut warming = rig.open(false);
+    assert_eq!(warming.select_boot_generation().unwrap(), 2);
+
+    // The record of its readiness fails once, too. The poll repeats it, or
+    // the next start would take the generation for one that never came up.
+    warming.set_test_publication_failure(disk::PausePoint::BeforeRename);
+    assert!(warming.record_daemon_ready().is_err());
+    warming.poll_integrity();
+    warming.clear_test_publication_failure();
+    warming.poll_integrity();
+    assert_eq!(warming.body().unwrap().daemon.active, 2);
+    drop(warming);
+    assert_eq!(rig.open(false).select_boot_generation().unwrap(), 2);
+}

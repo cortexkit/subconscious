@@ -1346,16 +1346,232 @@ fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_author
 #[test]
 fn config_store_sealed_rechecks_external_anchor_on_every_use() {
     for unstamp in [false, true] {
-        let rig = Rig::new();
-        let mut store = rig.open(true);
-        commit(&mut store, CommitKind::Stamp);
-        if unstamp {
-            commit(&mut store, CommitKind::Unstamp);
+        for change in ["item removed", "item damaged", "another anchor"] {
+            let rig = Rig::new();
+            let mut store = rig.open(true);
+            commit(&mut store, CommitKind::Stamp);
+            if unstamp {
+                commit(&mut store, CommitKind::Unstamp);
+            }
+            {
+                let mut key = rig.key.lock().unwrap();
+                match change {
+                    "item removed" => key.key = None,
+                    "item damaged" => key.load_error = Some(KeychainError::InvalidData),
+                    _ => key.anchor.high_water += 1,
+                }
+                if change == "another anchor" {
+                    if let Some(current) = &mut key.anchor.current {
+                        current.revision += 1;
+                    }
+                }
+            }
+            error_code(store.body(), StoreErrorCode::StoreUnverified);
+            assert_eq!(
+                store.status().state,
+                StoreState::StoreUnverified,
+                "{change}"
+            );
+            assert_eq!(tamper_reports(&mut store), 1, "{change}");
         }
-        rig.key.lock().unwrap().denied = true;
-        error_code(store.body(), StoreErrorCode::StoreUnverified);
-        assert_eq!(store.status().state, StoreState::StoreUnverified);
     }
+}
+
+fn tamper_reports(store: &mut ConfigStore) -> usize {
+    store
+        .take_activities()
+        .iter()
+        .filter(|activity| activity.event == "config.tamper")
+        .count()
+}
+
+#[test]
+fn config_store_a_keychain_error_refuses_each_use_and_is_not_remembered() {
+    for unstamp in [false, true] {
+        for error in [
+            KeychainError::Denied,
+            KeychainError::Unavailable,
+            KeychainError::OsStatus(-25291),
+        ] {
+            let rig = Rig::new();
+            let mut store = rig.open(true);
+            commit(&mut store, CommitKind::Stamp);
+            if unstamp {
+                commit(&mut store, CommitKind::Unstamp);
+            }
+            let state = store.loaded_status().state;
+            rig.key.lock().unwrap().load_error = Some(error);
+            for _ in 0..3 {
+                error_code(store.body(), StoreErrorCode::Io);
+                error_code(store.delivery_ready(), StoreErrorCode::Io);
+                assert!(store.check_for_manifest_probe().is_err());
+            }
+            assert_eq!(store.loaded_status().state, state);
+            rig.key.lock().unwrap().load_error = None;
+            assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+            assert_eq!(tamper_reports(&mut store), 0);
+        }
+    }
+}
+
+/// Where the store's folder was, there is a file, so the system reports an
+/// error for the store file and doesn't say that it's absent.
+#[cfg(unix)]
+fn with_unreadable_store<T>(rig: &Rig, use_store: impl FnOnce() -> T) -> T {
+    let aside = rig.path.with_extension("aside");
+    fs::rename(&rig.path, &aside).unwrap();
+    fs::write(&rig.path, b"").unwrap();
+    let result = use_store();
+    fs::remove_file(&rig.path).unwrap();
+    fs::rename(&aside, &rig.path).unwrap();
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn config_store_a_failed_read_refuses_one_use_and_changed_bytes_stay_tampering() {
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        commit(&mut store, CommitKind::Stamp);
+        with_unreadable_store(&rig, || {
+            for _ in 0..3 {
+                error_code(store.body(), StoreErrorCode::Io);
+                error_code(
+                    store.commit_generation(
+                        entry(CommitKind::Approved),
+                        snapshot(2, 2),
+                        snapshot(2, 2),
+                        1,
+                    ),
+                    StoreErrorCode::Io,
+                );
+            }
+        });
+        assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+        assert_eq!(tamper_reports(&mut store), 0);
+        with_unreadable_store(&rig, || {
+            error_code(store.check(), StoreErrorCode::Io);
+        });
+        rig.replace(b"changed while it could not be read");
+        error_code(store.check(), StoreErrorCode::StoreTampered);
+        assert_eq!(store.loaded_status().state, StoreState::StoreUnverified);
+        assert_eq!(tamper_reports(&mut store), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_store_a_file_with_other_permissions_or_a_link_is_not_a_failed_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    let path = rig.path.join(STORE_FILE);
+    let mut store = rig.open(false);
+    commit(&mut store, CommitKind::Stamp);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        disk::read(&path),
+        Err(disk::ReadError::Refused(_))
+    ));
+    error_code(store.check(), StoreErrorCode::StoreTampered);
+    let link = rig.path.join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(matches!(
+        disk::read(&link),
+        Err(disk::ReadError::Refused(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn config_store_without_key_access_a_failed_read_keeps_the_unstamped_run() {
+    let rig = Rig::new();
+    rig.key.lock().unwrap().denied = true;
+    let mut store = rig.open(true);
+    with_unreadable_store(&rig, || {
+        error_code(store.check(), StoreErrorCode::Io);
+    });
+    store.check().unwrap();
+    let status = store.loaded_status();
+    assert_eq!(status.state, StoreState::Unstamped);
+    assert!(status
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Denied")));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn config_store_a_write_that_fails_before_the_rename_fails_only_that_commit() {
+    for sealed in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        commit(&mut store, CommitKind::Stamp);
+        let (before, sequence) = (rig.bytes(), store.publication_sequence());
+        store.set_test_publication_failure(disk::PausePoint::BeforeRename);
+        let next = |store: &mut ConfigStore| {
+            store.commit_generation(
+                entry(CommitKind::Approved),
+                snapshot(2, 1),
+                snapshot(2, 1),
+                2,
+            )
+        };
+        let error = next(&mut store).unwrap_err();
+        assert_eq!(error.code, StoreErrorCode::Io);
+        assert!(error.detail.contains("BeforeRename"), "{error}");
+        assert_eq!(rig.bytes(), before);
+        assert_eq!(store.publication_sequence(), sequence);
+        assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+        store.clear_test_publication_failure();
+        assert_eq!(next(&mut store).unwrap(), 2);
+        assert_eq!(store.body().unwrap().approved, snapshot(2, 1));
+        assert_eq!(tamper_reports(&mut store), 0);
+        assert_eq!(rig.open(sealed).status().state, StoreState::Stamped);
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn config_store_a_first_stamp_that_fails_before_the_rename_can_be_repeated() {
+    let rig = Rig::new();
+    let mut store = rig.open(false);
+    commit(&mut store, CommitKind::Stamp);
+    commit(&mut store, CommitKind::Unstamp);
+    // The next stamp seals the store, because a keychain is there now.
+    let mut store = rig.open(true);
+    store.set_test_publication_failure(disk::PausePoint::BeforeRename);
+    error_code(
+        store.commit_generation(entry(CommitKind::Stamp), snapshot(1, 1), snapshot(1, 1), 3),
+        StoreErrorCode::Io,
+    );
+    store.check().unwrap();
+    let status = store.loaded_status();
+    assert_eq!(
+        (status.state, status.integrity),
+        (StoreState::Unstamped, IntegrityMode::DigestOnly)
+    );
+    store.clear_test_publication_failure();
+    commit(&mut store, CommitKind::Stamp);
+    let status = store.status();
+    assert_eq!(
+        (status.state, status.integrity),
+        (StoreState::Stamped, IntegrityMode::Sealed)
+    );
+
+    rig.replace(b"tampered");
+    assert!(store.check().is_err());
+    store.set_test_publication_failure(disk::PausePoint::BeforeRename);
+    error_code(
+        store.recovery_exit(entry(CommitKind::Stamp), snapshot(1, 1), 4),
+        StoreErrorCode::Io,
+    );
+    assert_eq!(store.loaded_status().state, StoreState::StoreUnverified);
+    store.clear_test_publication_failure();
+    store
+        .recovery_exit(entry(CommitKind::Stamp), snapshot(1, 1), 4)
+        .unwrap();
+    assert_eq!(store.status().state, StoreState::Stamped);
 }
 
 #[test]

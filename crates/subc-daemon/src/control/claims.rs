@@ -818,6 +818,7 @@ impl ControlHandler {
             self.consume_claim(ctx, frame).await.err()
         };
         if let Some(code) = refusal {
+            tracing::info!(target: "control", code, connection_id = ctx.connection_id.get(), "claim refused");
             return self.refuse_claim_connection(ctx, frame, code).await;
         }
         ctx.egress.control_ownership().revoke();

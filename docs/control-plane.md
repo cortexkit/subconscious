@@ -1781,11 +1781,18 @@ goes on with the rest. `view.waiting_modules` names each such module:
 - A module that runs and refuses the change, answers too late or gives an answer
   that can't be used still stops the whole plan, with `module_review_refused`,
   `config_review_timeout`, `module_review_invalid` or `module_review_unavailable`.
-- Edit plans and the plans of `config.stamp`, `config.unstamp` and
-  `config.rollback` leave nothing out. They fail with `module_review_unavailable`
-  if they need a module that doesn't run.
-- The cards that the service files itself do the same: the change of a module that
-  doesn't run gets one when the module runs again.
+- The cards that the service files itself leave out the same files: the change of a
+  module that doesn't run gets one when the module runs again.
+- Only the plan of changed files, a `config.plan` without `edits`, can have
+  `waiting_modules`. An edit plan never has it: it holds the change that was asked
+  for and nothing about other modules' files.
+- Edit plans and the plans of `config.stamp` and `config.rollback` leave nothing
+  out. They fail with `module_review_unavailable` if they need a module that
+  doesn't run.
+- The plan of `config.unstamp` asks no module. Without Settings protection the
+  files count as they are, so a module that is off, or that would refuse its file,
+  can't keep protection on. A file that isn't valid JSON still stops the plan, with
+  the file's path.
 
 Both members are for display and outside the digest, and an older service has
 neither. Samples are `plan-waiting-module.json` and `plan-nothing-to-approve.json`

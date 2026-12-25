@@ -4,6 +4,7 @@
 
 - The service runs `ck upgrade --clean-up` with every update check, also when the check fails or finds nothing. CortexKit then deletes the old programs of an update by itself once the new version has run well for a day (`subc-core` 0.25.40).
 - On Linux, the Credential Vault starts where Settings protection is on. The vault tells Linux that nobody may look into its process. The service wanted to look at its program before each sign-in, couldn't, and closed the connection without a word. It now counts what it saw when it started the program: the very file it had checked. Any other program that hides itself in the same way starts, too.
+- Settings protection can be turned off whatever the modules do. Until now, `ck config protect off` failed while a module was off and its settings file had changed, or when a module refused its file.
 - Changed settings can be approved on this computer while another module is off. Until now, one module that was off, stopped or failed, and whose settings file had changed, made every `config.plan` fail with `module_review_unavailable`. The plan now goes on without that module's files, also when such a file has a mistake. They stay as they were approved last, and the change can be approved once the module runs. `waiting_modules` in the answer names each of these modules with its files and a sentence. If nothing else changed, the answer has `nothing_to_approve`, and nobody is asked. A module that runs and refuses its settings still stops the plan.
 
 ## 0.74.0

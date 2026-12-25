@@ -1896,9 +1896,17 @@ impl ControlHandler {
                 continue;
             }
             let base = prepared.bases.get(module);
-            let reply = self
-                .review_config_tuple(runtime, module, base, &captured.view)
-                .await;
+            // Without protection the files count as they are, so nobody's check of them can hold
+            // that up. Otherwise a module that is off would keep protection on.
+            let reply = if prepared.kind == PlanKind::Unstamp {
+                let nothing_refused = subc_protocol::config::ConfigReviewReply::new(vec![], vec![]);
+                serde_json::to_vec(&nothing_refused).map_err(|_| {
+                    GateError::new("config_unavailable", "could not encode an empty review")
+                })
+            } else {
+                self.review_config_tuple(runtime, module, base, &captured.view)
+                    .await
+            };
             let reply = match reply {
                 Ok(reply) => reply,
                 // A re-review the new program cannot answer now stays

@@ -344,3 +344,29 @@ async fn config_waiting_module_can_stop_while_it_is_asked() {
     assert_eq!(view.waiting_modules[0].module_id, "b");
     fixture.stop().await;
 }
+
+/// Whoever can't get a module started must still be able to turn protection off.
+#[tokio::test]
+async fn config_protection_can_be_turned_off_while_a_module_is_off_or_refuses() {
+    for case in ["off", "off and changed", "refuses"] {
+        let fixture = rig().await;
+        match case {
+            "off" => {}
+            "off and changed" => change(&fixture, "b", "{\"limit\":5}"),
+            "refuses" => {
+                change(&fixture, "a", "{\"limit\":2}");
+                let refuse = &fixture.handler.config_review_test_refuse;
+                refuse.lock().unwrap().insert("a".into());
+            }
+            _ => unreachable!(),
+        }
+        let view = match ask(&fixture, ConfigControlRequest::Unstamp {}).await {
+            Ok(ConfigControlResponse::Unstamp { view }) => view,
+            other => panic!("{case}: {other:?}"),
+        };
+        approve(&fixture, &view).unwrap();
+        let status = fixture.owner.polled_status().unwrap();
+        assert_eq!(status.state, "unstamped", "{case}");
+        fixture.stop().await;
+    }
+}

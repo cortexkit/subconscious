@@ -21,8 +21,6 @@
 - `supervisor.rescan` and `supervisor.rescan_checked` apply every change that they can. If modules fail, `rescan_failed` names each one with its reason, separated by "; ". Until now, the first failure kept the changes after it from being applied.
 - `supervisor.reload` gives the new process the module's `register_timeout_s` to register, as every other start does. Until now it ended the process after one second, and always for a module with `protocol: "none"`, which never registers and isn't waited for any more. Other modules can be started and stopped in the meantime.
 - The service's HTTP health checks send their request without delay.
-## 0.73.2
-
 - A setting that you approved is no longer undone by the next card. While another, unapproved change waited in the same settings file, the service stored your yes but didn't write it into the file, and the card for the other change then asked to set yours back. Your value now goes into the file next to the change that waits, in a workspace's file, too, and the card lists only that change.
 - A full disk no longer stops new sessions and module starts until CortexKit is restarted. Only the step that couldn't be written fails, with the reason, and the next one works again. The same holds when the approved settings or their keychain item can't be read for a moment. The service no longer reports such a failed read as a change that somebody made to them.
 - A settings change that a module refused gets its card once the module's update knows the value, and also after another approval. Before, nobody was asked again until CortexKit was restarted, and the error disappeared from the status.

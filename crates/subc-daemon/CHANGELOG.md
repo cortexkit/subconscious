@@ -3,6 +3,7 @@
 ## 0.75.1
 
 - With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.
+- `ck doctor` and `ck config protect on` need much less computing time. For each plan of all settings the service read every module's program three times. It now reads a program again only when its file changed.
 
 ## 0.75.0
 

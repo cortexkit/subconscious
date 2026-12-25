@@ -2,8 +2,8 @@
 
 use super::{
     capture::{
-        capture_program, capture_program_classified, capture_program_for_start,
-        capture_program_observed, ProgramReads, ProgramWitness,
+        capture_known_program, capture_program, capture_program_classified,
+        capture_program_for_start, capture_program_observed, ProgramReads, ProgramWitness,
     },
     settings_fingerprint::FileVersion,
     CapturedInput, GateError, InputKey, Result,
@@ -53,7 +53,7 @@ pub(crate) struct ProgramLaunch {
 
 impl ProgramLaunch {
     pub(crate) fn validate_for_spawn(&self) -> Result<()> {
-        self.check_files(false)?;
+        self.check_files_for_start()?;
         #[cfg(target_os = "macos")]
         if self
             .executable_value()?
@@ -71,7 +71,23 @@ impl ProgramLaunch {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Ok(())
     }
+    /// Compare the files at their paths with the captured ones, reading their
+    /// bytes whatever the service remembers about them.
     pub(crate) fn check_files(&self, auxiliary_only: bool) -> Result<()> {
+        self.check_files_with(auxiliary_only, capture_program_classified)
+    }
+
+    /// As [`Self::check_files`], for the start itself. A later try of a start
+    /// that was put off doesn't read what an earlier one has read.
+    fn check_files_for_start(&self) -> Result<()> {
+        self.check_files_with(false, |path| capture_program_for_start(path, &self.reads))
+    }
+
+    fn check_files_with(
+        &self,
+        auxiliary_only: bool,
+        capture: impl Fn(&Path) -> Result<(File, CapturedInput, bool)>,
+    ) -> Result<()> {
         for (path, _) in &self.bindings {
             if auxiliary_only && *path == self.spec.program {
                 continue;
@@ -80,7 +96,7 @@ impl ProgramLaunch {
                 module: self.spec.module_id.clone(),
                 path: path.to_string_lossy().into_owned(),
             };
-            let (_, actual, _) = capture_program_for_start(path, &self.reads).map_err(|error| {
+            let (_, actual, _) = capture(path).map_err(|error| {
                 let code = if definite_capture_error(&error) {
                     "program_refused"
                 } else {
@@ -247,6 +263,8 @@ pub(crate) fn native_fixture_for_test() -> std::path::PathBuf {
     fixture
 }
 
+/// The program files of `spec`, read whole whatever the service remembers about
+/// them. A start is decided by this one.
 pub(crate) fn capture(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLaunch> {
     capture_with(
         spec,
@@ -270,6 +288,17 @@ pub(crate) fn capture_for_start(
     )?;
     launch.reads = reads.clone();
     Ok(launch)
+}
+
+/// As [`capture`], without reading a program again that didn't change since it
+/// was read last. For a plan or an approval. A start uses [`capture`].
+pub(crate) fn capture_known(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLaunch> {
+    capture_with(
+        spec,
+        covered,
+        capture_known_program,
+        crate::supervise::script::ScriptBytes::read,
+    )
 }
 
 pub(super) struct ProgramObservation<'a> {

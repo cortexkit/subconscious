@@ -892,7 +892,8 @@ impl SupervisorHandle {
                     .ok_or_else(refused)?
             } else {
                 let (spec, _) = child.configuration().map_err(|_| refused())?;
-                crate::config_gate::program::capture(&spec, &[])?.image
+                // Only which file it is counts here, not what is in it.
+                crate::config_gate::program::capture_known(&spec, &[])?.image
             };
             if running != Some(expected) {
                 return Err(refused());

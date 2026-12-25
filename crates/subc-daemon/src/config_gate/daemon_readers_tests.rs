@@ -275,6 +275,13 @@ fn config_readers_rescan_preview_reuses_files_completed_before_timeout() {
     config["modules"]["a"]["program_files"] = json!([second]);
     std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
     rig.stamp(&owner);
+    // The approval read both already. New times make them unknown again, and
+    // only a program that didn't change for a while is remembered.
+    for file in [&program, &second] {
+        let handle = std::fs::OpenOptions::new().write(true).open(file).unwrap();
+        handle.set_modified(std::time::SystemTime::now()).unwrap();
+    }
+    crate::program_digests::tests::settle(&second);
 
     let timed_out = Rc::new(Cell::new(false));
     let reads = Rc::new(RefCell::new(Vec::new()));

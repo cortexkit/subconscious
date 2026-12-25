@@ -968,12 +968,7 @@ fn config_many_modules_a_repeated_start_reads_an_unchanged_program_once() {
     let write = |bytes: &[u8]| {
         std::fs::write(&program, bytes).unwrap();
         // A file that was written just now is read again for safety.
-        std::fs::File::options()
-            .write(true)
-            .open(&program)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
+        crate::program_digests::tests::settle(&program);
     };
     write(b"one program");
     let reads = ProgramReads::default();

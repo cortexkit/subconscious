@@ -64,6 +64,7 @@ mod peer_identity_lane;
 mod permission_setup;
 mod policy_root;
 mod privileged_prompt;
+mod program_digests;
 pub(crate) mod program_origin;
 mod program_place;
 #[allow(dead_code)]

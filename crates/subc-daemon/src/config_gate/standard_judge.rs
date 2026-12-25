@@ -23,7 +23,7 @@ use super::release_rule::{genuine, kept_lists};
 use super::safety_levels::{collect_marks, equal, summarize};
 use super::*;
 use crate::config_gate::{
-    capture::{capture_program, parse_layer, CapturedFile, CapturedModule},
+    capture::{capture_known_program, parse_layer, CapturedFile, CapturedModule},
     daemon_settings::DAEMON_SETTINGS_MODULE,
     project_registry::{RegistryScope, RootSettings},
     proxy_change,
@@ -152,9 +152,9 @@ impl RuntimeOwner {
                 if !path.exists() || !lists.can_check(&path) || !looked_at.insert(path.clone()) {
                     continue;
                 }
-                let known = capture_program(&path)
+                let known = capture_known_program(&path)
                     .ok()
-                    .and_then(|(_, input)| genuine_input(lists, module, &input));
+                    .and_then(|(_, input, _)| genuine_input(lists, module, &input));
                 if known.is_none() {
                     rows.push(not_a_release(module.id, &path));
                 }
@@ -471,9 +471,9 @@ fn own_program_is_placed(
     lists: &KeptLists,
 ) -> bool {
     cfg!(feature = "dev-placement")
-        && capture_program(&module.program_path(installation))
+        && capture_known_program(&module.program_path(installation))
             .ok()
-            .and_then(|(_, input)| genuine_input(lists, module, &input))
+            .and_then(|(_, input, _)| genuine_input(lists, module, &input))
             == Some(ConfigProgramOrigin::Development)
 }
 

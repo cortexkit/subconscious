@@ -7,6 +7,9 @@ mod audit_registration;
 #[cfg(feature = "test-support")]
 #[path = "release_rule_tests.rs"]
 mod release_rule;
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[path = "remembered_program_tests.rs"]
+mod remembered_program;
 #[cfg(target_os = "linux")]
 mod catalog_manifest_probe {
     use super::*;

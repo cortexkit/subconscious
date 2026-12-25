@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.55"
+version = "0.9.56"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.12.0
 
 - Several calls to one local MCP server run at the same time. They ran one after the other, so six calls of one second took six seconds.

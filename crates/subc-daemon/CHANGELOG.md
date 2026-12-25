@@ -6,6 +6,7 @@
 - Where a module's running program isn't confirmed yet, the reason why Settings protection is off names the command that helps.
 - A service that can't read its approved settings answers `supervisor.health`, so `ck` and `ck doctor` can show the state of the modules. Its refusals (`config_gated`) say what is wrong and what to do.
 - `server.describe` lists `operator-prompt-setup/v1` on every system: the `ck` installed with this service has `ck setup operator-prompt --stream`, with which an app sets up "Verify it's you", the setting for saved keys, and bubblewrap. Modules don't get it in `HELLO_ACK`.
+- Programs that aren't modules can read the signed list of CortexKit signing keys with `trust.keys_get`, too, with the same request and reply as modules. Every client may read the stored list. Only a connection of the desktop app may have it refreshed; others get `operator_carrier_required`. Still only in a service built with the `key-list` feature and given a source for the list. Any other service answers `unknown_control_op`.
 
 ## 0.73.1
 

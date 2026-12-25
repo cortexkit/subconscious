@@ -26,6 +26,10 @@
 - A command such as `ck auth` works again once its program answers. When the first start of the program took longer than two seconds, `ck` remembered that as a no and refused the command until the program's next update.
 - `ck --help` appears at once. It started every CortexKit program each time, one after another. Now it remembers their answers, asks only new and updated programs, all at the same time, and waits two seconds at most. A program that answers later is missing from that page only.
 - `ck` without a command uses less power while nobody types (`ck-ui` 0.9.55).
+- An update needs less space in the temporary folder: it deletes each download as soon as its program is unpacked. An update of every part takes about 650 MB there instead of 850 MB.
+- An update that was cut off, for example by a power cut, no longer leaves its files in the temporary folder for good. The next update deletes them. An update that fails deletes them itself.
+- Setup and updates unpack a program while the next one downloads, so they are done a little sooner.
+- An update reads each program less often to see that nobody changed it in between, which helps most on older processors.
 
 ## 0.25.38
 
@@ -38,10 +42,6 @@
 - `ck config apply` names `ck stack restart` when a change counts only after a restart.
 - A failed `ck upgrade` says in one sentence what is updated and what isn't, then the reason, and names the log that has every step. Before, it listed all steps.
 - `ck doctor` names the part by its name when it was unhealthy after an update. If a newer update followed and the part is well again, that is a note and no longer a warning.
-- An update needs less space in the temporary folder: it deletes each download as soon as its program is unpacked. An update of every part takes about 650 MB there instead of 850 MB.
-- An update that was cut off, for example by a power cut, no longer leaves its files in the temporary folder for good. The next update deletes them. An update that fails deletes them itself.
-- Setup and updates unpack a program while the next one downloads, so they are done a little sooner.
-- An update reads each program less often to see that nobody changed it in between, which helps most on older processors.
 
 ## 0.25.37
 

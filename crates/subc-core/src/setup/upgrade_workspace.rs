@@ -140,7 +140,7 @@ fn clear_left_over_in(temp: &Path, is_own: impl Fn(&Path) -> bool) {
 }
 
 /// The number of the process that made the folder `name`, or None for a name
-/// that `ck` doesn't write. Before 0.25.38, an update had a folder for its
+/// that `ck` doesn't write. Before 0.25.39, an update had a folder for its
 /// downloads, `ck-upgrade-files-<pid>-<time>`, and one for each program,
 /// `ck-upgrade-<program>-<pid>-<time>-<count>`, at first without the count.
 fn maker(name: &str) -> Option<u32> {

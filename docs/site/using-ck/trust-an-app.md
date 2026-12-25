@@ -9,7 +9,7 @@ The CortexKit service lets only a trusted desktop app act for you. Use `ck app t
 
 When the desktop app connects, the service checks which build it is.
 
-- A **released build**, version 0.2.0 or newer, is recognized by its Apple signature on macOS. On Windows and Linux, the service opens the app itself and checks the program against the signed release list. Open it from the menu or with `ck app open alfonso-desktop`. The service doesn't recognize an app that you start from its program file.
+- A **released build**, version 0.2.1 or newer, is recognized by its Apple signature on macOS. On Windows and Linux, the service opens the app itself and checks the program against the signed release list. Open it from the menu or with `ck app open alfonso-desktop`. The service doesn't recognize an app that you start from its program file.
 - A **development build** is not recognized until you trust it. On macOS, reconnect the app after approving it. On Windows and Linux, start it with `ck app open alfonso-desktop`; starting the executable directly does not grant the mark.
 
 Trust belongs to one exact build, identified by its code hash on macOS or its SHA-256 checksum on Windows and Linux. When you rebuild the app, trust the new build again. Putting a different build at the same path doesn't carry the trust over.

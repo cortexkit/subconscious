@@ -295,10 +295,10 @@ mod macos {
             ..Default::default()
         };
         for (label, version, accepted) in [
-            ("old", Some("0.1.9"), false),
-            ("candidate", Some("0.2.0-rc.1"), false),
-            ("first", Some("0.2.0"), true),
-            ("next", Some("0.2.1"), true),
+            ("old", Some("0.2.0"), false),
+            ("candidate", Some("0.2.1-rc.1"), false),
+            ("first", Some("0.2.1"), true),
+            ("next", Some("0.2.2"), true),
             ("later", Some("1.0.0"), true),
             ("unreadable", Some("0.2"), false),
             ("missing", None, false),
@@ -313,7 +313,7 @@ mod macos {
             let (_stream, peer) = fixture.connect();
             assert_eq!(shipped.stamp(peer).is_some(), accepted, "{label}");
         }
-        for (version, accepted) in [("0.1.9", false), ("0.2.0-rc.1", false), ("0.2.0", true)] {
+        for (version, accepted) in [("0.2.0", false), ("0.2.1-rc.1", false), ("0.2.1", true)] {
             let app = subc_os::local_peer::fixture::SignedAppFixture::new(
                 &root.join(format!("installed-{version}")),
                 "io.cortexkit.alfonso.fixture",

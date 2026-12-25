@@ -114,7 +114,7 @@ fn offline_build_info_names_the_released_alfonso_it_recognises() {
     assert_eq!(
         build_info()["recognised_alfonso"],
         serde_json::json!({
-            "oldest_version": "0.2.0", "macos": true, "windows": true, "linux": true,
+            "oldest_version": "0.2.1", "macos": true, "windows": true, "linux": true,
         })
     );
 }

@@ -719,24 +719,33 @@ fn upgrade_run_that_recovers_into_another_plan_says_what_became_of_the_old_one()
 fn two_parts() -> SignedIndex {
     serve_signed_index(|base| {
         let (mut document, mut assets) = release(base, true, true);
-        let auth = if cfg!(unix) {
-            let program = env!("CARGO_BIN_EXE_vault-cli-fixture");
-            format!("#!/bin/sh\nexec '{program}' \"$@\"\n").into_bytes()
-        } else {
-            let mut image = fs::read(env!("CARGO_BIN_EXE_vault-cli-fixture")).unwrap();
-            image.extend_from_slice(b"\nck-test-release:two-parts");
-            image
-        };
-        let archive = stored_zip(&[(&platform_binary("ck-auth"), &auth)]);
-        document["components"]["claustrum"]["assets"][host_target()]["ck-auth"] = fixture_asset(
-            format!("{base}/new-auth.zip"),
-            sha256_hex(&archive),
-            archive.len() as u64,
-            Some(VAULT_VERSION),
-        );
-        assets.insert("/new-auth.zip".into(), archive);
+        add_new_auth(&mut document, &mut assets, base);
         (document, assets)
     })
+}
+
+/// Repack the vault's second program in a release.
+pub(super) fn add_new_auth(
+    document: &mut Value,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+    base: &str,
+) {
+    let auth = if cfg!(unix) {
+        let program = env!("CARGO_BIN_EXE_vault-cli-fixture");
+        format!("#!/bin/sh\nexec '{program}' \"$@\"\n").into_bytes()
+    } else {
+        let mut image = fs::read(env!("CARGO_BIN_EXE_vault-cli-fixture")).unwrap();
+        image.extend_from_slice(b"\nck-test-release:two-parts");
+        image
+    };
+    let archive = stored_zip(&[(&platform_binary("ck-auth"), &auth)]);
+    document["components"]["claustrum"]["assets"][host_target()]["ck-auth"] = fixture_asset(
+        format!("{base}/new-auth.zip"),
+        sha256_hex(&archive),
+        archive.len() as u64,
+        Some(VAULT_VERSION),
+    );
+    assets.insert("/new-auth.zip".into(), archive);
 }
 
 /// End the process of an update after a part is complete and before the next one

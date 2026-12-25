@@ -5,13 +5,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cortexkit_release_index::kept::{self, ReadError, SettledError};
+use cortexkit_release_index::{
+    kept::{self, ReadError, SettledError},
+    ReleaseIndex,
+};
 
 use super::{
+    desktop::Place,
     install_journal::{bootstrap::FileRecovery, sync_parent, Action, Journal, Step},
     install_lock::{InstallHold, Refusal},
     inventory::Inventory,
+    model::{Component, PlatformObservation},
     release_index::SignedIndex,
+    upgrade::inventory_string,
 };
 
 #[cfg(all(test, feature = "test-support"))]
@@ -330,7 +336,44 @@ pub(crate) fn backup_pair(
     }
 }
 
-/// Restore the saved pair under the install lock held by whole-update undo.
+/// Whether the desktop app that is installed now needs the current release list.
+/// On Windows and Linux the service opens the app only when the current list
+/// admits its version, and a list admits nothing newer than what it names. An
+/// undo doesn't change an installed app, so with the `older` list the person
+/// would be left with an app that doesn't open.
+///
+/// The current list also has to admit the versions that the older one names.
+/// Otherwise the service would refuse modules that come back.
+fn app_needs_current_list(install: &Path, older: &ReleaseIndex) -> bool {
+    let app = Component::AlfonsoDesktop.label();
+    let installed = || {
+        let manifest = install.join("installer-manifest.json");
+        let platform = PlatformObservation::current().to_string();
+        let inventory = Inventory::load_snapshot(&manifest, &platform).ok()?;
+        let place = Place::from_env().ok()?;
+        inventory_string(&inventory, &place.app, "version")
+    };
+    let Some(version) = installed() else {
+        return false;
+    };
+    let Ok(current) = super::kept_app::current_list(install) else {
+        return false;
+    };
+    let admits_older = || {
+        older
+            .components
+            .iter()
+            .filter_map(|(id, part)| Some((id.as_str(), part.version.as_deref()?)))
+            .filter(|(id, version)| *id != app && older.admits(id, version))
+            .all(|(id, version)| current.admits(id, version))
+    };
+    current.admits(app, &version) && !older.admits(app, &version) && admits_older()
+}
+
+/// Restore the saved release list and its signature under the install lock held
+/// by whole-update undo. When the installed app needs the current list, that one
+/// stays current. The saved one is then only put beside it, because the service
+/// recognises the restored files by it.
 pub(crate) fn undo_update(
     install: &Path,
     window: &Path,
@@ -354,7 +397,8 @@ pub(crate) fn undo_update(
             return Ok(());
         }
     }
-    if live.as_deref() != Some(after) {
+    let stays = app_needs_current_list(install, &saved.index);
+    if !stays && live.as_deref() != Some(after) {
         return Err("release index pointer changed since the update".into());
     }
     // The backup generation name is stable across retries. If the original
@@ -380,6 +424,9 @@ pub(crate) fn undo_update(
             #[cfg(windows)]
             subc_os::durable_move_to_new_name(&from, &to).map_err(|error| error.to_string())?;
         }
+    }
+    if stays {
+        return Ok(());
     }
     replace(&root, Some(after), Some(name))
 }

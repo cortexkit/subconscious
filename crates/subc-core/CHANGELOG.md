@@ -21,10 +21,10 @@
 - An update that you didn't confirm says so, and nothing else. With an older service it could say that the update couldn't start and to try again later.
 - `ck doctor` no longer reports its own checks as load of the CortexKit service. If the service was busy while they ran, doctor measures again afterwards.
 - macOS: `ck doctor` no longer says now and then that a healthy part's check "exited without a report". macOS ended the check's process before it had started.
+- `ck upgrade` and its help no longer mention `ck upgrade --undo`, and an update no longer ends with a line about undo. `ck upgrade --undo` itself and `ck doctor` work as before.
 
 ## 0.25.36
 
-- `ck upgrade` and its help no longer mention `ck upgrade --undo`, and an update no longer ends with a line about undo. `ck upgrade --undo` itself and `ck doctor` work as before.
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.
 - `ck upgrade` works when the home folder is a link to another place, as on some Linux systems. It refused with "ck setup did not install these … ckni", because setup had recorded the other path to the same folder.
 - When setup over an older CortexKit can't plan the update, its log says the technical cause.

@@ -7,12 +7,12 @@
 - A service that can't read its approved settings answers `supervisor.health`, so `ck` and `ck doctor` can show the state of the modules. Its refusals (`config_gated`) say what is wrong and what to do.
 - `server.describe` lists `operator-prompt-setup/v1` on every system: the `ck` installed with this service has `ck setup operator-prompt --stream`, with which an app sets up "Verify it's you", the setting for saved keys, and bubblewrap. Modules don't get it in `HELLO_ACK`.
 - Programs that aren't modules can read the signed list of CortexKit signing keys with `trust.keys_get`, too, with the same request and reply as modules. Every client may read the stored list. Only a connection of the desktop app may have it refreshed; others get `operator_carrier_required`. Still only in a service built with the `key-list` feature and given a source for the list. Any other service answers `unknown_control_op`.
-
-## 0.73.1
-
 - The service starts with much less work when it has a long activity history. It read the whole history again for every module that started, which came to several seconds of computing time at each start or update. It now reads it once.
 - A page of the activity history (Activity in the Alfonso app, `ck activity`) comes much faster from a long history and needs little memory, because the service reads only the files that the page needs. The replies are the same. `activity_unparseable_lines` in `server.describe` rises more slowly, as it counts a damaged line each time it is read.
 - The service no longer rewrites its file with the manifests of all modules (`catalog-manifests.json`) when a module starts without a change, and it gathers the changes of about a second into one write. Everything is on disk after an orderly stop and before an update without a restart. After a crash, a change of the last second can be missing until the module registers again.
+
+## 0.73.1
+
 - Settings protection can go on where the MCP gateway runs, which is on every standard installation. The service waited for a proof that the gateway runs from its program file, and never made one for a program that runs the code of others. It still doesn't count as one of CortexKit's own.
 - When Settings protection goes on, a module keeps running if a start under the approval would give exactly the same process: same program file, arguments, environment, proxy, working folder and settings. Until now every module was started again, which ended all running chats. A module where something differs is still started again.
 - The hand-over record has format 6. It says how each module was started and which settings it was given first. A module that came from an older service without this is started again when Settings protection goes on. A service that reads only older formats still gets one of them.

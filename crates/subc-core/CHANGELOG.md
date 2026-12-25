@@ -9,6 +9,7 @@
 - When Settings protection can't go on yet, the end of Setup and `ck doctor` say why once and not twice.
 - Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
 - Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.2). Shipped builds don't have the feature.
+- With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.2).
 
 ## 0.25.38
 

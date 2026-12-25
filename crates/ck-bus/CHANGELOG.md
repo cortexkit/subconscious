@@ -389,9 +389,6 @@
 ## 0.13.39
 
 - Build against subc-protocol 0.39.5, subc-client-rs 0.47.4 and subc-daemon 0.56.23.
-
-## 0.13.39
-
 - Build against subc-protocol 0.39.5, subc-client-rs 0.47.4 and subc-daemon 0.56.23.
 
 ## 0.13.38

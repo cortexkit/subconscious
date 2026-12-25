@@ -864,17 +864,15 @@ fn a_person_who_turned_it_off_is_asked_from_then_on() {
     let computer = computer!(a_person_who_turned_it_off_is_asked_from_then_on);
     let owner = computer.owner();
     turn_on(&owner).unwrap();
-    let view = plan(&owner, PlanKind::Unstamp);
-    let facts = person(true);
-    let challenge = begin(&owner, &view, &facts).unwrap();
-    finish(&owner, &challenge, &facts, || {}).unwrap();
-    let off = [(codes::TURNED_OFF_BEFORE, None, None)];
-    let view = plan(&owner, PlanKind::Stamp);
-    assert_eq!(view.not_standard[0].code, codes::TURNED_OFF_BEFORE);
+    turn_off(&owner);
+    // Every module still runs since before, so its program is still known.
+    asks_a_person(&owner);
+    turn_off(&owner);
     drop(owner);
     // After a restart, and after an older service wrote the store.
     let owner = computer.owner();
-    assert_differs(&owner, &off);
+    asks_a_person(&owner);
+    turn_off(&owner);
     drop(owner);
     let path = computer
         .root
@@ -887,7 +885,64 @@ fn a_person_who_turned_it_off_is_asked_from_then_on() {
         .remove("approval_switch")
         .is_some());
     std::fs::write(&path, serde_json::to_vec(&store).unwrap()).unwrap();
-    assert_differs(&computer.owner(), &off);
+    asks_a_person(&computer.owner());
+}
+
+/// Turn protection off, as the person who is asked for it.
+fn turn_off(owner: &Arc<RuntimeOwner>) {
+    let view = plan(owner, PlanKind::Unstamp);
+    let facts = person(true);
+    let challenge = begin(owner, &view, &facts).unwrap();
+    finish(owner, &challenge, &facts, || {}).unwrap();
+    assert!(!owner.status().unwrap().approval.unwrap().on);
+}
+
+/// Protection was turned off before, and nothing else speaks against it. No
+/// program turns it on alone, but a person's yes does.
+#[track_caller]
+fn asks_a_person(owner: &Arc<RuntimeOwner>) {
+    let view = plan(owner, PlanKind::Stamp);
+    assert_eq!(
+        reasons(&view),
+        [(codes::TURNED_OFF_BEFORE.to_owned(), None, None)]
+    );
+    let error = begin(owner, &view, &person(false)).err().unwrap();
+    assert_eq!(error.code, "approval_surface_unavailable");
+    let facts = person(true);
+    let challenge = begin(owner, &view, &facts).unwrap();
+    let ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt { prompt, .. }) = &challenge else {
+        panic!("expected the question")
+    };
+    assert!(
+        prompt.starts_with("Turn on Settings protection"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("proxy"), "{prompt}");
+    finish(owner, &challenge, &facts, || {}).unwrap();
+    assert!(owner.status().unwrap().approval.unwrap().on);
+}
+
+#[test]
+fn a_yes_after_it_was_off_excuses_no_other_difference() {
+    let computer = computer!(a_yes_after_it_was_off_excuses_no_other_difference);
+    let owner = computer.owner();
+    turn_on(&owner).unwrap();
+    turn_off(&owner);
+    let view = plan(&owner, PlanKind::Stamp);
+    let facts = person(true);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    // The installed program of a module is withdrawn while the question is open.
+    computer.keep_list_with(2, |components| {
+        components["aft"]["min_version"] = json!("1.0.1")
+    });
+    let error = finish(&owner, &challenge, &facts, || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    assert!(!owner.status().unwrap().approval.unwrap().on);
+    // And before the question.
+    let view = plan(&owner, PlanKind::Stamp);
+    assert!(view.not_standard.len() > 1, "{:#?}", view.not_standard);
+    let error = begin(&owner, &view, &facts).err().unwrap();
+    assert_eq!(error.code, "approval_surface_unavailable");
 }
 
 /// Everything that changes after the plan makes it stale, also what isn't part

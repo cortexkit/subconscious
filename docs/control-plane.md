@@ -1173,7 +1173,7 @@ the sentence of a code that it doesn't know.
 
 | Code | What differs |
 | --- | --- |
-| `turned_off_before` | A person turned Settings protection off on this computer before. Only a person turns it on again, for good: a restart or an update doesn't change that. |
+| `turned_off_before` | A person turned Settings protection off on this computer before. Only a person turns it on again, for good: a restart or an update doesn't change that. If it's the only difference, "Verify it's you" is enough. |
 | `already_on` | Settings protection is on already. A change needs its own approval. |
 | `approval_unknown` | The service can't read what was approved before. |
 | `unknown_module` | The module isn't one that `ck setup` installs, or the service doesn't know where CortexKit is installed. |
@@ -1191,10 +1191,13 @@ the sentence of a code that it doesn't know.
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 
 A `proxy` in `daemon.jsonc` is always such a difference (`setting_changed`), also
-when Setup wrote it, because the service can't tell who wrote it. If it's the only
-one, "Verify it's you" at this computer approves the plan instead of the review:
-"Turn on Settings protection, and use the proxy http://proxy.example:8080 (not for
-intranet.example)". `ck config protect on` asks it.
+when Setup wrote it, because the service can't tell who wrote it.
+
+If a plan has no other difference than the proxy and `turned_off_before`, "Verify
+it's you" at this computer approves it instead of the review: "Turn on Settings
+protection", and with a proxy also ", and use the proxy http://proxy.example:8080
+(not for intranet.example)". `ck config protect on` asks it. An older service asks
+only when the proxy is the one difference.
 
 The members are for display and outside the digest. What decides is the service's
 own judgement: when the plan is applied, it looks at everything again and judges

@@ -99,7 +99,10 @@ pub(super) fn in_terminal_within(
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            panic!("still running: {}", String::from_utf8_lossy(&shown));
+            panic!(
+                "still running, and the next answer would be {next:?}: {}",
+                String::from_utf8_lossy(&shown)
+            );
         }
     };
     // The program can write its last lines and end between two looks.

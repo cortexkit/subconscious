@@ -57,6 +57,7 @@ pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
         ACCOUNT_WITHOUT_PASSWORD => Some(ACCOUNT_WITHOUT_PASSWORD_REFUSAL),
         "no_presence" if cfg!(target_os = "linux") => Some(NOWHERE_TO_ASK_REFUSAL),
         "no_presence" => Some(NO_PRESENCE_REFUSAL),
+        "provider_stuck" => Some(EARLIER_QUESTION_REFUSAL),
         _ => None,
     }
 }
@@ -64,6 +65,10 @@ pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
 /// The same when macOS or Windows can't show its prompt, for example while the
 /// screen is locked.
 pub const NO_PRESENCE_REFUSAL: &str = "this computer can't show the Verify it's you prompt";
+/// The same while a question that ran out of time is still on the screen. Windows
+/// lets no program close its password window, so only the person can.
+pub const EARLIER_QUESTION_REFUSAL: &str =
+    "an earlier Verify it's you question is still open on this computer's screen; cancel it there, then try again";
 /// The same for a service that runs as root.
 pub const ROOT_USER_REFUSAL: &str =
     "Verify it's you can't work while the CortexKit service runs as root; run the service as your own user";
@@ -244,5 +249,9 @@ mod tests {
             cfg!(target_os = "linux")
         );
         assert_eq!(refusal_sentence("queue_full"), None);
+        assert_eq!(
+            refusal_sentence("provider_stuck"),
+            Some("an earlier Verify it's you question is still open on this computer's screen; cancel it there, then try again")
+        );
     }
 }

@@ -6157,9 +6157,6 @@ fn decode_error_body(body: &[u8]) -> String {
                     Some("module_limit") => {
                         "refused without asking: too many pending operator requests".to_string()
                     }
-                    Some("provider_stuck") => {
-                        "couldn't show the Verify it's you prompt: an earlier one is stuck".to_string()
-                    }
                     _ => subc_control::operator_prompt::refusal_sentence_in(error.detail.as_ref())
                         .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL)
                         .to_string(),
@@ -6758,7 +6755,7 @@ mod tests {
                 (
                     error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
                     Some("provider_stuck"),
-                    "couldn't show the Verify it's you prompt: an earlier one is stuck",
+                    "an earlier Verify it's you question is still open on this computer's screen; cancel it there, then try again",
                 ),
             ] {
                 let error = decorate_error(operator_error(code, reason), false, None);

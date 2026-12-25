@@ -108,6 +108,18 @@ pub(super) async fn answer(client: &mut CkClient) -> Option<Vault> {
     state_in(&report)
 }
 
+/// What stands above a list of all modules' health while the vault is locked. Most
+/// modules report a problem then, and only this one is the person's to solve.
+pub(super) fn above_health(modules: &[Value]) -> Option<String> {
+    modules
+        .iter()
+        .find(|module| module["module_id"] == VAULT)
+        .filter(|report| matches!(state_in(report), Some(Vault::Locked)))
+        .map(|_| {
+            format!("{VAULT_LOCKED} Other parts wait for it. Enter its password: ck auth unlock")
+        })
+}
+
 /// The state in a health report, or `None` if the vault hasn't reported yet.
 fn state_in(report: &Value) -> Option<Vault> {
     if report["metrics"]["locked"] == "password_needed" {
@@ -351,6 +363,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_locked_vault_stands_above_the_health_of_all_modules() {
+        let row = |module: &str, metrics: Value| json!({"module_id": module, "status": "degraded", "metrics": metrics});
+        let locked = json!({"locked": "password_needed"});
+        let modules = [row("aft", json!({})), row("claustrum", locked.clone())];
+        assert_eq!(
+            above_health(&modules).as_deref(),
+            Some("Your vault is locked since this computer started. Other parts wait for it. Enter its password: ck auth unlock")
+        );
+        for open in [
+            vec![row("claustrum", json!({}))],
+            vec![row("aft", locked)],
+            Vec::new(),
+        ] {
+            assert_eq!(above_health(&open), None);
+        }
+    }
 
     #[test]
     fn only_the_health_metric_says_that_the_vault_is_locked() {

@@ -3,6 +3,8 @@
 ## 0.25.42
 
 - On Windows, `ck upgrade --undo` takes an update back again, and `ck stack stop` succeeds. After Third-Party Harnesses had ended, `ck` waited until its time was up for a proof that none of the programs it had started still ran, and then undid nothing. On Windows they always end with the service.
+- While the vault is locked, `ck health` says so above the list, with the command that opens it. On a server after a restart, more than half of the parts reported a problem, and nothing said that one password solves them all. `ck doctor` no longer names Automations as a problem of its own then.
+- Several shared settings can be confirmed with one "Verify it's you" (`subc-daemon` 0.75.2), as soon as all your computers have this version.
 
 ## 0.25.41
 

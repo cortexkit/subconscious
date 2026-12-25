@@ -130,6 +130,8 @@ pub struct Failure {
     pub message: String,
     /// Whether the attempt is repeated.
     pub retry: bool,
+    /// Whether the vault is locked. Only the person can change that.
+    pub vault_locked: bool,
 }
 
 impl Failure {
@@ -138,6 +140,7 @@ impl Failure {
             cause,
             message: message.into(),
             retry: true,
+            vault_locked: false,
         }
     }
 
@@ -146,6 +149,7 @@ impl Failure {
             cause,
             message: message.into(),
             retry: false,
+            vault_locked: false,
         }
     }
 }
@@ -260,7 +264,10 @@ fn root_id(root: RootCredential) -> Result<String, Failure> {
 }
 
 fn vault_failure(cause: &'static str, error: &VaultError) -> Failure {
-    Failure::retry(cause, error.to_string())
+    Failure {
+        vault_locked: matches!(error, VaultError::Refused { code, .. } if code == "vault_locked"),
+        ..Failure::retry(cause, error.to_string())
+    }
 }
 
 fn own_grant(
@@ -858,6 +865,8 @@ impl SentinelHealth for BootstrapHealth {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let detail = "Message bus is down.".to_string();
+        let summary = matches!(&state, BootState::Down(failure) if failure.vault_locked)
+            .then(|| "Waiting for the Credential Vault. Unlock it if it is locked.".to_string());
         let metrics = match state {
             BootState::Starting => json!({
                 "class": "Unavailable",
@@ -884,7 +893,7 @@ impl SentinelHealth for BootstrapHealth {
             status: HealthStatus::Failing,
             detail: Some(detail),
             metrics: Some(metrics),
-            summary: None,
+            summary,
         })
     }
 }
@@ -991,5 +1000,30 @@ impl Bootstrap {
         // task runs; the module's serve loop ends it at shutdown.
         self.ready.send_replace(Some(ready));
         std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn health_says_that_the_bus_waits_for_a_locked_vault() {
+        let summary = |error: VaultError| async move {
+            let health = BootstrapHealth::default();
+            health.record_failure(vault_failure(cause::ROOT_KEY_UNREACHABLE, &error));
+            let report = health.report_health().await.unwrap();
+            assert_eq!(report.status, HealthStatus::Failing);
+            report.summary
+        };
+        let refused = |code: &str| VaultError::Refused {
+            code: code.into(),
+            class: Some("transient".into()),
+        };
+        assert_eq!(
+            summary(refused("vault_locked")).await.as_deref(),
+            Some("Waiting for the Credential Vault. Unlock it if it is locked.")
+        );
+        assert_eq!(summary(refused("grant_revocations_pending")).await, None);
     }
 }

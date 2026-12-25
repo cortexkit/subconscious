@@ -95,7 +95,7 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
 
-**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, and from either of them to Antigravity. Other changes, such as to or from Model Runner or Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
+**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, and from either of them to Antigravity. There's no way back from Antigravity yet. Other changes, such as to or from Model Runner or Pi, aren't possible yet either: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
 

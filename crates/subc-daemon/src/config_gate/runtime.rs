@@ -99,6 +99,8 @@ pub struct RuntimeOwner {
     /// Connections with a running `config.review` delivery worker. Closing
     /// one must wake the delivery coordinator so it retires that worker.
     config_workers: Mutex<std::collections::HashSet<ConnectionId>>,
+    /// By module: the connection of its process and what that one declares.
+    running_declarations: Mutex<BTreeMap<String, (ConnectionId, Digest)>>,
     configured_modules: std::sync::RwLock<Option<admission::ConfiguredModuleSnapshot>>,
     inner: Mutex<OwnerState>,
     capturer: ConfigCapturer,
@@ -531,7 +533,6 @@ struct OwnerState {
     latest_explicit_settings_request: u64,
     pending_settings_card_reason: Option<String>,
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
-    settings_review_errors_base: Option<u64>,
     last_settings_decline: Option<(Digest, u64)>,
     expired_plans: VecDeque<Digest>,
     declarations: HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
@@ -1251,6 +1252,7 @@ impl RuntimeOwner {
             #[cfg(test)]
             owner_guards: std::sync::atomic::AtomicUsize::new(0),
             config_workers: Mutex::new(std::collections::HashSet::new()),
+            running_declarations: Mutex::new(BTreeMap::new()),
             configured_modules: std::sync::RwLock::new(None),
             inner: Mutex::new(OwnerState {
                 daemon_declaration: super::daemon_settings::declaration(&capturer),
@@ -1276,7 +1278,6 @@ impl RuntimeOwner {
                 latest_explicit_settings_request: 0,
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
-                settings_review_errors_base: None,
                 last_settings_decline: None,
                 expired_plans: VecDeque::new(),
                 declarations: HashMap::new(),
@@ -3195,7 +3196,6 @@ impl RuntimeOwner {
             if unstamp {
                 state.pending_settings_card_reason = None;
                 state.settings_review_errors.clear();
-                state.settings_review_errors_base = None;
                 state.last_settings_decline = None;
                 state.stamp_channel_cutover = false;
                 state.take_over.clear();

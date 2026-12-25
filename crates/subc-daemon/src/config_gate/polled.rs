@@ -290,9 +290,7 @@ impl RuntimeOwner {
         if store.state == StoreState::Stamped {
             status.pending_settings_card = state.pending_settings_card_at(store.base_revision);
             status.pending_settings_card_reason = state.pending_settings_card_reason.clone();
-            if state.settings_review_errors_base == Some(store.base_revision) {
-                status.file_errors.clone_from(&state.settings_review_errors);
-            }
+            status.file_errors.clone_from(&state.settings_review_errors);
         }
         status.anchor_pending = store.anchor_pending;
         status.approval = status_inputs::approval(&state.store);

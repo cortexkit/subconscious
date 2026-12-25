@@ -74,6 +74,12 @@ pub(crate) struct AdmittedProgram {
     evidence: Option<crate::program_origin::ProgramOriginEvidence>,
 }
 
+impl AdmittedProgram {
+    pub(super) fn base(&self) -> &Digest {
+        &self.program_base
+    }
+}
+
 /// A module as the first-party mark sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarkView {

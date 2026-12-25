@@ -1054,7 +1054,7 @@ fn config_pending_settings_stale_review_refusals_are_not_published() {
 }
 
 #[test]
-fn config_pending_settings_status_omits_refusal_from_previous_base() {
+fn config_pending_settings_a_refusal_stays_in_the_status_until_the_file_is_looked_at_again() {
     use subc_control::config::{ConfigFileError, ConfigStatusFileError};
     let rig = Rig::new();
     let path = rig.path.join("cortexkit/a.jsonc");
@@ -1063,7 +1063,7 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
         br#"{"credential":{"vault_ref":"fixture"},"limit":1}"#,
     )
     .unwrap();
-    let owner = rig.owner("refusal-base-filter");
+    let owner = rig.owner("refusal-next-look");
     rig.declare(&owner, 10);
     rig.stamp(&owner);
     owner.complete_authority_exit_for_test(1).unwrap();
@@ -1074,7 +1074,11 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
         .set_settings_review_errors(before, vec![ConfigStatusFileError::new("a".into(), error)])
         .unwrap();
     assert_eq!(owner.polled_status().unwrap().file_errors.len(), 1);
-    std::fs::write(path, br#"{"credential":{"vault_ref":"fixture"},"limit":2}"#).unwrap();
+    std::fs::write(
+        &path,
+        br#"{"credential":{"vault_ref":"fixture"},"limit":2}"#,
+    )
+    .unwrap();
     let plan = owner
         .finish_plan(owner.prepare(PlanKind::Change).unwrap(), daemon_review)
         .unwrap();
@@ -1093,12 +1097,26 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
             2,
         )
         .unwrap();
-    let status = owner.polled_status().unwrap();
-    assert_ne!(status.base_revision, before);
-    assert!(status
-        .file_errors
-        .iter()
-        .all(|error| error.error.code != "module_review_refused"));
+    let refusals = || {
+        let status = owner.polled_status().unwrap();
+        assert_ne!(status.base_revision, before);
+        status
+            .file_errors
+            .iter()
+            .filter(|error| error.error.code == "module_review_refused")
+            .count()
+    };
+    assert_eq!(refusals(), 1, "nobody looked at the file since");
+    let looked_at = BTreeSet::from([path]);
+    owner
+        .clear_settings_review_success(before, &looked_at)
+        .unwrap();
+    assert_eq!(refusals(), 1, "that look was at an earlier approved state");
+    let base = owner.polled_status().unwrap().base_revision;
+    owner
+        .clear_settings_review_success(base, &looked_at)
+        .unwrap();
+    assert_eq!(refusals(), 0);
 }
 
 #[tokio::test]

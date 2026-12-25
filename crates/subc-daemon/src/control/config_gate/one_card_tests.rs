@@ -593,3 +593,119 @@ async fn config_one_card_never_asks_to_undo_a_yes_that_was_not_written() {
     assert_eq!(read(&fixture, B), "{\"other\":8,\"limit\":2}");
     stop(fixture, worker).await;
 }
+
+fn refusals(fixture: &Fixture) -> Vec<String> {
+    let status = fixture.owner.polled_status().unwrap();
+    status
+        .file_errors
+        .into_iter()
+        .filter(|row| row.error.code == "module_review_refused")
+        .map(|row| row.module_id)
+        .collect()
+}
+
+#[tokio::test]
+async fn config_one_card_comes_once_the_module_takes_a_value_that_it_refused() {
+    let mut fixture = rig(true).await;
+    let (seen, mut reviews) = mpsc::unbounded_channel();
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .config_review_test_seen = Some(seen);
+    let mut looks_at_b = || {
+        let mut looks = 0;
+        while let Ok(module) = reviews.try_recv() {
+            looks += usize::from(module == "b");
+        }
+        looks
+    };
+    let refuse = fixture.handler.config_review_test_refuse.clone();
+    refuse.lock().unwrap().insert("b".into());
+    let worker = start(&fixture).await;
+    write(&fixture, B, "{\"limit\":5}");
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert_eq!(refusals(&fixture), ["b"]);
+    assert_eq!(looks_at_b(), 1);
+
+    // Another approval leads to one more look, and the refusal stays.
+    set_here(&fixture, "a", "/limit", 3).await;
+    assert_eq!(refusals(&fixture), ["b"]);
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert_eq!(refusals(&fixture), ["b"]);
+    assert_eq!(looks_at_b(), 1, "a look must not lead to the next one");
+
+    // An update brings a version that knows the value.
+    refuse.lock().unwrap().clear();
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    let mut settings = limit();
+    settings["limit"]["description"] = json!("How many");
+    fixture.owner.disconnected(ConnectionId::new(21));
+    fixture
+        .owner
+        .declare(
+            ConnectionId::new(22),
+            "b",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                json!({
+                    "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
+                    "properties":settings, "unevaluatedProperties":false,
+                    "x-ck-layers":["user"], "x-ck-apply":"live"
+                }),
+                path(&fixture, B).to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(modules(&card), ["b"]);
+    assert!(refusals(&fixture).is_empty());
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_says_nothing_about_a_device_once_nothing_waits() {
+    let fixture = rig(true).await;
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let owner = fixture.owner.clone();
+    let waits = || owner.pending_settings_card_reason().unwrap().is_some();
+    wait_for("the change waits", Duration::from_secs(60), waits).await;
+    let plan = fixture
+        .owner
+        .finish_plan(
+            fixture.owner.prepare(PlanKind::Change).unwrap(),
+            daemon_review,
+        )
+        .unwrap();
+    approve_here(&fixture, &plan);
+    wait_for("nothing waits any more", Duration::from_secs(10), || {
+        !waits()
+    })
+    .await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(reason(&fixture), None);
+    assert_eq!(waiting_changes(&fixture).await, 0);
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_a_no_is_not_asked_again_after_another_approval() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    // The file can't be put back, so it still says what the person refused.
+    allow_writes(&fixture, false);
+    reply(&fixture, corr, &card, ConsentDecision::Declined);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    allow_writes(&fixture, true);
+    assert_eq!(read(&fixture, A), "{\"limit\":2}");
+    set_here(&fixture, "b", "/other", 7).await;
+    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    stop(fixture, worker).await;
+}

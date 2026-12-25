@@ -4,7 +4,7 @@ use crate::config_gate::settings_fingerprint::ReadVersion;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeSet, time::Duration};
-use subc_config::InputState;
+use subc_config::{Digest, InputState};
 use subc_control::config::ConfigControlResponse;
 use tokio::time::Instant;
 
@@ -18,6 +18,9 @@ pub(crate) struct SettingsFiles {
     // Keep only the identity and digest from each bounded read, never file bytes.
     observed: BTreeMap<PathBuf, std::result::Result<InputState, (String, String)>>,
     versions: std::sync::Mutex<BTreeMap<PathBuf, ReadVersion>>,
+    /// What the running module of a file declares about it, and which program
+    /// it is. Unknown while the module doesn't run.
+    declared: BTreeMap<PathBuf, Digest>,
     pub(super) write_back_pending: bool,
     incomplete: bool,
 }
@@ -29,6 +32,7 @@ impl SettingsFiles {
             versions.remove(path);
         }
         self.observed.extend(other.observed);
+        self.declared.extend(other.declared);
         versions.extend(other.versions.into_inner().unwrap());
         self.write_back_pending |= other.write_back_pending;
         self.incomplete |= other.incomplete;
@@ -37,6 +41,15 @@ impl SettingsFiles {
     /// Whether a change in this file would be noticed.
     pub(crate) fn watches(&self, path: &Path) -> bool {
         self.observed.get(path).is_some_and(|state| state.is_ok())
+    }
+
+    /// The files that are watched, unless some couldn't be looked for.
+    pub(crate) fn all_paths(&self) -> Option<BTreeSet<PathBuf>> {
+        (!self.incomplete).then(|| self.observed.keys().cloned().collect())
+    }
+
+    pub(super) fn declare(&mut self, path: PathBuf, declared: Digest) {
+        self.declared.insert(path, declared);
     }
 
     pub(super) fn mark_incomplete(&mut self) {
@@ -138,6 +151,8 @@ pub(crate) struct SettingsHistory {
     /// Whether a file was looked at before. What the first look finds may have
     /// changed at any time, also before the service started.
     seen: bool,
+    /// The approved state that the files were compared with last.
+    base: Option<u64>,
 }
 
 struct QuietTime {
@@ -150,6 +165,8 @@ struct SettingsRecord {
     phase: SettingsPhase,
     failures: usize,
     times: ChangeTimes,
+    /// What the file's module declared when it was looked at last.
+    declared: Option<Digest>,
 }
 
 /// When the service saw the first and the last change that isn't approved yet,
@@ -165,7 +182,8 @@ enum SettingsPhase {
     /// Changed, and the common quiet time isn't over.
     Changed,
     /// The change waits for the given time after a failure. None waits for
-    /// another edit after a refusal, a decision, or no proposal.
+    /// another edit, another approved state or another declaration of the module.
+    /// That is so after a refusal or a decision, and if nothing had changed.
     Quiet(Option<Instant>),
     Ready,
     /// Doesn't fit on a card with the others. Its turn comes when that card is
@@ -185,7 +203,9 @@ enum SettingsPhase {
     /// The card ended without an answer on a surface that can't keep it. It
     /// joins the next card, or gets one when a surface connects anew.
     Unanswered,
-    Kept(subc_config::Digest),
+    /// A person said no, and the file is still as it was. Only another edit is a
+    /// new question.
+    Kept(Option<subc_config::Digest>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +244,9 @@ pub(crate) enum SettingsEvent {
         result: SettingsCardResult,
     },
     BaseChanged(u64),
+    /// What the file is compared with changed: the approved settings, or what
+    /// its module declares.
+    LookAgain,
 }
 
 #[derive(Clone)]
@@ -231,6 +254,7 @@ pub(crate) enum SettingsReviewResult {
     Ready,
     Unfinished,
     Settled,
+    Kept,
     Held,
     Retry(Instant),
     WaitForDevice { order: u64, retry_at: Instant },
@@ -275,6 +299,7 @@ impl SettingsHistory {
                             first_ms,
                             last_ms: seen_ms,
                         },
+                        declared: None,
                     },
                 );
             }
@@ -331,6 +356,7 @@ impl SettingsHistory {
                             group.map_or(Phase::Ready, Phase::WaitingForDevice)
                         }
                         SettingsReviewResult::Settled => Phase::Quiet(None),
+                        SettingsReviewResult::Kept => Phase::Kept(None),
                         SettingsReviewResult::Held => Phase::Held,
                         SettingsReviewResult::Retry(now) => {
                             let retry_at = retry(record, now);
@@ -365,7 +391,7 @@ impl SettingsHistory {
                 Event::CardDecided { digest, result },
             ) if current == digest => match result {
                 SettingsCardResult::Settled => Phase::Quiet(None),
-                SettingsCardResult::Kept => Phase::Kept(digest),
+                SettingsCardResult::Kept => Phase::Kept(Some(digest)),
                 SettingsCardResult::Withdrawn => Phase::Ready,
                 SettingsCardResult::Held => Phase::Held,
                 SettingsCardResult::Unanswered => Phase::Unanswered,
@@ -381,11 +407,22 @@ impl SettingsHistory {
                     digest,
                     result: SettingsCardResult::Settled,
                 },
-            ) if current == digest => Phase::Quiet(None),
+            ) if current.as_ref() == Some(&digest) => Phase::Quiet(None),
             (
                 Phase::Reviewing { base, .. } | Phase::Open { base, .. },
                 Event::BaseChanged(current),
             ) if base != current => Phase::Ready,
+            (
+                Phase::Quiet(_)
+                | Phase::Held
+                | Phase::WaitingForDevice(_)
+                | Phase::WaitingForDesktop(_)
+                | Phase::Unanswered,
+                Event::LookAgain,
+            ) => {
+                record.failures = 0;
+                Phase::Ready
+            }
             (phase, _) => phase,
         };
     }
@@ -427,6 +464,27 @@ impl SettingsHistory {
             });
         }
         changed
+    }
+
+    /// Take in the approved state that the files are compared with now, and what
+    /// their modules declare. Only a change in either of them leads to another
+    /// review of the files. A review approves nothing, so it never leads to the
+    /// next one by itself.
+    pub(crate) fn compare_with(&mut self, base: u64, files: &SettingsFiles) {
+        self.all(SettingsEvent::BaseChanged(base));
+        if self.base.replace(base).is_some_and(|before| before != base) {
+            self.all(SettingsEvent::LookAgain);
+        }
+        let mut declared_anew = Vec::new();
+        for (path, declared) in &files.declared {
+            if let Some(record) = self.files.get_mut(path) {
+                let before = record.declared.replace(declared.clone());
+                if before.is_some_and(|before| before != *declared) {
+                    declared_anew.push(path.clone());
+                }
+            }
+        }
+        self.each(declared_anew, SettingsEvent::LookAgain);
     }
 
     /// End the common quiet time and the waits after failures that are over.
@@ -676,6 +734,88 @@ mod tests {
         assert_eq!(history.files[&b].phase, SettingsPhase::Quiet(None));
     }
 
+    #[test]
+    fn config_pending_settings_another_approved_state_ends_every_wait_but_a_no_and_an_edit() {
+        let now = Instant::now();
+        let wait = DeviceWait {
+            order: 1,
+            retry_at: now,
+        };
+        let digest = subc_config::raw_digest(b"plan");
+        let path = PathBuf::from("/A/a.jsonc");
+        let after = |phase: &SettingsPhase, look: &dyn Fn(&mut SettingsHistory)| {
+            let mut history = SettingsHistory::default();
+            history.apply(
+                path.clone(),
+                SettingsEvent::Edit {
+                    fingerprint: InputState::Absent,
+                    seen_ms: None,
+                },
+            );
+            history.compare_with(7, &SettingsFiles::default());
+            history.files.get_mut(&path).unwrap().phase = phase.clone();
+            look(&mut history);
+            history.files[&path].phase.clone()
+        };
+        let another_base = |history: &mut SettingsHistory| {
+            history.compare_with(8, &SettingsFiles::default());
+        };
+        let same_base = |history: &mut SettingsHistory| {
+            for _ in 0..3 {
+                history.compare_with(7, &SettingsFiles::default());
+            }
+        };
+        for phase in [
+            SettingsPhase::Quiet(None),
+            SettingsPhase::Quiet(Some(now + HOUR)),
+            SettingsPhase::Held,
+            SettingsPhase::WaitingForDevice(wait),
+            SettingsPhase::WaitingForDesktop("on this computer"),
+            SettingsPhase::Unanswered,
+            SettingsPhase::Open {
+                digest: digest.clone(),
+                base: 7,
+            },
+        ] {
+            assert_eq!(after(&phase, &another_base), SettingsPhase::Ready);
+            assert_eq!(after(&phase, &same_base), phase);
+        }
+        for phase in [
+            SettingsPhase::Changed,
+            SettingsPhase::Kept(Some(digest)),
+            SettingsPhase::Kept(None),
+        ] {
+            assert_eq!(after(&phase, &another_base), phase);
+        }
+    }
+
+    #[test]
+    fn config_pending_settings_only_another_declaration_ends_a_refusal() {
+        let (mut history, a, b, _) = review_pair();
+        for path in [&a, &b] {
+            history.files.get_mut(path).unwrap().phase = SettingsPhase::Quiet(None);
+        }
+        let declares = |a_declares: Option<&[u8]>| SettingsFiles {
+            declared: a_declares
+                .map(|bytes| (a.clone(), subc_config::raw_digest(bytes)))
+                .into_iter()
+                .chain([(b.clone(), subc_config::raw_digest(b"b"))])
+                .collect(),
+            ..SettingsFiles::default()
+        };
+        // The module stops and comes back as it was.
+        for declared in [Some(b"one".as_slice()), None, Some(b"one")] {
+            history.compare_with(7, &declares(declared));
+            assert_eq!(history.files[&a].phase, SettingsPhase::Quiet(None));
+        }
+        history.compare_with(7, &declares(Some(b"two")));
+        assert_eq!(history.files[&a].phase, SettingsPhase::Ready);
+        assert_eq!(history.files[&b].phase, SettingsPhase::Quiet(None));
+        history.files.get_mut(&a).unwrap().phase = SettingsPhase::Quiet(None);
+        history.compare_with(7, &declares(Some(b"two")));
+        assert_eq!(history.files[&a].phase, SettingsPhase::Quiet(None));
+    }
+
     fn state(bytes: &[u8]) -> std::result::Result<InputState, (String, String)> {
         Ok(InputState::Present {
             digest: subc_config::raw_digest(bytes),
@@ -683,6 +823,7 @@ mod tests {
     }
 
     const QUIET: Duration = Duration::from_secs(30);
+    const HOUR: Duration = Duration::from_secs(3600);
 
     fn after(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)

@@ -1534,6 +1534,12 @@ never get such a card.
   never more than one.
 - **A "no" puts the approved bytes back** for the files on the card. A change made
   after the card was filed stays and gets its own turn.
+- **Another approval, or another version of a module,** makes the service look at
+  every file again, except those on the card and those that a person said no to. A
+  value that the running version of a module refused then gets its card if the new
+  version takes it. If not, it's refused again without a card, and the error stays
+  in `status.file_errors` all the time. A file that says what is approved now
+  settles without a word.
 - **No answer is no "no".** The files stay as they are and the change goes on
   waiting. How long a card stays, and when the service asks again, is under
   [Approval cards on a paired device](#approval-cards-on-a-paired-device).

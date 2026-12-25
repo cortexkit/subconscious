@@ -218,10 +218,6 @@ impl RuntimeOwner {
         if store_state != StoreState::Stamped || body.base_revision != review_base {
             return Ok(false);
         }
-        if state.settings_review_errors_base != Some(review_base) {
-            state.settings_review_errors.clear();
-            state.settings_review_errors_base = Some(review_base);
-        }
         state.settings_review_errors.retain(|previous| {
             !errors
                 .iter()
@@ -237,15 +233,17 @@ impl RuntimeOwner {
             .then_some(snapshot.projection.status.base_revision)
     }
 
+    /// Forget the refusals of files that changed since, and of those that aren't
+    /// watched any more, if `watched` is known.
     pub(crate) fn clear_changed_settings_review_errors(
         &self,
         changed: &BTreeSet<PathBuf>,
+        watched: Option<&BTreeSet<PathBuf>>,
     ) -> Result<()> {
         self.lock()?.settings_review_errors.retain(|row| {
-            row.error
-                .path
-                .as_deref()
-                .is_none_or(|path| !changed.contains(Path::new(path)))
+            row.error.path.as_deref().map(Path::new).is_none_or(|path| {
+                !changed.contains(path) && watched.is_none_or(|paths| paths.contains(path))
+            })
         });
         Ok(())
     }
@@ -257,10 +255,7 @@ impl RuntimeOwner {
     ) -> Result<()> {
         let mut state = self.lock()?;
         let (store, body) = state.store.loaded_admission_state();
-        if store == StoreState::Stamped
-            && body.base_revision == base
-            && state.settings_review_errors_base == Some(base)
-        {
+        if store == StoreState::Stamped && body.base_revision == base {
             state.settings_review_errors.retain(|row| {
                 row.error
                     .path
@@ -894,7 +889,7 @@ impl RuntimeOwner {
     pub(crate) async fn pending_settings_fingerprints(
         self: &std::sync::Arc<Self>,
     ) -> Result<Option<(u64, SettingsFiles)>> {
-        let Some((base, paths, modules, registry_required, daemon_approved)) = self
+        let Some((base, paths, modules, declared, registry_required, daemon_approved)) = self
             .on_blocking(|owner| {
                 owner.poll_daemon_settings()?;
                 let state = owner.lock()?;
@@ -922,17 +917,19 @@ impl RuntimeOwner {
                     .iter()
                     .filter_map(|key| match key {
                         InputKey::Layer { module, path } if modules.contains(module) => {
-                            Some(PathBuf::from(path))
+                            Some((PathBuf::from(path), module.clone()))
                         }
                         _ => None,
                     })
-                    .collect::<BTreeSet<_>>();
+                    .collect::<BTreeMap<_, _>>();
+                let declared = owner.running_declarations(&state, &modules);
                 let daemon_approved =
                     keys.contains(&super::super::daemon_settings::user_key(&owner.capturer));
                 Ok(Some((
                     body.base_revision,
                     paths,
                     modules,
+                    declared,
                     capture_plan::known_projects(body),
                     daemon_approved,
                 )))
@@ -941,9 +938,15 @@ impl RuntimeOwner {
         else {
             return Ok(None);
         };
+        let user_declared = declared.clone();
         let mut files = self
             .on_blocking(move |owner| {
-                let mut files = fingerprint_paths(paths);
+                let mut files = fingerprint_paths(paths.keys().cloned());
+                for (path, module) in paths {
+                    if let Some(declared) = user_declared.get(&module) {
+                        files.declare(path, declared.clone());
+                    }
+                }
                 let path = super::super::daemon_settings::path(&owner.capturer);
                 let file = CapturedFile::open(&path);
                 if daemon_approved || !file.as_ref().is_ok_and(|file| file.bytes.is_none()) {
@@ -971,6 +974,11 @@ impl RuntimeOwner {
                             .iter()
                             .map(|module| layer_path(Path::new(root), module))
                             .collect::<Vec<_>>();
+                        for (module, path) in modules.iter().zip(&paths) {
+                            if let Some(declared) = declared.get(module) {
+                                files.declare(path.clone(), declared.clone());
+                            }
+                        }
                         work.insert(PathBuf::from(root), paths);
                     }
                     if let Some(pool) = self.capturer.projects.root_io() {
@@ -1010,6 +1018,49 @@ impl RuntimeOwner {
             }
         }
         Ok(Some((base, files)))
+    }
+
+    /// What each running module declares and which program it was started from,
+    /// as one digest. A module can accept a value that it refused before only if
+    /// one of them changed.
+    fn running_declarations(
+        &self,
+        state: &OwnerState,
+        modules: &BTreeSet<String>,
+    ) -> BTreeMap<String, Digest> {
+        let mut known = self
+            .running_declarations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        known.retain(|module, (connection, _)| {
+            state.active_declarations.get(module) == Some(connection)
+        });
+        for module in modules {
+            let Some(connection) = state.active_declarations.get(module) else {
+                continue;
+            };
+            if known.contains_key(module) {
+                continue;
+            }
+            // Both are fixed for a connection, so each is hashed only once.
+            let Some((_, declaration)) = state.declarations.get(connection) else {
+                continue;
+            };
+            let program = state
+                .delivery
+                .program_of(*connection)
+                .map(super::admission::AdmittedProgram::base);
+            if let Ok(bytes) = serde_json::to_vec(&(declaration, program)) {
+                known.insert(
+                    module.clone(),
+                    (*connection, subc_config::raw_digest(&bytes)),
+                );
+            }
+        }
+        known
+            .iter()
+            .map(|(module, (_, declared))| (module.clone(), declared.clone()))
+            .collect()
     }
 
     #[cfg(all(test, target_os = "linux"))]

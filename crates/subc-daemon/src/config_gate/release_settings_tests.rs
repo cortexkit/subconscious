@@ -3,6 +3,7 @@
 //! looks at the first values the new version gets.
 
 use super::*;
+use std::sync::Arc;
 use subc_control::config::{
     setting_note_codes as notes, ConfigControlResponse, ConfigSettingNote, ConfigShowReply,
 };
@@ -26,7 +27,7 @@ fn number(default: i64) -> serde_json::Value {
 /// A module whose versions differ in their settings.
 struct Module {
     computer: Computer,
-    owner: Option<RuntimeOwner>,
+    owner: Option<Arc<RuntimeOwner>>,
     connection: u64,
     made: u64,
 }
@@ -44,7 +45,7 @@ impl Module {
         }
         computer.keep(10, "1.0.0");
         computer.install("1.0.0");
-        let owner = computer.rig.owner("settings");
+        let owner = Arc::new(computer.rig.owner("settings"));
         computer.rig.declare(&owner, 10);
         computer.rig.stamp(&owner);
         let mut module = Self {
@@ -166,7 +167,7 @@ impl Module {
 
     fn restart_service(&mut self) {
         self.owner = None;
-        self.owner = Some(self.computer.rig.owner("settings-restarted"));
+        self.owner = Some(Arc::new(self.computer.rig.owner("settings-restarted")));
     }
 
     /// The value in force, its source and the notes of `config.show`.
@@ -571,6 +572,62 @@ fn a_line_that_only_the_new_version_understands_waits() {
     assert_eq!(module.show().0, json!({"limit": 5, "added": 99}));
     assert!(!module.waits());
     module.assert_note("/added", notes::NEW, "New in version 1.4.0.");
+}
+
+/// The service looks at the file again when the new version starts, although
+/// nobody touched the file since the version before refused it.
+#[tokio::test]
+async fn a_line_that_only_the_new_version_understands_is_asked_about_after_the_update() {
+    use crate::supervise::{RestartPolicy, Supervisor, SupervisorHandle};
+    let computer =
+        computer!(a_line_that_only_the_new_version_understands_is_asked_about_after_the_update);
+    let mut module = Module::new(
+        computer,
+        json!({"limit": number(1)}),
+        Some(json!({"limit": 5})),
+    );
+    let owner = module.owner.clone().unwrap();
+    let registry = Arc::new(crate::Registry::default());
+    let handle = SupervisorHandle::new();
+    let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+        .with_handle(handle.clone())
+        .with_config_runtime(owner.clone());
+    let mut handler = crate::ControlHandler::new(registry)
+        .with_supervisor(handle)
+        .with_supervisor_rescan(
+            supervisor,
+            module.computer.rig.path.join("subc.jsonc"),
+            None,
+        )
+        .with_config_runtime(owner.clone());
+    handler.config_review_test_reply = Some(subc_protocol::config::ConfigReviewReply::new(
+        vec![],
+        vec![],
+    ));
+    tokio::time::pause();
+    let worker = Arc::new(handler).spawn_pending_settings_worker().unwrap();
+    // Without a phone, the reason why no card came shows that one is due.
+    let asks = || owner.pending_settings_card_reason().unwrap().is_some();
+    module.write(json!({"limit": 5, "added": 99}));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert!(!asks(), "the approved version refuses the line");
+    assert_eq!(
+        module.update("1.4.0", json!({"limit": number(1), "added": number(3)})),
+        Some(json!({"limit": 5, "added": 3}))
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !asks() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the line must wait for an approval");
+    module.apply(module.approve());
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!asks());
+    assert_eq!(module.show().0, json!({"limit": 5, "added": 99}));
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
 }
 
 #[test]

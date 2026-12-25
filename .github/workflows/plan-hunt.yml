@@ -1,0 +1,27 @@
+name: Plan hunt
+
+# Repeats the scenarios in which the service loses power. It runs only on preview branches.
+on:
+  push:
+    branches: ['preview/**']
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    name: Repeat (${{ matrix.runner }} ${{ matrix.n }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest]
+        n: [1, 2, 3]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - run: bash scripts/plan-hunt.sh

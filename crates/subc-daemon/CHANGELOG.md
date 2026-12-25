@@ -21,6 +21,14 @@
 - `supervisor.rescan` and `supervisor.rescan_checked` apply every change that they can. If modules fail, `rescan_failed` names each one with its reason, separated by "; ". Until now, the first failure kept the changes after it from being applied.
 - `supervisor.reload` gives the new process the module's `register_timeout_s` to register, as every other start does. Until now it ended the process after one second, and always for a module with `protocol: "none"`, which never registers and isn't waited for any more. Other modules can be started and stopped in the meantime.
 - The service's HTTP health checks send their request without delay.
+## 0.73.2
+
+- A setting that you approved is no longer undone by the next card. While another, unapproved change waited in the same settings file, the service stored your yes but didn't write it into the file, and the card for the other change then asked to set yours back. Your value now goes into the file next to the change that waits, in a workspace's file, too, and the card lists only that change.
+- A full disk no longer stops new sessions and module starts until CortexKit is restarted. Only the step that couldn't be written fails, with the reason, and the next one works again. The same holds when the approved settings or their keychain item can't be read for a moment. The service no longer reports such a failed read as a change that somebody made to them.
+- A settings change that a module refused gets its card once the module's update knows the value, and also after another approval. Before, nobody was asked again until CortexKit was restarted, and the error disappeared from the status.
+- The status no longer says that a change waits for a device after you approved it on the computer.
+- An approved setting whose file couldn't be written, because the disk was full or CortexKit ended in between, is written later by itself. Before, a card asked to undo it if no settings page was open or something else was approved in the meantime.
+- At the safety level Open, an agent's settings change always waits for you. Until now it applied at once if it changed more than 64 settings, or if no card could come to a phone. More than 64 settings in one change are refused (`approval_plan_too_large`), and without a phone the question comes on the computer and names the program.
 
 ## 0.73.1
 

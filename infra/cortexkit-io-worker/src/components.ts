@@ -34,9 +34,9 @@ export interface ComponentSpec {
   withheldReleases?: Readonly<Record<string, string>>;
 }
 
-// Enable after the first desktop release publishes its ZIPs and checksums. Until
-// then no computer is offered the Alfonso app.
-export const ALFONSO_DESKTOP_RELEASE_PUBLISHED = false;
+// While this is false, no computer is offered the Alfonso app. True with the first
+// public Alfonso release: before that exists, the list only lacks the app.
+export const ALFONSO_DESKTOP_RELEASE_PUBLISHED = true;
 export const ALFONSO_DESKTOP_RELEASE: ComponentSpec = {
   id: "alfonso-desktop", repository: "cortexkit/alfonso-desktop", resolve: "latest-non-draft",
 };

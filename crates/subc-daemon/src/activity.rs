@@ -293,9 +293,12 @@ impl ActivityLedger {
 
     pub(crate) async fn configure(&self, config: ActivityConfig) -> Result<(), &'static str> {
         let shared = self.shared.clone();
-        tokio::task::spawn_blocking(move || shared.lock()?.as_mut().unwrap().configure(config))
-            .await
-            .unwrap_or(Err(ACTIVITY_UNAVAILABLE))
+        let errors = self.read_errors.clone();
+        tokio::task::spawn_blocking(move || {
+            shared.lock()?.as_mut().unwrap().configure(config, &errors)
+        })
+        .await
+        .unwrap_or(Err(ACTIVITY_UNAVAILABLE))
     }
 
     pub(crate) async fn record(
@@ -374,6 +377,7 @@ struct Writer {
     sink: Option<cortexkit_log::LineSink>,
     path: PathBuf,
     config: ActivityConfig,
+    history: history::History,
     next_seq: u64,
     first_seq: u64,
     incarnation: String,
@@ -398,25 +402,27 @@ impl Writer {
                 return Err(io::Error::other("injected open failure"));
             }
             let sink = open_sink(&path, config)?;
-            let highest = retained_max(&path, config.retention().keep, read_errors)?;
-            Ok((
-                sink,
-                highest
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("activity seq exhausted"))?,
-            ))
+            let mut history = history::History::default();
+            history.refresh(&path, config.retention().keep, read_errors)?;
+            let next_seq = history
+                .highest_seq()
+                .unwrap_or_default()
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("activity seq exhausted"))?;
+            Ok((sink, history, next_seq))
         })();
-        let (sink, next_seq) = match opened {
-            Ok((sink, seq)) => (Some(sink), seq),
+        let (sink, history, next_seq) = match opened {
+            Ok((sink, history, seq)) => (Some(sink), history, seq),
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "activity ledger unavailable");
-                (None, 1)
+                (None, history::History::default(), 1)
             }
         };
         Self {
             sink,
             path,
             config,
+            history,
             next_seq,
             first_seq: next_seq,
             incarnation,
@@ -457,23 +463,28 @@ impl Writer {
             details: append.request.details.clone().unwrap_or_default(),
             actor: append.actor.clone(),
         };
-        let written = (|| -> io::Result<()> {
+        let written = (|| -> io::Result<u64> {
             #[cfg(test)]
             if self.hooks.write_failure {
                 return Err(io::Error::other("injected write failure"));
             }
-            let bytes = serde_json::to_vec(&entry).map_err(io::Error::other)?;
+            let mut line = serde_json::to_vec(&entry).map_err(io::Error::other)?;
+            line.push(b'\n');
             self.sink
                 .as_mut()
                 .ok_or_else(|| io::Error::other("activity sink unavailable"))?
-                .write_line(&bytes)
+                .write_line(&line)?;
+            Ok(line.len() as u64)
         })();
-        if let Err(error) = written {
-            // A partial write must not be followed by another append until reopen
-            // repairs its boundary. Failed attempts also leave rate credit intact.
-            self.sink = None;
-            tracing::warn!(kind = %entry.kind, %error, "activity append failed");
-            return Err(ACTIVITY_UNAVAILABLE);
+        match written {
+            Ok(len) => self.history.appended(&self.path, &entry, len),
+            Err(error) => {
+                // A partial write must not be followed by another append until reopen
+                // repairs its boundary. Failed attempts also leave rate credit intact.
+                self.sink = None;
+                tracing::warn!(kind = %entry.kind, %error, "activity append failed");
+                return Err(ACTIVITY_UNAVAILABLE);
+            }
         }
         if append.lifecycle.is_none() {
             bucket.credit_ms -= 100;
@@ -538,7 +549,11 @@ impl Writer {
         })
     }
 
-    fn configure(&mut self, config: ActivityConfig) -> Result<(), &'static str> {
+    fn configure(
+        &mut self,
+        config: ActivityConfig,
+        read_errors: &AtomicU64,
+    ) -> Result<(), &'static str> {
         if config == self.config {
             return Ok(());
         }
@@ -546,8 +561,20 @@ impl Writer {
             tracing::warn!(%error, "activity retention update failed");
             ACTIVITY_UNAVAILABLE
         })?;
+        if self.sink.is_none() {
+            // The write that failed may have moved only some of the files.
+            self.history = history::History::default();
+        }
         self.sink = Some(sink);
         self.config = config;
+        if let Err(error) =
+            self.history
+                .refresh(&self.path, self.config.retention().keep, read_errors)
+        {
+            // The next start of a module tries again.
+            tracing::warn!(%error, "activity history could not be read again");
+            self.history = history::History::default();
+        }
         Ok(())
     }
 
@@ -661,31 +688,16 @@ fn generation_path(path: &Path, generation: u8) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn retained_max(path: &Path, keep: u8, read_errors: &AtomicU64) -> io::Result<u64> {
-    let mut highest = 0;
-    for generation in 0..=keep {
-        let file = match File::open(generation_path(path, generation)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        for line in BufReader::new(file).split(b'\n') {
-            match serde_json::from_slice::<ActivityEntry>(&line?) {
-                Ok(entry) => highest = highest.max(entry.seq),
-                Err(error) => {
-                    read_errors.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(%error, "skipping unparseable activity line");
-                }
-            }
-        }
-    }
-    Ok(highest)
-}
-
 #[cfg(test)]
 #[path = "activity_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "activity_history_tests.rs"]
+mod history_tests;
+
+#[path = "activity_history.rs"]
+mod history;
 #[path = "activity_lifecycle.rs"]
 mod lifecycle;
 

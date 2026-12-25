@@ -54,6 +54,46 @@ class Case(unittest.TestCase):
         return errors
 
 
+class ChecksTests(Case):
+    def checks(self, *runs):
+        rows = [
+            {"id": number, "head_sha": COMMIT, "event": "push", "status": "completed", "conclusion": "success",
+             "html_url": f"https://example.invalid/{number}", **changes}
+            for number, changes in enumerate(runs, 1)
+        ]
+        return "judge-checks", self.json("checks.json", {"workflow_runs": rows}), COMMIT
+
+    def test_the_commits_own_green_run_is_needed(self):
+        self.assert_passes(*self.checks({}))
+        self.assert_refused("has no run of ci.yml", *self.checks())
+        self.assert_refused("has no run of ci.yml", *self.checks({"head_sha": OTHER}))
+        self.assert_refused("has no run of ci.yml", *self.checks({"event": "pull_request"}))
+        self.assert_refused("still run", *self.checks({"status": "in_progress", "conclusion": None}))
+
+    def test_the_newest_run_counts(self):
+        self.assert_passes(*self.checks({"conclusion": "failure"}, {}))
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            self.assert_refused(f"didn't pass ({conclusion})", *self.checks({}, {"conclusion": conclusion}))
+
+
+class TestedSumsTests(Case):
+    def sums(self, message):
+        sums = self.root / "SHA256SUMS"
+        sums.write_bytes(b"sums\n")
+        return "tested-sums", self.json("tag.json", {"message": message}), sums
+
+    def test_the_tag_names_the_files_that_were_tested(self):
+        self.assert_passes(*self.sums(f"v\n\nCandidate-Run: {RUN}\n\nCandidate-Sums: {sha(b'sums' + bytes([10]))}\n"))
+
+    def test_files_built_after_the_tests_are_refused(self):
+        self.assert_refused("aren't the tested ones", *self.sums(f"Candidate-Sums: {sha(b'other')}"))
+
+    def test_a_tag_without_one_whole_digest_is_refused(self):
+        whole = f"Candidate-Sums: {sha(b'sums' + bytes([10]))}"
+        for message in ("v", whole[:-1], f"{whole}\n{whole}"):
+            self.assert_refused("must have one line 'Candidate-Sums:", *self.sums(message))
+
+
 class TagTests(Case):
     def candidate(self, message, commit=COMMIT, kind="commit"):
         tag = self.json("tag.json", {"message": message, "object": {"type": kind, "sha": commit}})
@@ -322,7 +362,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("--draft=false", last)
         self.assertEqual(job.count("--draft=false"), 1)
         order = [job.index(f"core_candidate.py {command} ") for command in
-                 ("tag-object", "candidate-run", "judge-run", "check-files", "check-draft")]
+                 ("judge-checks", "tag-object", "candidate-run", "judge-run", "tested-sums", "check-files", "check-draft")]
         self.assertEqual(order, sorted(order))
 
     def test_every_job_that_builds_runs_only_when_started_by_hand(self):

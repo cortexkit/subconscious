@@ -3,6 +3,7 @@
 ## 0.25.40
 
 - `ck hub status` says why this computer isn't connected to your main computer, for example because it is signed out of CortexKit, and what to do. It said "hub link unknown". This needs `ck-bus` 0.13.99; with an older one, the words stay as they were. With `--json`, the sentence is the new optional member `message` of this computer's row.
+- Windows: after a setup or an update in a window that runs as administrator, `ck upgrade` waits for Alfonso as usual, `ck doctor` can call its helper, and an update can be taken back. Windows gives such files to the administrators, and `ck` refused them as somebody else's.
 
 ## 0.25.39
 

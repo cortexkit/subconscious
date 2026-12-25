@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.92
+
+- On Windows, `windows_acl::verify_current_owner` accepts files that SYSTEM or Administrators own, as `verify_owner_only` does. A program that a person runs as administrator makes its files that way.
+
 ## 0.1.91
 
 - On macOS, `code_signature` and `SuspendedSignature` accept the program of an app. Its code directory has the hashes of the app's `Info.plist` and of its resources, which lie outside the program. Until now such a program counted as one with a broken signature.

@@ -178,10 +178,7 @@ fn validator_accepts_administrators_owner_when_token_can_assign_one() {
         Err(error) => panic!("assign Administrators owner: {error}"),
     }
     verify_owner_only(&file).unwrap();
-    assert_eq!(
-        verify_current_owner(&path, false).unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
-    );
+    verify_current_owner(&path, false).unwrap();
 }
 
 /// BUILTIN\Users is an ordinary group: a file it owns could be re-permissioned by
@@ -201,6 +198,10 @@ fn validator_rejects_foreign_owner_when_token_can_assign_one() {
     }
     assert_eq!(
         verify_owner_only(&file).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        verify_current_owner(&path, false).unwrap_err().kind(),
         io::ErrorKind::PermissionDenied
     );
 }

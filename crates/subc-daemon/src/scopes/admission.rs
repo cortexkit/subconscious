@@ -8,7 +8,10 @@ use subc_protocol::{
 };
 
 pub(crate) enum AdmissionMode<'a> {
-    Open,
+    /// An ordinary open, with the roles that it selects.
+    Open(Option<&'a BTreeMap<String, String>>),
+    /// Whether a stored tool call may still be made. It names no role, so the exception
+    /// for hook routes never applies.
     Authorize(&'a RouteAuthorizeExpected),
 }
 
@@ -140,13 +143,14 @@ pub(crate) fn check_deny_edge(
 
 fn check_stamp_support(
     admission: &ScopeAdmission,
+    role_versions: Option<&BTreeMap<String, String>>,
     target: &RouteRegistration,
 ) -> Result<(), ScopeAdmissionRefusal> {
     let id = &target.module_id;
     let capabilities = target.capabilities.as_ref();
     check_target_required_stamp(admission.stamp_required, id, capabilities)?;
     check_target_flow_support(&admission.stamp, id, capabilities)?;
-    check_target_agent_run_support(&admission.stamp, id, capabilities)
+    check_target_agent_run_support(&admission.stamp, role_versions, id, capabilities)
 }
 
 /// Both callers use the same predicates. Open keeps its historical precedence
@@ -172,13 +176,13 @@ pub(crate) fn admit_route(
     mode: AdmissionMode<'_>,
 ) -> Result<RouteAdmission, Refusal> {
     match mode {
-        AdmissionMode::Open => {
+        AdmissionMode::Open(role_versions) => {
             let registration = target_registration(registry, target)?;
             check_deny_edge(registry, principal, registration)?;
             let scope = selector
                 .map(|selector| {
                     let admission = scopes.admit(principal, target, selector, owner_configured)?;
-                    check_stamp_support(&admission, registration)?;
+                    check_stamp_support(&admission, role_versions, registration)?;
                     Ok::<_, ScopeAdmissionRefusal>(admission)
                 })
                 .transpose()?;
@@ -232,7 +236,7 @@ pub(crate) fn admit_route(
             check_target_published(registry, registration)?;
             check_deny_edge(registry, principal, registration)?;
             let admission = ScopeTable::admission_stamp(owner, scope, selector);
-            check_stamp_support(&admission, registration)?;
+            check_stamp_support(&admission, None, registration)?;
             Ok(RouteAdmission {
                 scope: Some(admission),
                 content_version: Some(content_version(scope, selector, principal)),

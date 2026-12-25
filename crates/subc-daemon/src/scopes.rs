@@ -539,18 +539,48 @@ pub(crate) fn is_worker_run(stamp: &ScopeStamp) -> bool {
     stamp.attributes.run_id.is_some() && stamp.attributes.agent_id.is_none()
 }
 
+/// The role whose provider judges tool calls through hooks, with its version, as the
+/// public contract `cortexkit-role-step-transform-provider` names them.
+const HOOK_ROLE: (&str, &str) = ("step-transform-provider", "v2");
+/// The capability with which a manifest says that it provides [`HOOK_ROLE`].
+const HOOK_ROLE_CAPABILITY: &str = "step-transform-provider/v2";
+
+/// Whether a route is for hooks and nothing else: it selects only the hook role, and
+/// the target provides that role.
+///
+/// The run gates protect a module that acts for a Fonso: one that doesn't know runs
+/// could take a program's call for the Fonso's own. On a hook route the target acts for
+/// nobody. It judges a call that another module carries out, and its contract says that
+/// a module which runs programs asks it about their calls, too. A route that selects any
+/// other role as well can carry tool calls, so it keeps the gates.
+fn is_hook_route(
+    role_versions: Option<&BTreeMap<String, String>>,
+    capabilities: Option<&CapabilityDeclarations>,
+) -> bool {
+    let (role, version) = HOOK_ROLE;
+    role_versions.is_some_and(|selected| {
+        selected.len() == 1 && selected.get(role).is_some_and(|chosen| chosen == version)
+    }) && capabilities.is_some_and(|caps| {
+        caps.provides
+            .iter()
+            .any(|provided| provided == HOOK_ROLE_CAPABILITY)
+    })
+}
+
 /// A run requires `call-modes/v1` or, during migration, `agent-run-scopes/v1`.
 /// Delegating runs require `call-modes/v1`: legacy providers assumed a run never
 /// carries its Fonso's authority, so decoding the stamp alone is not sufficient.
 /// A worker run requires `worker-runs/v1` and nothing else admits it: both older
 /// capabilities were written assuming a run carries its Fonso's identity, so a
 /// provider declaring only those could read a run without `agent_id` wrongly.
+/// A hook route needs none of them, see [`is_hook_route`].
 pub(crate) fn check_target_agent_run_support(
     stamp: &ScopeStamp,
+    role_versions: Option<&BTreeMap<String, String>>,
     target_module: &str,
     capabilities: Option<&CapabilityDeclarations>,
 ) -> Result<(), ScopeAdmissionRefusal> {
-    if stamp.attributes.run_id.is_none() {
+    if stamp.attributes.run_id.is_none() || is_hook_route(role_versions, capabilities) {
         return Ok(());
     }
     let provides = |wanted: &str| {

@@ -1808,7 +1808,7 @@ impl ControlHandler {
                     &target_module_id,
                     Some(selector),
                     owner_configured,
-                    crate::scopes::admission::AdmissionMode::Open,
+                    crate::scopes::admission::AdmissionMode::Open(role_versions.as_ref()),
                 )
                 .map(|route| {
                     let admission = route.scope.expect("scoped admission");
@@ -2075,6 +2075,7 @@ impl ControlHandler {
             .and_then(|()| {
                 crate::scopes::check_target_agent_run_support(
                     stamp,
+                    role_versions.as_ref(),
                     &target_module_id,
                     relay_capabilities,
                 )

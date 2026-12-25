@@ -580,3 +580,152 @@ async fn worker_run_bind_admitted_to_worker_runs_declarer_with_attribution_only(
         );
     }
 }
+
+const HOOKS: &str = "step-transform-provider/v2";
+
+/// The rig's ordinary open, with a selection of roles.
+fn open_with_roles(
+    rig: &mut Rig,
+    roles: &[(&str, &str)],
+) -> (RouteCtx, mpsc::Receiver<crate::router::OutboundFrame>, Frame) {
+    let (client, client_rx, frame) =
+        rig.open_frame(Some(AFT), PLEXUS, Some(rig_selector("s", Some(1))));
+    let mut body: Value = serde_json::from_slice(&frame.body).unwrap();
+    body["role_versions"] = roles.iter().copied().collect();
+    let frame = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        frame.header.corr,
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    (client, client_rx, frame)
+}
+
+#[tokio::test]
+async fn a_programs_run_reaches_the_hooks_of_a_module_that_knows_no_runs() {
+    for (record, attributes) in [
+        (
+            run_scope(false),
+            serde_json::json!({"agent_id": "agent-1", "run_id": "run:7"}),
+        ),
+        (
+            run_scope(true),
+            serde_json::json!({"agent_id": "agent-1", "run_id": "run:7", "delegates": true}),
+        ),
+        // A module that doesn't read `on_behalf_of_agent` doesn't get it, on this route either.
+        (worker_run_scope(), serde_json::json!({"run_id": "run:7"})),
+    ] {
+        let mut rig = call_mode_rig(&[HOOKS]).await;
+        rig.sync(vec![record]).await;
+        let (client, mut client_rx, frame) =
+            open_with_roles(&mut rig, &[("step-transform-provider", "v2")]);
+        let handler = rig.handler.clone();
+        let mut open = Box::pin(handler.handle_control_frame(&client, frame));
+        let module = rig.modules.get_mut(PLEXUS).unwrap();
+        let bind = tokio::select! {
+            result = &mut open => panic!("a hook route was refused: {:?}", parse_error(&result.unwrap()[0])),
+            outbound = tokio::time::timeout(Duration::from_secs(2), module.1.recv()) => {
+                outbound.expect("the hooks' module receives a bind").unwrap().frame
+            }
+        };
+        let body: Value = serde_json::from_slice(&bind.body).unwrap();
+        assert_eq!(
+            body["role_versions"],
+            serde_json::json!({"step-transform-provider": "v2"})
+        );
+        assert_eq!(body["scope"]["attributes"], attributes);
+        assert!(body.get("call_mode").is_none(), "{body}");
+        rig.handler
+            .handle_control_frame(&module.0, route_bind_ack(bind.header.corr))
+            .await
+            .unwrap();
+        assert!(open.await.unwrap().is_empty(), "the bind's ack answers the open");
+        published_route(&client_rx.recv().await.unwrap().frame);
+    }
+}
+
+#[tokio::test]
+async fn a_route_that_can_carry_a_programs_tool_calls_still_needs_the_run_capabilities() {
+    for (provides, roles) in [
+        // The module has hooks, but the route is for more than them, or for something else.
+        (vec![HOOKS], vec![]),
+        (vec![HOOKS], vec![("tool-provider", "v1")]),
+        (
+            vec![HOOKS],
+            vec![("step-transform-provider", "v2"), ("tool-provider", "v1")],
+        ),
+        (vec![HOOKS], vec![("step-transform-provider", "v1")]),
+        // The route is for hooks, but the module doesn't say that it has any of this version.
+        (vec![], vec![("step-transform-provider", "v2")]),
+        (
+            vec!["step-transform-provider/v1"],
+            vec![("step-transform-provider", "v2")],
+        ),
+    ] {
+        for record in [run_scope(false), run_scope(true), worker_run_scope()] {
+            let mut rig = call_mode_rig(&provides).await;
+            rig.sync(vec![record]).await;
+            let (client, _client_rx, frame) = open_with_roles(&mut rig, &roles);
+            let replies = tokio::time::timeout(
+                Duration::from_secs(2),
+                rig.handler.handle_control_frame(&client, frame),
+            )
+            .await
+            .expect("refused without awaiting an ack")
+            .unwrap();
+            assert_eq!(
+                parse_error(&replies[0])["code"],
+                error_codes::TARGET_AGENT_RUN_UNSUPPORTED,
+                "{provides:?} {roles:?}"
+            );
+            assert!(rig.modules.get_mut(PLEXUS).unwrap().1.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hook_route_is_checked_again_against_the_module_that_gets_the_bind() {
+    use std::future::Future;
+
+    let mut rig = call_mode_rig(&[HOOKS]).await;
+    rig.sync(vec![run_scope(false)]).await;
+    let (client, mut client_rx, frame) =
+        open_with_roles(&mut rig, &[("step-transform-provider", "v2")]);
+    // The open is admitted and then waits for a place in the response queue. Meanwhile
+    // the module comes back without hooks.
+    for _ in 0..64 {
+        client.egress.try_send(route_bind_ack(1)).unwrap();
+    }
+    let handler = rig.handler.clone();
+    let mut open = Box::pin(handler.handle_control_frame(&client, frame));
+    std::future::poll_fn(|cx| {
+        assert!(open.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    rig.handler
+        .cleanup_connection(rig.modules[PLEXUS].0.connection_id)
+        .unwrap();
+    let (replacement, mut replacement_rx) = wide_ctx(200);
+    hello_via_sink(
+        &rig.handler,
+        &replacement,
+        &mut replacement_rx,
+        hello_with_capabilities(PLEXUS, 200, &[]),
+    )
+    .await;
+    while client_rx.try_recv().is_ok() {}
+    let replies = tokio::time::timeout(Duration::from_secs(2), open)
+        .await
+        .expect("refused without awaiting an ack")
+        .unwrap();
+    assert_eq!(
+        parse_error(&replies[0])["code"],
+        error_codes::TARGET_AGENT_RUN_UNSUPPORTED
+    );
+    assert!(replacement_rx.try_recv().is_err());
+    assert_eq!(rig.forwarding.reserved_route_count().unwrap(), (0, 0));
+}

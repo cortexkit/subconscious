@@ -36,7 +36,7 @@ fn admit_route(
         selector,
         owner_configured,
         match mode {
-            AdmissionMode::Open => AdmissionMode::Open,
+            AdmissionMode::Open(roles) => AdmissionMode::Open(roles),
             AdmissionMode::Authorize(expected) => AdmissionMode::Authorize(expected),
         },
     );
@@ -110,7 +110,7 @@ fn route_authorize_staged_active_target_is_absent_until_published() {
             "target",
             Some(&selector()),
             true,
-            AdmissionMode::Open
+            AdmissionMode::Open(None)
         )
         .is_ok(),
         "ordinary opens keep their existing forwarding gate, not a new publication gate"
@@ -319,7 +319,7 @@ fn route_authorize_open_parity_every_admission_refusal() {
             "target",
             Some(&selector),
             configured,
-            AdmissionMode::Open,
+            AdmissionMode::Open(None),
         );
         let authorize = admit_route(
             &table,
@@ -511,7 +511,7 @@ fn route_authorize_removed_configured_owner_ends_but_open_keeps_compatibility() 
         "target",
         Some(&selector()),
         false,
-        AdmissionMode::Open
+        AdmissionMode::Open(None)
     )
     .is_ok());
     let refusal = admit_route(
@@ -540,7 +540,7 @@ fn route_authorize_multiple_refusals_preserve_each_modes_order() {
         "target",
         Some(&selector()),
         true,
-        AdmissionMode::Open,
+        AdmissionMode::Open(None),
     )
     .err()
     .unwrap();

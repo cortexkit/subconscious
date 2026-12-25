@@ -142,8 +142,14 @@ fn upgrade_whole_a_fresh_start_leaves_the_old_data_beside_a_finished_setup() {
     // A program of the installation that isn't one of the service's own.
     let extra = root.join("cmd/extra-tool");
     fs::create_dir_all(extra.parent().unwrap()).unwrap();
-    common::copy_executable(Path::new("/bin/sleep"), &extra);
-    let mut running = Command::new(&extra).arg("600").spawn().unwrap();
+    // Not `sleep`: Ubuntu 26.04 has one program for all of these tools, and that
+    // one ends at once under a name that it doesn't know.
+    common::copy_executable(Path::new("/bin/sh"), &extra);
+    let mut running = Command::new(&extra)
+        .args(["-c", "read line"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let (code, shown) = in_terminal_within(&setup(), &forgot, WITHIN);
     running.kill().unwrap();
     running.wait().unwrap();

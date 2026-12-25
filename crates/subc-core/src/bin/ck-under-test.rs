@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// The unit tests of this code run in `ck`. Here they would be the same tests a
+// second time, in a program as large as `ck`.
+#![cfg(not(test))]
 
 mod doctor_cli {
     pub(crate) fn test_settings() -> (Option<std::ffi::OsString>, bool) {

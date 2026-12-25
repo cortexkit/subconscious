@@ -502,8 +502,8 @@ async fn a_takeover_that_panics_ends_only_its_module() {
 }
 
 /// If the new service fails before the modules are back, the next cold start
-/// holds them while they notice. A module's carried cgroup must be held with
-/// it, and ended once the module is gone.
+/// leaves their processes alone until they have ended by themselves. It must
+/// leave a module's carried cgroup alone as long, and end it after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cold_start_holds_a_carried_cgroup_as_long_as_its_module() {
     use crate::resume_tombstone::{self, ColdHold, Tombstone};

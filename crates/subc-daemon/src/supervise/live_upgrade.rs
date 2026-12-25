@@ -3072,7 +3072,7 @@ mod unix {
         async fn settle_carried_cgroup(
             &self,
             row: &live_children::RecordedChild,
-            _unresolved: &UnresolvedChild,
+            #[cfg(target_os = "linux")] unresolved: &UnresolvedChild,
         ) {
             let module = &row.child.module_id;
             #[cfg(target_os = "linux")]
@@ -3091,7 +3091,7 @@ mod unix {
             .pop()
             .and_then(|(_, reason)| reason);
             #[cfg(target_os = "linux")]
-            let reason = match (&_unresolved.witness.containment, reason) {
+            let reason = match (&unresolved.witness.containment, reason) {
                 (
                     ContainmentWitness::Cgroup {
                         path,
@@ -3099,7 +3099,7 @@ mod unix {
                         inode,
                     },
                     reason @ (None | Some(live_children::RetainedReason::ContainerUnverifiable(_))),
-                ) if _unresolved.exit.verified.is_some() => {
+                ) if unresolved.exit.verified.is_some() => {
                     let handed_over = FileIdentity {
                         device: *device,
                         inode: *inode,
@@ -3241,7 +3241,13 @@ mod unix {
                         }
                     }
                     if let Some(row) = &cgroup_row {
-                        supervisor.settle_carried_cgroup(row, &unresolved).await;
+                        supervisor
+                            .settle_carried_cgroup(
+                                row,
+                                #[cfg(target_os = "linux")]
+                                &unresolved,
+                            )
+                            .await;
                     }
                     unresolved.reap().await?;
                     supervisor

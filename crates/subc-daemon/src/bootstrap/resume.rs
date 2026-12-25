@@ -462,14 +462,15 @@ impl Resume {
             let cgroup: Option<&live_children::RecordedChild> = None;
             let reconciled = if unrecorded_fences.contains_key(&module) {
                 reconcile_child_with_unrecorded_fence(child, process)
-            } else if let Some(_row) = cgroup {
-                #[cfg(target_os = "linux")]
-                let reconciled = reconcile_child_with_cgroup(child, process, _row, placement);
-                #[cfg(not(target_os = "linux"))]
-                let reconciled = unreachable!("only Linux has cgroups");
-                reconciled
             } else {
-                reconcile_child_with_container(child, process, container)
+                #[cfg(target_os = "linux")]
+                let reconciled = match cgroup {
+                    Some(row) => reconcile_child_with_cgroup(child, process, row, placement),
+                    None => reconcile_child_with_container(child, process, container),
+                };
+                #[cfg(not(target_os = "linux"))]
+                let reconciled = reconcile_child_with_container(child, process, container);
+                reconciled
             }
             .map_err(refused)?;
             match &reconciled {

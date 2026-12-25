@@ -274,7 +274,7 @@ impl ColdHold {
                 if !held_modules.contains(row.child.module_id.as_str()) {
                     return false;
                 }
-                // The attempt names only process groups. A held module's cgroup
+                // The tombstone names only process groups. A held module's cgroup
                 // container is known from its own row, and stays with it.
                 if row.child.is_cgroup_container() {
                     return true;

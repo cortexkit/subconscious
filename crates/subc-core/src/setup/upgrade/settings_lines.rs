@@ -35,6 +35,10 @@ impl SystemUpgradeBackend {
     /// a failure is only a line for the person.
     #[doc(hidden)]
     pub fn approve_settings_lines(&self) -> Option<String> {
+        // Asking the service takes ten seconds while it's stopped.
+        if self.approval.own_lines == OwnLines::None {
+            return None;
+        }
         let control = self
             .module_control
             .as_ref()

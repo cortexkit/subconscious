@@ -6926,8 +6926,8 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
             &"55".repeat(32),
         )
     });
-    // The only test here with the wait that people get. A service that is just
-    // restarting needs it.
+    // With the wait that people get. This update writes no settings line, so it
+    // has nothing to ask the stopped service, which would take ten seconds.
     let started = Instant::now();
     let output = fixture
         .command(&index, &["upgrade"])
@@ -6935,7 +6935,7 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    assert!(started.elapsed() >= Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(9));
     assert_eq!(text(&output.stdout), upgrade_hand_made_ckbus_output());
     assert_eq!(fs::read(&config).unwrap(), before);
 }

@@ -1289,7 +1289,13 @@ impl ConfigStore {
         observed: Snapshot,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
-        self.commit_generation_with_project_files(entry, approved, observed, Vec::new(), now_ms)
+        self.commit_generation_with_project_files(
+            entry,
+            approved,
+            observed,
+            ApprovedFiles::default(),
+            now_ms,
+        )
     }
 
     /// `files` contains only approved edits or captures, one update per physical
@@ -1299,10 +1305,10 @@ impl ConfigStore {
         entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
-        files: Vec<ProjectFileApproval>,
+        files: impl Into<ApprovedFiles>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
-        self.commit(entry, approved, observed, files, now_ms, None)
+        self.commit(entry, approved, observed, files.into(), now_ms, None)
     }
 
     fn commit(
@@ -1310,7 +1316,7 @@ impl ConfigStore {
         entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
-        files: Vec<ProjectFileApproval>,
+        files: ApprovedFiles,
         now_ms: u64,
         admitted: Option<(&str, ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
@@ -1338,7 +1344,7 @@ impl ConfigStore {
         mut entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
-        files: Vec<ProjectFileApproval>,
+        files: ApprovedFiles,
         now_ms: u64,
         admitted: Option<(&str, ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
@@ -1379,7 +1385,13 @@ impl ConfigStore {
         if let Some(floor) = floor {
             body.raise_version_floor(floor);
         }
-        body.apply_project_file_approvals(files, id)?;
+        body.apply_project_file_approvals(files.projects, id)?;
+        if matches!(kind, CommitKind::Stamp | CommitKind::Unstamp) {
+            // A stamp takes the files as they are, and without approval they
+            // rule by themselves.
+            body.user_write_back.clear();
+        }
+        body.apply_user_file_approvals(files.users);
         body.last_generation = id;
         body.base_revision = self.next_revision(
             self.envelope.integrity == IntegrityMode::Sealed,
@@ -1666,6 +1678,26 @@ impl ConfigStore {
             }
         }
         Ok(adopted)
+    }
+
+    /// The approved edits are in these files. If that can't be recorded now, this
+    /// run still knows it, and the next publication records it.
+    pub(crate) fn end_user_write_backs(
+        &mut self,
+        written: &std::collections::BTreeSet<PathBuf>,
+    ) -> Result<(), StoreError> {
+        for body in [
+            Some(&mut self.envelope.body),
+            self.deferred_failure.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.unanchored_ack.as_mut().map(|ack| &mut ack.visible))
+        {
+            body.user_write_back
+                .retain(|path, _| !written.contains(path));
+        }
+        self.publish(self.envelope.body.clone(), false, wall_time_ms())
     }
 
     /// The approved edits are in the file, next to changes that still wait. The

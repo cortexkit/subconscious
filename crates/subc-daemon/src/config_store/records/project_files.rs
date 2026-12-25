@@ -148,6 +148,30 @@ impl std::fmt::Debug for ProjectWriteBackIntent {
     }
 }
 
+/// Approved edits of a user's settings file that aren't in it yet. Their values
+/// are those of the approved copy, so a later approval needs no other record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserWriteBackIntent {
+    pub module: String,
+    pub edits: Vec<ApprovedEdit>,
+}
+
+/// What an approval writes into settings files.
+#[derive(Default)]
+pub(crate) struct ApprovedFiles {
+    pub projects: Vec<ProjectFileApproval>,
+    pub users: Vec<(PathBuf, UserWriteBackIntent)>,
+}
+
+impl From<Vec<ProjectFileApproval>> for ApprovedFiles {
+    fn from(projects: Vec<ProjectFileApproval>) -> Self {
+        Self {
+            projects,
+            users: Vec::new(),
+        }
+    }
+}
+
 /// Include one update per physical file in an approved plan. `Write` carries
 /// the reviewed candidate bytes and expected on-disk state. Use `Adopt` only
 /// when capture approves that file's current bytes (or absence).
@@ -288,6 +312,20 @@ impl StoreBody {
             }
         }
         Ok(())
+    }
+}
+
+impl StoreBody {
+    pub(in crate::config_store) fn apply_user_file_approvals(
+        &mut self,
+        files: Vec<(PathBuf, UserWriteBackIntent)>,
+    ) {
+        for (path, mut intent) in files {
+            if let Some(unwritten) = self.user_write_back.remove(&path) {
+                intent.edits = with_unwritten(unwritten.edits, intent.edits);
+            }
+            self.user_write_back.insert(path, intent);
+        }
     }
 }
 

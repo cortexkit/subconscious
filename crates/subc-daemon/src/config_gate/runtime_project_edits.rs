@@ -856,7 +856,7 @@ impl RuntimeOwner {
         }
     }
 
-    async fn record_project_write(
+    pub(super) async fn record_project_write(
         self: &Arc<Self>,
         path: PathBuf,
         generation: u64,

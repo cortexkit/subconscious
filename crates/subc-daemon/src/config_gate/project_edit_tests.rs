@@ -906,6 +906,63 @@ async fn project_edit_prepublication_failure_does_not_block_the_next_approval() 
 }
 
 #[tokio::test]
+async fn project_edit_that_was_not_written_is_written_before_a_card_is_made() {
+    let rig = CaptureRig::new();
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let path = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    *rig.owner.project_write_hook.lock().unwrap() = Some(Arc::new(|_| {
+        Err(GateError::new("write_back_failed", "the disk is full"))
+    }));
+    let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 6)])
+        .await
+        .unwrap();
+    apply_edit(&rig, plan).await;
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":4}"#);
+    let due = BTreeSet::from([path.clone(), rig.workspace.join("another.jsonc")]);
+    let held = BTreeSet::from([path.clone()]);
+    assert_eq!(
+        rig.owner.retry_workspace_files(&due, None).await,
+        held,
+        "no card may ask to undo it"
+    );
+    *rig.owner.project_write_hook.lock().unwrap() = None;
+    // A project joined the workspace in the meantime.
+    rig.set_projects(vec![
+        member("A", Some("W"), &[]),
+        member("B", Some("W"), &[]),
+    ]);
+    assert_eq!(rig.owner.retry_workspace_files(&due, None).await, held);
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":6}"#);
+    assert!(intents(&rig).is_empty());
+    assert!(rig.owner.retry_workspace_files(&due, None).await.is_empty());
+}
+
+#[tokio::test]
+async fn project_edit_that_was_not_written_gives_way_to_a_newer_value() {
+    let rig = CaptureRig::new();
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let path = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 6)])
+        .await
+        .unwrap();
+    std::fs::write(&path, br#"{"limit":5}"#).unwrap();
+    apply_edit(&rig, plan).await;
+    assert!(intents(&rig).contains_key(&path));
+    assert!(
+        rig.owner
+            .retry_workspace_files(&BTreeSet::from([path.clone()]), None)
+            .await
+            .is_empty(),
+        "the newer value waits for a card"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":5}"#);
+}
+
+#[tokio::test]
 async fn project_edit_unstamped_checks_only_target_and_distinguishes_late_publication() {
     let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
     let b = root(&rig.project_scratch, "b");

@@ -31,6 +31,8 @@ mod pending_settings;
 pub(super) mod policy_root;
 #[path = "runtime_project_edits.rs"]
 pub(super) mod project_edits;
+#[path = "unwritten.rs"]
+mod unwritten;
 #[path = "view_problems.rs"]
 mod view_problems;
 
@@ -1950,6 +1952,9 @@ impl RuntimeOwner {
             matches!(kind, PlanKind::Stamp | PlanKind::Unstamp),
         )?;
         state.store.ensure_history_writable()?;
+        if kind == PlanKind::Change {
+            self.write_user_files(&mut state, &[]);
+        }
         let registry = if let Some((base, reply)) = registry {
             if state.store.status().state != StoreState::Stamped
                 || state.store.status().base_revision != base
@@ -3133,12 +3138,7 @@ impl RuntimeOwner {
                 );
             }
             if let Some(edit_plan) = edit_plan {
-                let (_, body) = state.store.loaded_admission_state();
-                for file in &edit_plan.files {
-                    if let Err(error) = file.write_approved(body) {
-                        tracing::warn!(path = %file.path.display(), code = %error.code, detail = %error.detail, "approved settings not written into their file");
-                    }
-                }
+                self.write_user_files(&mut state, &edit_plan.files);
                 // Publication already succeeded. Refresh drift after reconciliation
                 // without turning a failed diagnostic capture into a failed approval.
                 let _ = self.observe_proposal(&mut state);

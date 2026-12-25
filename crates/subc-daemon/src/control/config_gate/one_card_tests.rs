@@ -554,3 +554,42 @@ async fn config_one_card_never_lists_what_was_approved_here_while_it_waited() {
     assert!(read(&fixture, B).contains("// an agent's"));
     stop(fixture, worker).await;
 }
+
+fn allow_writes(fixture: &Fixture, allow: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        fixture.scratch.0.join("cortexkit"),
+        std::fs::Permissions::from_mode(if allow { 0o700 } else { 0o500 }),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn config_one_card_never_asks_to_undo_a_yes_that_was_not_written() {
+    let mut fixture = rig(true).await;
+    // The service ended between the approval and the write.
+    allow_writes(&fixture, false);
+    set_here(&fixture, "b", "/other", 7).await;
+    allow_writes(&fixture, true);
+    assert_eq!(read(&fixture, B), "{}");
+    let worker = start(&fixture).await;
+    assert!(read(&fixture, B).contains("\"other\": 7"));
+
+    // An agent's change waits in the file when the next write fails.
+    write(&fixture, B, "{\"other\":7,\"limit\":2}");
+    allow_writes(&fixture, false);
+    set_here(&fixture, "b", "/other", 8).await;
+    assert!(
+        next_frame(&mut fixture, HOUR).await.is_none(),
+        "no card is made from a file that lacks an approved setting"
+    );
+    assert_eq!(
+        fixture.owner.write_back_status().unwrap()["b"],
+        "the approved settings could not be safely written back"
+    );
+    allow_writes(&fixture, true);
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(changes(&card), [("/limit".to_owned(), json!(1), json!(2))]);
+    assert_eq!(read(&fixture, B), "{\"other\":8,\"limit\":2}");
+    stop(fixture, worker).await;
+}

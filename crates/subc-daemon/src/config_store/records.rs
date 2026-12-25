@@ -344,6 +344,9 @@ pub struct StoreBody {
     pub registry_membership: Option<RegistryMembership>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_write_back: BTreeMap<std::path::PathBuf, ProjectWriteBackIntent>,
+    /// Approved edits that aren't in the user's settings files yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub user_write_back: BTreeMap<std::path::PathBuf, UserWriteBackIntent>,
     /// Verified fleet setting records, one per subject. Older daemons ignore
     /// this member; a fleet generation raises the store's version floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]

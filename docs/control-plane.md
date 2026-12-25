@@ -1729,9 +1729,24 @@ refuse the apply with `config_changed_since_review`; unrelated registry changes
 do not. `config.show` returns the same module-wide `base_generation` token with
 or without `project_id`; approval of any tuple advances that token at commit,
 not at ACK. On stamped installs, approval commits to the store before file
-write-back. Dirty targets or timed-out writes can report `write_back_behind`.
-Reconciliation adopts a late write only if the current bytes match the newest
-intent. Unstamped edits apply directly and can touch only one physical file.
+write-back. Reconciliation adopts a late write only if the current bytes match
+the newest intent. Unstamped edits apply directly and can touch only one physical
+file.
+
+**An approved edit always reaches its file.** The user's file or a workspace's or
+project's file may hold other changes that nobody approved yet. The approved
+values are written next to them, with comments and layout kept. The other changes
+stay as they are, still wait, and the next card lists only them. If such a change
+is about the same setting, the newest approval counts and the file gets the
+approved value. A setting that somebody changed in the file after the edit was
+planned keeps that value and waits for its own approval. Only a safety-level plan
+still refuses a file with other changes (`file_has_unapplied_edits`).
+
+If the write fails, for example on a full disk, or the daemon ends before it, the
+row reports `write_back_behind`. The daemon repeats the write by itself, also
+after later approvals and without an open settings page, and makes no card from
+that user or workspace file before it succeeded. A project's own file, which gets
+no card, isn't written later.
 
 **What an edit plan shows.** A client that reviews an edit plan can rely on
 these members of `plan.changeset`. They are inside the digest. The samples in

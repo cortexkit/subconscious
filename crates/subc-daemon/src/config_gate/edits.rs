@@ -202,16 +202,27 @@ pub(super) fn schema_path<'a>(
     Ok(schema)
 }
 
+/// By module: why its user file doesn't hold what was approved for it.
 pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<String, String>> {
     let (store, body) = state.store.loaded_admission_state();
     if store != StoreState::Stamped {
         return Ok(BTreeMap::new());
     }
-    let entry = body
+    let mut behind: BTreeMap<_, _> = body
+        .user_write_back
+        .values()
+        .map(|intent| {
+            (
+                intent.module.clone(),
+                "the approved settings could not be safely written back".to_owned(),
+            )
+        })
+        .collect();
+    let Some(entry) = body
         .generations
-        .get(&super::placement::last_approved_generation(body));
-    let Some(entry) = entry else {
-        return Ok(BTreeMap::new());
+        .get(&super::placement::last_approved_generation(body))
+    else {
+        return Ok(behind);
     };
     let Some(intents) = entry
         .generation
@@ -219,7 +230,7 @@ pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<St
         .apply_plan
         .pointer("/edit_plan/write_back")
     else {
-        return Ok(BTreeMap::new());
+        return Ok(behind);
     };
     let intents: Vec<WriteBackIntent> = serde_json::from_value(intents.clone()).map_err(|_| {
         GateError::new(
@@ -227,56 +238,57 @@ pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<St
             "approved write-back intents are invalid",
         )
     })?;
-    let mut behind = BTreeMap::new();
     for intent in intents {
+        if let Some(reason) = behind.get_mut(&intent.module_id) {
+            if let Some(note) = intent.note {
+                *reason = note;
+            }
+            continue;
+        }
         let disk = CapturedFile::open(&intent.path);
         let raw = disk
             .as_ref()
             .ok()
             .and_then(|file| file.bytes.as_deref())
             .map(subc_config::raw_digest);
-        if raw.as_ref() == Some(&intent.candidate_digest) {
+        if raw.as_ref() == Some(&intent.candidate_digest)
+            || holds_approved(
+                disk.ok().and_then(|file| file.bytes.clone()).as_deref(),
+                approved_file(body, &intent.module_id),
+                &entry.generation.changeset,
+                &intent.module_id,
+            )
+        {
             continue;
         }
-        let reason = if let Some(note) = intent.note {
-            note
-        } else if disk.is_ok() && raw == intent.plan_time_digest {
-            let bytes = entry
-                .delivery
-                .as_ref()
-                .and_then(|delivery| {
-                    if intent.module_id == policy_root::DAEMON {
-                        delivery.daemon.as_ref()
-                    } else {
-                        crate::config_gate::fleet::layers::user_layer(
-                            delivery.modules.get(&intent.module_id)?,
-                        )
-                    }
-                })
-                .and_then(|layer| layer.bytes.clone());
-            if let Some(bytes) =
-                bytes.filter(|bytes| subc_config::raw_digest(bytes) == intent.candidate_digest)
-            {
-                let file = WriteBack {
-                    module: intent.module_id.clone(),
-                    path: intent.path,
-                    expected: intent.expected,
-                    bytes,
-                    plan_time_digest: intent.plan_time_digest,
-                    skipped: false,
-                    edits: Vec::new(),
-                };
-                if file.write_back().is_ok() {
-                    continue;
-                }
-            }
-            "the approved settings could not be safely written back".into()
-        } else {
-            "the file changed after this was approved".into()
-        };
-        behind.insert(intent.module_id, reason);
+        behind.insert(
+            intent.module_id,
+            "the file changed after this was approved".into(),
+        );
     }
     Ok(behind)
+}
+
+/// Whether only other settings differ from the approved copy: the file has the
+/// approved value of every setting that the approval changed.
+fn holds_approved(
+    disk: Option<&[u8]>,
+    approved: Option<&[u8]>,
+    changes: &subc_config::Changeset,
+    module: &str,
+) -> bool {
+    let document = |bytes: Option<&[u8]>| bytes.map(parse_layer).transpose().ok().flatten();
+    let (Some(disk), Some(approved)) = (document(disk), document(approved)) else {
+        return false;
+    };
+    let mut changed = changes
+        .fields
+        .iter()
+        .filter(|field| field.module_id == module && field.project_id.is_none())
+        .peekable();
+    disk != approved
+        && changed.peek().is_some()
+        && changed.all(|field| disk.pointer(&field.path) == approved.pointer(&field.path))
 }
 
 impl RuntimeOwner {
@@ -380,6 +392,7 @@ impl RuntimeOwner {
         let mut state = self.lock()?;
         Self::check_authority(&mut state, false)?;
         state.store.ensure_history_writable()?;
+        self.write_user_files(&mut state, &[]);
         let unstamped = state.store.status().state == StoreState::Unstamped;
         let user_modules: BTreeSet<_> = edits.iter().map(|edit| edit.module_id.clone()).collect();
         let approved = self.edit_baseline(&mut state, unstamped.then_some(&touched))?;
@@ -692,7 +705,10 @@ fn beside_other_changes(disk: Option<&[u8]>, edits: &[ConfigEdit]) -> Result<Vec
 }
 
 /// What the approved copy of a module's user file says.
-fn approved_file<'a>(body: &'a crate::config_store::StoreBody, module: &str) -> Option<&'a [u8]> {
+pub(super) fn approved_file<'a>(
+    body: &'a crate::config_store::StoreBody,
+    module: &str,
+) -> Option<&'a [u8]> {
     let delivery = body
         .generations
         .get(&super::placement::last_approved_generation(body))?
@@ -707,88 +723,76 @@ fn approved_file<'a>(body: &'a crate::config_store::StoreBody, module: &str) -> 
 }
 
 impl WriteBack {
-    /// Write the approved edits, also if the file changed after the plan.
-    pub(super) fn write_approved(&self, body: &crate::config_store::StoreBody) -> Result<()> {
-        if self.write_back().is_ok() {
-            return Ok(());
-        }
-        let disk = CapturedFile::open(&self.path)?;
-        let merged = approved_edits::merge(
-            disk.bytes.as_deref(),
-            approved_file(body, &self.module),
-            &self.edits,
-        )?;
-        if disk.bytes.as_deref().unwrap_or(b"{}\n") == merged.bytes {
-            return Ok(());
-        }
-        WriteBack {
-            expected: disk.state.clone(),
-            bytes: merged.bytes,
-            skipped: false,
-            ..self.clone()
-        }
-        .write_back()
-    }
-
     fn unchanged(&self) -> Result<()> {
-        if CapturedFile::open(&self.path)?.state != self.expected {
-            return Err(GateError::new(
-                "config_changed_since_review",
-                "the user file changed since planning",
-            ));
-        }
-        Ok(())
+        check_unchanged(&self.path, &self.expected)
     }
 
-    /// Use the daemon's normal atomic replacement for user-layer files. It
-    /// keeps the file's mode, but not explicit ACLs or extended attributes.
     pub(super) fn write_back(&self) -> Result<()> {
-        use std::io::Write;
-        self.unchanged()?;
         if self.skipped {
+            self.unchanged()?;
             return Err(GateError::new(
                 "file_has_unapplied_edits",
                 "the user file contains unapproved edits",
             ));
         }
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("a user file needs a parent"))?;
-        let mut nonce = [0u8; 16];
-        getrandom::getrandom(&mut nonce).map_err(|_| {
-            GateError::new("config_unavailable", "could not allocate a temporary file")
-        })?;
-        let name: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-        let temporary = parent.join(format!(".config-{name}.tmp"));
-        let result = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(&temporary)
-                .map_err(|_| invalid("could not create the replacement file"))?;
-            if let Ok(metadata) = std::fs::metadata(&self.path) {
-                file.set_permissions(metadata.permissions())
-                    .map_err(|_| invalid("could not preserve file permissions"))?;
-            }
-            file.write_all(&self.bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| invalid("could not flush the replacement file"))?;
-            drop(file);
-            self.unchanged()?;
-            subc_os::durable_replace(&temporary, &self.path)
-                .map_err(|_| invalid("could not atomically replace the user file"))
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        result
+        replace_file(&self.path, &self.expected, &self.bytes)
     }
+}
+
+fn check_unchanged(path: &std::path::Path, expected: &InputState) -> Result<()> {
+    if CapturedFile::open(path)?.state != *expected {
+        return Err(GateError::new(
+            "config_changed_since_review",
+            "the user file changed since planning",
+        ));
+    }
+    Ok(())
+}
+
+/// Use the daemon's normal atomic replacement for user-layer files. It keeps the
+/// file's mode, but not explicit ACLs or extended attributes.
+pub(super) fn replace_file(
+    path: &std::path::Path,
+    expected: &InputState,
+    bytes: &[u8],
+) -> Result<()> {
+    use std::io::Write;
+    check_unchanged(path, expected)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("a user file needs a parent"))?;
+    let mut nonce = [0u8; 16];
+    getrandom::getrandom(&mut nonce)
+        .map_err(|_| GateError::new("config_unavailable", "could not allocate a temporary file"))?;
+    let name: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let temporary = parent.join(format!(".config-{name}.tmp"));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|_| invalid("could not create the replacement file"))?;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            file.set_permissions(metadata.permissions())
+                .map_err(|_| invalid("could not preserve file permissions"))?;
+        }
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| invalid("could not flush the replacement file"))?;
+        drop(file);
+        check_unchanged(path, expected)?;
+        subc_os::durable_replace(&temporary, path)
+            .map_err(|_| invalid("could not atomically replace the user file"))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 impl RuntimeOwner {

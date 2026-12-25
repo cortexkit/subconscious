@@ -208,6 +208,7 @@ impl SettingsWorker {
         self.take_feedback();
         // The card stays while the files can't be read as a whole: an approval
         // checks them again before it commits.
+        let unwritten = self.runtime.retry_user_files().await;
         let Ok(observed) = self.runtime.pending_settings_fingerprints().await else {
             return;
         };
@@ -272,7 +273,23 @@ impl SettingsWorker {
             owner.set_pending_settings_card_reason(base, reason)
         })
         .await;
-        let due = self.history.due(&files, now, surface, self.open.is_some());
+        let mut due = self.history.due(&files, now, surface, self.open.is_some());
+        // A file without what was approved for it would lead to a card that asks
+        // to undo that. It gets its turn once the service has written it.
+        let Ok(unwritten) = unwritten else {
+            return;
+        };
+        due.retain(|path| !unwritten.contains(path));
+        if !due.is_empty() {
+            let Ok(permit) = self.handler.upgrade_settings_guard() else {
+                return;
+            };
+            let held = self
+                .runtime
+                .retry_workspace_files(&due, permit.map(Arc::new))
+                .await;
+            due.retain(|path| !held.contains(path));
+        }
         if !due.is_empty() {
             self.file(base, files, due, surface).await;
             self.publish_reason(base).await;

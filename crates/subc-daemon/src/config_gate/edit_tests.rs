@@ -536,6 +536,22 @@ fn config_edit_plan_expiry_and_supersession_are_unknown_to_readers() {
     );
 }
 
+/// Approve while nothing can be written into the folder of the settings files.
+#[cfg(unix)]
+fn approve_without_the_write(rig: &Rig, owner: &RuntimeOwner, view: &ConfigPlanView) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = rig.path.join("cortexkit");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    approve(owner, view);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+fn write_unwritten(owner: &RuntimeOwner) {
+    owner.write_user_files(&mut owner.lock().unwrap(), &[]);
+}
+
+#[cfg(unix)]
 #[test]
 fn config_edit_write_back_intents_recover_after_restart() {
     let rig = rig();
@@ -551,31 +567,22 @@ fn config_edit_write_back_intents_recover_after_restart() {
         intent["plan_time_digest"],
         json!(subc_config::raw_digest(original))
     );
-    // Simulate a process ending after durable approval but before file reconciliation.
-    // The immutable intent in the reviewed plan and delivery bytes remain intact.
-    owner
-        .lock()
-        .unwrap()
-        .gate
-        .plans
-        .get_mut(&view.digest)
-        .unwrap()
-        .edits
-        .as_mut()
-        .unwrap()
-        .files
-        .clear();
-    approve(&owner, &view);
+    approve_without_the_write(&rig, &owner, &view);
     assert_eq!(std::fs::read(file(&rig)).unwrap(), original);
+    assert_eq!(
+        owner.write_back_status().unwrap()["a"],
+        "the approved settings could not be safely written back"
+    );
     drop(owner);
     let restarted = rig.owner("edit-intent-after-restart");
+    write_unwritten(&restarted);
     assert!(restarted.write_back_status().unwrap().is_empty());
     assert_eq!(
         std::fs::read(file(&rig)).unwrap(),
         b"{ // Keep this comment.\n \"limit\":4}"
     );
-    assert!(restarted.write_back_status().unwrap().is_empty());
     std::fs::write(file(&rig), b"{\"limit\":8}").unwrap();
+    write_unwritten(&restarted);
     assert_eq!(
         restarted.write_back_status().unwrap()["a"],
         "the file changed after this was approved"
@@ -583,37 +590,59 @@ fn config_edit_write_back_intents_recover_after_restart() {
     assert_eq!(std::fs::read(file(&rig)).unwrap(), b"{\"limit\":8}");
 }
 
+#[cfg(unix)]
 #[test]
-fn config_edit_write_back_retry_failure_is_reported() {
-    let rig = rig();
-    let original = b"{\"limit\":1}";
-    std::fs::write(file(&rig), original).unwrap();
-    let owner = rig.owner("edit-intent-failed-retry");
+fn config_edit_that_was_not_written_waits_through_later_approvals() {
+    let rig = rig_with_another_setting();
+    std::fs::write(file(&rig), b"{\"limit\":1,\"other\":1}").unwrap();
+    let owner = rig.owner("edit-unwritten-earlier");
     rig.declare(&owner, 10);
     rig.stamp(&owner);
-    let view = plan(&owner, 1, vec![edit("/limit", json!({"set":4}))]);
-    owner
+    let first = plan(&owner, 1, vec![edit("/limit", json!({"set":4}))]);
+    // Planned while the first one is in the file already or not yet known.
+    approve_without_the_write(&rig, &owner, &first);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = rig.path.join("cortexkit");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let second = plan(&owner, 2, vec![edit("/other", json!({"set":7}))]);
+        approve(&owner, &second);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(user_document(&rig), json!({"limit": 1, "other": 1}));
+    drop(owner);
+    let restarted = rig.owner("edit-unwritten-restart");
+    rig.declare(&restarted, 11);
+    // No settings page is open. The plan for a card comes first.
+    assert!(waiting(&restarted).is_empty());
+    assert_eq!(user_document(&rig), json!({"limit": 4, "other": 7}));
+}
+
+#[cfg(unix)]
+#[test]
+fn config_edit_that_was_not_written_leaves_a_newer_value_alone() {
+    let rig = rig_with_another_setting();
+    std::fs::write(file(&rig), b"{\"limit\":1,\"other\":1}").unwrap();
+    let owner = rig.owner("edit-unwritten-newer");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    let edits = vec![
+        edit("/limit", json!({"set":4})),
+        edit("/other", json!({"set":7})),
+    ];
+    let view = plan(&owner, 1, edits);
+    approve_without_the_write(&rig, &owner, &view);
+    std::fs::write(file(&rig), b"{\"limit\":9,\"other\":1}").unwrap();
+    assert_eq!(waiting(&owner), [("/limit".to_owned(), json!(4), json!(9))]);
+    assert_eq!(user_document(&rig), json!({"limit": 9, "other": 7}));
+    assert!(owner
         .lock()
         .unwrap()
-        .gate
-        .plans
-        .get_mut(&view.digest)
+        .store
+        .body()
         .unwrap()
-        .edits
-        .as_mut()
-        .unwrap()
-        .files
-        .clear();
-    approve(&owner, &view);
-    // Keep the same content but replace the file object, so the write-back identity check fails.
-    let replacement = rig.path.join("replacement.jsonc");
-    std::fs::write(&replacement, original).unwrap();
-    std::fs::rename(replacement, file(&rig)).unwrap();
-    assert_eq!(
-        owner.write_back_status().unwrap()["a"],
-        "the approved settings could not be safely written back"
-    );
-    assert_eq!(std::fs::read(file(&rig)).unwrap(), original);
+        .user_write_back
+        .is_empty());
 }
 
 #[test]

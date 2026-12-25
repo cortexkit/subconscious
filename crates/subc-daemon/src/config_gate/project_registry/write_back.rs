@@ -136,6 +136,28 @@ impl RegistryRevision {
         )
     }
 
+    /// The workspace file of `target` as the registry knows it now, if it is
+    /// still the same workspace in the same folder. Only its projects may have
+    /// changed since the approval.
+    pub(in crate::config_gate) fn same_workspace(
+        &self,
+        target: &ProjectFileTarget,
+    ) -> Option<ProjectFileTarget> {
+        let ProjectFileLayer::Workspace { workspace_id } = &target.layer else {
+            return None;
+        };
+        let reader = self.projects.iter().find(|project| {
+            project.workspace_id.as_ref() == Some(workspace_id)
+                && project.workspace_root.as_ref().is_some_and(|root| {
+                    root.path == target.root && root.file_id.as_ref() == Some(&target.root_identity)
+                })
+        })?;
+        Some(ProjectFileTarget {
+            registry_revision: self.digest_for_project(&reader.project_id).ok()?,
+            ..target.clone()
+        })
+    }
+
     pub(in crate::config_gate) fn write_authority(
         &self,
         target: &ProjectFileTarget,

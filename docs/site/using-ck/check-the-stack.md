@@ -15,10 +15,11 @@ This prints one line per module: the module's ID, its status, and a short summar
 
 | Status | Meaning |
 | --- | --- |
-| `healthy` | The module is running and answering. |
+| `ok` | The module is running and answering. |
 | `degraded` | The module is running, but part of it isn't working. The summary says what. |
 | `unhealthy` | The module failed or stopped answering. |
 | `unknown` | The service has no answer from the module yet, for example right after it starts. |
+| `stopped` | The module isn't running. The summary says why. |
 
 To check one module now, with its main figures, name it:
 
@@ -26,7 +27,11 @@ To check one module now, with its main figures, name it:
 ck health <module-id>
 ```
 
-Add `--verbose` to see every figure the module reports. If you see `no supervised modules`, the service runs no modules yet; run `ck setup` to install them.
+Add `--verbose` to see every figure the module reports.
+
+If your vault has a password and is locked since the computer started, a line above the list says so. Other modules wait for it. Run `ck auth unlock` and enter the password.
+
+If you see `no supervised modules`, the service runs no modules yet; run `ck setup` to install them.
 
 `ck health` needs the service to be running. To see whether the service and its modules are running even when it is down, run:
 
@@ -34,7 +39,7 @@ Add `--verbose` to see every figure the module reports. If you see `no supervise
 ck stack status
 ```
 
-It prints the state of the service manager, the service's process and version, and one line per module. If a setup left something unfinished, that stands at the end, with the command for it.
+It prints the state of the service manager, the service's process and version, and one line per module. Below the modules, it says whether CortexKit is running and, if it isn't, when it starts again. If a setup left something unfinished, that stands at the end, with the command for it.
 
 ## ck doctor
 
@@ -42,7 +47,7 @@ It prints the state of the service manager, the service's process and version, a
 ck doctor
 ```
 
-`ck doctor` checks the CortexKit service, the modules, and the programs they need. It works even when it is down. It asks `cortexkit.io` once whether it can be reached.
+`ck doctor` checks the CortexKit service, the modules, and the programs they need. It works even when the service is down. It asks `cortexkit.io` once whether it can be reached.
 
 Its report has two parts. If something is wrong, it starts with a count such as `1 thing needs attention`, followed by one line per problem, each starting with `!`. Then comes `Fine`, a summary of everything that passed. [What ck doctor findings mean](../troubleshooting/doctor-findings.md) explains the findings.
 
@@ -53,7 +58,7 @@ Useful options:
 | Option | What it does |
 | --- | --- |
 | `--verbose` | Show every note, including the ones that passed. |
-| `--full` | Also run deeper checks, one module at a time. This can take a long time. |
+| `--full` | Also run deeper checks, one module at a time. This can take a long time: up to 30 minutes for each module. |
 | `--fix` | Offer to fix what it found. It asks before each fix. |
 | `--report <file>` | Save a private, unsanitized report with module log lines for yourself. It holds log lines of the modules, which can contain names of folders and projects, so don't post it publicly. |
 | `--issue` | Save cleaned-up reports and ask before filing them. See [Send a report](../troubleshooting/send-a-report.md). |

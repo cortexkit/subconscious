@@ -26,7 +26,7 @@ ck app trust /path/to/YourBuild.app
 
 The service first checks the bundle. It must be signed (an ad-hoc signature is fine), use the hardened runtime, and have a sealed bundle. It refuses a build with entitlements that weaken that protection: `get-task-allow`, `disable-library-validation`, or `allow-dyld-environment-variables`, even when they're set to false.
 
-Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, and the build time. It says `Only approve a build you just built or installed.` Check the details before you approve.
+Then macOS asks you to verify it's you, with Touch ID or your password. The prompt shows the app's path, the program asking, the version, and the build time. It ends with `Only approve a build you just built or installed`. Check the details before you approve.
 
 On Windows, give the path to `Alfonso.exe` (not the launcher); on Linux, give the path to the desktop executable. Windows Hello or polkit asks you to verify it's you. The prompt names the path, the requesting program, the executable's size, and any available version and build time. It ends with `Only approve a build you just built or installed`.
 
@@ -41,7 +41,7 @@ When it works, `ck` prints `Trusted development build:` and the build's details.
 To list the trusted builds:
 
 ```sh
-ck app list
+ck app trusted
 ```
 
 On macOS each line shows the build's cdhash, identifier, version, build time, and when you trusted it. On Windows and Linux it shows the checksum, path, version when available, and when you trusted it. If there are none, it prints `No trusted development builds.`

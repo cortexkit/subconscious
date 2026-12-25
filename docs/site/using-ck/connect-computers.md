@@ -13,18 +13,24 @@ When a `ck hub` command asks for a computer, use its name or its fingerprint. `s
 ck hub status
 ```
 
-This prints a table with a `Computer` and a `State` column, one row per computer. The states you can see include:
+This prints one line per computer, with its name and its state, under the heading `Computer | State`. The states you can see include:
 
 | State | Meaning |
 | --- | --- |
+| `is the hub` | The computer is the hub. |
 | `on the hub` | The computer uses the current hub. |
 | `connecting` | The computer is connecting to the hub. |
 | `waiting for the new hub` | A hub move is under way. |
 | `linked, sending its data` | The computer is linked and sending its records. |
 | `waiting for join confirmation` | A join is waiting for you to confirm it. |
 | `done` | The join or move finished. |
-| `offline: finishes when it reconnects` | The computer is offline. Its part finishes when it comes back. |
+| `offline` | The computer is offline. During a move, the line says `offline: finishes when it reconnects`. |
+| `hub link unknown` | CortexKit can't say whether the computer uses the hub. |
+| `needs to be paired again` | The computer left your account and came back. The line names the command that pairs it again. |
+| `removed from your account, no access here` | The computer was removed from your account. |
 | `needs attention: fenced` | The computer is held back and needs attention before it can continue. |
+
+If this computer isn't connected to the hub, its line can say the reason instead, and what to do.
 
 ## ck hub join
 
@@ -34,16 +40,19 @@ Run this on the computer that is joining, naming the hub computer:
 ck hub join <computer>
 ```
 
-The computer must already be paired with the hub computer. If it isn't, `ck` prints `Pair with <computer> first.`
+To sign in, pair and join in one go, use [`ck setup join`](../getting-started/second-computer.md) instead. For `ck hub join`, the computer must already be paired with the hub computer. If it isn't, `ck` prints `Pair with <computer> first.`
 
 What happens:
 
 1. Your computer asks you to approve the hub change.
 2. `ck` prints a report that starts with `Joining the hub on <computer>:`. It lists the Fonsos (your long-lived AI partners) that come along and any that stay in the old fleet.
-3. You confirm the join when asked.
+
+   If this computer has no projects or Fonsos of its own, there is no report and nothing more to confirm. `ck` prints `Joined the hub on <computer>.` and the join is done.
+
+3. Your computer asks you to confirm the join.
 4. `ck` follows the join until it prints `done`, with the number of project and Fonso IDs that changed.
 
-A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` says so and this computer stays on its hub. Run `ck hub join` again later.
+A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` stops waiting after a few minutes and says so. This computer then uses the new hub already, but the join isn't finished. Run `ck hub join` again when the other computer is connected.
 
 If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status` to see its progress.
 
@@ -67,7 +76,9 @@ ck hub move <computer>
 
 You can name this computer or a paired computer. Your computer asks you to approve the hub change. `ck` then prints each computer's progress as `<computer>: <state>`, using the states from `ck hub status`. If the computer is already the hub, `ck` prints `<computer> is already the hub.`
 
-`ck` waits up to 15 minutes for the move. To change that, add `--wait <minutes>`. If `ck` stops waiting, the move carries on by itself; run `ck hub status` to follow it. When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
+`ck` waits up to 15 minutes for the move. To change that, add `--wait <minutes>`. If `ck` stops waiting, the move carries on by itself; run `ck hub status` to follow it. If the move can't finish because the new hub waits for a join that nobody can confirm, `ck` says so and names the command that goes back to the old hub.
+
+When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
 
 ## Windows: message hub still in the Roaming folder
 

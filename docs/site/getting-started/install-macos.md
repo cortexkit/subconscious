@@ -29,7 +29,7 @@ The script:
 2. Downloads the `ck` archive for your Mac and checks its SHA-256 against that list. A mismatch stops the install.
 3. Places `ck` at `~/.local/share/cortexkit/cmd/ck`. If you set `XDG_DATA_HOME`, it uses `$XDG_DATA_HOME/cortexkit/cmd/ck` instead.
 4. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.zshrc` for zsh, `~/.bashrc` for bash, `config.fish` for fish).
-5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, and shows its plan. On a fresh install, it asks a few more questions, such as whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains them.
 
 When it finishes, the script prints how to load `ck` in the terminal you're using:
 
@@ -62,4 +62,4 @@ ck setup --uninstall --dry-run
 ck setup --uninstall
 ```
 
-Uninstall removes the programs it placed, the `PATH` block, and the launchd agent. It keeps your settings and every module's data, and lists what it kept. To remove those too, delete `~/.config/cortexkit/` and `~/.local/share/cortexkit/` yourself.
+Uninstall removes the programs it placed, the Alfonso app that setup installed, the `PATH` block, and the launchd agent. It keeps your settings and every module's data, and lists what it kept. To remove those too, delete `~/.config/cortexkit/`, `~/.local/share/cortexkit/` and `~/.local/state/cortexkit/` yourself. That deletes your chats and your vault, too, with every key and sign-in in it.

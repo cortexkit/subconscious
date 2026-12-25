@@ -231,6 +231,28 @@ fn a_service_that_does_not_stop_or_start_is_named() {
 }
 
 #[test]
+fn a_folder_that_can_not_come_back_is_named_and_nothing_starts_over_it() {
+    let mut desk = Desk::new("fresh-start-away");
+    let (aside, away) = (desk.aside(), desk.root.path().join("away"));
+    let sentence = desk.run(|_| {
+        fs::rename(&aside, &away).unwrap();
+        io::Error::other("no setup")
+    });
+    assert_eq!(
+        sentence,
+        format!(
+            "Setup couldn't start again. Your data is in {}. Run `ck setup` again.",
+            aside.display()
+        )
+    );
+    assert!(!desk.calls.contains(&"start"), "{:?}", desk.calls);
+    assert!(
+        desk.data().join("cmd/ck").exists(),
+        "the new folder keeps the `ck` that the person runs next"
+    );
+}
+
+#[test]
 fn a_linked_folder_is_refused_before_anything_stops() {
     let desk = Desk::new("fresh-start-link");
     assert_eq!(desk.plan().cannot_move(), None);
@@ -268,6 +290,8 @@ fn the_new_record_knows_what_stays_outside_the_folder() {
             "sysaccount_pub": "56".repeat(32), "activation_pending": false},
         {"kind": "computer-answer", "path": data, "joins_others": true},
         {"kind": "broca-key-intent", "path": desk.settings(), "deployment_key_id": "5"},
+        // Of a kind that is kept, but its file moved aside with the folder.
+        {"kind": "configuration", "path": data.join("nats/server.conf"), "values": []},
     ]);
     let manifest = json!({"schema_version": 1, "platform": "linux-x64", "mutations": rows});
     fs::write(data.join(MANIFEST), manifest.to_string()).unwrap();

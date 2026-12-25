@@ -759,7 +759,12 @@ fn cut_off(install: &Install, index: &SignedIndex) -> String {
         .env("CK_TEST_INSTALL_CRASH_POINT", "file-act")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
-    until("a file is replaced", || marker.exists());
+    let deadline = Instant::now() + BOUND;
+    while !marker.exists() {
+        let said = follower.said();
+        assert!(Instant::now() < deadline, "no file was replaced: {said:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     end_run(install, &marker);
     assert_eq!(follower.wait().0, Some(1));
     digest

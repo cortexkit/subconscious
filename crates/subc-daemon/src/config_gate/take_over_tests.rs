@@ -926,6 +926,15 @@ async fn a_live_setting_reaches_the_process_that_keeps_running() {
     service.stop().await;
 }
 
+/// The exit of a process that hadn't taken its settings yet is recorded before
+/// the module starts again. The service's delivery worker does that, which this
+/// fixture doesn't have.
+fn record_exits(service: &Service) {
+    for exited in service.owner.delivery_exits().unwrap() {
+        service.owner.delivery_record_exit(&exited).unwrap();
+    }
+}
+
 /// Afterwards the process is a normal child: its next start is compared with
 /// the approval, whether it crashed or somebody replaced its program.
 #[tokio::test(flavor = "multi_thread")]
@@ -940,6 +949,7 @@ async fn a_process_that_kept_running_starts_again_only_as_approved() {
     kill(chat.pid);
     let started_again = async {
         loop {
+            record_exits(&service);
             let status = chat.module.status().unwrap();
             if status.process_alive && status.pid.is_some_and(|pid| pid != chat.pid) {
                 break;
@@ -965,13 +975,8 @@ async fn a_process_that_kept_running_starts_again_only_as_approved() {
     // The process still runs what was approved.
     assert_eq!(spawn.check(), Ok(()));
     kill(aft.pid);
-    // It hadn't taken its settings yet. The service's delivery worker, which this
-    // fixture doesn't have, records such an exit before the next start.
-    until(|| !service.owner.delivery_exits().unwrap().is_empty()).await;
-    for exited in service.owner.delivery_exits().unwrap() {
-        service.owner.delivery_record_exit(&exited).unwrap();
-    }
     until(|| {
+        record_exits(&service);
         let status = aft.module.status().unwrap();
         !status.process_alive && status.state == ModuleState::Stopped
     })

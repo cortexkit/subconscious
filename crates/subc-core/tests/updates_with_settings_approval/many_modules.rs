@@ -333,7 +333,17 @@ async fn many_modules_start_after_a_power_cut_at_each_step() {
         while revision(&rig) != json!(true)
             || (!line.is_empty() && rig.whole_log().matches(line).count() < seen + count)
         {
-            assert!(Instant::now() < deadline, "{title} never happened");
+            assert!(
+                Instant::now() < deadline,
+                "{title} never happened; {} times {line:?}, last deliveries: {:?}",
+                rig.whole_log().matches(line).count() - seen,
+                rig.whole_log()
+                    .lines()
+                    .rev()
+                    .filter(|line| line.contains("result=delivered") || line.contains(RECONCILED))
+                    .take(4)
+                    .collect::<Vec<_>>()
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         rig.cut_power();

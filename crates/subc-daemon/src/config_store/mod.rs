@@ -712,6 +712,7 @@ impl ConfigStore {
                         self.envelope.body.stamped,
                     ));
                     if let Err(error) = self.retry_anchor() {
+                        tracing::warn!(%error, "the approved settings aren't anchored yet; the service tries again");
                         self.warnings.push(error.to_string());
                     }
                 }
@@ -1976,11 +1977,24 @@ impl ConfigStore {
     /// attempted durably before its generation boots, so a start that finds an
     /// attempted intent knows the warm-up never became ready: that generation
     /// is marked failed and the last active one boots instead.
+    ///
+    /// A power cut can come between writing the store and moving its anchor in
+    /// the keychain, and the keychain may refuse for a moment at the next start.
+    /// The store is proven then all the same: its MAC holds and it directly
+    /// follows the anchored one. So the service boots from it. Nothing new is
+    /// delivered or written until the anchor has followed.
     pub(crate) fn select_boot_generation(&mut self) -> Result<u64, StoreError> {
-        self.delivery_ready()?;
+        self.check()?;
         let mut body = self.envelope.body.clone();
         let mut warm_up = None;
         let restart = match body.daemon.restart {
+            Some(intent) if self.pending_anchor.is_some() => {
+                tracing::warn!(
+                    generation = intent.generation,
+                    "the restart into newly approved settings waits: the approved store isn't anchored yet"
+                );
+                None
+            }
             Some(intent) if self.ensure_history_writable().is_err() => {
                 tracing::warn!(
                     generation = intent.generation,

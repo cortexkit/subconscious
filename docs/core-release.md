@@ -1,0 +1,75 @@
+# Releasing the CortexKit core
+
+A `subc-core-v<version>` tag publishes files that already exist and were tested. It builds
+nothing. The files come from a *candidate run*: a manual run of
+[`release.yml`](../.github/workflows/release.yml) that builds, signs and notarizes the
+archives and keeps them for 30 days.
+
+Other `<crate>-v<version>` tags don't use this. They publish a crate to crates.io.
+
+## 1. Build a candidate
+
+`crates/subc-core/Cargo.toml` must already have the version you want to release, and the
+commit must be the last one of a pushed branch.
+
+```sh
+gh workflow run release.yml --repo cortexkit/subconscious --ref <branch> -f candidate=true
+gh run list --repo cortexkit/subconscious --workflow release.yml --event workflow_dispatch --limit 3
+```
+
+The run keeps these artifacts:
+
+| Artifact | Content |
+|---|---|
+| `subc-core-candidate-<system>-<arch>` | The archives of one platform with their `.sha256` files. `linux-x64` also has the documentation pages. |
+| `subc-core-candidate-sums` | `SHA256SUMS` over every file of the release, sorted by name. The run's summary shows the same list. |
+
+Without `-f candidate=true` the run is a *rehearsal*: its macOS programs are signed but not
+notarized, it adds a `ck` that can read a test release index, and it keeps its artifacts for
+7 days. A tag refuses a rehearsal.
+
+## 2. Test these files
+
+```sh
+gh run download <run id> --repo cortexkit/subconscious --pattern 'subc-core-candidate-*' --dir candidate
+```
+
+Don't repeat jobs of a candidate run after you have tested it. The run would keep its number,
+but have newly built files. If something has to be built again, start a new candidate run.
+
+## 3. Set the tag
+
+The tag must be annotated, on exactly the commit that the candidate was built from. Its
+message names the run in a line of its own. The summary of the candidate run shows the
+command with the right values:
+
+```sh
+git tag -a subc-core-v<version> <commit> -m subc-core-v<version> -m "Candidate-Run: <run id>"
+git push origin subc-core-v<version>
+```
+
+## What the tag's run does
+
+1. It runs the checks of a pull request, and compares the tag with the crate's version.
+2. It refuses unless the named run is a successful manual run of `release.yml` in this
+   repository, for the tagged commit, with every candidate artifact present and not expired.
+3. It creates a draft release, downloads the artifacts, and compares every file with its
+   `.sha256` file and with `SHA256SUMS`.
+4. It uploads the files to the draft, reads the draft's list of files back, and compares
+   names and digests with `SHA256SUMS`.
+5. Only then does the release become public.
+
+A failure leaves the draft or no release at all, so no installer sees it. The error says what
+to do. To correct a tag, delete it and set it again:
+
+```sh
+git push origin :refs/tags/subc-core-v<version>
+git tag -d subc-core-v<version>
+```
+
+If the draft already has files of another candidate, delete the draft too. A release that is
+already public is never changed: raise the version instead.
+
+The rules are in `scripts/release/core_candidate.py`, with tests beside it. After publication,
+`scripts/checks/ck-alpha-release-inventory.sh` checks the release from the outside, the way an
+installer downloads it.

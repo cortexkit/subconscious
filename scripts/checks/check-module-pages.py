@@ -6,8 +6,9 @@ it from the newest GitHub release of the module's repository. For every module l
 there with this repository, this check requires that:
 
 * docs/module/<id>.md exists and starts with the module's plain name as its heading;
-* release.yml packs the pages before it uploads release files, for a release as well as
-  for a rehearsal, and refuses to publish a release without them;
+* release.yml packs the pages before it uploads the files of a run, for a candidate, whose
+  files a release publishes, as well as for a rehearsal;
+* core_candidate.py refuses to publish a release without them;
 * ck-alpha-release-inventory.sh looks for the same pages.
 
 Unit tests in the module crates compare the Settings section with the settings schema.
@@ -20,6 +21,7 @@ from pathlib import Path
 
 REPOSITORY = "cortexkit/subconscious"
 WORKFLOW = ".github/workflows/release.yml"
+CANDIDATE = "scripts/release/core_candidate.py"
 INVENTORY = "scripts/checks/ck-alpha-release-inventory.sh"
 PACK = "scripts/release/package-module-pages.sh dist"
 
@@ -44,7 +46,7 @@ def page_problems(root, modules):
 def list_problems(root, modules):
     """Compare the two hand-written lists of expected release files with the site's modules."""
     problems = []
-    for source, pattern in ((WORKFLOW, r'^\s*pages="([^"]*)"'), (INVENTORY, r"MODULE_PAGES=\(([^)]*)\)")):
+    for source, pattern in ((CANDIDATE, r"^MODULE_PAGES = \(([^)]*)\)"), (INVENTORY, r"MODULE_PAGES=\(([^)]*)\)")):
         match = re.search(pattern, (root / source).read_text(encoding="utf-8"), re.M)
         listed = set(re.findall(r"[a-z0-9-]+", match[1])) if match else set()
         for module in sorted(set(modules) - listed):
@@ -60,11 +62,11 @@ def upload_problems(root):
     packing = [job for job in jobs if PACK in job]
     if len(packing) != 1:
         return [f"{WORKFLOW}: expected one job that runs {PACK}, found {len(packing)}"]
-    after = packing[0].split(PACK, 1)[1]
+    steps = packing[0].split(PACK, 1)[1].split("\n      - ")
     return [
         f"{WORKFLOW}: the {event} doesn't upload the module pages after packing them"
-        for event, upload in (("release", 'gh release upload "$GITHUB_REF_NAME" dist/*'), ("rehearsal", "path: dist/"))
-        if upload not in after
+        for event in ("candidate", "rehearsal")
+        if not any(f"name: subc-core-{event}-" in step and "path: dist/" in step for step in steps)
     ]
 
 

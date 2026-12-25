@@ -1199,6 +1199,9 @@ and `notarytool submit --wait`. It hard-fails if only an Apple Development
 identity is available. Staple-pending is the documented degradation; ad-hoc
 development identities never enter the release path.
 
+A release tag builds nothing. It publishes the files of an earlier candidate run, so the
+published files are the ones that were tested. See [`core-release.md`](core-release.md).
+
 ## Verification requirements
 
 Tests must prove observable effects and preserved state, not only success

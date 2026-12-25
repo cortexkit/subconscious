@@ -182,6 +182,7 @@ Contracts:
 - [`release-machine.md`](release-machine.md),
   [`release-adopter-cases.md`](release-adopter-cases.md) and
   [`signing-topology.md`](signing-topology.md): how releases are built and signed.
+  [`core-release.md`](core-release.md) has the steps for a release of the core.
 
 Operator guides:
 

@@ -228,7 +228,8 @@ fast_check() {
     notices)
       step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
       step 'License notices script tests' python3 scripts/checks/test_release_notices.py
-      step 'Recognised Alfonso release guard' python3 -B scripts/release/test_recognised_alfonso.py ;;
+      step 'Recognised Alfonso release guard' python3 -B scripts/release/test_recognised_alfonso.py
+      step 'Core release candidate rules' python3 -B scripts/release/test_core_candidate.py ;;
     log-manifests) log_manifests ;;
     core-unsafe) step 'Single subc-core unsafe exception' python3 scripts/checks/check-core-unsafe.py ;;
     unbound)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.93
+
+- Add `later_writes_change_ctime()`: whether every later write to a file will show in its change time, so that a result computed from its contents can be kept. On Linux it is false while another program has the file open or mapped for writing, and on file systems that aren't known to show such writes.
+
 ## 0.1.92
 
 - On Windows, `windows_acl::verify_current_owner` accepts files that SYSTEM or Administrators own, as `verify_owner_only` does. A program that a person runs as administrator makes its files that way.

@@ -916,6 +916,16 @@ impl ControlHandler {
             .insert(connection);
     }
 
+    /// Connections of this computer's own socket or pipe leave the set as soon
+    /// as they close, before anything that they asked for is withdrawn.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_local_connection(&self, connection: ConnectionId) -> bool {
+        self.local_connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&connection)
+    }
+
     pub(crate) fn record_route_opener(
         &self,
         connection: ConnectionId,
@@ -2057,7 +2067,7 @@ impl ControlHandler {
             .is_some_and(|owner| owner.active_question_details())
     }
 
-    fn service_review(
+    async fn service_review(
         &self,
         connection: ConnectionId,
         operation: Option<PrivilegedOperation<'_>>,
@@ -2082,11 +2092,10 @@ impl ControlHandler {
                 presented_name(id, manifest_name.as_deref().or_else(|| display_name(id)))
                     .map(str::to_owned)
             });
-        let marked_desktop = {
-            let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
-            self.connection_operator_app(stamps.get(&connection))
-                .is_some_and(|app| app.app == "alfonso-desktop")
-        };
+        let marked_desktop = self
+            .operator_app_now(connection)
+            .await
+            .is_some_and(|app| app.app == "alfonso-desktop");
         let computer = self.forwarding.operator_confirms().review_computer_name();
         // Daemon control requests arrive on channel zero, not on the bound
         // module routes that can carry a paired-device harness and fingerprint.
@@ -2157,7 +2166,8 @@ impl ControlHandler {
                     module_control_question(&caller, details),
                     caller.description(),
                     crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id),
-                    self.service_review(ctx.connection_id, None, &caller, details),
+                    self.service_review(ctx.connection_id, None, &caller, details)
+                        .await,
                 )
                 .await;
             let Some(grant) = outcome.module_control_grant else {
@@ -2242,12 +2252,15 @@ impl ControlHandler {
                             caller.description(),
                             key,
                             shortcut,
-                            Some(self.service_review(
-                                ctx.connection_id,
-                                Some(operation),
-                                &caller,
-                                details,
-                            )),
+                            Some(
+                                self.service_review(
+                                    ctx.connection_id,
+                                    Some(operation),
+                                    &caller,
+                                    details,
+                                )
+                                .await,
+                            ),
                         )
                         .await;
                     if outcome.code != "confirmed" {

@@ -96,6 +96,19 @@ impl PeerCredentials {
     }
 }
 
+/// Whether `/proc` is mounted so that it hides this process, which runs. Such a
+/// mount (`hidepid`) hides the programs that protect themselves and no others of
+/// this account, so a unit test may take it for that protection. The service
+/// doesn't: it names no app whose state it can't read.
+#[cfg(test)]
+fn hidden_by_the_mount(pid: u32) -> bool {
+    let missing = std::fs::metadata(format!("/proc/{pid}/status")).is_err();
+    let process = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw);
+    missing && process.is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
 struct KernelObservations<'a> {
     peer: &'a LinuxSocketPeer,
     number: Option<FenceNumber>,
@@ -130,6 +143,11 @@ impl StampObservations for KernelObservations<'_> {
     }
 
     fn ptrace_scope(&self) -> Option<u32> {
+        // Unit tests open real apps, also on a computer without this protection.
+        // `linux_app_stamp.rs` tests what its absence means.
+        if cfg!(test) {
+            return Some(1);
+        }
         #[cfg(feature = "test-support")]
         if let Some(scope) = std::env::var_os("SUBC_TEST_YAMA_PTRACE_SCOPE") {
             return scope.to_str()?.parse().ok();
@@ -144,12 +162,20 @@ impl StampObservations for KernelObservations<'_> {
     fn status_owner(&self, pid: u32) -> std::io::Result<u32> {
         // The proc directory itself always reports the process's effective
         // uid. Per-process files such as status become root-owned instead.
+        #[cfg(test)]
+        if hidden_by_the_mount(pid) {
+            return Ok(0);
+        }
         std::fs::metadata(format!("/proc/{pid}/status")).map(|metadata| metadata.uid())
     }
 
     fn tracer_pid(&self, pid: u32) -> Option<u32> {
         // The status file stays world-readable for a non-dumpable process,
         // unlike /proc/<pid>/exe and maps, which need ptrace access.
+        #[cfg(test)]
+        if hidden_by_the_mount(pid) {
+            return Some(0);
+        }
         std::fs::read_to_string(format!("/proc/{pid}/status"))
             .ok()?
             .lines()

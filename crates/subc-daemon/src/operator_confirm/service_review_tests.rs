@@ -332,6 +332,43 @@ async fn expect_desktop_ended_and_reply(
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn service_review_says_opened_by_alfonso_only_for_the_opened_app_on_linux() {
+    use crate::app_open::tests::linux_app::{Build, LinuxApp};
+
+    for case in ["alfonso", "ended", "other program"] {
+        let (provider, _events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let mut service = ServiceFixture::new(Arc::new(provider.clone())).await;
+        let mut handler = (*service.f.handler).clone();
+        let app = LinuxApp::open(&mut handler, Build::Release).await;
+        service.f.handler = Arc::new(handler);
+        let client = service.client.connection_id;
+        let mut _program = None;
+        match case {
+            "other program" => {
+                _program = Some(app.connect_other_program(&service.f.handler, client).await);
+            }
+            _ => app.connect(&service.f.handler, client),
+        }
+        if case == "ended" {
+            app.end(&service.f.handler).await;
+        }
+        let task = service.request(restart(9));
+        let (_, offer) = service.opening().await;
+        let program = format!("a program on {}", offer["computer_name"].as_str().unwrap());
+        let expected = if case == "alfonso" {
+            "Alfonso"
+        } else {
+            program.as_str()
+        };
+        assert_eq!(offer["opened_by"], expected, "{case}");
+        provider.release();
+        decision(task).await;
+    }
+}
+
 /// The question that a paired device shows must not call the asking computer
 /// "this computer". The prompt on that computer has a text of its own.
 #[tokio::test]

@@ -2003,4 +2003,4 @@ pub(crate) fn windows_app_environment(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -3,6 +3,9 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[path = "fence_tests.rs"]
 mod fence_tests;
+#[cfg(target_os = "linux")]
+#[path = "linux_app.rs"]
+pub(crate) mod linux_app;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "presence_tests.rs"]
 mod presence_tests;

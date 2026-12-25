@@ -219,21 +219,8 @@ impl ControlHandler {
         cached: Option<&OperatorAppStamp>,
         fresh: Option<&OperatorAppStamp>,
     ) -> Result<bool, RouterError> {
-        // Only unit fixtures use cached marks on Linux; the native handlers
-        // never substitute a cached mark for per-use evidence there.
-        let stamp = if cfg!(target_os = "linux") && (fresh.is_some() || !cfg!(test)) {
-            // Linux proves the connection's launch again each time. Recheck
-            // its incarnation after awaiting evidence, under the revocation lock.
-            fresh.filter(|stamp| {
-                stamp
-                    .launch_incarnation
-                    .is_some_and(|id| self.launch_table.is_live_incarnation(&stamp.app.app, id))
-            })
-        } else {
-            cached
-        };
         Ok(self
-            .connection_operator_app(stamp)
+            .recognised_app(cached, fresh)
             .as_ref()
             .is_some_and(is_review_desktop)
             && self

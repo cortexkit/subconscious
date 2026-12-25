@@ -2402,10 +2402,12 @@ the message starts with `<reason>: `. A missing install still answers
 | The in-memory file cannot be created, sealed or executed, or the launch handoff fails. Before Linux 6.5, the handoff also fails when the local socket's accept loop does not answer within 3 seconds, because the app could then not be recognised. | `memfd_exec_denied` |
 
 A local socket peer is a candidate only if its socket peer PID matches a
-pending or live app launch entry. Both `connection.describe` and eligible
-`route.bind` calls check the same conditions afresh. Each call waits briefly
-for a pending launch to finish so an app that connects immediately can be
-recognised.
+pending or live app launch entry. Every use of the mark checks the same
+conditions afresh, not only `connection.describe` and eligible `route.bind`
+calls: `app.confirm` before its question and again after the answer, a review
+answer, a settings approval, an operator shortcut, and the name in a question.
+Each check waits briefly for a pending launch to finish so an app that connects
+immediately can be recognised.
 
 | Stamp condition (in order) | Reason when it fails |
 | --- | --- |

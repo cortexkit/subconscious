@@ -14,6 +14,7 @@
 - When the old programs are already deleted, an undo says that and why. It said "No open update."
 - Windows: when a saved file is still open, the others are deleted all the same, and this one the next time.
 - New argument for the service: `ck upgrade --clean-up`.
+- Linux: approvals in Alfonso that ask "Verify it's you" work again, and ordinary settings changes in Alfonso ask no more often than on a Mac (`subc-daemon` 0.74.2).
 
 ## 0.25.39
 

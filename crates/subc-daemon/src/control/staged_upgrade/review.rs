@@ -155,14 +155,16 @@ impl ControlHandler {
                 Outcome::unavailable("prompt_text").frame(frame),
             ));
         };
-        let mut review = self.service_review(
-            ctx.connection_id,
-            Some(PrivilegedOperation::UpgradeInPlace {
-                executable_sha256: None,
-            }),
-            &caller,
-            details,
-        );
+        let mut review = self
+            .service_review(
+                ctx.connection_id,
+                Some(PrivilegedOperation::UpgradeInPlace {
+                    executable_sha256: None,
+                }),
+                &caller,
+                details,
+            )
+            .await;
         review.document.title = "Prepare CortexKit service update".into();
         review.document.sections[0].entries[0].label =
             "Approve placement before upgrading the service".into();

@@ -808,6 +808,15 @@ impl ControlHandler {
         connection: ConnectionId,
         delivery_required: bool,
     ) -> Option<OperatorAppStamp> {
+        // Linux keeps no mark in `stamps`, so the look at the launch is the
+        // whole answer there. Only unit fixtures put marks into the map.
+        #[cfg(target_os = "linux")]
+        {
+            let live = self.live_app_stamp(connection).await;
+            if live.is_some() || !cfg!(test) {
+                return live;
+            }
+        }
         let deadline = Instant::now() + EVIDENCE_BUDGET;
         let recognized = if delivery_required {
             self.recognize_operator_peer(connection, Admission::Immediate, deadline)
@@ -853,11 +862,18 @@ impl ControlHandler {
     }
 
     /// Advisory only: never substitute this for approval-time revalidation.
+    /// macOS and Windows answer from the stored mark, because status is asked
+    /// often and a macOS check reads the whole app. Linux stores no mark, and
+    /// its look at the launch is cheap.
     #[cfg(not(feature = "dev-desktop-approval"))]
-    pub(crate) fn has_cached_config_desktop_stamp_for_status(
+    pub(crate) async fn has_config_desktop_stamp_for_status(
         &self,
         connection: ConnectionId,
     ) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(live) = self.live_app_stamp(connection).await {
+            return live.may_review_config();
+        }
         Self::cached_stamp(&self.config_desktop_stamps, connection).is_some_and(|stamp| {
             stamp.may_review_config()
                 && stamp
@@ -868,7 +884,7 @@ impl ControlHandler {
         })
     }
 
-    pub(super) async fn operator_shortcut_stamp(
+    pub(crate) async fn operator_shortcut_stamp(
         &self,
         connection: ConnectionId,
     ) -> Option<OperatorAppStamp> {
@@ -1102,6 +1118,58 @@ impl ControlHandler {
         self.deliverable_stamp(connection, Instant::now() + EVIDENCE_BUDGET)
             .await
             .into_stamp()
+    }
+
+    /// The mark that this connection has earned right now, for a request that
+    /// can't wait: a test build whose launch question is still open has none.
+    #[cfg(target_os = "linux")]
+    async fn live_app_stamp(&self, connection: ConnectionId) -> Option<OperatorAppStamp> {
+        let deadline = Instant::now() + EVIDENCE_BUDGET;
+        tokio::time::timeout_at(
+            deadline.into(),
+            self.deliverable_stamp(connection, deadline),
+        )
+        .await
+        .ok()?
+        .into_stamp()
+    }
+
+    /// The app that this connection is recognised as at this moment. Ask again
+    /// after every wait that a decision spans, such as a question to the person.
+    pub(super) async fn operator_app_now(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<subc_protocol::peer::OperatorApp> {
+        #[cfg(target_os = "linux")]
+        let live = self.live_app_stamp(connection).await;
+        #[cfg(not(target_os = "linux"))]
+        let live = None;
+        let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+        self.recognised_app(stamps.get(&connection), live.as_ref())
+    }
+
+    /// Decide between the stored mark and `live`, what a look at the connection
+    /// found just now. Call it under the lock of `operator_apps`, which a
+    /// revocation takes, too.
+    pub(super) fn recognised_app(
+        &self,
+        stored: Option<&OperatorAppStamp>,
+        live: Option<&OperatorAppStamp>,
+    ) -> Option<subc_protocol::peer::OperatorApp> {
+        // Only unit fixtures store marks on Linux; the native handlers never
+        // substitute a stored mark for per-use evidence there.
+        let stamp = if cfg!(target_os = "linux") && (live.is_some() || !cfg!(test)) {
+            // Linux proves the connection's launch again each time. The launch
+            // can end or lose its trust between that look and this lock.
+            live.filter(|stamp| {
+                stamp
+                    .launch_incarnation
+                    .is_some_and(|id| self.launch_table.is_live_incarnation(&stamp.app.app, id))
+            })
+        } else {
+            stored
+        };
+        self.connection_operator_app(stamp)
     }
 
     #[cfg(target_os = "linux")]
@@ -1709,7 +1777,7 @@ impl ControlHandler {
             .map_err(RouterError::Forwarding)
     }
 
-    pub(super) fn shortcut_context(
+    pub(crate) fn shortcut_context(
         &self,
         stamp: Option<OperatorAppStamp>,
         phone_fingerprint: Option<String>,
@@ -1725,6 +1793,8 @@ impl ControlHandler {
             route,
             connections: self.operator_apps.clone(),
             stamp_owner: Some(stamp_owner),
+            #[cfg(target_os = "linux")]
+            handler: Some(self.clone()),
             #[cfg(test)]
             hooks: Default::default(),
         }

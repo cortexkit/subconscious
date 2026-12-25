@@ -20,6 +20,9 @@ pub(crate) struct ShortcutContext {
     pub route: Option<(u16, u32)>,
     pub connections: Arc<Mutex<HashMap<ConnectionId, OperatorAppStamp>>>,
     pub stamp_owner: Option<ConnectionId>,
+    /// Asked for the stamp again on Linux, where `connections` holds none.
+    #[cfg(target_os = "linux")]
+    pub handler: Option<crate::control::ControlHandler>,
     #[cfg(test)]
     pub hooks: Hooks,
 }
@@ -35,14 +38,52 @@ impl ShortcutContext {
         PhoneContext::fingerprint(binding).map(str::to_owned)
     }
 
+    /// The handler and the app's connection, when the stamp is one that Linux
+    /// proves at each use.
+    #[cfg(target_os = "linux")]
+    fn linux_owner(&self) -> Option<(&crate::control::ControlHandler, ConnectionId)> {
+        self.stamp
+            .as_ref()
+            .filter(|stamp| stamp.is_linux_launch())?;
+        Some((self.handler.as_ref()?, self.stamp_owner?))
+    }
+
     async fn revalidate(&self) -> bool {
+        // A live launch alone doesn't show that nobody traces it by now.
+        #[cfg(target_os = "linux")]
+        if let (Some(stamp), Some((handler, owner))) = (&self.stamp, self.linux_owner()) {
+            return handler
+                .operator_shortcut_stamp(owner)
+                .await
+                .is_some_and(|now| stamp.same_generation(&now));
+        }
         match &self.stamp {
             Some(stamp) => stamp.revalidate_for_approval(&self.launches).await,
             None => true,
         }
     }
 
+    /// Whether the app's connection is still open. Closing it removes it from
+    /// what is asked here before the shortcut is withdrawn.
+    fn owner_connected(
+        &self,
+        owner: ConnectionId,
+        connections: &HashMap<ConnectionId, OperatorAppStamp>,
+    ) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some((handler, owner)) = self.linux_owner() {
+            return handler.is_local_connection(owner);
+        }
+        connections.contains_key(&owner)
+    }
+
     fn stamp_current(&self, connections: &HashMap<ConnectionId, OperatorAppStamp>) -> bool {
+        // `revalidate` has just proved a Linux stamp, and `with_incarnation`
+        // checks its launch once more at the commit.
+        #[cfg(target_os = "linux")]
+        if let Some((_, owner)) = self.linux_owner() {
+            return self.owner_connected(owner, connections);
+        }
         match (self.stamp_owner, &self.stamp) {
             (Some(owner), Some(stamp)) => connections
                 .get(&owner)
@@ -322,7 +363,7 @@ impl OperatorConfirms {
                 .connections
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if !connections.contains_key(&request.ctx.connection_id)
+            if !context.owner_connected(request.ctx.connection_id, &connections)
                 || request.ctx.egress.is_closed()
             {
                 let mut state = self.lock();

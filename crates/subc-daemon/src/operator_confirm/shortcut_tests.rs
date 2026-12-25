@@ -107,6 +107,8 @@ impl ShortcutFixture {
             route: None,
             connections: Arc::default(),
             stamp_owner: None,
+            #[cfg(target_os = "linux")]
+            handler: None,
             hooks: Hooks {
                 settled: Some(settled.clone()),
                 ..hooks

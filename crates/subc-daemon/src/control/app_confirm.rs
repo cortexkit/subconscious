@@ -32,7 +32,7 @@ impl ControlHandler {
                 "Only a trusted Alfonso Desktop connection can request app confirmation.",
             )
         };
-        if !self.has_app_confirm_mark(ctx)
+        if !self.has_app_confirm_mark(ctx).await
             || self
                 .forwarding
                 .module_endpoint_for_connection(ctx.connection_id)
@@ -56,7 +56,7 @@ impl ControlHandler {
                 if let Err(reason) = self.approve_paired_review(ctx, text).await {
                     return Ok(vec![Outcome::unavailable(reason).frame(&frame)]);
                 }
-                if !self.has_app_confirm_mark(ctx) {
+                if !self.has_app_confirm_mark(ctx).await {
                     return Ok(vec![refusal()?]);
                 }
                 return Ok(vec![control_response_body_frame(
@@ -94,7 +94,7 @@ impl ControlHandler {
         };
         let caller = self.resolve_caller(ctx.connection_id).await;
         // A build can be untrusted while caller identity is being resolved.
-        if !self.has_app_confirm_mark(ctx) {
+        if !self.has_app_confirm_mark(ctx).await {
             return Ok(vec![refusal()?]);
         }
         let offer_window = screen_reader_reuse == Some(true) && self.screen_reader_window_allowed();
@@ -114,6 +114,12 @@ impl ControlHandler {
             .await;
         if outcome.code != "confirmed" {
             return Ok(vec![outcome.frame(&frame)]);
+        }
+        // Nothing tells this request that an app on Linux ended or came under a
+        // tracer while the person answered, so look again. Elsewhere a revoked
+        // mark closes the connection, and that takes the question back.
+        if cfg!(target_os = "linux") && !self.has_app_confirm_mark(ctx).await {
+            return Ok(vec![refusal()?]);
         }
         let reply = if screen_reader_reuse.is_some() {
             // Tightening the live setting while the prompt is open cancels the offer.
@@ -178,9 +184,9 @@ impl ControlHandler {
             == ScreenReaderActions::OneCheckPerWindow
     }
 
-    fn has_app_confirm_mark(&self, ctx: &RouteCtx) -> bool {
-        let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
-        self.connection_operator_app(stamps.get(&ctx.connection_id))
+    async fn has_app_confirm_mark(&self, ctx: &RouteCtx) -> bool {
+        self.operator_app_now(ctx.connection_id)
+            .await
             .is_some_and(|mark| COMPILED_APP.id == Some(mark.app.as_str()))
     }
 }

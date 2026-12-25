@@ -2210,7 +2210,10 @@ impl ControlHandler {
             });
             #[cfg(not(test))]
             let trusted = false;
-            trusted || self.has_cached_config_desktop_stamp_for_status(ctx.connection_id)
+            trusted
+                || self
+                    .has_config_desktop_stamp_for_status(ctx.connection_id)
+                    .await
         };
         self.config_surface_facts(ctx, phone, desktop, os_policy)
             .await

@@ -225,7 +225,11 @@ impl Outcome {
             None => print(&format!("Safety level: {name} (applied)")),
             Some(Reason::Waiting) => {
                 print(&format!("Safety level {name}: waits for approval"));
-                print(subc_control::config::ConfigApplyWaiting::MESSAGE);
+                print(&format!(
+                    "{} {}",
+                    subc_control::config::ConfigApplyWaiting::MESSAGE,
+                    super::config_cli::WHERE_IT_SHOWS
+                ));
                 return;
             }
             Some(Reason::Declined) => print(&format!("Safety level {name}: declined")),

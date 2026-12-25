@@ -1024,7 +1024,7 @@ older `ck` without the stream.
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
-| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. |
+| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. The [samples](../vectors/ck-setup-stream-v1/README.md) named `protection-*` show it; the service in most other samples can't say. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
@@ -1084,8 +1084,10 @@ setup sees by itself.
 What a person leaves here isn't lost: [`ck stack status`](#ckstackstatusv1) lists it
 in `unfinished` at any later time, and another run of setup asks again.
 
-1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
-   means "Not now" and gives the state `not_now`. The question is missing when there
+1. A `question` of kind `operator_prompt` with one choice, "Do it now". Its optional
+   member `headings` (since `ck` 0.25.37) lists the places in `body` that are headings,
+   counted from zero, for example `[1, 3, 5]`. The lines after a heading belong to it.
+   Leaving the question means "Not now" and gives the state `not_now`. The question is missing when there
    is nothing an administrator could install; then the row goes straight to
    `limited`.
 2. `prompt`, while the system's own window asks for the administrator's password, then
@@ -1510,7 +1512,7 @@ login_start:"on"|"off"|"unknown", daemon_pid:number|null,
 daemon_start_time:number|null, daemon_version:string, roster_error:RosterError|null,
 manager_error:string|null, modules:[{name:string,
 state:"running"|"stopped"|"indeterminate", health:"healthy"|"unhealthy"|"unknown",
-detail:string|null}], unfinished:[Unfinished]}`. The timeout bounds the daemon wait
+detail:string|null}], unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
 and the look for `unfinished`, which go on side by side (default 2 seconds).
 `stopped_by_person` reflects the stop marker: `true` when present, `false` when
 absent or stale, and `null` when it could not be read. `login_start` reports the
@@ -1521,10 +1523,12 @@ the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
 
 `unfinished` says what a setup left undone, at any later time, also after a restart of
-the computer. The member is always there. It is empty when nothing is missing, when
-CortexKit isn't installed, and while a setup or an update is working. The look starts
-programs of the modules, so a program that asks often adds `--quick`: `ck` then doesn't
-look, and the member is empty. Each entry is
+the computer. The member is always there. An empty list says that `ck` looked at
+everything and nothing is missing. `null` says that `ck` doesn't know: CortexKit isn't
+installed, a setup or an update is working, or something couldn't be read, for example
+because the service is stopped, and nothing else was found. The look starts programs of
+the modules, so a program that asks often adds `--quick`: `ck` then doesn't look, and
+the member is `null`. Each entry is
 `{component:string, name:string, text:string, in_setup:boolean}`:
 
 - `component` is the id that the [setup stream](#cksetupeventv1) uses for the same

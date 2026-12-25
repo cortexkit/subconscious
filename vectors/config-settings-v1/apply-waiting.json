@@ -1,7 +1,7 @@
 {
   "reply": {
     "applied": false,
-    "message": "This change waits for approval. The person gets one card for everything that waits. `ck config status` shows when it counts.",
+    "message": "This change waits for approval. The person gets one card for everything that waits.",
     "op": "config.apply",
     "waiting": true
   },

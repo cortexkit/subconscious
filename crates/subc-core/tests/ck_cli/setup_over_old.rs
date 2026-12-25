@@ -367,10 +367,12 @@ fn setup_ends_with_the_reason_of_an_update_that_failed() {
     let error = kinds(&events, "error").next().unwrap();
     assert_eq!(error["code"], "download_failed");
     assert_eq!(error["retry"], true);
-    assert_eq!(
-        kinds(&events, "notice").last().unwrap()["text"],
-        "Setup itself hasn't changed anything. Try again when you want to go on."
-    );
+    // The error says it, so nothing says it again.
+    assert!(error["sentence"]
+        .as_str()
+        .unwrap()
+        .contains("nothing was changed"));
+    assert_eq!(kinds(&events, "notice").count(), 0);
     assert_eq!(states(&events, "core"), [""; 0], "setup began");
     assert_eq!(old.vault_version(), OLD_VAULT);
 }
@@ -447,9 +449,27 @@ fn setup_stream_updates_first_and_goes_on_in_the_same_stream() {
     }
     assert_eq!(states(&events, "claustrum"), ["working", "done"]);
     assert_eq!(states(&events, "core").last(), Some(&"done"));
-    let backup = kinds(&events, "part")
-        .position(|part| part["text"].as_str().unwrap().contains("Saving a backup"));
-    assert!(backup.is_some(), "{events:?}");
+    // Every step comes once, in the form of setup's own lines, and the part ends
+    // with what the update did.
+    let mut said: Vec<_> = kinds(&events, "part")
+        .filter(|part| part["component"] == "claustrum")
+        .map(|part| part["text"].as_str().unwrap())
+        .collect();
+    said.dedup();
+    let place = |text: &str| said.iter().position(|line| *line == text);
+    assert!(
+        said.iter().any(|line| line.starts_with("saving a backup")),
+        "{said:?}"
+    );
+    assert!(place("installing").is_some(), "{said:?}");
+    assert_eq!(place("Installing."), None, "{said:?}");
+    assert_eq!(
+        said.iter().filter(|line| **line == "installing").count(),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(said.last(), Some(&"updated"), "{said:?}");
+    assert_eq!(place("already current"), None, "{said:?}");
     assert_eq!(old.vault_version(), VAULT_VERSION);
 }
 

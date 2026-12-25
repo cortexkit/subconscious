@@ -240,6 +240,20 @@ fn question(planned: &Planned, columns: Option<usize>) -> Question {
     question
 }
 
+/// Which lines of the app's page are the titles of its things.
+fn headings(planned: &Planned) -> Vec<usize> {
+    // The first line speaks about all of them.
+    let mut line = 1;
+    items(planned, false)
+        .iter()
+        .map(|item| {
+            let title = line;
+            line += 1 + item.text.len();
+            title
+        })
+        .collect()
+}
+
 /// "a", "a and b", or "a, b and c".
 fn and(parts: &[&str]) -> String {
     match parts {
@@ -352,7 +366,9 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
     let mut outcome = None;
     if !work.is_empty() {
         let question = question(planned, None);
-        if stream.ask(question, StreamQuestion::new("operator_prompt", NOT_NOW)) != Some(0) {
+        let mut meta = StreamQuestion::new("operator_prompt", NOT_NOW);
+        meta.headings = headings(planned);
+        if stream.ask(question, meta) != Some(0) {
             return not_now();
         }
         stream.operator_prompt("working", "Waiting for the administrator's password.");
@@ -810,6 +826,17 @@ mod tests {
                     assert_eq!(words(&app), words(&terminal));
                     assert!(app.title.chars().count() <= 80);
                     assert!(app.body.iter().all(|line| !line.is_empty()));
+                    let titles: Vec<_> = headings(&planned)
+                        .iter()
+                        .map(|line| {
+                            app.body[*line].trim_start_matches(|c: char| !c.is_alphabetic())
+                        })
+                        .collect();
+                    let things: Vec<_> = items(&planned, false)
+                        .iter()
+                        .map(|item| item.title)
+                        .collect();
+                    assert_eq!(titles, things);
                     assert!(app.body.iter().all(|line| line.chars().count() <= 500));
                     assert!(!words(&app).contains(['`', '/']));
                     // The full screen has room for 70 columns here.

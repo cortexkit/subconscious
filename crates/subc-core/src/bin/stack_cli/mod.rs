@@ -160,7 +160,7 @@ async fn status(
     });
     let look = async {
         if quick {
-            return Vec::new();
+            return None;
         }
         unfinished::look(connection.as_deref(), timeout).await
     };

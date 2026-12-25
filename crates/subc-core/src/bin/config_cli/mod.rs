@@ -191,7 +191,7 @@ pub(super) async fn run(
     }
     if applies && !json_output.enabled {
         if let Some(text) = waiting_text(&reply) {
-            println!("{text}");
+            println!("{text} {WHERE_IT_SHOWS}");
             return Ok(());
         }
     }
@@ -200,6 +200,9 @@ pub(super) async fn run(
     // check, or any protection gap, from the person reviewing the plan.
     print_json(&reply_view(reply, json_output))
 }
+
+/// `ck` adds this for a reader at a terminal.
+pub(super) const WHERE_IT_SHOWS: &str = "`ck config status` shows when it counts.";
 
 /// What to say when the change waits for the person instead of being applied.
 fn waiting_text(reply: &Value) -> Option<&str> {
@@ -298,7 +301,7 @@ mod tests {
         let reply = serde_json::to_value(&waiting).unwrap();
         assert_eq!(
             waiting_text(&reply),
-            Some("This change waits for approval. The person gets one card for everything that waits. `ck config status` shows when it counts.")
+            Some("This change waits for approval. The person gets one card for everything that waits.")
         );
         assert_eq!(reply["applied"], false);
         assert_eq!(reply["waiting"], true);

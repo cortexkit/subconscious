@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::{
     listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
+    ALREADY_CURRENT,
 };
 use crate::setup::{
     first_app::InstalledApp, left_over, Component, SetupChecklist, SetupChoiceError,
@@ -28,6 +29,8 @@ pub struct StreamQuestion {
     pub kind: &'static str,
     pub leave: &'static str,
     pub danger: Option<usize>,
+    /// Which lines of the question's body are headings.
+    pub headings: Vec<usize>,
 }
 
 impl StreamQuestion {
@@ -36,6 +39,7 @@ impl StreamQuestion {
             kind,
             leave,
             danger: None,
+            headings: Vec::new(),
         }
     }
 }
@@ -72,6 +76,8 @@ struct State {
     installed_app: Option<InstalledApp>,
     plans_operator_prompt: bool,
     settings_protection: Option<Value>,
+    /// What an update before this setup did with its parts.
+    updated: BTreeMap<Component, PartState>,
 }
 
 struct Pending {
@@ -188,6 +194,7 @@ impl SetupStream {
                 installed_app: None,
                 plans_operator_prompt: false,
                 settings_protection: None,
+                updated: BTreeMap::new(),
             }),
             input: Condvar::new(),
         }))
@@ -332,6 +339,12 @@ impl SetupStream {
         super::with_test_sink(self.event_sink(), run)
     }
 
+    /// Setup finds a part that an update has just brought up to date, and has
+    /// nothing to do there. Its last line says then what the update did.
+    pub fn after_update(&self, parts: BTreeMap<Component, PartState>) {
+        self.state().updated = parts;
+    }
+
     pub fn important(&self, line: &str) {
         self.state()
             .handle(SetupEvent::Notice { line: line.into() }, None);
@@ -354,13 +367,19 @@ impl SetupStream {
                 })
             })
             .collect::<Vec<_>>();
-        match self.wait("question", Expected::Choice(choices.len()), json!({
+        let mut members = json!({
             "kind": meta.kind, "title": plain(&question.title, 80), "body": sentences(&question.body),
             "choices": choices, "selected": question.selected, "leave": meta.leave,
-        })) {
+        });
+        if !meta.headings.is_empty() {
+            members["headings"] = json!(meta.headings);
+        }
+        match self.wait("question", Expected::Choice(choices.len()), members) {
             Some(Reply::Choice(index)) => Ok(Some(index)),
             Some(Reply::Leave) => Ok(None),
-            _ => Err(io::Error::other("the setup stream closed before receiving an answer")),
+            _ => Err(io::Error::other(
+                "the setup stream closed before receiving an answer",
+            )),
         }
     }
 
@@ -784,7 +803,17 @@ impl State {
                     json!({"parts": parts, "total_download_bytes": total_download_bytes}),
                 );
             }
-            SetupEvent::Part { component, state } => self.part(component, state, None, None),
+            SetupEvent::Part { component, state } => {
+                let state = match (&state, self.updated.get(&component)) {
+                    (PartState::Done { result }, Some(done @ PartState::Done { .. }))
+                        if result == ALREADY_CURRENT =>
+                    {
+                        done.clone()
+                    }
+                    _ => state,
+                };
+                self.part(component, state, None, None);
+            }
             SetupEvent::DownloadProgress {
                 component,
                 state,

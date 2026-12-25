@@ -137,9 +137,10 @@ pub struct StackStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_in_use: Option<String>,
     pub modules: Vec<ModuleStatus>,
-    /// What a setup left undone. `ck` fills it in, because it asks more than the
-    /// service manager and the service.
-    pub unfinished: Vec<LeftOver>,
+    /// What a setup left undone, or `None` when nobody looked or nobody can say.
+    /// `ck` fills it in, because it asks more than the service manager and the
+    /// service.
+    pub unfinished: Option<Vec<LeftOver>>,
 }
 
 impl StackStatus {
@@ -162,7 +163,7 @@ impl StackStatus {
             manager_error: None,
             port_in_use: None,
             modules: Vec::new(),
-            unfinished: Vec::new(),
+            unfinished: None,
         }
     }
 
@@ -198,7 +199,9 @@ impl StackStatus {
             _ => self.summary(),
         };
         lines.push(summary.into());
-        lines.extend(terminal_block(&self.unfinished));
+        lines.extend(terminal_block(
+            self.unfinished.as_deref().unwrap_or_default(),
+        ));
         lines.join("\n")
     }
 

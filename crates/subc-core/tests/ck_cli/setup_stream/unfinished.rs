@@ -515,8 +515,8 @@ async fn a_quick_status_does_not_look_and_starts_no_module_program() {
         let output = computer.command("rule", None, arguments).output().unwrap();
         assert_exit(&output, 0);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let left = report["unfinished"].as_array().unwrap();
-        assert_eq!(!left.is_empty(), looks, "{report}");
+        // Without a look nobody knows, and that is no "nothing is missing".
+        assert_eq!(report["unfinished"].is_null(), !looks, "{report}");
         assert_eq!(started.exists(), looks);
     }
 }

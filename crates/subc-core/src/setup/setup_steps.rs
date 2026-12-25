@@ -217,12 +217,16 @@ pub fn find() -> Option<Needed> {
     find_with(&runner::Options::new())
 }
 
+/// How much of the time in [`find_within`] is kept for ending a program that
+/// doesn't answer.
+pub const TIME_TO_STOP: Duration = Duration::from_millis(300);
+
 /// The same for a caller that waits only for `limit`. A module that is slower is
 /// ended before that, and then it isn't known.
 pub fn find_within(limit: Duration) -> Option<Needed> {
-    let ending = Duration::from_millis(100);
+    let ending = TIME_TO_STOP / 3;
     let mut limits = runner::Limits::default();
-    limits.check = limit.checked_sub(3 * ending)?;
+    limits.check = limit.checked_sub(TIME_TO_STOP)?;
     limits.exit_grace = ending;
     limits.term_to_kill = ending;
     find_with(&runner::Options::new().with_limits(limits))

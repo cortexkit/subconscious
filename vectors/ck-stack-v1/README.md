@@ -10,11 +10,14 @@ code followed by LF.
 | `status-running` | `ck stack status --json` | 0 | A running daemon reports `aft` and `claustrum` healthy. |
 | `status-offline` | `ck stack status --json` | 0 | The service is registered but stopped; the roster names stopped modules with unknown health, and the daemon version is unknown. |
 | `status-not-set-up` | `ck stack status --json` | 0 | The data directory is empty of setup state: no registered service, configuration or roster. |
-| `status-unfinished` | `ck stack status --json` | 0 | The service is stopped, and two things that setup does are missing: "Verify it's you", and the setting for saved keys. |
+| `status-unfinished` | `ck stack status --json` | 0 | The service manager lists the service as running, but the service doesn't answer. Two things that setup does are missing: "Verify it's you", and the setting for saved keys. |
 | `start-success` | `ck stack start --json --timeout 2` | 0 | Both modules are healthy; the stopped marker was removed. |
 | `start-refusal` | `ck stack start --json` | 2 | The daemon's service file is missing. |
 | `start-failure` | `ck stack start --json --timeout 2` | 1 | `claustrum` is running but unhealthy. |
 | `start-timeout` | `ck stack start --json --timeout 2` | 0 | `claustrum` is running but listed in `not_health_checked` at the deadline. |
+
+`unfinished` is `null` where `ck` can't say what a setup left undone, as in the samples of
+a computer without a finished installation. An empty list would say that nothing is missing.
 
 Read `schema` to identify the report. Status exit 0 means a report was
 rendered, not that the stack is healthy. Use `source` to distinguish daemon

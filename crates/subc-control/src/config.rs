@@ -960,7 +960,8 @@ enum ConfigApplyOp {
 }
 
 impl ConfigApplyWaiting {
-    pub const MESSAGE: &'static str = "This change waits for approval. The person gets one card for everything that waits. `ck config status` shows when it counts.";
+    pub const MESSAGE: &'static str =
+        "This change waits for approval. The person gets one card for everything that waits.";
 
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {

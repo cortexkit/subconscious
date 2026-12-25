@@ -1099,7 +1099,7 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn complete_unchanged_part(&mut self, component: Component) {
         if !self.show_limit(component) {
-            super::presentation::done(component, "already current");
+            super::presentation::done(component, super::presentation::ALREADY_CURRENT);
         }
         self.active_part = None;
     }

@@ -2,11 +2,13 @@
 
 ## 0.25.37
 
+- The setup stream names the headings of the page for the administrator's password in `headings`.
+- When setup updates an older CortexKit first, the stream names each step once and in one style, and a part ends with what the update did. After a failed update that changed nothing, it says so once.
 - Linux: when you forgot the password of a vault that was never used, plain `ck setup` offers to start again with an empty one, for example after a setup that was cut off before the recovery key. It asked for the password again and again. Nothing happens without your yes. The old vault moves aside, and setup goes on as on a new computer. An older Credential Vault doesn't say whether it was ever used, and then setup makes no offer.
 - After a wrong password, `ck setup` and `ck upgrade` say what helps when you forgot it: your recovery key, with the commands to copy, or `ck setup` for a vault that was never used.
 - Linux: setup and `ck setup operator-prompt` offer to change `kernel.yama.ptrace_scope` on every computer where it is 0, also on a server without Alfonso. Red Hat, Rocky Linux, AlmaLinux and Debian start with it. Without the change, your Fonsos' commands can't use your saved keys, and until now nobody said so. The page, its result and the printed commands name saved keys, and Alfonso only where it is installed.
 - `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Code Tools finds the same (`aft.saved_keys`), it stands in the report once.
-- `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished`: each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.
+- `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished` (`null` when `ck` can't say): each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.
 - `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
 - `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings protection is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
 - Windows and Linux: Alfonso opens after an update was taken back. The installed Alfonso stays as it is then, but the older release list came back, which doesn't know a newer Alfonso, and the service refused to open the app until the next update.

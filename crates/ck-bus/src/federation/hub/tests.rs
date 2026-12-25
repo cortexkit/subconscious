@@ -340,6 +340,14 @@ impl Fixture {
 
     /// This hub's ck-bus after a restart, on a computer where every port is free.
     async fn restart(&self, local_server_url: Option<&str>) -> Arc<HubArea> {
+        self.restart_with(local_server_url, |_| true).await
+    }
+
+    async fn restart_with(
+        &self,
+        local_server_url: Option<&str>,
+        port_is_free: fn(u16) -> bool,
+    ) -> Arc<HubArea> {
         let area = HubArea::new(
             HubDeps {
                 callosum: Arc::new(NoCallosum),
@@ -350,7 +358,7 @@ impl Fixture {
                 files: self.files.clone(),
                 local_server_url: local_server_url.map(str::to_string),
                 account: subc_os::FIRST_ACCOUNT,
-                port_is_free: |_| true,
+                port_is_free,
             },
             HubTiming::default(),
         );
@@ -1634,6 +1642,51 @@ async fn a_report_that_no_longer_holds_changes_nothing() {
     assert_eq!(fixture.area.current().listener, None);
     assert!(!fixture.report(HUB_ADMIN_PORT).await);
     assert_eq!(fixture.hub_files(), files);
+}
+
+/// The hub's own ports are never chosen again, not even while they are free. A move to the
+/// leaf port it has would send no new listener, and the server waits for one.
+#[tokio::test]
+async fn a_move_never_chooses_a_port_the_hub_has_now() {
+    // The other program ends right after the look that finds its port taken.
+    for taken in [HUB_LEAF_PORT, HUB_ADMIN_PORT] {
+        let fixture = running_hub().await;
+        let area = fixture
+            .restart_with(None, |port| {
+                !TAKEN.with_borrow_mut(|taken| {
+                    let found = taken.contains(&port);
+                    taken.retain(|other| *other != port);
+                    found
+                })
+            })
+            .await;
+        let generation = area.current().generation;
+        take(&[taken]);
+        assert!(area.port_taken(generation, taken).await);
+        assert!(area.current().generation > generation);
+        fixture.assert_ports(&area, 7432, 17432).await;
+    }
+
+    // After a change that stopped halfway the hub's two ports are from different pairs, so
+    // its leaf port is free together with the admin port of the first pair.
+    let fixture = running_hub().await;
+    let conf = std::fs::read_to_string(fixture.files.server_conf()).unwrap();
+    std::fs::write(
+        fixture.files.server_conf(),
+        with_admin_port(&conf, 17432).unwrap(),
+    )
+    .unwrap();
+    let area = fixture
+        .restart_with(None, |port| {
+            !TAKEN.with_borrow(|taken| taken.contains(&port))
+        })
+        .await;
+    fixture.assert_ports(&area, HUB_LEAF_PORT, 17432).await;
+    let generation = area.current().generation;
+    take(&[17432]);
+    assert!(area.port_taken(generation, 17432).await);
+    assert!(area.current().generation > generation);
+    fixture.assert_ports(&area, 7442, 17442).await;
 }
 
 #[tokio::test(start_paused = true)]

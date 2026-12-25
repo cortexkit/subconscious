@@ -686,6 +686,14 @@ impl PortRig {
         assert!(self.began.elapsed() >= Duration::from_secs(14));
     }
 
+    async fn send_state(&self, generation: u64, listener: Option<Value>) {
+        self.fixture
+            .commands
+            .send(BusCommand::HubState(generation, listener))
+            .await
+            .unwrap();
+    }
+
     async fn says_it_waits_for(&mut self, port: u16) {
         let expected = format!(
             "Another program uses port {port}, which the message hub needs. The hub moves to \
@@ -840,6 +848,77 @@ async fn wrapper_hub_waits_for_the_ports_of_a_changed_listener() {
             rig.fixture.wait_health("Engine is ready.").await;
         }
     }
+    rig.fixture.finish().await;
+}
+
+/// A newer state that arrives during the wait is looked at from the start, with its own
+/// ports. The ports of the earlier one don't matter any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_starts_the_wait_over_with_the_ports_of_a_newer_state() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    sleep(Duration::from_secs(5)).await;
+    let (held, leaf) = listening();
+    let began = Instant::now();
+    rig.send_state(9, Some(hub_listener(leaf))).await;
+    rig.says_it_waits_for(leaf).await;
+    rig.held.clear();
+
+    // The earlier state would have been reported five seconds sooner, as state 8.
+    let call = timeout(LIMIT * 2, rig.fixture.calls.recv())
+        .await
+        .expect("a taken port is reported")
+        .unwrap();
+    assert_eq!(
+        call["params"],
+        json!({"generation":9,"port":leaf}),
+        "only the newer state is reported"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(14));
+    drop(held);
+    let started = rig.started(9).await;
+    assert_eq!(started, [(9, json!(listen_line(rig.admin)))]);
+    rig.fixture.finish().await;
+}
+
+/// This computer stops being the hub while the engine waits for a port. The port becoming
+/// free must not start the hub then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_stops_waiting_when_its_listener_is_withdrawn() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    rig.send_state(9, None).await;
+    rig.fixture.lifecycle_events(|events| got(events, 9)).await;
+    rig.fixture
+        .wait_health("Not this computer's hub; idle")
+        .await;
+    rig.held.clear();
+    // Three looks of a wait that went on would have found the port free.
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(rig.started(9).await, []);
+
+    rig.send_state(10, Some(hub_listener(rig.leaf))).await;
+    let started = rig.started(10).await;
+    assert_eq!(started, [(10, json!(listen_line(rig.admin)))]);
+    assert!(rig.fixture.calls.try_recv().is_err(), "nothing to report");
+    rig.fixture.finish().await;
+}
+
+/// A restarted ck-bus on a computer whose clock was set back can send a state with a lower
+/// number. The engine has no listener yet, so it would open that one without a look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_passes_over_a_state_older_than_the_one_that_waits() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    let (free, leaf) = listening();
+    drop(free);
+    rig.send_state(7, Some(hub_listener(leaf))).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(rig.started(7).await, []);
+    rig.says_it_waits_for(rig.leaf).await;
+    rig.held.clear();
+    let started = rig.started(8).await;
+    assert_eq!(started, [(8, json!(listen_line(rig.admin)))]);
     rig.fixture.finish().await;
 }
 

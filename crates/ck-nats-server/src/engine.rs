@@ -232,9 +232,8 @@ impl Engine {
                                         }
                                         snapshot.write().await.hub_listener_requested = next_listener.is_some();
                                         latest_generation = generation;
-                                        // Every state starts the look at the ports over: this one can name others.
+                                        // The wait for an earlier state ends here, also when this one has no listener.
                                         held = None;
-                                        taken_port.set(None);
                                         if listener.is_none() && next_listener.is_some() {
                                             held = Some(hold(frame));
                                             continue;

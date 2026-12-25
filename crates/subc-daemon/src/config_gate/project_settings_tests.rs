@@ -457,7 +457,7 @@ async fn config_waiting_module_keeps_its_project_files_out_of_the_plan() {
     let project = root(&rig.project_scratch, "project");
     rig.set_projects(vec![member("P", None, &[&project])]);
     write_layer(&project, 9);
-    let left_out = project.join(".cortexkit/b.jsonc");
+    let left_out = project.join(".cortexkit").join("b.jsonc");
     std::fs::write(&left_out, br#"{"limit":8}"#).unwrap();
     let mut handler = status_handler(&rig);
     for module in ["a", "b"] {

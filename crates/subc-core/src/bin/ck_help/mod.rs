@@ -19,7 +19,7 @@ pub(super) fn discover_external_domains(cache: bool) -> Vec<ExternalDomain> {
             let headline = if cache {
                 probe_external_domain(&candidate)
             } else {
-                run_domain_probe(&candidate.path)
+                run_domain_probe(&candidate.path).ok().flatten()
             }?;
             Some(ExternalDomain {
                 name: candidate.name,

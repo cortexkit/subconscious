@@ -155,6 +155,88 @@ fn ck_ux_bare_json_refuses_without_running_the_dashboard() {
     assert!(text(&output.stderr).contains("--json needs a command"));
 }
 
+/// Programs that `ck` can ask, and a record of how often it started them.
+#[cfg(unix)]
+struct Programs(TempDir);
+
+#[cfg(unix)]
+impl Programs {
+    fn add(&self, name: &str, body: &str) {
+        super::write_domain_program(&self.0.join("bin"), name, body);
+    }
+
+    /// Runs `ck` and returns what it printed and which programs it asked.
+    fn ck(&self, arg: &str, limit_ms: &str) -> (String, Vec<String>) {
+        let log = self.0.join("asked");
+        let _ = std::fs::remove_file(&log);
+        let system = super::system_path_only();
+        let folders = std::iter::once(self.0.join("bin")).chain(std::env::split_paths(&system));
+        let path = std::env::join_paths(folders).unwrap();
+        let output = ck_command()
+            .arg(arg)
+            .env("PATH", path)
+            .env("CK_UPDATE_CACHE_PATH", self.0.join("update-metadata.json"))
+            .env("CK_TEST_INVOCATION_LOG", &log)
+            .env("CK_TEST_DOMAIN_PROBE_TIMEOUT_MS", limit_ms)
+            .output()
+            .unwrap();
+        let mut asked: Vec<_> = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.rsplit('/').next().unwrap().to_owned())
+            .collect();
+        asked.sort();
+        (text(&output.stdout).to_owned(), asked)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_did_not_answer_is_asked_again() {
+    let programs = Programs(TempDir::new("ck-ux-slow-program"));
+    let warm = programs.0.join("warm");
+    let cold_starts = [("slow", "exec sleep 30"), ("killed", "kill -9 $$")];
+    for (name, cold) in cold_starts {
+        programs.add(
+            &format!("ck-{name}"),
+            &format!(
+                "[ \"$1\" = --ck-domain ] || {{ echo ran; exit; }}\n[ -e '{}' ] || {cold}\necho headline",
+                warm.display()
+            ),
+        );
+        assert_eq!(programs.ck(name, "300").0, "");
+    }
+    std::fs::write(&warm, "").unwrap();
+    for (name, _) in cold_starts {
+        let asked = vec![format!("ck-{name}")];
+        assert_eq!(programs.ck(name, "8000"), ("ran\n".into(), asked));
+        assert_eq!(programs.ck(name, "8000"), ("ran\n".into(), vec![]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stored_no_from_an_older_ck_does_not_count() {
+    let programs = Programs(TempDir::new("ck-ux-older-answers"));
+    for name in ["refused", "known"] {
+        programs.add(&format!("ck-{name}"), "echo ran");
+        programs.ck(name, "8000");
+    }
+    let path = programs.0.join("domain-probes.json");
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (program, entry) in stored["entries"].as_object_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("ended").unwrap();
+        if program.ends_with("ck-refused") {
+            entry["headline"] = serde_json::Value::Null;
+        }
+    }
+    std::fs::write(&path, stored.to_string()).unwrap();
+    let asked = vec!["ck-refused".to_owned()];
+    assert_eq!(programs.ck("refused", "8000"), ("ran\n".into(), asked));
+    assert_eq!(programs.ck("known", "8000"), ("ran\n".into(), vec![]));
+}
+
 #[cfg(unix)]
 #[test]
 fn ck_ux_external_forwarding_keeps_the_tail_and_refuses_leading_options() {

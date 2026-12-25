@@ -23,6 +23,7 @@
 - macOS: `ck upgrade --undo` takes an update back in which Agent Coordination, Agents and Projects, Automations, Backup and Restore, Chat Views, Magic Context or Remote Builds became an app. It stopped before any change with "could not start ck-menu", because their app has the same file name as the one of CortexKit's menu.
 - Several calls to one local MCP server run at the same time, and a cancelled call no longer ends the server (`mcp-stdio-adapter` 0.12.0). The calls ran one after the other.
 - Every `ck` command that asks the service answers about 40 ms sooner. On Linux, `ck health` took 51 ms and now takes 9.
+- A command such as `ck auth` works again once its program answers. When the first start of the program took longer than two seconds, `ck` remembered that as a no and refused the command until the program's next update.
 
 ## 0.25.38
 

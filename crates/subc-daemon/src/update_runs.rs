@@ -95,8 +95,25 @@ pub fn open(root: &Path, id: &str) -> Result<Option<File>, String> {
     }
 }
 
-/// Read the run `id`. `None` means that there is no such run. A file that is
-/// still empty belongs to a run only while its writer lives.
+/// When the run `id` began, in Unix milliseconds, as its name says.
+fn began_ms(id: &str) -> Option<u64> {
+    let number = |range: std::ops::Range<usize>| id.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0..4)?, number(4..6)?, number(6..8)?);
+    let (hour, minute, second) = (number(9..11)?, number(11..13)?, number(13..15)?);
+    // Days since 1970 in a calendar whose years begin in March, so that the day
+    // that some years add is the last one.
+    let shifted = (month + 9) % 12;
+    let year = year - i64::from(month < 3);
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (shifted * 306 + 5) / 10 + day
+        - 1
+        - 719_468;
+    let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
+    u64::try_from(seconds).ok()?.checked_mul(1000)
+}
+
+/// Read the run `id`. `None` means that there is no such run. A run whose writer
+/// is gone without a last line was cut off, also when its file has nothing that
+/// can be read: after a power loss, what was written last may be missing.
 pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
     let Some(mut file) = open(root, id)? else {
         return Ok(None);
@@ -115,11 +132,9 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
     }
     // The writer is gone. It may have finished after the read above.
     file.take(LIMIT).read_to_end(&mut bytes).map_err(at)?;
-    if bytes.is_empty() {
-        return Ok(None);
-    }
     seen = parse(id, &bytes);
     if seen.run.state == UpdateRunState::Running {
+        seen.run.started_at_ms = seen.run.started_at_ms.or_else(|| began_ms(id));
         seen.run.state = UpdateRunState::Interrupted;
         seen.run.error = Some(UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1));
     }
@@ -286,8 +301,6 @@ mod tests {
         let root = ScratchDir::new("update-runs-lock");
         assert!(newest(&root).unwrap().is_none());
         let mut file = write(&root, ID, &[]);
-        // Its writer was cut off before the first line.
-        assert!(read(&root, ID).unwrap().is_none());
         subc_os::hold_readable_lock(&file).unwrap();
         let seen = read(&root, ID).unwrap().unwrap();
         assert_eq!(seen.run, UpdateRun::running(ID));
@@ -312,6 +325,39 @@ mod tests {
         assert_eq!(run.state, UpdateRunState::Interrupted);
         assert_eq!(run.error.unwrap().code, "interrupted");
         assert_eq!((run.result, run.finished_at_ms), (None, None));
+    }
+
+    /// The power went away before the lines were on the disk.
+    #[test]
+    fn a_run_without_a_readable_line_was_cut_off_at_the_time_in_its_name() {
+        let root = ScratchDir::new("update-runs-lost");
+        write(
+            &root,
+            "20261222T150000Z-0000",
+            &[start(), end("nothing_changed")],
+        );
+        for lost in [&b""[..], &[0; 300], b"{\"type\":\"sta", b"no json\n"] {
+            fs::write(file(&root, ID), lost).unwrap();
+            let run = newest(&root).unwrap().unwrap().run;
+            assert_eq!(run.run_id, ID);
+            assert_eq!(run.state, UpdateRunState::Interrupted);
+            assert_eq!(run.error.unwrap().code, INTERRUPTED.0);
+            assert_eq!(run.started_at_ms, Some(1_797_955_200_000));
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_run_says_when_it_began() {
+        for (stamp, seconds) in [
+            ("19700101T000000Z", 0),
+            ("20000229T235959Z", 951_868_799),
+            ("20000301T000000Z", 951_868_800),
+            ("20261222T160000Z", 1_797_955_200),
+            ("21000301T000000Z", 4_107_542_400),
+        ] {
+            let id = format!("{stamp}-0000");
+            assert_eq!(began_ms(&id), Some(seconds * 1000), "{stamp}");
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@
 - Linux: approvals in Alfonso that ask "Verify it's you" work again, and ordinary settings changes in Alfonso ask no more often than on a Mac (`subc-daemon` 0.74.2).
 - `ck upgrade` no longer fails because of a part that didn't run before the update, such as the Local AI Engine on a computer whose graphics card it can't use. It installs the new version and starts it, because that may be the repair. If the part still doesn't run after 20 seconds, the update says so, goes on with the next part and ends as finished. Until now it waited three minutes, failed, and left all later parts at their old version. With `--json`, the new optional member `not_running` names such parts, also at the end of `ck upgrade --stream`. A part that ran before the update still has to become healthy.
 - `ck upgrade --undo` finishes also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the undo goes on. Until now CortexKit could stay off with only some of its files put back.
+- After a power loss in the middle of an update, `ck upgrade --last` and Alfonso say that this update was cut off. They named the update before it, because the new one's record hadn't reached the disk. The record is saved now before the first program is exchanged, and an empty one counts as an update that was cut off.
 
 ## 0.25.39
 

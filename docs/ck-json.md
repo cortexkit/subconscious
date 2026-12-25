@@ -1335,7 +1335,9 @@ service shows "Verify it's you", and it isn't told about a window.
 
 The update is a process of its own that belongs to nobody. It writes each line to
 `updates/<run id>.jsonl` in the installation folder, readable only by its owner,
-and flushes it. `--stream` only prints that file. The update goes on when the app
+and flushes it. The first line is on the disk before anything changes. A file
+that is empty or can't be read, as after a power loss, is that of a run that was
+cut off, and its name says when it began. `--stream` only prints that file. The update goes on when the app
 closes, when `--stream` is ended, when the service restarts, and when it replaces
 `ck` itself. There is one update at a time on a computer, also when it runs in a
 terminal or in the full-screen `ck`; every one of them writes such a file. The

@@ -208,6 +208,23 @@ fn following_a_run_ends_with_its_last_line_or_with_its_process() {
     );
 }
 
+/// The computer can lose its power while the first program is exchanged.
+#[test]
+fn the_first_line_is_on_the_disk_before_anything_else_is_said() {
+    let root = ScratchDir::new("update-run-synced");
+    let run = started(&root);
+    run.start(Some("ab"), None);
+    let first = fs::metadata(records::file(&root, run.id())).unwrap().len();
+    assert!(first > 0);
+    assert_eq!(run.state().synced, first);
+
+    // The first line comes by itself, too.
+    drop(run);
+    let run = started(&root);
+    run.phase(Phase::Install);
+    assert!(run.state().synced > 0);
+}
+
 /// On a full disk a line can be cut off in the middle.
 #[test]
 fn a_line_that_was_not_written_completely_damages_no_other() {

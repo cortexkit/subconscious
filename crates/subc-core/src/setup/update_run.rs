@@ -7,7 +7,7 @@
 use std::{
     fs::{self, File, TryLockError},
     io::{self, Seek as _, SeekFrom, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ use subc_daemon::update_runs::{self as records, Seen};
 
 use super::{
     file_modes,
+    install_journal::sync_parent,
     needs_approval::NEEDS_APPROVAL,
     owner_control::{PromptEvent, PromptWatcher},
     presentation::{sorted, technical_detail, SetupLog},
@@ -109,6 +110,7 @@ pub struct UpdateRun(Arc<Shared>);
 
 struct Shared {
     id: String,
+    path: PathBuf,
     state: Mutex<State>,
 }
 
@@ -127,6 +129,9 @@ struct State {
     protected: bool,
     /// What the person reads about its failure.
     failure: Option<String>,
+    /// How much of the file is surely on the disk.
+    #[cfg(test)]
+    synced: u64,
 }
 
 impl UpdateRun {
@@ -146,13 +151,15 @@ impl UpdateRun {
         }
         let ids = records::ids(root).map_err(|error| at(&folder, error))?;
         for id in ids.iter().rev() {
-            match records::read(root, id)? {
-                Some(seen) if seen.run.state == UpdateRunState::Running => {
+            if let Some(seen) = records::read(root, id)? {
+                if seen.run.state == UpdateRunState::Running {
                     return Ok(Some(Begin::Running(Box::new(seen))));
                 }
-                Some(_) => {}
-                // Its process ended before it wrote anything.
-                None => remove(root, id),
+            }
+            // Its process ended before it wrote anything. The run that begins now
+            // takes its place as the newest.
+            if fs::metadata(records::file(root, id)).is_ok_and(|file| file.len() == 0) {
+                remove(root, id);
             }
         }
         let id = next_id(ids.last().map(String::as_str), Utc::now())?;
@@ -173,6 +180,7 @@ impl UpdateRun {
             .ok();
         Ok(Some(Begin::Started(Self(Arc::new(Shared {
             id,
+            path,
             state: Mutex::new(State {
                 file,
                 written: 0,
@@ -185,6 +193,8 @@ impl UpdateRun {
                 recovering: false,
                 protected: false,
                 failure: None,
+                #[cfg(test)]
+                synced: 0,
             }),
         })))))
     }
@@ -222,6 +232,25 @@ impl UpdateRun {
             "plan_digest": plan_digest, "version": version, "log_path": log_path,
         });
         state.write("start", fields);
+        // A power loss while programs are exchanged must not take this run along,
+        // or the run before it would count as the newest. A run writes this line
+        // first, so this is done before anything changes.
+        let kept = state
+            .file
+            .sync_all()
+            .map_err(|error| at(&self.0.path, error))
+            .and_then(|()| sync_parent(&self.0.path));
+        match kept {
+            #[cfg(test)]
+            Ok(()) => state.synced = state.written,
+            #[cfg(not(test))]
+            Ok(()) => {}
+            Err(error) => {
+                if let Some(log) = state.log.as_mut() {
+                    let _ = log.line(&format!("could not save the run file: {error}"));
+                }
+            }
+        }
     }
 
     pub fn plan(&self, preview: &UpgradePreview) {

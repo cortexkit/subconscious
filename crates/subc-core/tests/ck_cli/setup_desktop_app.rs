@@ -556,6 +556,19 @@ fn setup_desktop_app_start_menu_entry_opens_the_launcher() {
     .unwrap();
     let entry = root.path().join("Alfonso.lnk");
     fs::copy(menu_entry(&fixture.home).unwrap(), &entry).unwrap();
+    // The app gives its windows the same name, so they share the button.
+    let named = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path $env:ALFONSO_ENTRY)); $folder.ParseName('Alfonso.lnk').ExtendedProperty('System.AppUserModel.ID')",
+        ])
+        .env("ALFONSO_ENTRY", &entry)
+        .output()
+        .unwrap();
+    assert_exit(&named, 0);
+    assert_eq!(text(&named.stdout).trim(), "dev.cortexkit.alfonso");
     let opened = Command::new("powershell.exe")
         .args([
             "-NoProfile",

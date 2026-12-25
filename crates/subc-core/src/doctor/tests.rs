@@ -59,10 +59,15 @@ struct Fixture {
     process_changed: bool,
     epoch_step: bool,
     sampled_cpu: std::sync::atomic::AtomicBool,
+    /// The milliseconds that the service has used at each reading; the last stays.
+    cpu_used: Vec<u64>,
+    cpu_reads: AtomicUsize,
     cpu_gate: Option<Arc<Gate>>,
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
+    programs_unprotected: Option<bool>,
+    macos_too_old: Option<crate::setup::MacosTooOld>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
     network: Option<Obstacle>,
@@ -112,10 +117,14 @@ impl Fixture {
             process_changed: false,
             epoch_step: false,
             sampled_cpu: std::sync::atomic::AtomicBool::new(false),
+            cpu_used: vec![0],
+            cpu_reads: AtomicUsize::new(0),
             cpu_gate: None,
             install_gate: None,
             disk_gate: None,
             operator_prompt: None,
+            programs_unprotected: None,
+            macos_too_old: None,
             account_deletion_ms: None,
             account_deletion_gate: None,
             network: None,
@@ -270,7 +279,9 @@ impl DoctorHost for Fixture {
     }
 
     fn resource_usage(&self, _: u32) -> Option<ResourceUsage> {
-        Some(usage(0, 0, 8))
+        let read = self.cpu_reads.fetch_add(1, Ordering::Relaxed);
+        let used = self.cpu_used[read.min(self.cpu_used.len() - 1)];
+        Some(usage(used, 0, 8))
     }
 
     fn wait_for_cpu_sample(&self) {
@@ -315,6 +326,14 @@ impl DoctorHost for Fixture {
 
     fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
         self.operator_prompt.clone()
+    }
+
+    fn programs_unprotected(&self) -> Option<bool> {
+        self.programs_unprotected
+    }
+
+    fn macos_too_old(&self) -> Option<crate::setup::MacosTooOld> {
+        self.macos_too_old.clone()
     }
 
     fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
@@ -1300,6 +1319,35 @@ fn cpu_does_not_measure_a_changed_pid_or_absent_row() {
     );
 }
 
+/// The checks themselves make the service work, which is no fault of it.
+#[test]
+fn cpu_is_measured_again_after_the_checks_if_they_kept_the_service_busy() {
+    for (cpu_used, still_busy) in [
+        (vec![0, 60_000], false),
+        (vec![0, 60_000, 60_000, 120_000], true),
+    ] {
+        let mut host = Fixture::new("doctor-cpu-again");
+        host.cpu_used = cpu_used;
+        host.set_daemon(FakeDaemon {
+            resource_row: true,
+            ..FakeDaemon::default()
+        });
+        let result = execute(host);
+        let count = |id| {
+            result
+                .document
+                .findings
+                .iter()
+                .filter(|row| row.id == id)
+                .count()
+        };
+        assert_eq!(count("daemon.resources"), 1);
+        assert_eq!(count("daemon.cpu_high"), usize::from(still_busy));
+        let used = &finding(&result, "daemon.resources").evidence["cpu_ms"];
+        assert_eq!(used, if still_busy { 60_000 } else { 0 });
+    }
+}
+
 #[test]
 fn cpu_measures_the_same_birth_after_an_epoch_step() {
     let mut host = Fixture::new("doctor-cpu-clock-step");
@@ -1385,6 +1433,26 @@ fn a_computer_that_cannot_ask_whether_it_is_you_is_a_warning_with_its_command() 
         .findings
         .iter()
         .all(|finding| finding.id != "service.operator_prompt"));
+}
+
+#[test]
+fn programs_that_may_look_into_each_other_are_a_warning_with_or_without_alfonso() {
+    for alfonso in [false, true] {
+        let mut host = Fixture::new("doctor-program-protection");
+        host.programs_unprotected = Some(alfonso);
+        let run = execute(host);
+        let finding = finding(&run, "service.program_protection");
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.layer, Layer::Service);
+        assert!(finding.summary.contains("can't use your saved keys"));
+        assert_eq!(finding.summary.contains("Alfonso's window"), alfonso);
+        assert_eq!(
+            finding.evidence,
+            json!({"alfonso": alfonso, "command": "ck setup operator-prompt"})
+        );
+    }
+    let run = execute(Fixture::new("doctor-programs-protected"));
+    assert!(!ids(&run).contains(&"service.program_protection"));
 }
 
 #[cfg(unix)]
@@ -3104,6 +3172,38 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
 
     let result = execute(Fixture::new("doctor-network-direct"));
     assert!(!ids(&result).contains(&"network.inspected"));
+}
+
+#[test]
+fn a_macos_that_is_too_old_is_a_warning_without_a_repair() {
+    use crate::setup::{macos_too_old, macos_version};
+    for supported in ["15.0", "26.2", "not a version"] {
+        let mut host = Fixture::new("doctor-macos-supported");
+        host.macos_too_old = macos_version::with(supported, macos_too_old);
+        assert!(!ids(&execute(host)).contains(&"install.macos_too_old"));
+    }
+    let mut host = Fixture::new("doctor-macos-too-old");
+    host.macos_too_old = macos_version::with("14.7", macos_too_old);
+    let result = execute(host);
+    let row = finding(&result, "install.macos_too_old");
+    assert_eq!(
+        (row.severity, row.layer),
+        (Severity::Warning, Layer::Install)
+    );
+    assert_eq!(row.owner, "ck");
+    assert_eq!(
+        row.summary,
+        "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7."
+    );
+    assert_eq!(
+        row.evidence,
+        json!({
+            "version": "14.7", "oldest": "15",
+            "hint": "Update macOS in System Settings, General, Software Update.",
+        })
+    );
+    assert!(row.fix.is_none());
+    assert_eq!(result.exit_code, 0);
 }
 
 #[test]

@@ -13,6 +13,12 @@
 //! and reconnects the leaf once when the two differ. A renewal that only extends the
 //! credential's life leaves the connection alone until shortly before the hub would close
 //! it for expiry.
+//!
+//! The modules' own hub connections go to the local server and stay open when this link
+//! moves to another hub. So their credentials of the old hub end in the same step that
+//! learns of the new one, and their connections are closed before the new remote is
+//! published. That closing can fail or be slow; the change of hub doesn't wait for more
+//! than `credential_close_wait` and goes on either way.
 
 use std::{
     sync::{
@@ -43,7 +49,7 @@ use super::{
 use crate::{
     bootstrap::{plane::LeafLink, store::Store},
     credentials::{refusal::KeyFailure, roots::RootCredential, vault::VaultSigning},
-    issuance::{hub_unavailable_reason, HubReference, HubStatus},
+    issuance::{hub_unavailable_reason, HubChange, HubCredentials, HubReference, HubStatus},
 };
 
 const INBOX_DRAIN_LIMIT: Duration = Duration::from_secs(120);
@@ -76,6 +82,8 @@ pub struct Timing {
     /// The bound on one `credential.sign`, inside the wrapper's 4 s bound on
     /// `ckbus.leaf_sign`, so the wrapper always gets this module's reason.
     pub sign_timeout: Duration,
+    /// The longest the leaf waits for the old hub's module connections to be closed.
+    pub credential_close_wait: Duration,
 }
 
 impl Default for Timing {
@@ -91,6 +99,7 @@ impl Default for Timing {
             expiry_margin: Duration::from_secs(300),
             tick: Duration::from_secs(1),
             sign_timeout: Duration::from_millis(3_500),
+            credential_close_wait: Duration::from_secs(3),
         }
     }
 }
@@ -100,6 +109,7 @@ pub struct LeafDeps {
     pub callosum: Arc<dyn Callosum>,
     pub issuer: Arc<dyn PeerIssuer>,
     pub local_hub: Arc<dyn LocalHub>,
+    pub hub_credentials: Arc<dyn HubCredentials>,
     pub vault: Arc<dyn VaultSigning>,
     pub links: Arc<dyn LeafLinks>,
     pub quiet: Arc<dyn OutboundQuiet>,
@@ -276,11 +286,24 @@ impl Retry {
     }
 }
 
+/// A change of hub for which the modules' credentials have ended, until the leaf has
+/// linked to the new hub.
+struct EndedCredentials {
+    change: HubChange,
+    /// Whether closing their connections was already tried.
+    closed: bool,
+}
+
 struct Inner {
     hub: HubView,
     hub_known: bool,
     moving: bool,
     last_linked_hub: Option<String>,
+    /// The hub id at that link, while this process has seen one. Together with
+    /// `last_linked_hub` it names the hub that the modules' credentials are for, because
+    /// none is issued without a link.
+    linked_hub_id: Option<String>,
+    ended_credentials: Option<EndedCredentials>,
     /// Set when the stored last-linked hub couldn't be read. This computer may then
     /// have linked before, so a missing link is never read as "not set up yet" on
     /// that evidence alone.
@@ -334,6 +357,8 @@ impl Inner {
             hub_known: false,
             moving: false,
             last_linked_hub,
+            linked_hub_id: None,
+            ended_credentials: None,
             link_history_unreadable,
             linked_hub_write: None,
             account: None,
@@ -727,7 +752,98 @@ impl LeafArea {
                 other => json!({ "kind": other.kind(), "fingerprint": other.fingerprint() }),
             },
         );
+        if let Some(computer) = view.fingerprint() {
+            let hub_id = match &view {
+                HubView::Peer { spki_sha256, .. } => Some(spki_sha256.as_str()),
+                _ => None,
+            };
+            self.end_other_credentials(&mut inner, computer, hub_id);
+        }
         inner.hub = view;
+    }
+
+    /// Ends the modules' hub credentials if the hub on `computer`, with the id `hub_id` if
+    /// that is known, is not the one they were issued under. Called under the lock that
+    /// `hub_status` takes, so no request can read the old hub after they ended.
+    ///
+    /// Having no hub at all ends nothing: the leaf then reaches none, and the same hub may
+    /// come back. The credentials end when a different one is named.
+    fn end_other_credentials(&self, inner: &mut Inner, computer: &str, hub_id: Option<&str>) {
+        if let Some(ended) = inner
+            .ended_credentials
+            .as_mut()
+            .filter(|ended| ended.change.new_computer.as_deref() == Some(computer))
+        {
+            if hub_id.is_some() {
+                ended.change.new_hub = hub_id.map(str::to_owned);
+            }
+            return;
+        }
+        let same_computer = inner
+            .last_linked_hub
+            .as_deref()
+            .is_none_or(|last| last == computer);
+        // The hub's certificate has another key, so its id changed on the same computer.
+        let new_id = hub_id
+            .zip(inner.linked_hub_id.as_deref())
+            .is_some_and(|(id, linked)| id != linked);
+        if same_computer && !new_id {
+            return;
+        }
+        if same_computer {
+            // The link up now is to the old id; it says nothing about the new one.
+            inner.moving = true;
+        }
+        self.deps.hub_credentials.end(hub_id);
+        inner.ended_credentials = Some(EndedCredentials {
+            change: HubChange {
+                old_computer: inner.last_linked_hub.clone(),
+                old_hub: inner.linked_hub_id.clone(),
+                new_computer: Some(computer.to_owned()),
+                new_hub: hub_id.map(str::to_owned),
+            },
+            closed: false,
+        });
+    }
+
+    /// Closes the connections of the credentials that ended with a change of hub. With
+    /// `again`, also when that was tried before: a connect that was signed just before the
+    /// credentials ended can have opened since.
+    async fn close_ended_credentials(&self, again: bool) {
+        let mut change = {
+            let mut inner = self.inner();
+            let Some(ended) = inner
+                .ended_credentials
+                .as_mut()
+                .filter(|ended| again || !ended.closed)
+            else {
+                return;
+            };
+            ended.closed = true;
+            ended.change.clone()
+        };
+        let credentials = self.deps.hub_credentials.clone();
+        let local_hub = self.deps.local_hub.clone();
+        let own_hub = matches!(self.inner().hub, HubView::SelfHub { .. });
+        // A task of its own, so it finishes even if the leaf stops waiting for it.
+        let closing = tokio::spawn(async move {
+            if change.new_hub.is_none() && own_hub {
+                change.new_hub = local_hub.identity().await.ok().map(|hub| hub.spki_sha256);
+            }
+            credentials.close(change).await;
+        });
+        let outcome = match tokio::time::timeout(self.timing.credential_close_wait, closing).await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!(
+                "still closing after {:?}",
+                self.timing.credential_close_wait
+            ),
+        };
+        log_event(
+            "ckbus.federation.hub_credentials_close_unfinished",
+            json!({ "level": "WARN", "reason": outcome }),
+        );
     }
 
     /// Returns true while the old remote must stay published for the mover.
@@ -774,6 +890,7 @@ impl LeafArea {
 
     /// One pass over everything due at `now`.
     pub async fn step(&self, now: Instant) {
+        self.close_ended_credentials(false).await;
         self.advance(now).await;
         self.save_linked_hub(now);
     }
@@ -847,6 +964,9 @@ impl LeafArea {
         // The report precedes publication. A link seen on this pass cannot confirm
         // a new remote until the server has been told to use it.
         let already_published = self.published.borrow().remotes == remotes;
+        if !already_published && !remotes.is_empty() {
+            self.close_ended_credentials(true).await;
+        }
         self.publish(remotes);
         let mut inner = self.inner();
         inner.remote_state = match (&hub, bridge) {
@@ -874,6 +994,8 @@ impl LeafArea {
             // Callosum names the hub computer before it can serve TLS. Its fingerprint
             // identifies the same hub across address and certificate changes.
             if let Some(fingerprint) = hub.fingerprint() {
+                inner.linked_hub_id = Some(pin.to_owned());
+                inner.ended_credentials = None;
                 if inner.last_linked_hub.as_deref() != Some(fingerprint) {
                     inner.last_linked_hub = Some(fingerprint.to_owned());
                     inner.linked_hub_write = Some(Retry::default());
@@ -1001,6 +1123,10 @@ impl LeafArea {
         match result {
             Ok(local) => {
                 inner.local_backoff.reset();
+                if let HubView::SelfHub { fingerprint, .. } = &inner.hub {
+                    let computer = fingerprint.clone();
+                    self.end_other_credentials(&mut inner, &computer, Some(&local.spki_sha256));
+                }
                 inner.local = Some(local);
                 inner.local_failure = None;
             }

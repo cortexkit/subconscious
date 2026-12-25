@@ -336,6 +336,10 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     let leaf = federation::leaf::production::start(
         callosum.clone(),
         hub.clone(),
+        Arc::new(revocation::hub_change::HubCredentialEnder::new(
+            issuance.clone(),
+            wired.handler.area().clone(),
+        )),
         credentials.clone(),
         &store_root,
         bootstrap.ready(),

@@ -38,11 +38,6 @@ extension FedShareClient {
         try await FedStageDeadlineRunner(clock: clock).run(stage: .fedNegotiation, duration: dialPolicy.fedNegotiation) {
             let (first, answer, protection) = try await connection.receiveHello(link: link, enabled: policy.quantumSafeLink)
             let peerHello = first.frame
-            // Its hello shows whether the computer takes shares at all. If not,
-            // it doesn't need to learn anything from ours.
-            if case .array(let offered) = peerHello.header["features"], !offered.contains(.string(FedShareCodec.feature)) {
-                throw ShareClose(code: nil)
-            }
             let hello = FedShareCodec.hello(policy: policy, incarnation: computer.originIncarnation,
                                             ledgerEpoch: computer.originLedgerEpoch)
             try await connection.sendHello(hello, answer: answer)

@@ -36,6 +36,7 @@ pub(crate) mod install_journal;
 pub use install_journal::with_plan_digest;
 pub(crate) mod install_lock;
 mod local_mcp;
+pub(crate) mod macos_version;
 mod messages;
 pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
 pub(crate) mod inspected_network;
@@ -147,7 +148,7 @@ pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
 #[doc(hidden)]
-pub use conversion::is_bare_setup;
+pub use conversion::{is_bare_setup, renews_vault};
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};
 #[doc(hidden)]
@@ -160,6 +161,8 @@ pub use install_journal::bootstrap::installed::replaced_ck_note;
 pub use install_journal::bootstrap_entry;
 #[doc(hidden)]
 pub use local_mcp::{damaged_programs, DamagedProgram};
+#[doc(hidden)]
+pub use macos_version::{macos_too_old, unreadable_macos, MacosTooOld};
 #[doc(hidden)]
 pub use model::UpgradeObserved;
 pub use model::{
@@ -199,6 +202,7 @@ pub use upgrade_executor::{
     UpgradeExecutionFailure, UpgradeExecutionReport,
 };
 pub mod app_protection;
+pub mod left_over;
 pub mod operator_prompt;
 pub mod setup_steps;
 

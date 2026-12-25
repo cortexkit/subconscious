@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.28
+
+- Settings protection can be turned on. This module has no settings, but refused every
+  question about them, and the service took that for a refusal of the whole plan.
+
 ## 0.1.27
 
 - Built with cortexkit-doctor 0.7.0. Nothing else changes.

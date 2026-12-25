@@ -14,19 +14,23 @@ use subc_core::{
 
 use super::{CkError, Command, JsonOutput};
 
+mod unfinished;
+
 pub(super) const HELP: &str = "ck stack - manage the stack
 
 usage:
   ck stack stop [--timeout <secs>] [--json]    stop and wait for the stack (default: 70 s)
   ck stack start [--timeout <secs>] [--json]   start and wait for health (default: 120 s)
   ck stack restart [--timeout <secs>] [--json]  restart and wait for health (default: 120 s for start)
-  ck stack status [--timeout <secs>] [--json]  report status, even offline (default: 2 s)";
+  ck stack status [--timeout <secs>] [--quick] [--json]
+                                               report status, even offline (default: 2 s);
+                                               --quick doesn't look for what setup left undone";
 
 pub(super) enum Action {
     Stop(Duration),
     Start(Duration),
     Restart(Duration),
-    Status(Duration),
+    Status { timeout: Duration, quick: bool },
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
@@ -37,7 +41,22 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         Some("stop") => (Action::Stop, STOP_TIMEOUT, Some(STOP_HELP)),
         Some("start") => (Action::Start, START_TIMEOUT, Some(START_HELP)),
         Some("restart") => (Action::Restart, START_TIMEOUT, Some(RESTART_HELP)),
-        Some("status") => (Action::Status, STATUS_TIMEOUT, None),
+        Some("status") => {
+            let (quick, flags): (Vec<_>, Vec<_>) =
+                flags.iter().cloned().partition(|flag| flag == "--quick");
+            let action = if quick.is_empty() {
+                |timeout| Action::Status {
+                    timeout,
+                    quick: false,
+                }
+            } else {
+                |timeout| Action::Status {
+                    timeout,
+                    quick: true,
+                }
+            };
+            return with_timeout(&flags, action, STATUS_TIMEOUT, None);
+        }
         Some("help" | "-h" | "--help") => return Ok(Command::Help(HELP.into())),
         _ => {
             return Err(CkError::Usage(format!(
@@ -45,6 +64,15 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
             )))
         }
     };
+    with_timeout(flags, action, default, detail)
+}
+
+fn with_timeout(
+    flags: &[OsString],
+    action: fn(Duration) -> Action,
+    default: Duration,
+    detail: Option<&str>,
+) -> Result<Command, CkError> {
     let timeout = match flags {
         [] => default,
         [flag, value] if flag == "--timeout" => value
@@ -86,16 +114,17 @@ pub(super) async fn run(
     connection: Option<PathBuf>,
     output: JsonOutput,
 ) -> Result<(), CkError> {
+    let action = match action {
+        Action::Status { timeout, quick } => {
+            return status(timeout, quick, connection, output).await;
+        }
+        change => change,
+    };
     tokio::task::spawn_blocking(move || {
         let connection = connection.as_deref();
         let stack = Stack::current(connection);
         let (result, stopping) = match action {
-            Action::Status(timeout) => {
-                let status = stack
-                    .and_then(|stack| stack.status(timeout))
-                    .map_err(CkError::Usage)?;
-                return output.completion(&status, 0, || status.human());
-            }
+            Action::Status { .. } => unreachable!("answered above"),
             Action::Stop(timeout) => (
                 stack.map_or_else(StackResult::refused, |stack| stack.stop(timeout)),
                 true,
@@ -117,4 +146,28 @@ pub(super) async fn run(
     })
     .await
     .map_err(|error| CkError::Message(format!("stack command did not finish: {error}")))?
+}
+
+async fn status(
+    timeout: Duration,
+    quick: bool,
+    connection: Option<PathBuf>,
+    output: JsonOutput,
+) -> Result<(), CkError> {
+    let of_stack = connection.clone();
+    let stack = tokio::task::spawn_blocking(move || {
+        Stack::current(of_stack.as_deref()).and_then(|stack| stack.status(timeout))
+    });
+    let look = async {
+        if quick {
+            return None;
+        }
+        unfinished::look(connection.as_deref(), timeout).await
+    };
+    let (stack, left) = tokio::join!(stack, look);
+    let mut status = stack
+        .map_err(|error| CkError::Message(format!("stack command did not finish: {error}")))?
+        .map_err(CkError::Usage)?;
+    status.unfinished = left;
+    output.completion(&status, 0, || status.human())
 }

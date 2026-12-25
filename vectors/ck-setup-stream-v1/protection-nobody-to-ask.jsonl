@@ -11,6 +11,6 @@
 {"component":"aft","schema":"ck.setup.event/v1","seq":11,"state":"done","text":"already current","type":"part"}
 {"component":"insula","schema":"ck.setup.event/v1","seq":12,"state":"done","text":"already current","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":13,"state":"done","text":"already current","type":"part"}
-{"component":"operator_prompt","schema":"ck.setup.event/v1","seq":14,"state":"limited","text":"This Linux has no polkit, which asks for passwords, so nobody can confirm anything on this computer. Install the package polkitd or polkit, then run Setup again.","type":"part"}
+{"component":"operator_prompt","schema":"ck.setup.event/v1","seq":14,"state":"limited","text":"CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here. An administrator has to install the part of Linux that asks for passwords. The package is called polkitd or polkit. Then run Setup again.","type":"part"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":15,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"reason":"Nobody can be asked on this computer yet.","state":"off"},"type":"summary"}
 {"exit_code":0,"schema":"ck.setup.event/v1","seq":16,"type":"end"}

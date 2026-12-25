@@ -28,8 +28,9 @@ use super::{
         ownership_outcomes,
     },
     waiting_app::{self, APP_NEEDS_NEWER_SYSTEM},
-    Component, IndexReleaseSource, ManagedUpgradeTarget, PlanOutcome, PlatformObservation,
-    UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan, UpgradeState,
+    Component, IndexReleaseSource, MacosTooOld, ManagedUpgradeTarget, PlanOutcome,
+    PlatformObservation, UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan,
+    UpgradeState,
 };
 
 /// Observe the managed install and run the apply planner without executing its
@@ -79,6 +80,9 @@ pub async fn check_upgrade_report(
     report.set_apply(subc_daemon::update_runs::newest_value(root).ok().flatten());
     report.unmanaged = unmanaged(&inventory, &bin);
 
+    if let Some(old) = super::macos_too_old() {
+        return unavailable(report, MacosTooOld::CODE, old.for_update());
+    }
     let executable = match executable {
         Ok(path) => path,
         Err(error) => return unavailable(report, "discovery_failed", error),

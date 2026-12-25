@@ -36,6 +36,7 @@ use crate::{
     bootstrap::{plane::LeafLink, store::Store},
     credentials::{refusal::KeyFailure, roots::RootCredential},
     federation::test_support::KeyVault,
+    issuance::{HubChange, HubCredentials},
 };
 
 const HUB: &str = "11111111111111111111111111111111";
@@ -263,6 +264,45 @@ impl FederationAccounts for FixedAccount {
     }
 }
 
+/// What the area told the modules' credentials, in order.
+#[derive(Debug, Clone, PartialEq)]
+enum Told {
+    End(Option<String>),
+    /// The change, and the hub that the published remote led to at that moment.
+    Close(HubChange, Option<String>),
+}
+
+#[derive(Default)]
+struct ModuleCredentials {
+    told: Mutex<Vec<Told>>,
+    area: std::sync::OnceLock<std::sync::Weak<LeafArea>>,
+    never_closes: AtomicBool,
+}
+
+#[async_trait]
+impl HubCredentials for ModuleCredentials {
+    fn end(&self, new_hub: Option<&str>) {
+        let told = Told::End(new_hub.map(str::to_owned));
+        self.told.lock().unwrap().push(told);
+    }
+
+    async fn close(&self, change: HubChange) {
+        let area = self.area.get().and_then(std::sync::Weak::upgrade).unwrap();
+        let published = area
+            .current()
+            .remotes
+            .first()
+            .map(|r| r.pin.sha256_hex.clone());
+        self.told
+            .lock()
+            .unwrap()
+            .push(Told::Close(change, published));
+        if self.never_closes.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 struct NeverQuiet;
 
 impl OutboundQuiet for NeverQuiet {
@@ -277,6 +317,7 @@ struct Fixture {
     issuer: Arc<FakeIssuer>,
     callosum: Arc<FakeCallosum>,
     links: Arc<FakeLinks>,
+    module_credentials: Arc<ModuleCredentials>,
     t0: Instant,
     clock: Arc<AtomicI64>,
     store_dir: tempfile::TempDir,
@@ -333,10 +374,12 @@ impl Fixture {
         });
         let callosum = Arc::new(FakeCallosum::default());
         let links = Arc::new(FakeLinks::default());
+        let module_credentials = Arc::new(ModuleCredentials::default());
         let deps = LeafDeps {
             callosum: callosum.clone(),
             issuer: issuer.clone(),
             local_hub,
+            hub_credentials: module_credentials.clone(),
             vault: vault.clone(),
             links: links.clone(),
             quiet,
@@ -350,12 +393,14 @@ impl Fixture {
         };
         let area_clock = clock.clone();
         let area = LeafArea::with_clock(deps, timing, move || area_clock.load(Ordering::SeqCst));
+        module_credentials.area.set(Arc::downgrade(&area)).unwrap();
         Self {
             area,
             vault,
             issuer,
             callosum,
             links,
+            module_credentials,
             t0: Instant::now(),
             clock,
             store_dir,
@@ -392,6 +437,10 @@ impl Fixture {
         self.links.up.store(true, Ordering::SeqCst);
         self.at(1).await;
         assert_eq!(self.metric("fed.remote_state"), "connected_via_bridge");
+    }
+
+    fn told(&self) -> Vec<Told> {
+        self.module_credentials.told.lock().unwrap().clone()
     }
 
     fn bridges(&self) -> usize {
@@ -1080,6 +1129,199 @@ fn self_hub() -> HubView {
         fingerprint: HUB.to_owned(),
         generation: Some("1".to_owned()),
     }
+}
+
+fn change(old: Option<&str>, new: Option<&str>) -> HubChange {
+    HubChange {
+        old_computer: Some(HUB.to_owned()),
+        old_hub: old.map(str::to_owned),
+        new_computer: Some(NEW_HUB.to_owned()),
+        new_hub: new.map(str::to_owned),
+    }
+}
+
+fn close(change: &HubChange, published: Option<&str>) -> Told {
+    Told::Close(change.clone(), published.map(str::to_owned))
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_ends_module_credentials_at_once_and_closes_them_before_the_new_remote() {
+    let fixture = Fixture::new();
+    let drains = fixture.area.subscribe_drain();
+    fixture.linked(&[]).await;
+    assert_eq!(fixture.told(), [], "the first hub ends nothing");
+
+    move_to_peer(&fixture);
+    let end = Told::End(Some(NEW_PIN.to_owned()));
+    assert_eq!(fixture.told(), std::slice::from_ref(&end));
+    let moved = change(Some(PIN), Some(NEW_PIN));
+    fixture.at(2).await;
+    fixture.at(3).await;
+    // The hand-off still fetches from the old hub, and the modules are off it already.
+    assert_eq!(fixture.told(), [end.clone(), close(&moved, Some(PIN))]);
+
+    let drain = drains.borrow().clone().unwrap();
+    fixture.area.report_inbox_drained(&drain);
+    fixture.at(4).await;
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], NEW_PIN);
+    // Once more just before the new remote is published.
+    let closed_twice = [end, close(&moved, Some(PIN)), close(&moved, Some(PIN))];
+    assert_eq!(fixture.told(), closed_twice);
+    fixture.links.reconnected(NEW_PORT);
+    fixture.at(5).await;
+    fixture.at(6).await;
+    assert_eq!(fixture.metric("fed.hub_state"), "ok");
+    assert_eq!(fixture.told(), closed_twice);
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_to_and_from_this_computer_ends_module_credentials() {
+    let local = Arc::new(FakeLocalHub::default());
+    *local.pin.lock().unwrap() = NEW_PIN.to_owned();
+    let fixture = Fixture::with(local, Arc::new(AlwaysQuiet));
+    fixture.linked(&[]).await;
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(2).await;
+    // No hub in between ends nothing by itself.
+    fixture.area.apply_hub(HubView::None);
+    fixture.at(3).await;
+    assert_eq!(fixture.told(), []);
+
+    // This computer becomes the hub. Its id is read a moment later.
+    fixture.area.apply_hub(HubView::SelfHub {
+        fingerprint: NEW_HUB.to_owned(),
+        generation: Some("8".to_owned()),
+    });
+    assert_eq!(fixture.told(), [Told::End(None)]);
+    fixture.at(4).await;
+    let own = change(Some(PIN), Some(NEW_PIN));
+    assert_eq!(
+        fixture.told()[1..],
+        [close(&own, None), close(&own, None)],
+        "nothing is published yet"
+    );
+    fixture.links.reconnected(7422);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(5).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected");
+
+    // It steps back, and the first computer is the hub again.
+    fixture.module_credentials.told.lock().unwrap().clear();
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(fixture.told(), [Told::End(Some(PIN.to_owned()))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_while_ck_bus_was_down_ends_module_credentials() {
+    let before = Fixture::new();
+    before.linked(&[]).await;
+    let connection = before.links.connection();
+    let fixture = Fixture::with_vault(
+        Arc::new(NoLocalHub),
+        Arc::new(AlwaysQuiet),
+        before.store_dir,
+        before.vault,
+    );
+    fixture.links.id.store(connection.0 - 7, Ordering::SeqCst);
+    move_to_peer(&fixture);
+    fixture.at(0).await;
+    let moved = change(None, Some(NEW_PIN));
+    assert_eq!(
+        fixture.told(),
+        [
+            Told::End(Some(NEW_PIN.to_owned())),
+            close(&moved, None),
+            close(&moved, None)
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_of_nothing_but_the_link_the_row_or_the_generation_ends_nothing() {
+    let fixture = Fixture::new();
+    fixture.linked(&[]).await;
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(2).await;
+    fixture.links.reconnected(49152);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(3).await;
+    let same = |generation: &str| HubView::Peer {
+        fingerprint: HUB.to_owned(),
+        spki_sha256: PIN.to_owned(),
+        generation: Some(generation.to_owned()),
+        candidates: vec![Candidate {
+            host: "10.0.0.9".to_owned(),
+            port: 7422,
+        }],
+    };
+    fixture.area.apply_hub(same("8"));
+    fixture.at(4).await;
+    let unreadable = HubView::Refused {
+        reason: "unreadable".to_owned(),
+    };
+    for gone in [HubView::None, HubView::Hosted, unreadable] {
+        fixture.area.apply_hub(gone);
+        fixture.at(5).await;
+        fixture.area.apply_hub(same("9"));
+        fixture.at(6).await;
+    }
+    assert_eq!(fixture.told(), []);
+
+    let connection = fixture.links.connection();
+    let restarted = Fixture::with_vault(
+        Arc::new(NoLocalHub),
+        Arc::new(AlwaysQuiet),
+        fixture.store_dir,
+        fixture.vault,
+    );
+    restarted.links.id.store(connection.0 - 7, Ordering::SeqCst);
+    restarted.area.apply_hub(same("9"));
+    restarted.at(0).await;
+    assert_eq!(restarted.told(), [], "nor does a restart");
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_of_the_id_on_the_same_computer_ends_module_credentials() {
+    let local = Arc::new(FakeLocalHub::default());
+    let fixture = linked_self_hub(local.clone()).await;
+    *local.pin.lock().unwrap() = NEW_PIN.to_owned();
+    fixture.at(62).await;
+    let renamed = HubChange {
+        new_computer: Some(HUB.to_owned()),
+        ..change(Some(PIN), Some(NEW_PIN))
+    };
+    assert_eq!(
+        fixture.told(),
+        [
+            Told::End(Some(NEW_PIN.to_owned())),
+            close(&renamed, Some(PIN))
+        ]
+    );
+    assert_eq!(fixture.metric("fed.hub_state"), "moving");
+    fixture.links.reconnected(7422);
+    fixture.at(63).await;
+    fixture.at(64).await;
+    assert_eq!(fixture.metric("fed.hub_state"), "ok");
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_change_does_not_wait_for_module_connections_that_never_close() {
+    let fixture = Fixture::new();
+    fixture.linked(&[]).await;
+    fixture
+        .module_credentials
+        .never_closes
+        .store(true, Ordering::SeqCst);
+    fixture.links.up.store(false, Ordering::SeqCst);
+    move_to_peer(&fixture);
+    let start = Instant::now();
+    fixture.at(2).await;
+    assert_eq!(fixture.remotes()[0]["pin"]["sha256_hex"], NEW_PIN);
+    assert_eq!(
+        start.elapsed(),
+        Timing::default().credential_close_wait * 2,
+        "one wait for each try"
+    );
 }
 
 /// A computer that is its own hub, linked to it at second 1.

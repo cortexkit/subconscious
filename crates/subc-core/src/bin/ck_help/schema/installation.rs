@@ -50,31 +50,40 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("stack start", "", "start the stack and wait for health", true, [
         value("--timeout", "secs", "wait this long for health (default: 120 s)"),
     ], detail = START_HELP),
-    command!("stack restart", "", "restart the stack and wait for health", true, [
+    command!("stack restart", "", "restart CortexKit and wait until it is healthy", true, [
         value("--timeout", "secs", "bound the start leg (default: 120 s)"),
     ], detail = RESTART_HELP),
     command!("stack status", "", "report stack status, even offline", true, [
         value("--timeout", "secs", "wait this long for a response (default: 2 s)"),
+        flag("--quick", "don't look for what a setup left unfinished"),
     ]),
 
     command!("upgrade", "", "upgrade managed components", true, [
         DRY_RUN, VERBOSE,
         flag("--check", "report available updates without changing anything"),
         flag("--report", "print one update report (requires --check and --json)"),
-        flag("--backup", "save the previous installation for undo"),
-        flag("--no-backup", "do not save the previous installation for undo"),
+        flag("--backup", "back up before the update"),
+        flag("--no-backup", "don't back up before the update"),
     ], detail = "Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),
     command!("upgrade --last", "", "say how the newest update went", true, []),
     command!("upgrade --follow", "<run>", "print an update as JSON lines until it ends", false, []),
     command!("upgrade --stream", "", "update as a process of its own and print JSON lines", false, [
         value("--plan", "<digest>", "the plan_digest that the person approved"),
-        flag("--backup", "save the previous installation for undo"),
-        flag("--no-backup", "do not save the previous installation for undo"),
+        flag("--backup", "back up before the update"),
+        flag("--no-backup", "don't back up before the update"),
         value("--parent-window", "<handle>", "accepted for later use"),
     ]),
-    command!("upgrade --undo", "", "restore the previous installation from a saved update", true, [VERBOSE]),
-    command!("upgrade --undo --list", "", "list saved updates without restoring them", true, [VERBOSE]),
-    command!("upgrade --undo --forget", "", "discard a saved update without restoring it", true, [VERBOSE]),
+    CommandSpec {
+        path: "upgrade --undo",
+        arguments: "[--list | --forget]",
+        summary: "restore the previous installation from a saved update",
+        options: &[VERBOSE],
+        json: true,
+        hidden: true,
+        detail: "--list lists saved updates without restoring them. --forget discards a saved update without restoring it.",
+    },
+    command!("upgrade --undo --list", "", "list saved updates without restoring them", true, [VERBOSE], hidden = true),
+    command!("upgrade --undo --forget", "", "discard a saved update without restoring it", true, [VERBOSE], hidden = true),
     command!("upgrade --record-begin", "<title>", "start a private update record", false, [OWNER], hidden = true),
     command!("upgrade --record-current", "", "print the current private update record ID", false, [], hidden = true),
     command!("upgrade --record-step", "<kind>", "record a private update step by kind", false, [], hidden = true),

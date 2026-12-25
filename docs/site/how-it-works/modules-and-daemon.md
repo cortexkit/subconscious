@@ -79,6 +79,6 @@ A restart waits for calls already in progress to finish, then stops the module a
 
 Some settings changes also restart a module. See [Settings and how they are approved](./settings.md).
 
-When you update CortexKit with `ck upgrade`, the service is updated first, then each module, then `ck` itself. Each one is restarted and checked before the next. See [Updates and undo](./updates.md).
+When you update CortexKit with `ck upgrade`, the service is updated first, then each module, then `ck` itself. Each one is restarted and checked before the next. See [Updates](./updates.md).
 
 If the service itself stops, the next start cleans up any module it left running before it starts them again. If it doesn't answer, see [Troubleshooting](../troubleshooting/index.md).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.54
+
+- A question for a password can have a note below its text, for example what helps after a wrong one (`PasswordForm::with_note`).
+
 ## 0.9.53
 
 - The setup screen and the app can be read in the older Windows console, the only one on Windows 10. Its font lacks about forty of the characters they use, and it showed an empty box for each, for example for the marker before the chosen safety level and for the key that goes on. That console gets a second set of characters that its font has, and the key is called `Enter` there. Every other terminal stays as it was (`glyphs`).

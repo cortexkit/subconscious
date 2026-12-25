@@ -152,6 +152,10 @@ impl SetupUpgradeService {
         details: &mut CheckDetails,
         decision: Option<super::protected::Decision>,
     ) -> Result<(UpgradeCheck, Option<Ready>), CheckError> {
+        if let Some(old) = super::macos_too_old() {
+            details.refusal_body = Some(old.for_update());
+            return Ok((refused(old.for_update()), None));
+        }
         let catalog = self.daemon.catalog().await.unwrap_or_else(|error| {
             details.raw.push(format!("Module catalog: {error}"));
             Vec::new()
@@ -374,6 +378,13 @@ impl SetupUpgradeService {
         ask: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
     ) -> UpgradeOutcome {
         use super::update_run::{running_sentence, Begin, UpdateRun};
+        if let Some(old) = super::macos_too_old() {
+            report(UpgradeEvent::Planned(refused(old.for_update())));
+            return UpgradeOutcome {
+                error: Some(old.for_update()),
+                ..UpgradeOutcome::default()
+            };
+        }
         let begun = super::upgrade::current_install()
             .map(|root| UpdateRun::begin(&root))
             .transpose();
@@ -1143,6 +1154,50 @@ mod tests {
         assert_eq!(outcome.warnings.len(), 2, "{:?}", outcome.warnings);
         assert!(outcome.warnings[0].contains("staged/previous is still in use"));
         assert_eq!(outcome.warnings[1], "backend warning");
+    }
+
+    /// The updates page says it before it looks for updates, and pressing its button
+    /// starts none.
+    #[test]
+    fn the_updates_page_refuses_on_an_old_macos_before_anything_else() {
+        struct NobodyAsks;
+        impl UpgradeDaemon for NobodyAsks {
+            fn connection_path(&self) -> Option<PathBuf> {
+                panic!("nothing is looked up on an old macOS")
+            }
+            fn supervised_modules(
+                &self,
+            ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<String>, String>> + Send + '_>>
+            {
+                panic!("nothing is looked up on an old macOS")
+            }
+        }
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let fixture = cortexkit_test_support::ScratchDir::new("wizard-old-macos");
+        let service = SetupUpgradeService::new(
+            fixture.join("ck"),
+            Box::new(NobodyAsks),
+            runtime.handle().clone(),
+        );
+        super::super::macos_version::with("14.7.1", || {
+            let refusal = super::super::macos_too_old().unwrap().for_update();
+            let check = service.check().unwrap();
+            assert_eq!(check.refusal.as_ref(), Some(&refusal));
+            let mut planned = 0;
+            let outcome = service.run_installer(
+                &mut |event| {
+                    planned += 1;
+                    assert!(
+                        matches!(event, UpgradeEvent::Planned(plan) if plan.refusal.as_ref() == Some(&refusal))
+                    );
+                },
+                &mut |_| panic!("nothing is asked on an old macOS"),
+            );
+            assert_eq!(planned, 1);
+            assert_eq!(outcome.error, Some(refusal.clone()));
+        });
+        assert_eq!(std::fs::read_dir(&*fixture).unwrap().count(), 0);
     }
 
     #[tokio::test]

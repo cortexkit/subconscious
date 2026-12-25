@@ -170,6 +170,14 @@ impl PasswordForm {
         self
     }
 
+    /// Adds `lines` as a last paragraph above the fields, for example what helps
+    /// somebody who forgot the password. Each line starts on a line of its own.
+    pub fn with_note(mut self, lines: &[String]) -> Self {
+        self.body.push(String::new());
+        self.body.extend_from_slice(lines);
+        self
+    }
+
     /// What a screen may show.
     pub fn page(&self) -> PasswordPage {
         PasswordPage {
@@ -469,6 +477,19 @@ mod tests {
         let mut form = PasswordForm::choose_for_vault();
         press(&mut form, KeyCode::Enter);
         assert_eq!(form.page().status, PASSWORD_TOO_SHORT);
+    }
+
+    #[test]
+    fn a_note_follows_the_text_and_leaves_the_rest_as_it_is() {
+        let plain = PasswordForm::unlock_kept_vault().page();
+        let note = ["Forgot it? Run:".to_string(), "  ck example".to_string()];
+        let mut form = PasswordForm::unlock_kept_vault().with_note(&note);
+        let page = form.page();
+        let (before, after) = page.body.split_at(plain.body.len());
+        assert_eq!(before, plain.body);
+        assert_eq!(after, ["", "Forgot it? Run:", "  ck example"]);
+        assert_eq!((page.fields, page.status), (plain.fields, plain.status));
+        assert_eq!(press(&mut form, KeyCode::Enter), PasswordKey::Done);
     }
 
     #[test]

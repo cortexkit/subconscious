@@ -6,7 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::{bootstrap::plane::LeafLink, credentials::refusal::KeyFailure};
+use crate::{
+    bootstrap::plane::LeafLink,
+    credentials::refusal::KeyFailure,
+    issuance::{HubChange, HubCredentials},
+};
 
 /// Callosum's hub row and its relay bridge.
 #[async_trait]
@@ -74,6 +78,16 @@ impl LocalHub for NoLocalHub {
     fn leaf_grant_digest(&self) -> Option<String> {
         None
     }
+}
+
+/// No modules hold hub credentials, for the tests that run a leaf area without issuance.
+pub struct NoHubCredentials;
+
+#[async_trait]
+impl HubCredentials for NoHubCredentials {
+    fn end(&self, _new_hub: Option<&str>) {}
+
+    async fn close(&self, _change: HubChange) {}
 }
 
 /// The local server's view of the leaf connection, through the system account.

@@ -1,9 +1,10 @@
-//! The one Linux setting without which the service recognizes no Alfonso:
-//! `kernel.yama.ptrace_scope`. With 0, any program of the same account may
-//! change a running one, so whatever Alfonso approves could come from another
+//! The one Linux setting that keeps programs of one account from looking into each
+//! other: `kernel.yama.ptrace_scope`. With 0, any of them may read and change a
+//! running one. So the vault gives its keys to no command, and the service
+//! recognizes no Alfonso, because whatever it approves could come from another
 //! program. Debian and Red Hat start with 0.
 
-/// Whether this computer keeps other programs from changing a running one.
+/// Whether this computer keeps other programs from looking into a running one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protection {
     /// It does, or this isn't Linux.
@@ -28,11 +29,11 @@ pub enum Changed {
 pub const FILE: &str = "/etc/sysctl.d/60-cortexkit.conf";
 #[cfg(target_os = "linux")]
 const COMMENT: &str =
-    "# Written by CortexKit, so that no other program can change Alfonso while it runs.";
+    "# Written by CortexKit, so that no program can look into another one that runs.";
 #[cfg(target_os = "linux")]
 const LINE: &str = "kernel.yama.ptrace_scope = 1";
 
-/// Whether there is an installed Alfonso that the setting could help.
+/// Whether there is an installed Alfonso, which needs the setting, too.
 pub fn app_is_installed() -> bool {
     #[cfg(target_os = "linux")]
     return cortexkit_release_index::linux::LinuxPaths::from_env()

@@ -1,0 +1,4 @@
+{
+  "code": "approval_plan_too_large",
+  "message": "this change has too many settings for an approval card"
+}

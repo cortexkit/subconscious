@@ -778,7 +778,11 @@ mod platform {
             warn("No display for the CortexKit menu");
             return Ok(());
         }
-        if !app.setActivationPolicy(NSApplicationActivationPolicy::Accessory) {
+        // In its app the menu has this policy already, from `LSUIElement`, and then
+        // macOS answers "no" to the change. So look at the policy, not at the answer.
+        let menu_only = NSApplicationActivationPolicy::Accessory;
+        app.setActivationPolicy(menu_only);
+        if app.activationPolicy() != menu_only {
             return Err(io::Error::other(
                 "could not configure the menu-only activation policy",
             ));

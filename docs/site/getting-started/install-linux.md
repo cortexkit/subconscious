@@ -59,7 +59,7 @@ The app can need a newer Linux than CortexKit itself does. Setup finds that out 
 
 ## Approval prompts on Linux
 
-Before something important, such as pairing a phone, CortexKit asks for your password to make sure it's you. Linux asks for it, not CortexKit, and an administrator has to allow that once. At its end, `ck setup` offers to do it, on one page with [Alfonso's setting](#the-setting-that-alfonso-needs) and [bubblewrap](#limits-for-commands) if they are missing. `sudo` then asks for your password in the terminal; if you set up CortexKit in the Alfonso app, the system's own window does.
+Before something important, such as pairing a phone, CortexKit asks for your password to make sure it's you. Linux asks for it, not CortexKit, and an administrator has to allow that once. At its end, `ck setup` offers to do it, on one page with [the setting for your saved keys](#the-setting-for-saved-keys-and-alfonso) and [bubblewrap](#limits-for-commands) if they are missing. `sudo` then asks for your password in the terminal; if you set up CortexKit in the Alfonso app, the system's own window does.
 
 You can also do it later:
 
@@ -75,11 +75,18 @@ Verify it's you isn't set up on this computer; run `ck setup operator-prompt`
 
 An update of CortexKit can bring a newer version of the rule. Run the same command again to install it. To remove it, run `ck setup operator-prompt --uninstall`.
 
-### The setting that Alfonso needs
+### The setting for saved keys and Alfonso
 
-On some Linux systems, such as Debian and Red Hat, any of your programs may change another one while it runs. CortexKit then can't tell whether Alfonso itself approves something, so it doesn't recognize it, and Alfonso's window stays empty. When Alfonso is installed on such a computer, `ck setup` and `ck setup operator-prompt` offer to turn that off, with the same password.
+On some Linux systems, such as Debian, Red Hat, Rocky Linux and AlmaLinux, any of your programs may look into another one while it runs, and change it. Two things don't work then:
+
+- Your Fonsos' commands can't use your saved keys. Another program could read a key from a running command, so the [Credential Vault](../how-it-works/vault.md) gives none out.
+- Alfonso's window stays empty, if you have the app on this computer. CortexKit can't tell whether Alfonso itself approves something, so it doesn't recognize it.
+
+`ck setup` and `ck setup operator-prompt` offer to turn that off, with the same password, also on a server without Alfonso. `ck doctor` tells you as long as it's on.
 
 They write one file, `/etc/sysctl.d/60-cortexkit.conf`, which sets `kernel.yama.ptrace_scope` to 1, now and after each restart. Afterwards a debugger needs `sudo` to look into a program that already runs. `ck setup operator-prompt --uninstall` removes the file again. If you remove CortexKit, the file stays, and `ck` names the command that deletes it.
+
+A few Linux kernels are built without this setting. Setup can't change anything there, so it offers nothing.
 
 ### Limits for commands
 
@@ -117,6 +124,7 @@ Type the password of your account. It's asked for every time. A phone that you p
 
 ```sh
 sudo passwd $USER
+ck setup operator-prompt
 ```
 
 Choose a long one: if the server allows logins with a password, it works there, too. Logging in with your key stays as it is.
@@ -142,7 +150,7 @@ After every restart of the computer, and after your last logout unless you [keep
 ck auth unlock
 ```
 
-Until then, your Fonsos on this computer wait, and your phone can't reach it. `ck doctor` tells you when the vault is locked. CortexKit doesn't store the password anywhere. If you forget it, only your recovery key helps.
+Until then, your Fonsos on this computer wait, and your phone can't reach it. `ck doctor` tells you when the vault is locked. CortexKit doesn't store the password anywhere. If you forget it, only your recovery key helps, unless the vault was never used: see [If you forgot the password](../how-it-works/vault.md#if-you-forgot-the-password).
 
 ## Keep it running on a server
 

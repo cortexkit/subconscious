@@ -141,6 +141,8 @@ paired computer, or `ck hub status` to check progress without changing it.
 After you approve the move, Callosum propagates the new choice and each computer
 reconnects to the new hub. Each module resends its own data; the two hubs do not
 copy data between them. Offline computers catch up when they reconnect.
+At the change, every module loses its hub connection and gets a new one as soon as this
+computer has linked to the new hub (see [the credential ops](#credential-ops)).
 
 If two paired computers started with separate hubs, run
 [`ck hub join <computer>`](ck-json.md#joining-a-fleet) on the computer giving up
@@ -510,6 +512,12 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     leaf's SHA-256 SPKI pin: the peer row's pin or the local hub listener's pin. The
     generation belongs to this computer's hub row, not to the fleet as a whole. Modules
     use a changed ID to know when to seed their share into the new hub.
+    A hub credential belongs to the hub it was issued under. When this computer's hub
+    becomes another one, ck-bus ends the module's hub credential and closes its hub
+    connection before the leaf links to the new hub: the reconnect is refused with
+    `ckbus_credential_superseded`, `ckbus.hub_credential` answers `hub_unavailable` until
+    the leaf has linked, and then it returns a credential that names the new hub. A link
+    that breaks and comes back to the same hub, or a new generation of it, changes nothing.
     Hub credentials have a separate `hub.{module}` census entry and follow the same
     supersede and revocation rules. To connect, name the hub key in `ckbus.nonce_sign`.
     Both hub ops refuse an ineligible module with terminal `hub_not_granted`, and refuse

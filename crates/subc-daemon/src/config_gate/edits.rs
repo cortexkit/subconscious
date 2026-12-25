@@ -29,6 +29,10 @@ pub(crate) struct EditPlan {
     pub unstamped: bool,
     pub refusals: Vec<ConfigPlanRefusal>,
     pub files: Vec<WriteBack>,
+    /// The accepted edits by module, and those in workspace and project files by
+    /// file, for writing them next to other changes that wait there.
+    pub user_edits: BTreeMap<String, Vec<ConfigEdit>>,
+    pub workspace_edits: BTreeMap<std::path::PathBuf, Vec<ConfigEdit>>,
     pub user_modules: BTreeSet<String>,
     pub policy_root: Option<crate::policy_root::Change>,
     pub level_plan: Option<LevelPlan>,
@@ -566,6 +570,7 @@ impl RuntimeOwner {
         }
         let mut files = Vec::new();
         let mut observed_handles = Vec::new();
+        let user_edits = accepted.clone();
         for (module, accepted_edits) in accepted {
             let (file, base) = if module == policy_root::DAEMON {
                 (
@@ -666,6 +671,8 @@ impl RuntimeOwner {
                 unstamped,
                 refusals,
                 files,
+                user_edits,
+                workspace_edits: BTreeMap::new(),
                 user_modules,
                 policy_root,
                 level_plan,

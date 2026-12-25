@@ -73,7 +73,7 @@ fn may_ask(command: &Command) -> bool {
             action,
             app_cli::Action::Open(_) | app_cli::Action::Trust(_) | app_cli::Action::Untrust(_)
         ),
-        Command::Stack(action) => !matches!(action, stack_cli::Action::Status(_)),
+        Command::Stack(action) => !matches!(action, stack_cli::Action::Status { .. }),
         Command::Hub(action) => !matches!(action, ck_hub::Action::Status),
         Command::DaemonUpgradeInPlace => true,
         Command::Setup(request, _) => !request.dry_run,

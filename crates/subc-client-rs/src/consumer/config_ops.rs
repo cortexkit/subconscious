@@ -9,6 +9,10 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use subc_control::config::{
+    ConfigApplyWaiting, ConfigControlRequest, ConfigControlResponse, ConfigShowReply,
+    ConfigWatchResponse,
+};
 pub use subc_control::config::{
     ConfigApproval, ConfigDifference, ConfigEdit, ConfigEditAction, ConfigFileError,
     ConfigFileErrorLayer, ConfigFleetPlan, ConfigFleetSubject, ConfigModule, ConfigModuleSet,
@@ -18,9 +22,6 @@ pub use subc_control::config::{
     ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSettingNote, ConfigSettingsLayer,
     ConfigSignerState, ConfigStatus, ConfigThrough, ConfigWatchEvent, Digest, FleetRecordState,
     SafetyLevel,
-};
-use subc_control::config::{
-    ConfigControlRequest, ConfigControlResponse, ConfigShowReply, ConfigWatchResponse,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -124,6 +125,23 @@ pub struct ConfigApplyResponse {
     pub generation: u64,
     pub restart_required: bool,
 }
+
+/// What became of a `config.apply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConfigApplyOutcome {
+    Applied(ConfigApplyResponse),
+    /// The caller is a process of a module, and settings approval is on. The
+    /// change stands in the settings files and counts once the person approves
+    /// the card that comes for everything that waits.
+    Waiting {
+        message: String,
+    },
+}
+
+/// The code of the error that [`SubcConsumer::config_apply`] returns for a change
+/// that waits for approval.
+pub const WAITING_FOR_APPROVAL: &str = "waiting_for_approval";
 
 impl SubcConsumer {
     async fn config_request(
@@ -558,18 +576,42 @@ impl SubcConsumer {
     /// `plan_unknown`, `plan_refused`, `config_changed_since_review`, or approval
     /// refusal codes. Sent once: after a timeout or connection loss, re-read
     /// settings before deciding what to do, because the apply may have committed.
+    ///
+    /// A module's process gets [`WAITING_FOR_APPROVAL`] as an error if its change
+    /// waits for the person: nothing was applied, and sending it again doesn't
+    /// help. [`Self::config_apply_outcome`] tells the two apart without an error.
     pub async fn config_apply(&self, digest: Digest) -> Result<ConfigApplyResponse, CallError> {
-        match self
-            .config_request(ConfigControlRequest::Apply { digest }, false)
-            .await?
-        {
+        match self.config_apply_outcome(digest).await? {
+            ConfigApplyOutcome::Applied(applied) => Ok(applied),
+            ConfigApplyOutcome::Waiting { message } => Err(CallError::Module(
+                subc_protocol::ErrorBody::new(WAITING_FOR_APPROVAL, message),
+            )),
+        }
+    }
+
+    /// [`Self::config_apply`] for a caller that may be a module's process.
+    pub async fn config_apply_outcome(
+        &self,
+        digest: Digest,
+    ) -> Result<ConfigApplyOutcome, CallError> {
+        let body = self
+            .config_request_body(ConfigControlRequest::Apply { digest }, false)
+            .await?;
+        if let Some(waiting) = ConfigApplyWaiting::from_reply(&body) {
+            return Ok(ConfigApplyOutcome::Waiting {
+                message: waiting.message,
+            });
+        }
+        match serde_json::from_slice(&body).map_err(|err| {
+            CallError::invalid_response(format!("failed to decode config.apply response: {err}"))
+        })? {
             ConfigControlResponse::Applied {
                 generation,
                 restart_required,
-            } => Ok(ConfigApplyResponse {
+            } => Ok(ConfigApplyOutcome::Applied(ConfigApplyResponse {
                 generation,
                 restart_required,
-            }),
+            })),
             _ => Err(unexpected("config.apply")),
         }
     }
@@ -1275,6 +1317,41 @@ mod tests {
                 restart_required: true
             }
         );
+    }
+
+    #[tokio::test]
+    async fn config_apply_never_takes_a_waiting_change_for_an_applied_one() {
+        let sample: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../vectors/config-settings-v1/apply-waiting.json"
+        ))
+        .unwrap();
+        for with_outcome in [true, false] {
+            let (consumer, mut rx) = consumer();
+            let shared = consumer.shared.clone();
+            let digest = subc_config::raw_digest(b"apply");
+            let expected = json!({"op":"config.apply","digest":digest});
+            let call = tokio::spawn(async move {
+                if with_outcome {
+                    consumer.config_apply_outcome(digest).await
+                } else {
+                    consumer
+                        .config_apply(digest)
+                        .await
+                        .map(ConfigApplyOutcome::Applied)
+                }
+            });
+            let req = request(&mut rx, expected).await;
+            respond(&shared, &req, sample["reply"].clone()).await;
+            match call.await.unwrap() {
+                Ok(ConfigApplyOutcome::Waiting { message }) if with_outcome => {
+                    assert!(message.starts_with("This change waits for approval."));
+                }
+                Err(error) if !with_outcome => {
+                    assert_eq!(error.code(), Some(WAITING_FOR_APPROVAL));
+                }
+                other => panic!("unexpected outcome {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

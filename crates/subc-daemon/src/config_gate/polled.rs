@@ -1,7 +1,28 @@
 //! Polling clones a verified memory projection; only owner work refreshes it.
+use super::super::{capture::CapturedFile, InputKey};
 use super::*;
+use std::path::PathBuf;
 use std::sync::Arc;
 use subc_control::config::ConfigStatus;
+
+/// A status answers without files that take longer to read.
+const PROJECT_FILES_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a settings file says the same as the approved one. A file that was
+/// changed and taken back has the approved content but another date, and its
+/// recorded state includes the date.
+fn same_settings(
+    key: &InputKey,
+    current: &super::super::GateSnapshot,
+    approved: &super::super::GateSnapshot,
+) -> bool {
+    matches!(key, InputKey::Daemon | InputKey::Layer { .. })
+        && current
+            .inputs
+            .get(key)
+            .zip(approved.inputs.get(key))
+            .is_some_and(|(current, approved)| current.value == approved.value)
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Projection {
@@ -13,6 +34,7 @@ pub(super) struct Projection {
     pub(super) project_tuples: BTreeSet<crate::config_store::Tuple>,
     pub approved: super::super::GateSnapshot,
     pub channel_cutover_pending: bool,
+    pub(super) recorded_changes: Arc<BTreeSet<InputKey>>,
     pub(super) new_settings: Arc<BTreeMap<String, super::release_settings::NewSettings>>,
 }
 
@@ -27,7 +49,51 @@ impl RuntimeOwner {
     pub(crate) fn polled_status(&self) -> Result<subc_control::config::ConfigStatus> {
         let snapshot = self.polled_snapshot()?;
         self.poll_status_settings(&snapshot)
-            .map(|(status, _)| status)
+            .map(|(status, ..)| status)
+    }
+
+    /// Whether these files are again what was approved. False while one can't
+    /// be read.
+    async fn project_files_are_approved(
+        self: &Arc<Self>,
+        approved: BTreeMap<PathBuf, subc_config::InputState>,
+    ) -> bool {
+        let mut roots = BTreeMap::<PathBuf, Vec<_>>::new();
+        for (path, state) in approved {
+            // `<root>/.cortexkit/<module>.jsonc`
+            let Some(root) = path.parent().and_then(|directory| directory.parent()) else {
+                return false;
+            };
+            roots.entry(root.into()).or_default().push((path, state));
+        }
+        let same = |files: Vec<(PathBuf, subc_config::InputState)>| {
+            files.into_iter().all(|(path, state)| {
+                CapturedFile::open(&path).is_ok_and(|file| {
+                    let digest = file.bytes.as_deref().map(subc_config::raw_digest);
+                    capture_plan::file_input(digest).state == state
+                })
+            })
+        };
+        let Some(pool) = self.capturer.projects.root_io() else {
+            return self
+                .on_blocking(move |_| Ok(roots.into_values().all(same)))
+                .await
+                .unwrap_or(false);
+        };
+        let read = async {
+            for (root, files) in roots {
+                let Ok(job) = pool.submit(root, move || same(files)) else {
+                    return false;
+                };
+                if !job.wait().await.unwrap_or(false) {
+                    return false;
+                }
+            }
+            true
+        };
+        tokio::time::timeout(PROJECT_FILES_BUDGET, read)
+            .await
+            .unwrap_or(false)
     }
 
     pub(crate) async fn polled_status_from(
@@ -35,9 +101,12 @@ impl RuntimeOwner {
         snapshot: Arc<Published>,
     ) -> Result<ConfigStatus> {
         let published = snapshot.clone();
-        let (mut status, captured) = self
+        let (mut status, captured, project_files) = self
             .on_blocking(move |owner| owner.poll_status_settings(&published))
             .await?;
+        if !project_files.is_empty() && self.project_files_are_approved(project_files).await {
+            status.pending_proposals = status.pending_proposals.saturating_sub(1);
+        }
         if captured {
             self.report_project_settings_file_errors(&snapshot.projection, &mut status)
                 .await;
@@ -49,7 +118,17 @@ impl RuntimeOwner {
         Ok(status)
     }
 
-    fn poll_status_settings(&self, snapshot: &Published) -> Result<(ConfigStatus, bool)> {
+    /// The status, whether it could read the settings files, and the project
+    /// files that alone make it count a waiting change: they changed when they
+    /// were last recorded and aren't read here.
+    fn poll_status_settings(
+        &self,
+        snapshot: &Published,
+    ) -> Result<(
+        ConfigStatus,
+        bool,
+        BTreeMap<PathBuf, subc_config::InputState>,
+    )> {
         if self.inner.is_poisoned() {
             return Err(GateError::new(
                 "config_unavailable",
@@ -68,19 +147,42 @@ impl RuntimeOwner {
             }
         }
         let mut settings = false;
+        let mut project_files = BTreeMap::new();
         if matches!(status.state.as_str(), "stamped" | "unstamped") && !status.anchor_pending {
             let captured =
                 self.capture_polled_settings(Arc::new(view.config_declarations.clone()))?;
             let candidate = captured.proposal_snapshot(&view.approved);
             if status.state == "stamped" {
                 self.log_user_file_observations(&captured);
-                let changed = candidate
-                    .changed_keys(&view.approved)
-                    .iter()
-                    .any(|key| !key.is_program() && !key.is_project());
-                // A recorded change of a project's files isn't read here, so it
-                // stays counted.
-                status.pending_proposals = status.pending_proposals.max(u64::from(changed));
+                let changed = candidate.changed_keys(&view.approved).iter().any(|key| {
+                    !key.is_program()
+                        && !key.is_project()
+                        && !same_settings(key, &candidate, &view.approved)
+                });
+                // The files as they are now decide, not what was recorded of
+                // them: a change can have been taken back or approved since. A
+                // recorded change counts on only where the file isn't read here
+                // or can't be read.
+                let mut waits = changed;
+                for key in view.recorded_changes.iter() {
+                    match key {
+                        InputKey::ProjectFile { path, .. } => {
+                            let approved = view.approved.inputs.get(key);
+                            project_files.insert(
+                                PathBuf::from(path),
+                                approved.map_or(subc_config::InputState::Absent, |input| {
+                                    input.state.clone()
+                                }),
+                            );
+                        }
+                        key if key.is_project() => waits = true,
+                        key => waits |= key.module().is_some_and(|id| captured.has_error(id)),
+                    }
+                }
+                status.pending_proposals = u64::from(waits || !project_files.is_empty());
+                if waits {
+                    project_files.clear();
+                }
                 super::release_settings::add_waiting(&view.new_settings, &captured, &mut status);
                 status.waiting_programs = snapshot.admission.waiting_programs();
                 status.pending_proposals += status.waiting_programs.len() as u64;
@@ -91,7 +193,7 @@ impl RuntimeOwner {
             settings = true;
         }
         status.root_io = self.capturer.projects.root_io_health();
-        Ok((status, settings))
+        Ok((status, settings, project_files))
     }
 
     pub(crate) fn registration_declaration(&self, module: &str) -> Option<String> {
@@ -323,6 +425,7 @@ impl RuntimeOwner {
             BTreeMap::new()
         };
         let new_settings = Arc::new(super::release_settings::NewSettings::of_all_modules(body));
+        let recorded_changes = body.recorded_settings_changes();
         let project_tuples = if body.stamped {
             body.versions
                 .iter()
@@ -379,6 +482,7 @@ impl RuntimeOwner {
             project_tuples,
             approved,
             channel_cutover_pending: state.stamp_channel_cutover,
+            recorded_changes: Arc::new(recorded_changes),
             new_settings,
         }
     }

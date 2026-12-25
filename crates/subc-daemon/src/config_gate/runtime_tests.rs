@@ -1796,6 +1796,7 @@ fn config_phone_disconnect_refreshes_the_preserved_plans_idle_deadline() {
     facts.attested_operator_app = false;
     facts.os_prompt_available = false;
     facts.phone = Some(super::super::PhoneSurface {
+        keeps_cards: false,
         module_id: "callosum".into(),
         connection: 90,
         spawn_generation: 1,

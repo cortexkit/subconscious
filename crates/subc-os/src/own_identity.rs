@@ -65,20 +65,8 @@ fn check(result: libc::c_int) -> io::Result<()> {
 }
 
 fn answers_for_itself() -> io::Result<bool> {
-    // SAFETY: a fixed name is looked up in libSystem, which stays loaded, and the
-    // function takes and returns a process number.
-    #[allow(unsafe_code)]
-    unsafe {
-        let address = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            c"responsibility_get_pid_responsible_for_pid".as_ptr(),
-        );
-        if address.is_null() {
-            return Err(io::Error::other("macOS doesn't say who answers"));
-        }
-        let responsible: unsafe extern "C" fn(libc::pid_t) -> libc::pid_t =
-            std::mem::transmute(address);
-        let own = libc::getpid();
-        Ok(responsible(own) == own)
-    }
+    let own = std::process::id();
+    crate::person_session::responsible_pid(own)
+        .map(|responsible| responsible == own)
+        .ok_or_else(|| io::Error::other("macOS doesn't say who answers"))
 }

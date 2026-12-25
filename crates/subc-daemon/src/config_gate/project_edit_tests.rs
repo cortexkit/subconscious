@@ -355,6 +355,69 @@ async fn project_edit_dirty_sibling_stays_proposed_and_capture_clears_dirty_targ
 }
 
 #[tokio::test]
+async fn project_edit_of_a_module_waits_in_the_workspace_file_but_not_in_a_projects() {
+    let rig = CaptureRig::new();
+    let a = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", Some("W"), &[&a])]);
+    let path = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let approved = base(&rig);
+    std::fs::write(&path, b"{\n  // by hand\n  \"limit\": 5\n}\n").unwrap();
+
+    let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 7)])
+        .await
+        .unwrap();
+    let view = finish(&rig.owner, plan);
+    let proposal = rig.owner.proposal(&view.digest).await.unwrap();
+    let proposal = proposal.expect("a card covers a workspace file");
+    rig.owner
+        .propose(view.digest.clone(), proposal, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\n  // by hand\n  \"limit\": 7\n}\n"
+    );
+    assert_eq!(base(&rig), approved, "nothing was approved");
+    assert!(rig.owner.plan_get(&view.digest).is_err());
+
+    let plan = prepare(&rig, vec![edit("project", Some("A"), None, 9)])
+        .await
+        .unwrap();
+    let view = finish(&rig.owner, plan);
+    assert!(
+        rig.owner.proposal(&view.digest).await.unwrap().is_none(),
+        "no card comes for a project's own file"
+    );
+}
+
+#[tokio::test]
+async fn project_edit_nothing_waits_after_files_are_put_back() {
+    let rig = CaptureRig::new();
+    let a = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", Some("W"), &[&a])]);
+    let paths = [write_layer(&rig.workspace, 4), write_layer(&a, 5)];
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let waiting = || async {
+        let snapshot = rig.owner.observed_snapshot().unwrap();
+        let status = rig.owner.polled_status_from(snapshot).await.unwrap();
+        status.pending_proposals
+    };
+    assert_eq!(waiting().await, 0);
+    for path in &paths {
+        let approved = std::fs::read(path).unwrap();
+        std::fs::write(path, b"{\"limit\":6}").unwrap();
+        // Planning records the change in the store.
+        rig.prepare().await.unwrap();
+        assert_eq!(waiting().await, 1);
+        std::fs::write(path, approved).unwrap();
+        assert_eq!(waiting().await, 0, "{}", path.display());
+    }
+}
+
+#[tokio::test]
 async fn project_edit_first_publish_never_replaces_another_writer() {
     let rig = CaptureRig::new();
     let private = root(&rig.project_scratch, "private");

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.73.0
+
+- On macOS, a module that comes as an app of its own is recognised as CortexKit's, and starts with Settings protection on.
+- macOS: a module could stay off after an update of the service, with "previous instance (pid …) is still running but hidden", although that process had ended. It stayed off until the service itself was started anew. This happened when the service before the update had never seen the module's program start.
+- Changed settings files get one card for everything that waits, 30 seconds after the last change in any file and at the latest 5 minutes after the first one. A change in another file while a card is out leaves that card alone; after two quiet minutes a new card with everything takes its place.
+- A card for changed settings files waits until somebody answers, if the paired-device service can keep it (`consent.waits/v1`). It is only taken away when its change no longer waits, and an update of the service doesn't wait for it. Before, a card ended after five minutes and the change was never asked about again.
+- When an agent applies a settings change while settings protection is on, nobody is asked "Verify it's you". The change goes into the settings file, unapproved, and the person gets the card. An agent can't turn settings protection on or off or go back to earlier settings (`person_only`). A `ck` that the Alfonso app starts is the person's and asks at once, as before.
+- A change that only this computer may approve no longer holds up the card for other files, and `config.status` says so.
+- The service's own settings file waits for the same quiet time as every other settings file.
+- `config.status` no longer counts a change as waiting after its file was put back or the change was approved. Before, the count stayed until something made a plan again.
+- Settings protection can be turned on, and a changed safety level approved, on every installation. The message bus and other modules without a check of their own for their settings answered every such question with a refusal. The service no longer counts that answer as one.
+- A refused plan says which module refused which settings, instead of a code and an empty list.
+
 ## 0.72.1
 
 - Windows: the service's questions open in the middle of the screen and stay in front of other windows (`subc-presence` 0.2.13).

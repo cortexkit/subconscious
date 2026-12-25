@@ -105,23 +105,18 @@ PY
 fi
 
 version_output=$("$binary" --version)
-vtool -show-build "$binary" > "$scratch/build-version"
+minimum=$("$SCRIPT_DIR/macos-minimum-version.sh" "$binary")
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$notices" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md"
 cp -p "$binary" "$bundle/Contents/MacOS/ck-subc"
-python3 - "$version_output" "$scratch/build-version" "$bundle/Contents/Info.plist" <<'PY'
+python3 - "$version_output" "$minimum" "$bundle/Contents/Info.plist" <<'PY'
 import plistlib
 import re
 import sys
-from pathlib import Path
 
 match = re.fullmatch(r"ck-subc (\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)", sys.argv[1])
 if not match:
     sys.exit(f"unrecognized ck-subc --version output: {sys.argv[1]!r}")
-minimums = re.findall(r"^\s*minos (\d+(?:\.\d+){1,2})\s*$", Path(sys.argv[2]).read_text(), re.M)
-if not minimums:
-    sys.exit("vtool found no LC_BUILD_VERSION minos for the daemon")
-minimum = max(minimums, key=lambda value: tuple(map(int, value.split("."))))
 info = {
     "CFBundleIdentifier": "io.cortexkit.daemon",
     "CFBundleExecutable": "ck-subc",
@@ -131,7 +126,7 @@ info = {
     "CFBundleVersion": match[1],
     "CFBundleShortVersionString": match[1],
     "LSUIElement": True,
-    "LSMinimumSystemVersion": minimum,
+    "LSMinimumSystemVersion": sys.argv[2],
 }
 with open(sys.argv[3], "wb") as dest:
     plistlib.dump(info, dest)

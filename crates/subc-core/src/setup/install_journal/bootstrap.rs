@@ -32,6 +32,10 @@ pub fn entry(argv: &[OsString]) -> Option<Result<(), String>> {
             .to_str()
             .filter(|value| semver::Version::parse(value).is_ok())
             .ok_or("refusal: bootstrap release version is not a semantic version")?;
+        // The install script asks as well, but an older copy of it doesn't.
+        if let Some(old) = crate::setup::macos_too_old() {
+            return Err(old.for_setup());
+        }
         let source = std::env::current_exe()
             .map_err(|error| format!("could not locate the bootstrap ck: {error}"))?;
         verify_extraction(&source)?;

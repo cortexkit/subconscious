@@ -4,9 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const UNDO_AVAILABLE: &str =
-    "If something breaks, `ck upgrade --undo` puts the previous versions back at least until Friday 00:00.";
-const NO_UNDO: &str = "No backup was taken, so this upgrade can't be undone.";
 
 #[test]
 fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
@@ -201,7 +198,11 @@ fn upgrade_backup_records_an_ancillary_only_write_and_guards_changed_paths() {
         result(&output),
         json!({"schema": "ck.upgrade/v1", "backup": true, "backup_bytes": before_config.len(), "left_stopped": []})
     );
-    assert_eq!(text(&output.stderr).lines().last().unwrap(), UNDO_AVAILABLE);
+    assert!(
+        !text(&output.stderr).contains("undo"),
+        "{}",
+        text(&output.stderr)
+    );
 
     let directories = updates(&root);
     assert_eq!(directories.len(), 1);
@@ -309,10 +310,11 @@ fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
     assert!(update.changes.iter().any(|change| matches!(&change.action, ChangeAction::Inventory { path, before: Some(old), after: Some(new), .. } if path.canonicalize().unwrap() == auth && old["archive_sha256"] != new["archive_sha256"])));
 }
 
-/// The new version's data already needs a newer program than the one that an
-/// undo would put back.
+/// A format floor stops `ck upgrade --undo` from putting this update back. The
+/// update still takes its backup and records that undo is unavailable, and it
+/// prints nothing about undo at the end.
 #[test]
-fn an_update_that_cannot_be_undone_says_so_instead_of_naming_the_undo() {
+fn upgrade_that_cannot_be_undone_records_refusal_without_printing_it() {
     let (fixture, _, root, _, _) = setup();
     let index = replacement_auth_index();
     let floor = root.join("claustrum/format-floor.json");
@@ -321,10 +323,22 @@ fn an_update_that_cannot_be_undone_says_so_instead_of_naming_the_undo() {
     let output = run(&fixture, &index, &["--backup"], GIB * 2);
     assert_exit(&output, 0);
     assert_eq!(result(&output)["backup"], true);
-    let said = text(&output.stderr);
-    let last = said.lines().last().unwrap();
-    assert!(last.ends_with("can't be undone."), "{said}");
-    assert!(!last.contains("claustrum"), "{said}");
+    let shown = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        !shown.contains("undo") && !shown.contains("undone"),
+        "{shown}"
+    );
+
+    let runs = subc_daemon::update_runs::ids(&root).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let record = fs::read_to_string(subc_daemon::update_runs::file(&root, &runs[0])).unwrap();
+    let end = record
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["type"] == "end")
+        .unwrap_or_else(|| panic!("no end line in {record}"));
+    assert_eq!(end["upgrade"]["result"], "updated");
+    assert_eq!(end["upgrade"]["undo"], Value::Null, "{end}");
 }
 
 pub(super) fn kept_index_files(root: &Path, index: &SignedIndex) -> [PathBuf; 2] {
@@ -453,7 +467,11 @@ fn upgrade_backup_checks_space_without_touching_an_open_update_then_closes_it_wi
     let skipped = run(&fixture, &index, &["--no-backup"], 0);
     assert_exit(&skipped, 0);
     assert_eq!(result(&skipped)["backup"], false);
-    assert_eq!(text(&skipped.stderr).lines().last().unwrap(), NO_UNDO);
+    assert!(
+        !text(&skipped.stderr).contains("undo"),
+        "{}",
+        text(&skipped.stderr)
+    );
     let dirs = updates(&root);
     assert_eq!(dirs.len(), 2);
     let unbacked = dirs.iter().find(|dir| **dir != saved).unwrap();
@@ -506,20 +524,13 @@ fn terminal_answer_and_enter_are_written_together() {
 
 #[test]
 fn upgrade_backup_prompt_accepts_no_and_defaults_to_yes() {
-    for (answer, final_line, close_reason) in [
-        ("n", NO_UNDO, Some("no-backup")),
-        ("", UNDO_AVAILABLE, None),
-    ] {
+    for (answer, close_reason) in [("n", Some("no-backup")), ("", None)] {
         let (fixture, index, root, config, before) = setup();
         let command = backup_command(&fixture, &index, &["upgrade"], 2 * GIB);
         let screen = common::terminal::answer_prompt(&command, "[Y/n]", answer);
         let output = screen.screen().contents();
         assert!(output.contains("Back up before upgrading?"), "{output}");
-        assert_eq!(
-            output.trim_end().lines().last(),
-            Some(final_line),
-            "{output}"
-        );
+        assert!(!output.contains("undo"), "{output}");
         assert_ne!(fs::read(config).unwrap(), before);
         let dirs = updates(&root);
         assert_eq!(dirs.len(), 1);

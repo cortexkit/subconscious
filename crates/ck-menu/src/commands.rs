@@ -98,10 +98,12 @@ impl Commands {
 
     /// The caller sets background deadlines and handles failed reads without dialogs.
     pub fn background(&self, action: Background) -> Command {
-        let args = match action {
-            Background::StackStatus => ["stack", "status"],
-            Background::ModuleList => ["module", "list"],
-            Background::UpdateCheck => ["upgrade", "--check"],
+        let args: &[&str] = match action {
+            // The menu asks every half minute and shows nothing of what a setup left
+            // unfinished. Looking for that starts programs of the modules.
+            Background::StackStatus => &["stack", "status", "--quick"],
+            Background::ModuleList => &["module", "list"],
+            Background::UpdateCheck => &["upgrade", "--check"],
         };
         self.ck(args)
     }
@@ -706,11 +708,14 @@ mod tests {
             };
 
             for (background, expected) in [
-                (Background::StackStatus, ["stack", "status", "--json"]),
-                (Background::ModuleList, ["module", "list", "--json"]),
-                (Background::UpdateCheck, ["upgrade", "--check", "--json"]),
+                (
+                    Background::StackStatus,
+                    &["stack", "status", "--quick", "--json"][..],
+                ),
+                (Background::ModuleList, &["module", "list", "--json"]),
+                (Background::UpdateCheck, &["upgrade", "--check", "--json"]),
             ] {
-                assert_ck(commands.background(background), &expected);
+                assert_ck(commands.background(background), expected);
             }
             for (verb, word) in [
                 (Verb::Start, "start"),

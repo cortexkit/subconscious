@@ -157,6 +157,16 @@ case "${os}-${arch}" in
   *) refuse "unsupported-platform" "${os}-${arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
 esac
 
+# ck checks this again. Here it saves the download. An answer that isn't a
+# version goes on, so that a surprise in sw_vers stops nobody. Some versions of
+# macOS say 10.16 when the person's environment has SYSTEM_VERSION_COMPAT=1.
+if [[ "$os" == "darwin" ]]; then
+  macos_version=$(SYSTEM_VERSION_COMPAT=0 /usr/bin/sw_vers -productVersion 2>/dev/null) || macos_version=""
+  if [[ "$macos_version" =~ ^[0-9]{1,4}(\.[0-9]{1,4})*$ ]] && (( 10#${macos_version%%.*} < 15 )); then
+    refuse "macos-too-old" "CortexKit needs macOS 15 or newer. This Mac has macOS $macos_version. Update macOS in System Settings, General, Software Update, then run this installer again."
+  fi
+fi
+
 if [[ "$os" == "linux" ]]; then
   if ! command -v systemctl >/dev/null 2>&1; then
     refuse "systemd-unavailable" "Linux setup is unsupported because systemd is not available on this host"

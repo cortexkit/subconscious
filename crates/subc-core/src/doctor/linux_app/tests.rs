@@ -147,9 +147,8 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
     let ready = status(|| true, || Some(1));
     assert_eq!(ready, "the app is ready to be verified at launch.");
     assert_eq!(advice(ready), None);
-    assert!(advice(status(|| true, || Some(0)))
-        .unwrap()
-        .ends_with("Run: ck setup operator-prompt"));
+    // `service.program_protection` says it, on every computer, and once is enough.
+    assert_eq!(advice(status(|| true, || Some(0))), None);
     assert!(advice(status(|| false, || Some(0)))
         .unwrap()
         .contains("Linux 5.9"));

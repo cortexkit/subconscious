@@ -13,6 +13,12 @@ pub use subc_config::{
 
 pub const CONSENT_V1: &str = "consent/v1";
 
+/// The control op name by which a surface says that it keeps a card without an
+/// end: it honours [`ConsentRequest::waits`]. A surface that doesn't advertise
+/// it may answer `declined` when its own time runs out, so the service ends the
+/// request first and never takes that answer for a person's.
+pub const CONSENT_WAITS_V1: &str = "consent.waits/v1";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum ConsentProtocol {
     #[serde(rename = "consent/v1")]
@@ -21,7 +27,9 @@ enum ConsentProtocol {
 
 crate::config::open_string_enum! {
     /// Only an explicit approved answer can approve; future decisions fail closed.
-    ConsentDecision { Approved => "approved", Declined => "declined" }
+    /// `Declined` is a person's "no". `Expired` says that the card ended without
+    /// a person's answer; it never restores or changes a file.
+    ConsentDecision { Approved => "approved", Declined => "declined", Expired => "expired" }
 }
 impl ConsentDecision {
     pub fn is_approved(&self) -> bool {
@@ -48,6 +56,16 @@ pub struct ConsentRequest {
     pub field_directions: Vec<ConfigFieldDirection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_texts: Vec<ConfigFieldText>,
+    /// The card waits until somebody answers or the service withdraws it with
+    /// CANCEL, also for days. Sent only to a surface that advertises
+    /// [`CONSENT_WAITS_V1`]. It isn't part of the plan or its digest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
+    /// The digest of the waiting card whose place this one takes. The surface
+    /// answers that request with [`ConsentDecision::Expired`] once the new card
+    /// stands; no CANCEL comes for it. Outside the plan and its digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Digest>,
 }
 impl ConsentRequest {
     /// Builds the request from the plan alone, so its digest, revision and
@@ -61,6 +79,8 @@ impl ConsentRequest {
             plan,
             field_directions: Vec::new(),
             field_texts: Vec::new(),
+            waits: false,
+            replaces: None,
         })
     }
 
@@ -73,6 +93,18 @@ impl ConsentRequest {
     /// Each change in words, in the plan's order.
     pub fn with_field_texts(mut self, rows: Vec<ConfigFieldText>) -> Self {
         self.field_texts = rows;
+        self
+    }
+
+    /// The same request for a card without an end.
+    pub fn waiting(mut self) -> Self {
+        self.waits = true;
+        self
+    }
+
+    /// The same request, taking the place of the waiting card for `earlier`.
+    pub fn replacing(mut self, earlier: Digest) -> Self {
+        self.replaces = Some(earlier);
         self
     }
 

@@ -93,6 +93,10 @@ pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, 
             panic!("still running: {}", String::from_utf8_lossy(&shown));
         }
     };
+    // The program can write its last lines and end between two looks.
+    while let Ok(bytes) = receive.recv_timeout(Duration::from_secs(2)) {
+        shown.extend(bytes);
+    }
     let shown = String::from_utf8_lossy(&shown).into_owned();
     assert!(next.is_none(), "never asked for {next:?}: {shown}");
     (code, shown)
@@ -132,7 +136,7 @@ fn setup_logs(state: &Path) -> String {
 }
 
 /// Every file of an installation and its settings, to see that nothing changed.
-fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -185,7 +189,7 @@ fn setup_asks_for_a_password_and_creates_the_vault_with_it() {
         "{shown}"
     );
     assert!(
-        shown.contains("your vault asks for its password again. To keep it running, type this once: loginctl enable-linger"),
+        shown.contains("work stop when you log out of this computer. To keep it running, type this once: loginctl enable-linger"),
         "{shown}"
     );
     assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
@@ -304,11 +308,150 @@ fn setup_opens_a_kept_vault_with_its_own_password() {
     }
 }
 
+/// Runs `ck setup` with `args` on a computer that still has a vault whose
+/// password the person doesn't know. Returns the vault, the exit code, what the
+/// terminal showed and the log.
+#[cfg(target_os = "linux")]
+fn setup_with_a_forgotten_password(
+    args: &[&str],
+    prepare: &[(&str, &str)],
+    answers: &[(&str, &str)],
+) -> (Vault, u32, String, String) {
+    let fixture = SetupFixture::fresh("setup-forgotten");
+    let vault = Vault::with_password("setup-forgotten-folder");
+    for (name, content) in prepare {
+        fs::write(vault.0.join(name), content).unwrap();
+    }
+    let state = fixture._root.path().join("state");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let mut command = fixture.command(&index, args);
+    command
+        .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+        .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+        .env("XDG_STATE_HOME", &state);
+    let mut all = vec![("Continue? [y/N]", "y\n"), ("Password: ", "wrong horse\r")];
+    all.extend(answers);
+    let (code, shown) = in_terminal(&command, &all);
+    vault.assert_kept(&shown);
+    let log = setup_logs(&state);
+    assert!(!log.contains("horse"), "{log}");
+    (vault, code, shown, log)
+}
+
+#[cfg(target_os = "linux")]
+const REPLACE: &str = "bootstrap --replace-empty --password-stdin\n";
+#[cfg(target_os = "linux")]
+const OFFER: &str =
+    "Forgot it? Start again with an empty vault. Nothing is lost: this one was never used.";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_starts_again_with_an_empty_vault_after_a_yes() {
+    let (vault, code, shown, log) = setup_with_a_forgotten_password(
+        &["setup"],
+        &[("never-used", "true")],
+        &[
+            ("Choose an answer [1]:", "2\n"),
+            ("Password: ", "a new staple horse\r"),
+            ("Again: ", "a new staple horse\r"),
+        ],
+    );
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains(OFFER), "{shown}");
+    assert!(
+        shown.contains("Choose a password for your vault"),
+        "{shown}"
+    );
+    // The last page is the one of a new computer.
+    assert!(
+        shown.contains(
+            "After a restart of this computer, run `ck auth unlock` and enter your vault's password."
+        ),
+        "{shown}"
+    );
+    assert_eq!(vault.read("chosen"), "a new staple horse\n");
+    assert_eq!(vault.read("aside"), format!("{PASSWORD}\n"));
+    assert_eq!(vault.read("calls").matches(REPLACE).count(), 1);
+    let line = "The empty vault that was here is now in";
+    assert!(log.contains(line), "{log}");
+    assert!(!shown.contains(line), "{shown}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_replaces_no_vault_without_a_yes_or_with_something_in_it() {
+    let recovery = "while Setup waits here:\r\n  ck auth recover --data-dir ";
+    let in_setup = "Forgot it? Run `ck setup`. There you can start again with an empty vault.";
+    let leave = ("Password: ", "\r");
+    let no = [("Choose an answer [1]:", "\n"), leave];
+    let yes = [
+        ("Choose an answer [1]:", "2\n"),
+        ("Password: ", "a new staple horse\r"),
+        ("Again: ", "a new staple horse\r"),
+        leave,
+    ];
+    let after_wrong = [("That's not the password.", "\r")];
+    type Case<'a> = (
+        &'a [&'a str],
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        Option<&'a str>,
+        bool,
+        usize,
+    );
+    let cases: [Case; 5] = [
+        (&["setup"], &[("never-used", "true")], &no, None, true, 0),
+        (
+            &["setup"],
+            &[("never-used", "false")],
+            &after_wrong,
+            Some(recovery),
+            false,
+            0,
+        ),
+        (&["setup"], &[], &after_wrong, Some(recovery), false, 0),
+        (
+            &["setup"],
+            &[("never-used", "true"), ("holds-something", "")],
+            &yes,
+            Some(recovery),
+            true,
+            1,
+        ),
+        // This run gives other modules nothing back.
+        (
+            &["setup", "claustrum"],
+            &[("never-used", "true")],
+            &after_wrong,
+            Some(in_setup),
+            false,
+            0,
+        ),
+    ];
+    for (args, prepare, answers, hint, offered, replacements) in cases {
+        let (vault, code, shown, _) = setup_with_a_forgotten_password(args, prepare, answers);
+        assert_eq!(code, 1, "{shown}");
+        assert_eq!(shown.contains(OFFER), offered, "{shown}");
+        for text in [recovery, in_setup] {
+            assert_eq!(shown.contains(text), hint == Some(text), "{shown}");
+        }
+        assert!(
+            shown.contains("Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password."),
+            "{shown}"
+        );
+        assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
+        assert!(!vault.0.join("aside").exists() && !vault.0.join("open").exists());
+        assert_eq!(vault.read("calls").matches(REPLACE).count(), replacements);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kept_vault_stays_locked_without_a_person() {
     let fixture = SetupFixture::fresh("setup-kept-vault-nobody");
     let vault = Vault::with_password("setup-kept-vault-nobody-folder");
+    // Even this one isn't replaced, and nothing offers it.
+    fs::write(vault.0.join("never-used"), "true").unwrap();
     let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
     let output = fixture
         .command(&index, &["setup", "--yes"])
@@ -323,6 +466,7 @@ fn a_kept_vault_stays_locked_without_a_person() {
         shown.contains("Your vault from the earlier installation is locked. Run `ck setup` in a terminal and enter its password."),
         "{shown}"
     );
+    assert!(!shown.contains("Forgot it?"), "{shown}");
     assert_eq!(
         vault.read("calls"),
         "bootstrap --check --json\nkey status --json\n"
@@ -506,6 +650,87 @@ async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
         daemon.assert_complete().await;
     }
     assert!(fixtures.index.requests.lock().unwrap().is_empty());
+}
+
+/// An installed vault that runs has to stop before it can be replaced, and it
+/// runs again afterwards.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_replaces_a_running_vault_that_was_never_used() {
+    for holds_something in [false, true] {
+        let fixtures = Locked::new();
+        let looks = if holds_something {
+            vec![vault_health(true)]
+        } else {
+            vec![vault_health(true), vault_health(false)]
+        };
+        let mut daemon = ScriptedDaemon::start_sessions("vault-locked-replace", looks).await;
+        let list = || {
+            (
+                json!({"op": "supervisor.list"}),
+                json!({"op": "supervisor.list", "modules": []}),
+            )
+        };
+        let mut stop_and_start = vec![setup_stream::no_module_approval()];
+        for enabled in [false, true] {
+            stop_and_start.extend([
+                list(),
+                (
+                    json!({"op": "supervisor.set_enabled", "module_id": "claustrum", "enabled": enabled}),
+                    json!({"op": "supervisor.ack", "module_id": "claustrum", "applied": true}),
+                ),
+                list(),
+            ]);
+        }
+        let control = setup_stream::script_local(&daemon, vec![stop_and_start]).await;
+        let vault = Vault::with_password("vault-locked-replace-folder");
+        fs::write(vault.0.join("never-used"), "true").unwrap();
+        if holds_something {
+            fs::write(vault.0.join("holds-something"), "").unwrap();
+        }
+        let (_, home) = fixtures.command(false, &daemon, &vault);
+        let mut command = fixtures.setup.command(&fixtures.index, &["setup"]);
+        command
+            .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+            .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
+            .env("XDG_STATE_HOME", vault.0.join("state"));
+        let before = files(&home);
+        let mut answers = vec![
+            ("Password: ", "wrong horse\r"),
+            ("Choose an answer [1]:", "2\n"),
+            ("Password: ", "a new staple horse\r"),
+            ("Again: ", "a new staple horse\r"),
+        ];
+        if holds_something {
+            answers.extend([
+                ("Password: ", "second horse\r"),
+                ("That's not the password.", "third horse\r"),
+            ]);
+        } else {
+            answers.push(("Continue? [y/N]", "n\n"));
+        }
+        let (code, shown) = in_terminal(&command, &answers);
+        assert_eq!(code, 1, "{shown}");
+        vault.assert_kept(&shown);
+        if holds_something {
+            assert!(shown.contains("  ck module stop claustrum"), "{shown}");
+            assert_eq!(vault.read("chosen"), format!("{PASSWORD}\n"));
+            assert_eq!(files(&home), before, "nothing may change");
+        } else {
+            assert!(
+                shown.contains("Your vault is new and empty. Run `ck setup` again, so that your modules can use it."),
+                "{shown}"
+            );
+            assert!(!shown.contains("Nothing was changed."), "{shown}");
+            assert!(!shown.contains("is now in"), "{shown}");
+            assert_eq!(vault.read("chosen"), "a new staple horse\n");
+        }
+        daemon.assert_complete().await;
+        tokio::time::timeout(Duration::from_secs(10), control)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 /// Somebody who forgot the password must still be able to take CortexKit off.

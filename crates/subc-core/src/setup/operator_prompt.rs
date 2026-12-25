@@ -1,7 +1,7 @@
 //! What an administrator has to allow once on Linux: the per-user rule for
-//! "Verify it's you", the setting without which Alfonso isn't recognized
-//! ([`super::app_protection`]), and the packages that a module needs
-//! ([`super::setup_steps`]). One password is enough for all of them.
+//! "Verify it's you", the setting without which commands get no saved keys and
+//! Alfonso isn't recognized ([`super::app_protection`]), and the packages that a
+//! module needs ([`super::setup_steps`]). One password is enough for all of them.
 
 use std::io;
 
@@ -13,10 +13,14 @@ use subc_control::operator_prompt::OperatorPromptState;
 use subc_presence::polkit::RuleState;
 
 #[cfg(target_os = "linux")]
-use super::app_protection::{self, Protection};
+use super::app_protection;
 #[cfg(target_os = "linux")]
 use super::setup_steps::{self, Needed};
-use super::setup_steps::{Outcome, Step};
+use super::{
+    app_protection::Protection,
+    left_over::{without_protection, WITHOUT_LIMITS},
+    setup_steps::{Outcome, Step},
+};
 
 /// CortexKit's two files outside the person's own folders.
 #[cfg(target_os = "linux")]
@@ -183,8 +187,10 @@ impl std::fmt::Display for InstallError {
 pub struct Work {
     /// Install the rule for this account, or replace the one that is there.
     pub rule: bool,
-    /// Keep other programs from changing a running one, now and after a restart.
+    /// Keep other programs from looking into a running one, now and after a restart.
     pub app_protection: bool,
+    /// Alfonso is on this computer, so the setting is for it, too.
+    pub app: bool,
     /// Install the packages of this step.
     pub step: Option<&'static Step>,
 }
@@ -215,11 +221,14 @@ impl Work {
     fn in_the_window(self) -> &'static str {
         match (self.rule, self.app_protection, self.step.is_some()) {
             (true, false, false) => "CortexKit's question: Verify it's you",
-            (true, true, false) => "Verify it's you, and Alfonso's window",
-            (false, _, false) => "what Alfonso needs to show its window",
+            (true, true, false) if self.app => "Verify it's you, and Alfonso's window",
+            (true, true, false) => "Verify it's you, and your saved keys.",
+            (false, _, false) if self.app => "what Alfonso needs to show its window",
+            (false, _, false) => "saved keys for your Fonsos' commands.",
             (true, false, true) => "Verify it's you, and commands' limits",
             (true, true, true) => "the three things that you just chose.",
-            (false, true, true) => "Alfonso's window and commands' limits",
+            (false, true, true) if self.app => "Alfonso's window and commands' limits",
+            (false, true, true) => "your saved keys and commands' limits.",
             (false, false, true) => "the limits for your Fonsos' commands.",
         }
     }
@@ -450,18 +459,28 @@ fn scripted(state: &str) -> Option<Missing> {
 #[cfg(target_os = "linux")]
 const NOT_RUN: &str = "nothing has changed yet. Without a terminal, this command only prints what an administrator has to run. In a terminal, it asks for the administrator's password and does it.";
 
-/// What Alfonso needs, and what changes besides.
-pub const APP_PROTECTION_WHY: &str = "Other programs on this computer may change a running one. Alfonso only works when that's off. Without it, its window stays empty.";
+/// Why the setting has to change. `app`: Alfonso is on this computer.
+pub fn app_protection_why(app: bool) -> String {
+    format!(
+        "Other programs on this computer may look into a running one. Until that's off, {}.",
+        without_protection(app)
+    )
+}
 /// For a terminal.
 pub const APP_PROTECTION_EFFECT: &str =
     "Afterwards a debugger needs `sudo` to look into a running program.";
 
 /// What a person reads in a terminal after the setting was changed.
-pub fn app_protection_result(changed: &super::app_protection::Changed) -> String {
+pub fn app_protection_result(changed: &super::app_protection::Changed, app: bool) -> String {
     use super::app_protection::{Changed, FILE};
     match changed {
-        Changed::Lasting => format!("other programs can't change it any more ({FILE})"),
-        Changed::StillOff => "Linux didn't keep the setting `kernel.yama.ptrace_scope`, so Alfonso won't work on this computer".into(),
+        Changed::Lasting => {
+            format!("other programs can't look into a running one any more ({FILE})")
+        }
+        Changed::StillOff => format!(
+            "Linux didn't keep the setting `kernel.yama.ptrace_scope`, so {}",
+            without_protection(app)
+        ),
         Changed::UntilRestart(file) => format!(
             "it works until the next restart, because {} turns the setting off again. Remove `kernel.yama.ptrace_scope` from that file",
             file.display()
@@ -469,13 +488,13 @@ pub fn app_protection_result(changed: &super::app_protection::Changed) -> String
     }
 }
 
-/// Whether Alfonso is there and other programs may change it.
-pub fn app_protection_state() -> super::app_protection::Protection {
-    use super::app_protection::{app_is_installed, read, Protection};
-    if app_is_installed() {
-        read()
-    } else {
-        Protection::On
+/// Whether other programs may look into a running one. `app`: Alfonso is on this
+/// computer. A kernel without the setting is only worth a word there, because
+/// Alfonso can't work, and nothing that setup does helps.
+pub fn app_protection_state(app: bool) -> Protection {
+    match super::app_protection::read() {
+        Protection::Unavailable if !app => Protection::On,
+        protection => protection,
     }
 }
 
@@ -488,7 +507,8 @@ pub fn print_commands() -> io::Result<()> {
     {
         let missing = missing_for_the_command();
         let rule = missing.as_ref().is_some_and(|missing| missing.rule);
-        let protection = app_protection_state();
+        let app = app_protection::app_is_installed();
+        let protection = app_protection_state(app);
         let needed = setup_steps::find();
         if rule || protection == Protection::Off || needed.is_some() {
             println!(
@@ -504,11 +524,11 @@ pub fn print_commands() -> io::Result<()> {
                 );
             }
             if protection == Protection::Off {
-                println!("# {APP_PROTECTION_WHY}\n# {APP_PROTECTION_EFFECT}");
+                println!("# {}\n# {APP_PROTECTION_EFFECT}", app_protection_why(app));
                 println!("{}", app_protection::administrator_command());
             }
             if let Some(Needed { step, .. }) = needed {
-                println!("# {LIMITS_WHY}");
+                println!("# {}", limits_why());
                 for command in step.administrator_commands() {
                     println!("{command}");
                 }
@@ -536,7 +556,7 @@ pub fn nothing_to_install() -> Vec<String> {
         let mut lines = vec![format!("Verify it's you is already set up: {destination}")];
         // The rule alone doesn't help an account that has no password.
         lines.extend(missing().map(|missing| missing.prompt.message));
-        if app_protection_state() == Protection::Unavailable {
+        if app_protection_state(app_protection::app_is_installed()) == Protection::Unavailable {
             lines.push(NO_APP_PROTECTION.into());
         }
         lines
@@ -558,7 +578,9 @@ pub fn uninstall(interactive: bool) -> io::Result<()> {
 }
 
 /// What a computer without bubblewrap means, in the words of Setup's page.
-pub const LIMITS_WHY: &str = "Without bubblewrap, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.";
+pub fn limits_why() -> String {
+    format!("Without bubblewrap, {WITHOUT_LIMITS}.")
+}
 
 /// Alfonso is there, and nothing on this computer can make the service
 /// recognize it.
@@ -583,7 +605,7 @@ fn remove(uid: u32, interactive: bool) -> io::Result<()> {
     println!("Verify it's you policy removed: {}", files[0]);
     if setting {
         println!(
-            "The setting for Alfonso is removed, too: {}. It ends with the next restart.",
+            "The setting that keeps programs from looking into each other is removed, too: {}. It ends with the next restart.",
             files[1]
         );
     }
@@ -647,39 +669,56 @@ mod tests {
     /// name only the program, `/bin/sh`.
     #[test]
     fn the_password_window_says_who_asks_and_why() {
+        /// Whom the setting is for. `None`: it is right already.
+        const ALFONSO: Option<bool> = Some(true);
+        const KEYS: Option<bool> = Some(false);
         let step = Needed::sample("ID=ubuntu\nVERSION_ID=24.04").step;
-        for (rule, app_protection, step, reason) in [
-            (true, false, None, "CortexKit's question: Verify it's you"),
-            (true, true, None, "Verify it's you, and Alfonso's window"),
-            (false, true, None, "what Alfonso needs to show its window"),
+        for (rule, setting, step, reason) in [
+            (true, None, None, "CortexKit's question: Verify it's you"),
+            (true, ALFONSO, None, "Verify it's you, and Alfonso's window"),
+            (true, KEYS, None, "Verify it's you, and your saved keys."),
+            (
+                false,
+                ALFONSO,
+                None,
+                "what Alfonso needs to show its window",
+            ),
+            (false, KEYS, None, "saved keys for your Fonsos' commands."),
             (
                 true,
-                false,
+                None,
                 Some(step),
                 "Verify it's you, and commands' limits",
             ),
             (
                 true,
-                true,
+                KEYS,
                 Some(step),
                 "the three things that you just chose.",
             ),
             (
                 false,
-                true,
+                ALFONSO,
                 Some(step),
                 "Alfonso's window and commands' limits",
             ),
             (
                 false,
+                KEYS,
+                Some(step),
+                "your saved keys and commands' limits.",
+            ),
+            (
                 false,
+                None,
                 Some(step),
                 "the limits for your Fonsos' commands.",
             ),
         ] {
             let work = Work {
                 rule,
-                app_protection,
+                app_protection: setting.is_some(),
+                app: setting == ALFONSO,
                 step,
             };
             let mut command = format!("/bin/sh -c {} sh", app_protection::SCRIPT);
@@ -719,10 +758,12 @@ mod tests {
 
     #[test]
     fn only_a_lasting_change_reads_as_done() {
-        assert!(app_protection_result(&Changed::Lasting).contains(app_protection::FILE));
-        assert!(app_protection_result(&Changed::StillOff).contains("won't work"));
+        assert!(app_protection_result(&Changed::Lasting, true).contains(app_protection::FILE));
+        let still_off = |app| app_protection_result(&Changed::StillOff, app);
+        assert!(still_off(true).contains("Alfonso's window stays empty"));
+        assert!(still_off(false).ends_with("so your Fonsos' commands can't use your saved keys"));
         let later = Changed::UntilRestart("/etc/sysctl.d/99-debug.conf".into());
-        let text = app_protection_result(&later);
+        let text = app_protection_result(&later, true);
         assert!(
             text.contains("until the next restart") && text.contains("/etc/sysctl.d/99-debug.conf")
         );

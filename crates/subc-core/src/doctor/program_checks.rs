@@ -10,6 +10,7 @@ use subc_control::ModuleProtocol;
 use subc_daemon::daemon_config::{self, DaemonConfigError};
 
 use super::{Finding, Interrupt, Layer, ModuleCheck, ModuleOutcome, Severity};
+use crate::setup::setup_steps;
 use cortexkit_doctor::Mode;
 
 use {
@@ -583,13 +584,19 @@ fn record(
 
     let (outcome, detail, diagnostic_kind) = match job {
         Job::Checked(identity, check) => {
-            let findings = check.findings();
+            // `ck`'s own finding about the same setting of this computer stays, and
+            // the module's goes: one fault stands in the report once.
+            let findings: Vec<_> = check
+                .findings()
+                .iter()
+                .filter(|finding| !setup_steps::is_our_own_finding(&id, finding))
+                .collect();
             let outcome = if findings.is_empty() {
                 ModuleOutcome::Clean
             } else {
                 ModuleOutcome::Findings
             };
-            for finding in findings {
+            for finding in &findings {
                 let severity = match finding.severity() {
                     cortexkit_doctor::Severity::Error => Severity::Error,
                     cortexkit_doctor::Severity::Warning => Severity::Warning,
@@ -604,7 +611,7 @@ fn record(
                 )
                 .for_module(&id);
                 row.fix = Some(finding.fix().clone());
-                row.setup_command = crate::setup::setup_steps::is_offered(&id, finding)
+                row.setup_command = setup_steps::is_offered(&id, finding)
                     .then_some(subc_control::operator_prompt::SETUP_COMMAND);
                 pass.findings.push(row);
             }

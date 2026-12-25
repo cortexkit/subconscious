@@ -14,12 +14,17 @@ mod bootstrap_expectation;
 mod choose;
 #[path = "setup_stream/inspected_network.rs"]
 mod inspected_network;
+#[path = "setup_stream/macos_too_old.rs"]
+mod macos_too_old;
 #[path = "setup_stream/operator_prompt.rs"]
 mod operator_prompt;
 #[path = "setup_stream/protection.rs"]
 mod protection;
 #[path = "setup_stream/proxy.rs"]
 mod proxy;
+#[cfg(target_os = "linux")]
+#[path = "setup_stream/unfinished.rs"]
+mod unfinished;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 

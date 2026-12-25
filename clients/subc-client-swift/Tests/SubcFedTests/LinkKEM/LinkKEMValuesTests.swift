@@ -3,54 +3,6 @@ import Foundation
 import XCTest
 @testable import SubcFed
 
-/// Replays the recorded exchange in `Fixtures/link-kem-v1`. The values there are
-/// made without this library (`generate.py`), so they can show a mistake in it.
-///
-/// Another set of samples replaces ours by replacing the folder. Only
-/// `LinkSample` knows how the values are named.
-struct LinkSample {
-    static let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/link-kem-v1")
-
-    struct Record {
-        enum Key: String { case noise, dialerToAcceptor = "K_DA", acceptorToDialer = "K_AD" }
-        let fromDialer: Bool
-        let key: Key
-        let nonce: UInt64
-        let plaintext: Data
-        let ciphertext: Data
-    }
-
-    let values: FedJSONObject
-
-    init() throws {
-        values = try FedJSONObject(jsonData: Data(contentsOf: Self.directory.appendingPathComponent("exchange.json")))
-    }
-
-    func bytes(_ group: String, _ name: String) throws -> Data {
-        guard case .object(let object) = values[group], case .string(let text) = object[name] else {
-            throw missingValue("\(group).\(name)")
-        }
-        return try Data(hex: text)
-    }
-
-    func records() throws -> [Record] {
-        guard case .array(let rows) = values["records"] else { throw missingValue("records") }
-        return try rows.map { row in
-            guard case .object(let row) = row, case .string(let sender) = row["from"], case .string(let key) = row["key"],
-                  let key = Record.Key(rawValue: key), case .integer(let nonce) = row["nonce"],
-                  case .string(let plaintext) = row["plaintext"], case .string(let ciphertext) = row["ciphertext"]
-            else { throw missingValue("record") }
-            return try Record(fromDialer: sender == "dialer", key: key, nonce: nonce,
-                              plaintext: Data(hex: plaintext), ciphertext: Data(hex: ciphertext))
-        }
-    }
-}
-
-private func missingValue(_ name: String) -> any Error {
-    NSError(domain: "LinkSample", code: 1, userInfo: [NSLocalizedDescriptionKey: "no value \(name)"])
-}
-
 /// Encapsulation makes its own randomness, so the recorded result stands in.
 private struct RecordedKEM: FedLinkKEM {
     let expectedKey: Data
@@ -63,14 +15,6 @@ private struct RecordedKEM: FedLinkKEM {
     }
 }
 
-private struct ReplayCarrier: FedNoiseMessageCarrier {
-    let inbox: LinkTestQueue
-    let outbox: LinkTestQueue
-    func sendNoiseMessage(_ message: Data) async throws { try await outbox.push(message) }
-    func receiveNoiseMessage() async throws -> Data { try await inbox.pop() }
-    func close() async { await inbox.close() }
-}
-
 final class LinkKEMValuesTests: XCTestCase {
     private func bytes(_ key: SymmetricKey) -> Data { key.withUnsafeBytes { Data($0) } }
     private func secret(_ data: Data) -> FedSecretBytes {
@@ -78,95 +22,201 @@ final class LinkKEMValuesTests: XCTestCase {
         return FedSecretBytes(taking: &data)
     }
 
+    // MARK: - The published samples
+
+    /// The digest of the list is written here, not computed, so changed samples
+    /// can't pass by bringing a list of their own.
+    func testTheSamplesAreThePublishedOnes() throws {
+        let list = try Data(contentsOf: LinkSample.directory.appendingPathComponent("SHA256SUMS"))
+        XCTAssertEqual(Data(SHA256.hash(data: list)).lowercaseHex,
+                       "b7d104003637fd8d5b8ba7b8cb0c5d23f0c75f987455bc45c3bc3bf25d7a7600")
+        var names: Set<String> = ["SHA256SUMS"]
+        for line in String(decoding: list, as: UTF8.self).split(separator: "\n") {
+            let fields = line.split(separator: " ")
+            let name = String(try XCTUnwrap(fields.last))
+            let data = try Data(contentsOf: LinkSample.directory.appendingPathComponent(name))
+            XCTAssertEqual(Data(SHA256.hash(data: data)).lowercaseHex, String(fields[0]), name)
+            names.insert(name)
+        }
+        XCTAssertEqual(names, ["README.md", "exchange.json", "members.json", "SHA256SUMS"])
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: LinkSample.directory.path)), names)
+    }
+
     func testTheKeysComeFromTheRecordedInputs() throws {
         let sample = try LinkSample()
-        let h = try sample.bytes("handshake", "h")
+        let h = try sample.bytes("noise_handshake", "h_hex"), ss = try sample.bytes("dialer_ml_kem", "ss_hex")
+        let acceptorRandom = try sample.bytes("acceptor_ml_kem", "r_A_hex"), dialerRandom = try sample.bytes("dialer_ml_kem", "r_D_hex")
+        let ek = try sample.bytes("acceptor_ml_kem", "ek_hex"), ct = try sample.bytes("dialer_ml_kem", "ct_hex")
         let keys = FedLinkKeySchedule.derive(
-            handshakeHash: h, sharedSecret: SymmetricKey(data: try sample.bytes("kem", "ss")),
-            acceptorRandom: secret(try sample.bytes("random", "r_A")), dialerRandom: secret(try sample.bytes("random", "r_D")),
-            encapsulationKey: try sample.bytes("kem", "ek"), ciphertext: try sample.bytes("kem", "ct")
+            handshakeHash: h, sharedSecret: SymmetricKey(data: ss), acceptorRandom: secret(acceptorRandom),
+            dialerRandom: secret(dialerRandom), encapsulationKey: ek, ciphertext: ct
         )
-        XCTAssertEqual(bytes(keys.dialerToAcceptor), try sample.bytes("keys", "K_DA"))
-        XCTAssertEqual(bytes(keys.acceptorToDialer), try sample.bytes("keys", "K_AD"))
+        XCTAssertEqual(bytes(keys.dialerToAcceptor), try sample.bytes("keys", "K_DA_hex"))
+        XCTAssertEqual(bytes(keys.acceptorToDialer), try sample.bytes("keys", "K_AD_hex"))
+        XCTAssertEqual(FedLinkKeySchedule.dialerToAcceptorLabel, try sample.text("keys", "label_K_DA"))
+        XCTAssertEqual(FedLinkKeySchedule.acceptorToDialerLabel, try sample.text("keys", "label_K_AD"))
 
-        // The values in between, so that a wrong sample shows where it is wrong.
-        let inputs = try sample.bytes("kem", "ss") + sample.bytes("random", "r_A") + sample.bytes("random", "r_D")
-        let mixed = HKDF<SHA256>.extract(inputKeyMaterial: SymmetricKey(data: inputs), salt: h)
-        XCTAssertEqual(mixed.withUnsafeBytes { Data($0) }, try sample.bytes("keys", "PRK"))
-        XCTAssertEqual(Data(SHA256.hash(data: try sample.bytes("kem", "ek") + sample.bytes("kem", "ct"))),
-                       try sample.bytes("keys", "t"))
+        // The library doesn't hand out the values in between. They are checked
+        // here so that a difference shows where it starts.
+        let mixed = HKDF<SHA256>.extract(inputKeyMaterial: SymmetricKey(data: ss + acceptorRandom + dialerRandom), salt: h)
+        XCTAssertEqual(mixed.withUnsafeBytes { Data($0) }, try sample.bytes("keys", "PRK_hex"))
+        XCTAssertEqual(Data(SHA256.hash(data: ek + ct)), try sample.bytes("keys", "t_hex"))
     }
 
-    /// CryptoKit's private half agrees with the recorded ciphertext. Samples
-    /// that hold only the expanded private key can't be checked this way.
-    func testTheRecordedExchangeIsMLKEM768() throws {
+    /// Encapsulating can't be replayed, so the phone's real result for the
+    /// published `ek` is opened with the published private key instead. The
+    /// recorded `ct` shows first that the test can do that.
+    func testThePublishedPrivateKeyOpensThePhonesCiphertext() throws {
+        guard let kem = FedSystemLinkKEM.ifAvailable else { throw XCTSkip("ML-KEM-768 needs macOS 26 and Swift 6.2") }
         let sample = try LinkSample()
-        guard let seed = try? sample.bytes("kem", "dk_seed") else { throw XCTSkip("the samples hold no seed") }
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, iOS 26.0, *) {
-            let key = try MLKEM768.PrivateKey(seedRepresentation: seed, publicKey: nil)
-            XCTAssertEqual(key.publicKey.rawRepresentation, try sample.bytes("kem", "ek"))
-            XCTAssertEqual(bytes(try key.decapsulate(try sample.bytes("kem", "ct"))), try sample.bytes("kem", "ss"))
-            return
-        }
-        #endif
-        throw XCTSkip("ML-KEM-768 needs macOS 26 and Swift 6.2")
+        let ek = try sample.bytes("acceptor_ml_kem", "ek_hex")
+        let privateKey = try sample.bytes("acceptor_ml_kem", "private_key_expanded_hex")
+        XCTAssertEqual(ek, Data(privateKey[1_152..<2_336]))
+        XCTAssertEqual(bytes(try LinkTestDecapsulation.sharedSecret(of: sample.bytes("dialer_ml_kem", "ct_hex"), privateKey: privateKey)),
+                       try sample.bytes("dialer_ml_kem", "ss_hex"))
+
+        let (ciphertext, sharedSecret) = try kem.encapsulate(to: ek)
+        XCTAssertEqual(ciphertext.count, 1_088)
+        XCTAssertEqual(bytes(try LinkTestDecapsulation.sharedSecret(of: ciphertext, privateKey: privateKey)), bytes(sharedSecret))
     }
 
-    /// The whole recorded connection through the phone's own code: handshake,
-    /// the computer's hello out of its Noise messages, the answer, the change of
-    /// the keys and one call in each direction, byte for byte.
+    /// The recorded connection through the phone's own code, byte for byte:
+    /// handshake, the computer's hello out of its Noise messages, the answer,
+    /// the change of the keys and one call in each direction.
     func testTheRecordedConnectionByteForByte() async throws {
         let sample = try LinkSample()
-        let initiator = try FedNoiseIKInitiator(
-            staticPrivateKey: sample.bytes("handshake", "initiator_static_private"),
-            pinnedResponderStatic: FedNoiseKeyPair(privateKey: sample.bytes("handshake", "responder_static_private")).publicKey
-        )
-        let message1 = try initiator.writeMessage1(
-            using: FedFixedNoiseEntropy(try sample.bytes("handshake", "initiator_ephemeral_private")))
-        XCTAssertEqual(message1, try sample.bytes("handshake", "message_1"))
-        let carrier = ReplayCarrier(inbox: LinkTestQueue(), outbox: LinkTestQueue())
-        let session = try initiator.readMessage2(sample.bytes("handshake", "message_2")).makeRecordSession(carrier: carrier)
-        let handshakeHash = await session.handshakeHash
-        XCTAssertEqual(handshakeHash, try sample.bytes("handshake", "h"))
+        for recording in LinkSample.Recording.allCases {
+            let records = try sample.records(recording)
+            let hellos = records.filter(\.isHello), calls = records.filter { !$0.isHello }
+            let messages = recording == .oneMessageForEachHello ? 1 : 3
+            XCTAssertEqual([hellos.filter(\.fromDialer).count, hellos.filter { !$0.fromDialer }.count, calls.count], [messages, messages, 2])
 
-        let records = try sample.records()
-        for record in records where !record.fromDialer { try await carrier.inbox.push(record.ciphertext) }
-
-        var reader = FedPeerHelloReader()
-        var first: FedPeerFirstFrame?
-        while first == nil {
-            var message = try await session.receiveTransportPayload()
-            first = try reader.append(&message)
-        }
-        let answer = try await FedLinkSupport(
-            kem: RecordedKEM(expectedKey: try sample.bytes("kem", "ek"), ciphertext: try sample.bytes("kem", "ct"),
-                             sharedSecret: SymmetricKey(data: try sample.bytes("kem", "ss"))),
-            entropy: FedFixedNoiseEntropy(try sample.bytes("random", "r_D")), log: { _ in }
-        ).answer(to: try XCTUnwrap(first), enabled: true, on: FedNoiseSessionByteTransport(session: session)).answer
-        let exchange = try XCTUnwrap(answer)
-
-        // Our own encoding of the recorded hello has the same content. Another
-        // library may order the members differently, so the recorded bytes go out.
-        let recordedHello = try sample.bytes("hellos", "dialer")
-        let hello = try FedFrameCodec.decode(recordedHello)
-        var plainFields = hello.header.dictionary
-        plainFields["link_kem"] = nil
-        let encoded = try exchange.encode(FedFrame(header: FedJSONObject(plainFields))).withUnsafeBytes { Data($0) }
-        XCTAssertEqual(try FedFrameCodec.decode(encoded), hello)
-        try await exchange.transport.sendHello(secret(recordedHello), thenChangingKeysTo: exchange.keys)
-
-        for record in records where record.key != .noise {
-            if record.fromDialer {
-                try await session.sendTransportPayload(record.plaintext)
-            } else {
-                let received = try await session.receiveTransportPayload()
-                XCTAssertEqual(received, record.plaintext)
+            let (phoneEnd, _) = LinkTestEnd.pair()
+            let (session, _) = try connect(sample, on: FedTCPRecordCarrier(stream: phoneEnd))
+            let handshakeHash = await session.handshakeHash
+            XCTAssertEqual(handshakeHash, try sample.bytes("noise_handshake", "h_hex"))
+            // Everything of the computer is here at once and in small pieces, so
+            // the carrier has its first message under the new key before the
+            // phone has that key.
+            let incoming = Data(records.filter { !$0.fromDialer }.map(\.wire).joined())
+            for start in stride(from: 0, to: incoming.count, by: 97) {
+                try await phoneEnd.inbox.push(Data(incoming[start..<min(start + 97, incoming.count)]))
             }
+
+            var reader = FedPeerHelloReader()
+            var first: FedPeerFirstFrame?
+            while first == nil {
+                let nonce = await session.nextReceiveNonce
+                XCTAssertEqual(hellos.first { !$0.fromDialer && $0.nonce == nonce }?.key, .noise)
+                var message = try await session.receiveTransportPayload()
+                first = try reader.append(&message)
+            }
+            let peer = try XCTUnwrap(first)
+            XCTAssertEqual(peer.frame, FedFrame(header: try sample.hello("acceptor_hello")))
+            XCTAssertEqual(peer.bytesBehind, Data())
+            let answer = try await recordedLink(sample).answer(to: peer, enabled: true, on: FedNoiseSessionByteTransport(session: session)).answer
+            let exchange = try XCTUnwrap(answer)
+            XCTAssertEqual(bytes(exchange.keys.dialerToAcceptor), try sample.bytes("keys", "K_DA_hex"))
+            XCTAssertEqual(bytes(exchange.keys.acceptorToDialer), try sample.bytes("keys", "K_AD_hex"))
+
+            // Our own encoding has the same content. The order of the members
+            // is free, and ours differs, so the recorded bytes go out.
+            let recorded = try sample.hello("dialer_hello")
+            XCTAssertEqual(try FedFrameCodec.decode(Data(hellos.filter(\.fromDialer).map(\.plaintext).joined())), FedFrame(header: recorded))
+            var plainFields = recorded.dictionary
+            plainFields["link_kem"] = nil
+            let encoded = try exchange.encode(FedFrame(header: FedJSONObject(plainFields))).withUnsafeBytes { Data($0) }
+            XCTAssertEqual(try FedFrameCodec.decode(encoded).header, recorded)
+            let parts = hellos.filter(\.fromDialer)
+            for part in parts.dropLast() { try await session.sendTransportPayload(part.plaintext) }
+            try await exchange.transport.sendHello(secret(try XCTUnwrap(parts.last).plaintext), thenChangingKeysTo: exchange.keys)
+
+            for call in calls {
+                XCTAssertEqual(call.key, call.fromDialer ? .dialerToAcceptor : .acceptorToDialer)
+                XCTAssertEqual(call.nonce, UInt64(messages), "the counters go on")
+                let counter = await call.fromDialer ? session.nextSendNonce : session.nextReceiveNonce
+                XCTAssertEqual(counter, call.nonce)
+                if call.fromDialer {
+                    try await session.sendTransportPayload(call.plaintext)
+                } else {
+                    let received = try await session.receiveTransportPayload()
+                    XCTAssertEqual(received, call.plaintext)
+                }
+            }
+            let written = await phoneEnd.outbox.history
+            XCTAssertEqual(written, records.filter(\.fromDialer).map(\.wire))
         }
-        let written = await carrier.outbox.history
-        XCTAssertEqual(written, records.filter(\.fromDialer).map(\.ciphertext))
     }
+
+    /// The same computer in front of the app's whole session. What the phone
+    /// sends is opened with the published keys, not with keys of the phone.
+    func testTheAppsSessionAnswersTheRecordedComputer() async throws {
+        let sample = try LinkSample()
+        for recording in LinkSample.Recording.allCases {
+            let hello = try sample.records(recording).filter { $0.isHello && !$0.fromDialer }
+            let (phoneEnd, _) = LinkTestEnd.pair()
+            let (session, noiseKeys) = try connect(sample, on: FedTCPRecordCarrier(stream: phoneEnd))
+            var deps = FedSessionEngine.Dependencies(
+                transport: FedNoiseSessionByteTransport(session: session), store: FedMemoryStateStore(),
+                clock: SystemFedMonotonicClock(), localPublicKey: try sample.bytes("noise_handshake", "dialer_static_public_hex"),
+                responderStaticPublicKey: try sample.bytes("noise_handshake", "acceptor_static_public_hex"),
+                helloPolicy: try FedHelloPolicy(deviceName: "sample dialer", features: ["mgmt-v1", "effects-v1"]),
+                connectionAttemptID: String(repeating: "a", count: 32)
+            )
+            deps.link = try recordedLink(sample)
+            let engine = FedSessionEngine(deps: deps)
+            let establishing: Task<Void, Error> = Task { try await engine.establish() }
+            for part in hello { try await phoneEnd.inbox.push(part.wire) }
+            let catalog = try FedFrameCodec.encode(FedFrame(type: "catalog", fields: ["generation": .integer(1)], body: LinkTestComputer.catalog))
+            // The phone's catalog shows that it has changed its keys.
+            try await linkTestWait { await phoneEnd.outbox.history.count == 2 }
+            let sealed = try FedNoiseChaChaPoly.seal(catalog, key: SymmetricKey(data: sample.bytes("keys", "K_AD_hex")),
+                                                     nonce: UInt64(hello.count), authenticatedData: Data())
+            try await phoneEnd.inbox.push(withUnsafeBytes(of: UInt32(sealed.count).littleEndian) { Data($0) } + sealed)
+            try await establishing.value
+            let protected = await engine.hasQuantumSafeLink
+            XCTAssertTrue(protected)
+
+            var outer = FedTCPRecordDecoder()
+            let messages = try outer.append(Data(await phoneEnd.outbox.history.joined()))
+            XCTAssertEqual(messages.count, 2)
+            let sent = try FedFrameCodec.decode(FedNoiseChaChaPoly.open(messages[0], key: noiseKeys.sendKey, nonce: 0, authenticatedData: Data()))
+            var expected = try sample.hello("dialer_hello").dictionary
+            // These belong to the phone and its attempt, not to the exchange.
+            for own in ["incarnation", "ledger_epoch", "connection_attempt_id"] { expected[own] = sent.header[own] }
+            XCTAssertEqual(sent.header, FedJSONObject(expected))
+            let next = try FedNoiseChaChaPoly.open(messages[1], key: sample.bytes("keys", "K_DA_hex"), nonce: 1, authenticatedData: Data())
+            XCTAssertEqual(try FedFrameCodec.decode(next, negotiationComplete: true).typeName, "catalog")
+            await engine.disconnect()
+        }
+    }
+
+    /// The recorded handshake through the library's own initiator.
+    private func connect(_ sample: LinkSample, on carrier: any FedNoiseMessageCarrier) throws
+        -> (session: FedNoiseRecordSession, keys: FedNoiseTransportMaterial) {
+        let group = "noise_handshake"
+        XCTAssertEqual(FedNoiseIKInitiator.protocolName, try sample.text(group, "pattern"))
+        XCTAssertEqual(FedNoiseIKInitiator.prologue, Data(try sample.text(group, "prologue").utf8))
+        let dialer = try FedNoiseKeyPair(privateKey: sample.bytes(group, "dialer_static_private_hex"))
+        XCTAssertEqual(dialer.publicKey, try sample.bytes(group, "dialer_static_public_hex"))
+        let acceptor = try FedNoiseKeyPair(privateKey: sample.bytes(group, "acceptor_static_private_hex"))
+        XCTAssertEqual(acceptor.publicKey, try sample.bytes(group, "acceptor_static_public_hex"))
+        let initiator = try FedNoiseIKInitiator(staticKey: dialer, pinnedResponderStatic: acceptor.publicKey)
+        let message1 = try initiator.writeMessage1(using: FedFixedNoiseEntropy(try sample.bytes(group, "dialer_ephemeral_private_hex")))
+        XCTAssertEqual(message1, try sample.bytes(group, "message_1_hex"))
+        let result = try initiator.readMessage2(sample.bytes(group, "message_2_hex"))
+        let keys = try result.takeTransportMaterial()
+        return (try FedNoiseRecordSession(transportMaterial: keys, carrier: carrier, handshakeHash: result.handshakeHash), keys)
+    }
+
+    private func recordedLink(_ sample: LinkSample) throws -> FedLinkSupport {
+        FedLinkSupport(
+            kem: RecordedKEM(expectedKey: try sample.bytes("acceptor_ml_kem", "ek_hex"), ciphertext: try sample.bytes("dialer_ml_kem", "ct_hex"),
+                             sharedSecret: SymmetricKey(data: try sample.bytes("dialer_ml_kem", "ss_hex"))),
+            entropy: FedFixedNoiseEntropy(try sample.bytes("dialer_ml_kem", "r_D_hex")), log: { _ in })
+    }
+
+    // MARK: - Our own encoding
 
     func testSecretTextHasOneSpelling() throws {
         for count in 0...33 {
@@ -196,7 +246,7 @@ final class LinkKEMValuesTests: XCTestCase {
         let zero = SymmetricKey(data: Data(count: 32))
         let session = try FedNoiseRecordSession(
             transportMaterial: .init(sendKey: Data(count: 32), receiveKey: Data(count: 32)),
-            carrier: ReplayCarrier(inbox: LinkTestQueue(), outbox: LinkTestQueue()))
+            carrier: LinkTestEnd.pair().phone)
         let answer = FedLinkAnswer(keys: .init(dialerToAcceptor: zero, acceptorToDialer: zero),
                                    ciphertext: Data(repeating: 1, count: 1_088), random: secret(random),
                                    transport: FedNoiseSessionByteTransport(session: session))

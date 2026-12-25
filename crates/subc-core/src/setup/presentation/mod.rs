@@ -22,6 +22,7 @@ pub use screen::{
     search_unavailable_question, terminal_for_question, QuestionLender, ScreenRenderer,
     ScreenSession, SearchModelChoice, SetupSession,
 };
+pub(super) use stream::OPERATOR_PROMPT;
 pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};
 pub(in crate::setup) use stream::{sorted, technical_detail};
 pub(crate) use waiting::{waiting, Wait};
@@ -403,6 +404,8 @@ pub(super) fn app_needs_newer_system(reason: String) {
 }
 
 #[doc(hidden)]
+/// The last line of a part that setup has nothing to do for.
+pub(super) const ALREADY_CURRENT: &str = "already current";
 pub const MODEL_DOWNLOAD_CONTINUES: &str =
     "The local AI model download continues in the background.";
 
@@ -675,7 +678,7 @@ fn planned_action<'a>(
             .iter()
             .any(|operation| operation.component() == Some(component) && operation.mutates())
     {
-        return ("keep", "already current".into(), None);
+        return ("keep", ALREADY_CURRENT.into(), None);
     }
     if observed.component_state(component) == ComponentState::Configured {
         return ("configure", "would register".into(), None);

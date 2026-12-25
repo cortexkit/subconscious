@@ -20,6 +20,7 @@
 - `CatalogEntry.hooks` is what a module declared. Read it with the new
   `readCatalogHooks(entry)`, which returns `undeclared`, `declared` with the
   entries, or `malformed` with the reason.
+- `ConfigPlanView` has the optional members `settings_first_changed_ms` and `settings_last_changed_ms`: when the service saw the first and the last change that `settings_file_change` names.
 
 ## 0.30.0
 

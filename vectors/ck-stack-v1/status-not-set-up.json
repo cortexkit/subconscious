@@ -10,5 +10,6 @@
   "schema": "ck.stack.status/v1",
   "source": "manager+roster",
   "stopped_by_person": false,
-  "stopped_marker": "absent"
+  "stopped_marker": "absent",
+  "unfinished": null
 }

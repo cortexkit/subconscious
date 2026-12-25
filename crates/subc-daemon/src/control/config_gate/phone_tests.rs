@@ -19,6 +19,8 @@ use tokio::sync::mpsc;
 const PHONE: ConnectionId = ConnectionId::new(90);
 const CALLER: ConnectionId = ConnectionId::new(7);
 
+#[path = "callers_tests.rs"]
+mod callers_tests;
 #[path = "phone_cancel_r2_tests.rs"]
 mod cancel_r2_tests;
 #[path = "phone_cancel_r3_tests.rs"]
@@ -27,6 +29,8 @@ mod cancel_r3_tests;
 mod cancel_r4_tests;
 #[path = "phone_lifecycle_tests.rs"]
 mod lifecycle_tests;
+#[path = "one_card_tests.rs"]
+mod one_card_tests;
 #[path = "pending_settings_tests.rs"]
 mod pending_settings_tests;
 #[path = "plan_texts_card_tests.rs"]

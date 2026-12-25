@@ -16,6 +16,7 @@ use crate::{
     bootstrap::federation_account::ensure_federation_account,
     bootstrap::{plane::LeafLink, store::Store, Ready},
     credentials::{refusal::KeyFailure, Credentials},
+    issuance::HubCredentials,
 };
 
 pub const CALLOSUM_MODULE_ID: &str = "callosum";
@@ -249,10 +250,12 @@ impl FederationAccounts for ReadyFederationAccounts {
 
 /// Starts the leaf area with its production seams. Nothing is dialled until callosum
 /// names a hub; bootstrap must be ready before the federation account or the leaf report
-/// is touched. `local_hub` is this computer's own hub, for when it is the hub.
+/// is touched. `local_hub` is this computer's own hub, for when it is the hub;
+/// `hub_credentials` ends the modules' hub credentials when the hub changes.
 pub fn start(
     federation: Arc<SubcFederation>,
     local_hub: Arc<dyn LocalHub>,
+    hub_credentials: Arc<dyn HubCredentials>,
     credentials: Arc<Credentials>,
     store_root: &std::path::Path,
     ready: watch::Receiver<Option<Arc<Ready>>>,
@@ -263,6 +266,7 @@ pub fn start(
             callosum: federation.clone(),
             issuer: federation,
             local_hub,
+            hub_credentials,
             vault: credentials.vault.clone(),
             links: Arc::new(SystemLeafLinks {
                 ready: ready.clone(),

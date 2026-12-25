@@ -24,6 +24,12 @@ impl super::SetupBackend {
 }
 
 impl super::super::ModuleControl {
+    /// For a setup that has to stop the vault before it has a [`super::SetupBackend`].
+    #[doc(hidden)]
+    pub fn for_vault(connection: Option<&Path>) -> Result<Self, String> {
+        Self::new(connection, "ck setup")
+    }
+
     #[doc(hidden)]
     pub fn set_vault_recovery_running(&self, running: bool) -> Result<(), String> {
         self.set_enabled("claustrum", running)

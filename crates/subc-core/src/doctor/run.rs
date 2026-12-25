@@ -636,6 +636,10 @@ fn pass(
         let host = host.clone();
         move || stack_checks::operator_prompt(host.as_ref())
     });
+    let program_protection = launch(local_deadline, {
+        let host = host.clone();
+        move || stack_checks::program_protection(host.as_ref())
+    });
     let account_deadline = (start + account_checks::BUDGET).min(local_deadline);
     let account_deletion = launch(account_deadline, {
         let host = host.clone();
@@ -719,6 +723,7 @@ fn pass(
         },
         running_modules,
         module_names,
+        service_process,
     ) = if let Some(daemon) = daemon {
         // Send the daemon its module-list and health requests now, so they are
         // in flight while the local checks below run. Local log files belong to
@@ -735,6 +740,7 @@ fn pass(
             module_checks::offline(logs),
             None,
             BTreeMap::new(),
+            None,
         )
     };
     findings.extend(daemon_findings);
@@ -757,6 +763,7 @@ fn pass(
     {
         findings.push(stack_checks::versions_finding(&Default::default()));
     }
+    findings.extend(stack_checks::macos_too_old(host.as_ref()));
     findings.extend(local_findings(install_result, Layer::Install, "install"));
     findings.extend(local_findings(disk.receive(), Layer::Disk, "disk"));
     findings.extend(local_findings(
@@ -764,6 +771,10 @@ fn pass(
         Layer::Service,
         "operator_prompt",
     ));
+    // It reads two files of this computer, so an unfinished look says nothing.
+    if let Check::Finished(finding) = program_protection.receive() {
+        findings.extend(finding);
+    }
     // Quiet on timeout or failure: never turn a missing or slow `ck-account`
     // into a check_failed or timed_out finding.
     if let Check::Finished(Some(execute_after_ms)) = account_deletion.receive() {
@@ -818,6 +829,15 @@ fn pass(
             .map(|(id, subject)| (*id, subject.as_str())),
     );
     findings.extend(service_findings);
+    // The service answers the checks above, which costs it processor time. If it
+    // was busy meanwhile, measure again now that they have ended.
+    if let Some((pid, start_time_ms)) = service_process.filter(|_| was_busy(&findings)) {
+        findings.retain(|finding| {
+            !["daemon.resources", "daemon.cpu_high"].contains(&finding.id.as_str())
+        });
+        let sample = stack_checks::sample_cpu(host.as_ref(), pid, start_time_ms);
+        findings.extend(stack_checks::resources(sample));
+    }
     Finding::sort(&mut findings);
     Pass {
         findings,
@@ -835,18 +855,23 @@ fn pass(
     }
 }
 
+/// What the running service told: findings, those of each module, how many modules run,
+/// their names, and the service's process with the start time of it.
+type OnlineChecks = (
+    Vec<Finding>,
+    ModuleFindings,
+    Option<usize>,
+    BTreeMap<String, String>,
+    Option<(u32, u64)>,
+);
+
 fn online(
     host: Arc<dyn DoctorHost>,
     daemon: Arc<dyn DoctorDaemon>,
     cutoff: Instant,
     limits: &Limits,
     local: bool,
-) -> (
-    Vec<Finding>,
-    ModuleFindings,
-    Option<usize>,
-    BTreeMap<String, String>,
-) {
+) -> OnlineChecks {
     let log_host = host.clone();
     let list = launch_rpc(limits.budget(Budget::List), {
         let daemon = daemon.clone();
@@ -877,6 +902,7 @@ fn online(
     let mut module_findings = Vec::new();
     let mut first_loss = None;
     let mut cpu = None;
+    let mut service_process = None;
     let mut unmeasured = "no resource row";
     let mut running = None;
     let modules = match check_rpc(list.receive()) {
@@ -889,6 +915,7 @@ fn online(
             );
             if let Some(row) = list.daemon {
                 let host = host.clone();
+                service_process = Some((row.pid, row.start_time_ms));
                 cpu = Some(launch(
                     Instant::now() + limits.budget(Budget::Cpu),
                     move || stack_checks::sample_cpu(host.as_ref(), row.pid, row.start_time_ms),
@@ -985,7 +1012,23 @@ fn online(
         .into_iter()
         .filter_map(|entry| Some((entry.module_id, entry.display_name?)))
         .collect();
-    (cpu_findings(cpu, unmeasured), module, running, names)
+    (
+        cpu_findings(cpu, unmeasured),
+        module,
+        running,
+        names,
+        service_process,
+    )
+}
+
+/// Whether the service used more than half a core while the checks ran.
+fn was_busy(findings: &[Finding]) -> bool {
+    findings.iter().any(|finding| {
+        finding.id == "daemon.resources"
+            && finding.evidence["cores"]
+                .as_f64()
+                .is_some_and(|cores| cores > 0.5)
+    })
 }
 
 fn unrecognized_modules(

@@ -99,7 +99,11 @@ pub mod error_codes {
     /// config.applied again after that protected record can be updated.
     pub const ANCHOR_PENDING: &str = "anchor_pending";
     pub const GENERATION_PRUNED: &str = "generation_pruned";
+    /// Nobody can answer yet, for example because no phone is paired.
     pub const APPROVAL_SURFACE_UNAVAILABLE: &str = "approval_surface_unavailable";
+    /// The plan doesn't fit on an approval card. The same plan never will, so it
+    /// needs a review on the computer itself.
+    pub const APPROVAL_PLAN_TOO_LARGE: &str = "approval_plan_too_large";
     /// The operator declined, or the desktop app, phone card or OS prompt did
     /// not answer in time.
     pub const APPROVAL_DECLINED: &str = "approval_declined";

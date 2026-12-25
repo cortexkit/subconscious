@@ -3220,6 +3220,49 @@ fn doctor_account_deletion_never_appears_in_problem_reports_or_titles() {
     }
 }
 
+#[test]
+fn doctor_warns_about_an_old_macos_in_every_form() {
+    const FACT: &str = "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7.";
+    const HINT: &str = "Update macOS in System Settings, General, Software Update.";
+    let rig = Rig::new();
+    let run = |args: &[&str], version: &str| {
+        rig.command(args)
+            .env("CK_TEST_MACOS_VERSION", version)
+            .output()
+            .unwrap()
+    };
+    let finding = |output: &Output| -> Option<Value> {
+        let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let findings = document["findings"].as_array().unwrap();
+        let found = findings
+            .iter()
+            .find(|finding| finding["id"] == "install.macos_too_old");
+        found.cloned()
+    };
+    let supported = run(&["doctor", "--json"], "15.0");
+    assert_eq!(finding(&supported), None);
+    let old = run(&["doctor", "--json"], "14.7");
+    assert_eq!(old.status.code(), supported.status.code());
+    let found = finding(&old).unwrap();
+    assert_eq!(found["severity"], "warning");
+    assert_eq!(found["summary"], FACT);
+
+    let plain = run(&["doctor"], "14.7");
+    let shown = format!("  ! {FACT}\n      {HINT}\n");
+    assert!(text(&plain.stdout).contains(&shown), "{plain:?}");
+
+    let stream = run(&["doctor", "--json", "--stream"], "14.7");
+    let found = text(&stream.stdout)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["finding"]["id"] == "install.macos_too_old")
+        .unwrap();
+    assert_eq!(found["group"], "install");
+    assert_eq!(found["finding"]["sentence"], format!("{FACT} {HINT}"));
+    assert_eq!(found["finding"]["next"], json!([]));
+    assert_eq!(found["finding"]["fix"], Value::Null);
+}
+
 /// `SSL_CERT_FILE` stands in for the computer's own list. Without the test
 /// server's authority on it, its certificate is from nobody that `ck` knows.
 #[test]

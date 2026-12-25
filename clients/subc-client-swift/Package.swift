@@ -38,7 +38,8 @@ let package = Package(
             name: "SubcFedTests",
             dependencies: ["SubcFed"],
             resources: [
-                .copy("Fixtures/fed-pairing-v1"), .copy("Fixtures/remote-pairing-v1"),
+                .copy("Fixtures/fed-pairing-v1"), .copy("Fixtures/fed-pairing-v1.2"),
+                .copy("Fixtures/remote-pairing-v1"),
                 .copy("Fixtures/remote-pairing-v2"), .copy("Fixtures/remote-pairing-batch-v1"),
                 .copy("Fixtures/account-deletion-v1"),
             ]

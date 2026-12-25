@@ -897,7 +897,11 @@ impl ConfigGate {
         let mut plan = Plan::new(
             base_revision,
             base_generation,
-            &self.incarnation,
+            if settings_file_witness.is_some() {
+                SETTINGS_CARD_INCARNATION
+            } else {
+                &self.incarnation
+            },
             inputs,
             changeset,
         );
@@ -1248,6 +1252,12 @@ impl ConfigGate {
 }
 
 mod registration;
+
+/// Stands for the service's own run in the plans it files for changed settings
+/// files. Such a card outlives the service: an approval surface recognizes it
+/// by its digest when the next run asks again, so the digest may only depend on
+/// the approved settings and the files.
+const SETTINGS_CARD_INCARNATION: &str = "settings-approval";
 
 fn plan_input_vector(
     snapshot: &GateSnapshot,

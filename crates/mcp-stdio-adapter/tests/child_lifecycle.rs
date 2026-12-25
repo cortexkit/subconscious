@@ -309,8 +309,13 @@ async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behin
 
     let (code, _detail) = first.expect("first call must end at the configured deadline, not hang");
     assert_eq!(code, "child_unresponsive");
+    // Its own time ends 100 ms after the first call's, and it gets a new child for
+    // that rest. On a busy computer the rest ends while the child still starts.
     let (code, _detail) = second.expect("second call must not queue behind the wedged session");
-    assert_eq!(code, "child_unresponsive");
+    assert!(
+        ["child_unresponsive", "initialize_failed"].contains(&code.as_str()),
+        "{code}"
+    );
     assert_eq!(handler.metrics().snapshot()["children_live"], 0);
 }
 

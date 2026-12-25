@@ -80,10 +80,17 @@ impl StandInProxy {
     }
 }
 
-/// An address at which nothing listens any more.
+/// An address at which nothing listens. The port stays taken until the tests end, so
+/// that no other test's server gets it.
 pub fn nobody() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+    use socket2::{Domain, Socket, Type};
+
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    let any_port = SocketAddr::from(([127, 0, 0, 1], 0));
+    socket.bind(&any_port.into()).unwrap();
+    let place = socket.local_addr().unwrap().as_socket().unwrap();
+    std::mem::forget(socket);
+    place.to_string()
 }
 
 fn serve(mut client: TcpStream, proxy: Proxy, seen: &Mutex<Vec<String>>) -> io::Result<()> {

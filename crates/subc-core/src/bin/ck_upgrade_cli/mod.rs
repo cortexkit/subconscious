@@ -215,6 +215,8 @@ struct Report {
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
     /// The review of a dry run: its `plan`, or its `error`.
     review: Option<Result<Value, Value>>,
+    /// Why this Mac can't have any update.
+    unsupported: Option<setup::MacosTooOld>,
 }
 
 #[derive(serde::Serialize)]
@@ -264,7 +266,14 @@ pub(super) async fn upgrade_command(
     }
     let mut report = Report::default();
     let mut running = None;
-    let result = if options.check || options.dry_run {
+    let result = if let Some(old) = setup::macos_too_old() {
+        out(options).line(old.for_update());
+        if options.dry_run {
+            report.review = Some(Err(old.update_error()));
+        }
+        report.unsupported = Some(old);
+        Err(CkError::RenderedExit { exit_code: 1 })
+    } else if options.check || options.dry_run {
         look(executable, subc, options, &mut report).await
     } else if let Err(refusal) = open_vault(subc).await {
         Err(refusal)
@@ -304,6 +313,9 @@ pub(super) async fn upgrade_command(
         if options.check {
             output["updates"] = serde_json::json!(report.updates);
         }
+        if let Some(old) = &report.unsupported {
+            output["error"] = old.update_error();
+        }
         if let Some(hub_step) = report.hub_step {
             output["hub_step"] = serde_json::json!(hub_step);
         }
@@ -316,10 +328,10 @@ pub(super) async fn upgrade_command(
 /// password.
 async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
     let prompt = vault_lock::upgrade_prompt();
-    match vault_lock::open(subc, prompt.as_ref()).await {
+    match vault_lock::open(subc, prompt.as_ref(), None).await {
         Ok(_) => Ok(()),
         Err(vault_lock::Refusal::Say(sentence)) => Err(CkError::rejected(sentence)),
-        Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::LOCKED.into())),
+        Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::locked())),
     }
 }
 
@@ -332,8 +344,11 @@ async fn apply(
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
     // Every window shows that an update runs, also one from a terminal.
-    if applying.run.is_some() {
+    if let Some(run) = applying.run {
         super::app_cli::tell_service(subc).await;
+        if let Some(line) = setup::unreadable_macos() {
+            run.log(&line);
+        }
     }
     let result = apply_command(executable, subc, options, report, applying).await;
     if let Some(run) = applying.run.filter(|run| !run.has_ended()) {
@@ -766,7 +781,7 @@ async fn apply_command(
         if vault_lock::look(subc).await == vault_lock::Vault::Locked {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
-            let sentence = vault_lock::LOCKED.replace('`', "");
+            let sentence = vault_lock::locked().replace('`', "");
             run.stop("vault_locked", &sentence, true, None);
             return Err(CkError::RenderedExit { exit_code: 2 });
         }
@@ -1142,13 +1157,8 @@ async fn apply_command(
             if !person_stopped && app_failure.is_none() {
                 protect(subc, summary, run, out);
             }
-            let refusal = undo_refusal();
-            let undo_refused = refusal.is_some();
-            if let Some(finished) = finished {
-                out.line(backup::undo_line(finished, refusal));
-            } else if !use_backup && backup_plan.changes_install() && !report.nothing_changed() {
-                out.line(backup::NO_BACKUP);
-            } else if report.nothing_changed() {
+            let undo_refused = undo_refusal().is_some();
+            if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
             }
             finish_run(&result, recorder, undo_refused);
@@ -1167,13 +1177,7 @@ async fn apply_command(
                 out.line(&left.sentence);
             }
             setup::render_execution_report(&failure.report, json);
-            let refusal = undo_refusal();
-            let undo_refused = refusal.is_some();
-            if let Some(finished) = finished {
-                eprintln!("{}", backup::undo_line(finished, refusal));
-            } else if !use_backup && !failure.report.nothing_changed() {
-                eprintln!("{}", backup::NO_BACKUP);
-            }
+            let undo_refused = undo_refusal().is_some();
             let error = CkError::rejected(failure.to_string());
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);

@@ -8,10 +8,14 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
+use subc_control::operator_prompt::SETUP_COMMAND;
 use subc_os::{MemoryKind, ResourceUsage};
 
 use crate::{
-    setup::{inspected_network::Obstacle, proxy::Place, AppDamage, DamagedApp},
+    setup::{
+        inspected_network::Obstacle, left_over::without_protection, proxy::Place, AppDamage,
+        DamagedApp,
+    },
     stack::{manager::Job, ManagerState, MarkerState},
 };
 
@@ -321,6 +325,20 @@ pub(super) fn install(
     findings
 }
 
+/// A macOS that CortexKit doesn't support explains many other findings. No
+/// repair of ours helps, only an update of macOS.
+pub(super) fn macos_too_old(host: &dyn DoctorHost) -> Option<Finding> {
+    host.macos_too_old().map(|old| {
+        Finding::new(
+            "install.macos_too_old",
+            Layer::Install,
+            Severity::Warning,
+            old.fact(),
+            old.evidence(),
+        )
+    })
+}
+
 fn app_finding(app: DamagedApp) -> Finding {
     let path = app.path.to_string_lossy().into_owned();
     let name = app.name;
@@ -384,6 +402,21 @@ pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
         })
         .into_iter()
         .collect()
+}
+
+/// The same setting that setup offers to change, also on a computer without Alfonso.
+pub(super) fn program_protection(host: &dyn DoctorHost) -> Option<Finding> {
+    let alfonso = host.programs_unprotected()?;
+    Some(Finding::new(
+        "service.program_protection",
+        Layer::Service,
+        Severity::Warning,
+        format!(
+            "Other programs on this computer may look into a running one. Until that's off, {}.",
+            without_protection(alfonso)
+        ),
+        json!({"alfonso": alfonso, "command": SETUP_COMMAND}),
+    ))
 }
 
 /// Without a safety level nothing limits what agents may do beyond each module's

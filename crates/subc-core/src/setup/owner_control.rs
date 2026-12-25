@@ -566,11 +566,9 @@ impl Session {
         let client = self.client.as_mut().expect("connected");
         // The reply comes only after the prompt, so whoever shows the prompt
         // has to know before whether there is one.
-        let watcher = match self.watcher.clone() {
-            Some(watcher) if client.confirms_module_control().await == Some(true) => Some(watcher),
-            _ => None,
-        };
-        if let Some(watcher) = &watcher {
+        let watcher = self.watcher.clone();
+        let asks = watcher.is_some() && client.confirms_module_control().await == Some(true);
+        if let Some(watcher) = watcher.as_ref().filter(|_| asks) {
             watcher(PromptEvent::Asking {
                 again: self.approved_before,
             });
@@ -584,8 +582,11 @@ impl Session {
         drop(asking);
         let received = (self.now)();
         self.approved_before |= reply.is_ok();
-        if let Some(watcher) = &watcher {
-            watcher(prompt_outcome(&reply));
+        // A "no" is told also when the service didn't say beforehand that it asks.
+        let outcome = prompt_outcome(&reply);
+        let told = asks || matches!(outcome, PromptEvent::NotApproved);
+        if let Some(watcher) = watcher.filter(|_| told) {
+            watcher(outcome);
         }
         let result = match reply {
             Ok(value) => serde_json::from_value::<SupervisorAuthorizeModuleControlReply>(value)

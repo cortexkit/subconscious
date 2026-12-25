@@ -34,7 +34,7 @@ Add `--verbose` to see every figure the module reports. If you see `no supervise
 ck stack status
 ```
 
-It prints the state of the service manager, the service's process and version, and one line per module.
+It prints the state of the service manager, the service's process and version, and one line per module. If a setup left something unfinished, that stands at the end, with the command for it.
 
 ## ck doctor
 
@@ -54,7 +54,7 @@ Useful options:
 | --- | --- |
 | `--verbose` | Show every note, including the ones that passed. |
 | `--full` | Also run deeper checks, one module at a time. This can take a long time. |
-| `--fix` | Offer to fix what it found. It asks before each fix, and can undo a recent update if that's the cause. |
+| `--fix` | Offer to fix what it found. It asks before each fix. |
 | `--report <file>` | Save a private, unsanitized report with module log lines for yourself. It holds log lines of the modules, which can contain names of folders and projects, so don't post it publicly. |
 | `--issue` | Save cleaned-up reports and ask before filing them. See [Send a report](../troubleshooting/send-a-report.md). |
 

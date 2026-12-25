@@ -157,6 +157,8 @@ pub struct RuntimeOwner {
     /// The version of `subc.jsonc` that [`Self::adopt_standard_entries`] has
     /// looked at last, with the approval and the release lists of that time.
     entries_seen: Mutex<Option<(Digest, u64, Vec<std::path::PathBuf>)>>,
+    #[cfg(any(test, feature = "test-support"))]
+    caller_is_a_modules: Mutex<Option<bool>>,
     #[cfg(test)]
     spawn_preflight_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -200,7 +202,10 @@ impl RuntimeOwner {
         }) {
             return Err("shutdown");
         }
-        if !state.gate.attempts.is_empty() {
+        // A card that waits for a person holds up nothing: the next service
+        // files it again. Its answer is applied under the settings permit.
+        let waiting = state.pending_settings_card.as_ref().map(|(_, id)| id);
+        if state.gate.attempts.keys().any(|id| Some(id) != waiting) {
             return Err("settings");
         }
         Ok(announced)
@@ -1056,6 +1061,8 @@ mod release_settings;
 #[path = "standard_judge.rs"]
 pub(crate) mod standard_judge;
 pub(crate) use release_settings::carried_settings;
+#[path = "proposals.rs"]
+mod proposals;
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_observation.rs"]
@@ -1070,7 +1077,8 @@ mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
 pub(crate) use runtime_capture::CaptureApply;
 pub(crate) use settings_observation::{
-    SettingsCardResult, SettingsEvent, SettingsHistory, SettingsReviewResult,
+    ChangeTimes, SettingsCardResult, SettingsEvent, SettingsFiles, SettingsHistory,
+    SettingsReviewResult,
 };
 
 impl RuntimeOwner {
@@ -1331,6 +1339,9 @@ impl RuntimeOwner {
             os_prompt_policy: std::sync::atomic::AtomicBool::new(false),
             installation: std::sync::OnceLock::new(),
             entries_seen: Mutex::new(None),
+            // The callers of unit tests have no process of their own to place.
+            #[cfg(any(test, feature = "test-support"))]
+            caller_is_a_modules: Mutex::new(cfg!(test).then_some(false)),
             #[cfg(test)]
             spawn_preflight_hook: Mutex::new(None),
             #[cfg(test)]
@@ -3240,6 +3251,35 @@ impl RuntimeOwner {
     #[cfg(test)]
     pub(crate) fn has_trusted_review_connection_for_test(&self, id: crate::ConnectionId) -> bool {
         *self.trusted_review_connection_for_test.lock().unwrap() == Some(id)
+    }
+
+    /// Place every caller that isn't the app as given, instead of asking the
+    /// system about its process.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_caller_is_a_modules_for_tests(&self, a_modules: bool) {
+        *self
+            .caller_is_a_modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(a_modules);
+    }
+
+    /// Place callers by their processes, as a service does, and take the
+    /// connection `app`, if any, for one of the recognised Alfonso app.
+    #[cfg(all(test, unix))]
+    pub(crate) fn place_callers_by_process_for_tests(&self, app: Option<crate::ConnectionId>) {
+        *self
+            .caller_is_a_modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.trusted_review_connection_for_test.lock().unwrap() = app;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn caller_is_a_modules_for_tests(&self) -> Option<bool> {
+        *self
+            .caller_is_a_modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     #[cfg(any(test, feature = "test-support"))]

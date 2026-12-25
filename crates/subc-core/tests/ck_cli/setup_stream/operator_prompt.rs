@@ -295,7 +295,8 @@ mod alfonso {
         let asked = asked(&lines);
         assert_eq!(asked.len(), 1);
         let text = text_of(asked[0]);
-        assert!(text.contains("pairing a phone") && text.contains("window stays empty"));
+        assert!(text.contains("pairing a phone"));
+        assert!(text.contains("saved keys") && text.contains("window stays empty"));
         // The page is only about what the person gets. What changes besides stands in
         // the result.
         assert!(last_part(&lines)[1]
@@ -327,9 +328,10 @@ mod alfonso {
         );
         assert!(!text_of(asked(&lines)[0]).contains("pairing a phone"));
         assert_eq!(states(&lines), ["not_now"]);
-        assert!(last_part(&lines)[0]
-            .1
-            .contains("Alfonso won't work on this computer"));
+        assert_eq!(
+            last_part(&lines)[0].1,
+            "Not set up yet. Your Fonsos' commands can't use your saved keys, and Alfonso's window stays empty."
+        );
         assert_eq!(computer.value(), "0\n");
         assert!(!computer.path(FILE).exists());
     }
@@ -370,10 +372,17 @@ mod alfonso {
         let (computer, text) = Computer::with_app("setup-stream-alfonso-on", Some("1\n"));
         assert!(!text.contains("operator-prompt"), "{text}");
         assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
-        // No Alfonso that would need it.
-        let computer = Computer::new("setup-stream-alfonso-none", Some("0\n"));
+        // A kernel without the setting, on a computer without Alfonso.
+        let computer = Computer::new("setup-stream-server-no-yama", None);
         assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
-        // A kernel that can't: the person learns it, and has nothing to answer.
+        let output = computer
+            .command("ready", "must not run", &["setup", "operator-prompt"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Alfonso"));
+        // The same kernel with Alfonso: the person reads that Alfonso can't be
+        // recognized, and isn't asked anything.
         let (computer, text) = Computer::with_app("setup-stream-alfonso-no-yama", None);
         assert!(text.contains("can't recognize Alfonso"), "{text}");
         let lines = computer.stream("ready", "must not run", None, None);
@@ -382,11 +391,66 @@ mod alfonso {
         assert!(last_part(&lines)[0].1.contains("can't recognize Alfonso"));
     }
 
+    /// A server: nobody has Alfonso there, and commands need the setting all the same.
+    #[test]
+    fn without_alfonso_the_setting_is_offered_for_saved_keys() {
+        let computer = Computer::new("setup-stream-server", Some("0\n"));
+        let left = computer.stream(
+            "ready",
+            "must not run",
+            None,
+            Some("operator-prompt-saved-keys-not-now"),
+        );
+        assert_eq!(planned(&left).len(), 1);
+        let page = text_of(asked(&left)[0]);
+        assert!(page.contains("Let commands use your saved keys"), "{page}");
+        assert_eq!(
+            last_part(&left)[0].1,
+            "Not set up yet. Your Fonsos' commands can't use your saved keys."
+        );
+        let refused = computer.stream("ready", "pkexec failed", Some(0), None);
+        assert_eq!(states(&refused), ["working", "limited"]);
+        let done = computer.stream("ready", "ok", Some(0), Some("operator-prompt-saved-keys"));
+        assert_eq!(states(&done), ["working", "done"]);
+        assert_eq!(computer.value(), "1\n");
+        // Alfonso isn't there, so nothing speaks of it.
+        for line in left.iter().chain(&refused).chain(&done) {
+            let about = line["component"] == "operator_prompt"
+                || line["kind"] == "operator_prompt"
+                || line["type"] == "prompt";
+            assert!(!about || !line.to_string().contains("Alfonso"), "{line}");
+        }
+        assert!(planned(&computer.stream("ready", "must not run", None, None)).is_empty());
+    }
+
+    /// The same on the command line, without a terminal.
+    #[test]
+    fn a_server_without_a_terminal_reads_the_command_and_why() {
+        let computer = Computer::new("setup-yes-server", Some("0\n"));
+        let run = |args: &[&str]| {
+            let output = computer
+                .command("ready", "must not run", args)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (output.status.code(), words)
+        };
+        let (code, text) = run(&["setup", "--yes"]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("Saved keys: Your Fonsos' commands can't use your saved keys. Do it later with `ck setup operator-prompt`."), "{text}");
+        let (code, text) = run(&["setup", "operator-prompt"]);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("# Other programs on this computer may look into a running one. Until that's off, your Fonsos' commands can't use your saved keys. #"), "{text}");
+        assert!(text.contains("| sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p /etc/sysctl.d/60-cortexkit.conf"), "{text}");
+        assert_eq!(computer.value(), "0\n");
+    }
+
     #[test]
     fn without_a_terminal_setup_names_the_command_and_changes_nothing() {
         let (computer, text) = Computer::with_app("setup-yes-alfonso", Some("0\n"));
         assert!(
-            text.contains("its window stays empty. Do it later with `ck setup operator-prompt`."),
+            text.contains("Alfonso and saved keys: Your Fonsos' commands can't use your saved keys, and Alfonso's window stays empty. Do it later with `ck setup operator-prompt`."),
             "{text}"
         );
         assert_eq!(computer.value(), "0\n");
@@ -790,19 +854,69 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         assert!(!other.run(&uninstall).1.contains("bubblewrap"));
     }
 
+    fn doctor(computer: &Computer) -> String {
+        // With another service named, `ck doctor` asks no module of this computer.
+        // The empty folder keeps it from finding a developer's own service.
+        let output = computer
+            .command("ready", "must not run", &["doctor"])
+            .env_remove("SUBC_CONNECTION_FILE")
+            .env("TMPDIR", computer.path(""))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// The setting is a fault of the computer, and Code Tools reports it, too.
+    #[test]
+    fn ck_doctor_says_once_that_programs_may_look_into_each_other() {
+        const MODULES: &str = "Commands get no saved keys here";
+        let computer = Computer::new("doctor-saved-keys", UBUNTU, "");
+        let finding = |step: &str| {
+            format!(
+                r#"{{"schema":"ck.doctor-check/v1","findings":[{{"id":"sandbox.saved_keys_closed","severity":"warning","summary":"{MODULES}","evidence":[],"fix":{{"class":"none","needs_stop":false}},"setup_step":{{"id":"{step}"}}}}]}}"#
+            )
+        };
+        let answers = |step: &str| {
+            write_executable(
+                &computer.fixture.data_home.join("cortexkit/bin/ck-aft"),
+                &format!("#!/bin/sh\ncat <<'E'\n{}\nE\n", finding(step)),
+            );
+        };
+        answers("aft.saved_keys");
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+        let text = doctor(&computer);
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("Until that's off, your Fonsos' commands can't use your saved keys"),
+            "{text}"
+        );
+        assert!(!text.contains(MODULES), "{text}");
+        assert_eq!(
+            text.matches("ck setup operator-prompt").count(),
+            1,
+            "{text}"
+        );
+
+        // A finding with an unknown step stays in the report and names no command.
+        answers("aft.something_else");
+        let text = doctor(&computer);
+        assert!(text.contains(MODULES), "{text}");
+        assert_eq!(
+            text.matches("ck setup operator-prompt").count(),
+            1,
+            "{text}"
+        );
+
+        // The setting is right, so `ck` has nothing to say, and the module's finding stays.
+        answers("aft.saved_keys");
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "1\n");
+        let text = doctor(&computer);
+        assert!(text.contains(MODULES), "{text}");
+        assert!(!text.contains("ck setup operator-prompt"), "{text}");
+    }
+
     #[test]
     fn ck_doctor_names_the_command() {
-        let doctor = |computer: &Computer| {
-            // With another service named, `ck doctor` asks no module of this computer.
-            // The empty folder keeps it from finding a developer's own service.
-            let output = computer
-                .command("ready", "must not run", &["doctor"])
-                .env_remove("SUBC_CONNECTION_FILE")
-                .env("TMPDIR", computer.path(""))
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        };
         let text = doctor(&Computer::new("doctor-packages", UBUNTU, STEP));
         assert!(
             text.contains("Commands are not kept within their limits"),

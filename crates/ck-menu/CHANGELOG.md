@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- The menu asks for the state with `ck stack status --quick`, which starts no programs of the modules.
+- macOS: the menu appears in the menu bar. It ended right after its start, because it took macOS's answer "this is already so" for a failure.
+
 ## 0.1.4
 
 - Windows calls the menu "CortexKit menu", with CortexKit's icon, in the notice that it runs when you log in and in Task Manager. It said "ck-menu".

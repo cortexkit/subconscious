@@ -38,9 +38,10 @@ fn upgrade_record_hidden_help_and_usage_errors() {
     let output = ck_command().args(["upgrade", "--help"]).output().unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
-    for flag in ["--undo", "--backup", "--no-backup"] {
+    for flag in ["--backup", "--no-backup"] {
         assert!(stdout.contains(flag), "missing {flag}: {stdout}");
     }
+    assert!(!stdout.contains("undo"), "{stdout}");
     assert!(!stdout.contains("--record-"), "{stdout}");
     let output = ck_command()
         .args(["upgrade", "--undo", "--help"])
@@ -51,6 +52,7 @@ fn upgrade_record_hidden_help_and_usage_errors() {
     for flag in ["--list", "--forget"] {
         assert!(undo.contains(flag), "missing {flag}: {undo}");
     }
+    assert!(undo.contains("restore the previous installation"), "{undo}");
     for args in [
         &["--undo", "--check"][..],
         &["--undo", "--dry-run"],

@@ -91,6 +91,10 @@ pub mod child_spawn;
 #[cfg(target_os = "macos")]
 pub mod code_signature;
 pub mod config_keychain;
+#[cfg(target_os = "macos")]
+mod fork_state;
+#[cfg(target_os = "macos")]
+pub use fork_state::settle_before_forks;
 #[cfg(any(unix, windows))]
 mod detached;
 #[cfg(any(unix, windows))]
@@ -144,6 +148,7 @@ pub mod local_peer;
 pub mod login_session;
 #[cfg(windows)]
 mod loopback_connect;
+pub mod person_session;
 #[cfg(target_os = "linux")]
 pub mod pinned_process;
 #[cfg(target_os = "linux")]
@@ -154,6 +159,7 @@ pub mod user_scope;
 pub use loopback_connect::connect_loopback;
 mod free_memory;
 mod glibc_version;
+mod macos_version;
 pub mod named_pipe;
 #[cfg(target_os = "macos")]
 mod named_terminal;
@@ -166,6 +172,7 @@ pub use own_identity::answer_for_itself;
 pub mod privacy_identity;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;
+pub use macos_version::macos_version;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

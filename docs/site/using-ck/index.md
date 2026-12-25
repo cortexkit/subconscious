@@ -22,7 +22,7 @@ The domains you'll use most:
 | Command | What it does |
 | --- | --- |
 | `ck setup` | Install CortexKit and add modules. See [First-time setup](../getting-started/first-setup.md). |
-| `ck upgrade` | Update CortexKit. See [Update and undo](./update-and-undo.md). |
+| `ck upgrade` | Update CortexKit. See [Update](./update.md). |
 | `ck health` | Show one line of health per module. See [Check the stack](./check-the-stack.md). |
 | `ck doctor` | Find and explain problems. See [Check the stack](./check-the-stack.md). |
 | `ck hub` | Show or change which computer is the hub. See [Connect computers](./connect-computers.md). |

@@ -25,7 +25,7 @@ CortexKit runs on:
 
 | System | Processors |
 | --- | --- |
-| macOS | Apple silicon |
+| macOS 15 or newer | Apple silicon |
 | Linux, with systemd | x64 and arm64 |
 | Windows | x64 and arm64 |
 

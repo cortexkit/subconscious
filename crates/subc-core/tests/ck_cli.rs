@@ -103,6 +103,8 @@ mod upgrade_run;
 mod upgrade_run_service;
 #[path = "ck_cli/upgrade_undo.rs"]
 mod upgrade_undo;
+#[path = "ck_cli/upgrade_undo_list.rs"]
+mod upgrade_undo_list;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ck_cli/upgrade_whole.rs"]
 mod upgrade_whole;
@@ -514,6 +516,34 @@ fn explicit_help_prints_the_one_top_help() {
     assert_eq!(text(&output.stdout), include_str!("golden/ck-help.txt"));
 }
 
+#[test]
+fn help_does_not_name_undo_in_general_or_upgrade_help() {
+    let empty_path = TempDir::new("ck-upgrade-help-path");
+    for args in [
+        &["--help"][..],
+        &["help"][..],
+        &["upgrade", "--help"][..],
+        &["help", "upgrade"][..],
+    ] {
+        let output = ck_command()
+            .args(args)
+            .env("PATH", empty_path.path())
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        assert!(
+            !text(&output.stdout).to_lowercase().contains("undo"),
+            "{args:?}: {}",
+            text(&output.stdout)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
+}
+
 /// Runs Cargo's `ck-under-test` through a link named `ckni` in its own temp
 /// folder, the way setup places it beside `ck`: a symlink on Unix, a copy
 /// named `ckni.exe` on Windows.
@@ -557,7 +587,7 @@ fn stack_help_explains_wait_without_running_a_command() {
 fn stack_restart_help_and_timeout_parsing() {
     let output = ck_command().args(["stack", "--help"]).output().unwrap();
     assert_exit(&output, 0);
-    assert!(text(&output.stdout).contains("restart the stack and wait for health"));
+    assert!(text(&output.stdout).contains("restart CortexKit and wait until it is healthy"));
 
     let output = ck_command()
         .args(["stack", "restart", "--help"])
@@ -6279,22 +6309,38 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
     );
 
     for (args, expected) in [
-        (&["upgrade", "--check"][..], format!("{expected}Backup size: {} bytes.\n", fs::metadata(&config).unwrap().len())),
+        (
+            &["upgrade", "--check"][..],
+            format!(
+                "{expected}Backup size: {} bytes.\n",
+                fs::metadata(&config).unwrap().len()
+            ),
+        ),
         (
             &["upgrade", "--no-backup"][..],
-            format!("{UPGRADE_MAINTENANCE_PREFIX}Configured the message bus\nDone.\nNo backup was taken, so this upgrade can't be undone.\n"),
+            format!("{UPGRADE_MAINTENANCE_PREFIX}Configured the message bus\nDone.\n"),
         ),
         (
             &["upgrade", "--no-backup"][..],
             format!("{UPGRADE_MAINTENANCE_PREFIX}Message bus: nothing changed\nNothing changed.\n"),
         ),
     ] {
-        let output = fixture.command(&index, args).env("CK_TEST_UPGRADE_PROTECTION", "unstamped").output().unwrap();
+        let output = fixture
+            .command(&index, args)
+            .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+            .output()
+            .unwrap();
         assert_exit(&output, 0);
         assert!(output.stderr.is_empty(), "stderr: {}", text(&output.stderr));
         let stdout = text(&output.stdout);
         if expected.ends_with("Nothing changed.\n") {
-            assert_eq!(stdout, format!("{expected}Backup size: {} bytes.\n", fs::metadata(&config).unwrap().len()));
+            assert_eq!(
+                stdout,
+                format!(
+                    "{expected}Backup size: {} bytes.\n",
+                    fs::metadata(&config).unwrap().len()
+                )
+            );
         } else {
             assert_eq!(stdout, expected);
         }
@@ -6683,8 +6729,7 @@ fn upgrade_adds_the_missing_hub_once_and_then_reports_no_changes() {
     let first = fixture.command(&index, &["upgrade"]).output().unwrap();
     assert_exit(&first, 0);
     assert!(text(&first.stdout).contains("Prepared the message hub"));
-    assert!(text(&first.stdout)
-        .ends_with("Done.\nNo backup was taken, so this upgrade can't be undone.\n"));
+    assert!(text(&first.stdout).ends_with("Done.\n"));
     let saved = fs::read(&config).unwrap();
     let entry = subc_jsonc::read_document(&config).unwrap().1["modules"]["nats-hub"].clone();
     assert_eq!(entry["enabled"], true);
@@ -7576,6 +7621,74 @@ fn upgrade_existing_python_runner_is_replaced_in_place() {
         true,
         false,
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_prints_no_undo_on_success_or_failure() {
+    let (fixture, index, ..) = upgrade_backup::setup();
+    let success = upgrade_backup::backup_command(
+        &fixture,
+        &index,
+        &["upgrade", "--backup"],
+        2 * 1024 * 1024 * 1024,
+    )
+    .output()
+    .unwrap();
+    assert_exit(&success, 0);
+    assert!(text(&success.stdout).contains("Done."), "{success:?}");
+    let said = format!("{}{}", text(&success.stdout), text(&success.stderr));
+    assert!(!said.contains("undo") && !said.contains("undone"), "{said}");
+
+    let fixture = UpgradeFixture::new("upgrade-no-undo-on-failure");
+    let runner = fixture
+        .home
+        .join(".local/share/cortexkit/bin")
+        .join("ck-script-runner-bun");
+    let manifest = fixture
+        .home
+        .join(".local/share/cortexkit/installer-manifest.json");
+    fs::remove_file(&runner).unwrap();
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    inventory["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["path"] != json!(runner));
+    fs::write(&manifest, serde_json::to_vec_pretty(&inventory).unwrap()).unwrap();
+    let script: &[u8] = b"#!/bin/sh\nexit 1\n";
+    let archive = stored_zip(&[("ck-script-runner-bun", script)]);
+    let index = serve_signed_index(|base| {
+        let (mut index, mut assets) = upgrade_index(
+            base,
+            "0.55.1",
+            &"22".repeat(32),
+            "0.17.9",
+            &"44".repeat(32),
+            "0.8.0",
+            &"55".repeat(32),
+        );
+        index["components"]["core"]["assets"][host_target()]["ck-script-runner-bun"] =
+            fixture_asset(
+                format!("{base}/ck-script-runner-bun.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                None,
+            );
+        assets.insert("/ck-script-runner-bun.zip".to_owned(), archive);
+        (index, assets)
+    });
+    let failed = fixture
+        .command(&index, &["upgrade", "--no-backup"])
+        .env("CK_UPGRADE_ROLLBACK", "accept")
+        .output()
+        .unwrap();
+    assert_exit(&failed, 1);
+    assert!(
+        text(&failed.stderr).contains("warm-execution"),
+        "{failed:?}"
+    );
+    let said = format!("{}{}", text(&failed.stdout), text(&failed.stderr));
+    assert!(!said.contains("undo") && !said.contains("undone"), "{said}");
 }
 
 #[test]

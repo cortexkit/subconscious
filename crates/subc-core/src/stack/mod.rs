@@ -47,9 +47,10 @@ A service manager call already in progress cannot be interrupted and can run pas
 pub const RESTART_HELP: &str = "Restart without changing login start or the stopped marker.\n\
 The stop leg has its own 70 s timeout. --timeout applies only to the start leg.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
-pub const STOP_PROMPT: &str = "Allow `ck stack stop` to stop the stack? Modules will be told to stop and give up long-running work.";
-pub const START_PROMPT: &str = "Allow `ck stack start` to start the stack?";
-const RESTART_PROMPT: &str = "Allow `ck stack restart` to restart the stack?";
+pub const STOP_PROMPT: &str =
+    "Allow `ck stack stop` to stop CortexKit? Its parts stop and give up long-running work.";
+pub const START_PROMPT: &str = "Allow `ck stack start` to start CortexKit?";
+const RESTART_PROMPT: &str = "Allow `ck stack restart` to restart CortexKit?";
 
 const POLL: Duration = Duration::from_millis(100);
 const DAEMON_STOP_BOUND: Duration = Duration::from_secs(60);

@@ -357,7 +357,7 @@ pub(crate) struct SettingsCapture {
 }
 
 impl SettingsCapture {
-    fn has_error(&self, module: &str) -> bool {
+    pub(super) fn has_error(&self, module: &str) -> bool {
         self.module_errors.contains_key(module) || self.file_errors.contains_key(module)
     }
 

@@ -28,7 +28,9 @@ pub fn linux_app_host_line() -> String {
 }
 
 /// What the person has to change so that CortexKit can recognize the installed
-/// app, or `None` when there is nothing for them to do.
+/// app, or `None` when there is nothing for them to do. A setting that lets programs
+/// look into each other isn't named here: it is a finding of its own, because it
+/// keeps more from working than the app.
 pub fn linux_app_host_advice() -> Option<&'static str> {
     advice(current_status())
 }
@@ -40,9 +42,6 @@ fn advice(status: &str) -> Option<&'static str> {
         ),
         OLD_APP => Some(
             "CortexKit no longer accepts this version of Alfonso, because it is too old. Run: ck upgrade",
-        ),
-        YAMA_OPEN => Some(
-            "CortexKit can't check Alfonso, because other programs on this computer may change a running one. Run: ck setup operator-prompt",
         ),
         NO_YAMA => Some(
             "CortexKit can't recognize Alfonso on this computer, because its Linux kernel can't keep other programs from changing a running one (it is built without Yama).",

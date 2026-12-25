@@ -69,6 +69,20 @@ impl Updated {
     }
 }
 
+/// The update that has to come before this run. A run that comes after one never
+/// gets another: if the first didn't help, a second wouldn't either, and setup
+/// would update for ever.
+pub(super) fn needed(
+    observed: &setup::SetupObserved,
+    request: &setup::SetupRequest,
+    updated: Option<&Updated>,
+) -> Option<UpdateFirst> {
+    if updated.is_some() {
+        return None;
+    }
+    UpdateFirst::needed(observed, request)
+}
+
 /// Ask on the terminal, or say it when nobody can be asked. The caller runs the
 /// update after setup has let go of the lock and of the terminal.
 pub(super) fn offer(
@@ -77,6 +91,7 @@ pub(super) fn offer(
     request: &setup::SetupRequest,
     ckni: bool,
     terminals: (bool, bool),
+    vault_is_new: bool,
 ) -> Result<SetupCompletion, CkError> {
     interaction::ckni_refuses_to_ask(ckni, request, terminals.0, terminals.1)?;
     let sentence = update.sentence(false);
@@ -93,6 +108,9 @@ pub(super) fn offer(
         return Ok(SetupCompletion::UpdateFirst);
     }
     session.important("Setup needs this update. Run `ck setup` again when you want to go on.");
+    if vault_is_new {
+        return Err(CkError::Message(super::NEW_VAULT_NOT_FINISHED.into()));
+    }
     presentation::emit(SetupEvent::NothingChanged);
     session
         .check()
@@ -190,6 +208,7 @@ pub(super) fn run_in_stream(
             .iter()
             .find_map(|row| update_row_component(row["component"].as_str()?)),
         settled: BTreeMap::new(),
+        doing: None,
         error: None,
         not_approved: false,
     };
@@ -219,6 +238,7 @@ pub(super) fn run_in_stream(
         return Err(CkError::RenderedExit { exit_code: 0 });
     }
     if code == 0 {
+        stream.after_update(relay.settled.clone());
         return Ok(Updated {
             settled: relay.settled,
             ..Updated::default()
@@ -227,7 +247,14 @@ pub(super) fn run_in_stream(
     if let Some(error) = &relay.error {
         forward_error(stream, error);
     }
-    stream.important(TRY_AGAIN);
+    // The error may have said already that nothing was changed, and what to do.
+    let said = |error: &Value| {
+        let sentence = error["sentence"].as_str();
+        sentence.is_some_and(|sentence| sentence.contains("nothing was changed"))
+    };
+    if !relay.error.as_ref().is_some_and(said) {
+        stream.important(TRY_AGAIN);
+    }
     if code == 1 {
         presentation::emit(SetupEvent::Summary {
             settings_path: subc_daemon::daemon_config::default_config_path(),
@@ -242,8 +269,25 @@ struct Relay<'a> {
     core: bool,
     first: Option<Component>,
     settled: BTreeMap<Component, PartState>,
+    /// The last thing that the whole update did, and the row that it stands on.
+    doing: Option<(Component, String)>,
     error: Option<Value>,
     not_approved: bool,
+}
+
+/// What the whole update does, in the form of the lines on setup's rows:
+/// "installing" instead of "Installing.". Whole sentences stay.
+fn as_on_a_row(text: &str) -> String {
+    let one = text.strip_suffix('.').filter(|text| !text.contains(". "));
+    let doing = one.filter(|text| {
+        let first = text.split(' ').next().unwrap_or_default();
+        first.ends_with("ing")
+    });
+    let mut letters = doing.unwrap_or(text).chars();
+    match letters.next() {
+        Some(first) if doing.is_some() => first.to_lowercase().chain(letters).collect(),
+        _ => text.to_owned(),
+    }
 }
 
 impl io::Write for Relay<'_> {
@@ -278,7 +322,9 @@ impl Relay<'_> {
             // on the row of the service, which most of it is about.
             "phase" => {
                 if let Some(component) = self.core.then_some(Component::Core).or(self.first) {
-                    presentation::working(component, text("text"));
+                    let doing = as_on_a_row(&text("text"));
+                    presentation::working(component, doing.clone());
+                    self.doing = Some((component, doing));
                 }
             }
             "prompt" => presentation::prompt(text("sentence")),
@@ -305,6 +351,10 @@ impl Relay<'_> {
             },
             "done" => PartState::Done { result: text },
             _ => {
+                if self.doing.as_ref() == Some(&(component, text.clone())) {
+                    // The row says it already.
+                    return;
+                }
                 presentation::emit(SetupEvent::DownloadProgress {
                     component,
                     state: PartState::Working { phrase: text },
@@ -319,9 +369,95 @@ impl Relay<'_> {
             presentation::emit(SetupEvent::Part { component, state });
             return;
         }
-        if let PartState::Done { result } = &state {
-            presentation::working(component, result.clone());
-        }
         self.settled.insert(component, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subc_core::setup::{ComponentState, SetupObserved, SetupRequest};
+
+    fn part(component: Component, action: &'static str, version: Option<&str>) -> SetupPart {
+        SetupPart {
+            component,
+            name: String::new(),
+            planned: String::new(),
+            download_bytes: 0,
+            limit: None,
+            action,
+            version: version.map(str::to_owned),
+            from_version: None,
+        }
+    }
+
+    #[test]
+    fn what_the_update_does_reads_like_setups_own_lines() {
+        for (sentence, row) in [
+            ("Installing.", "installing"),
+            ("Downloading 2 parts.", "downloading 2 parts"),
+            (
+                "Checking that every part works.",
+                "checking that every part works",
+            ),
+            (
+                "CortexKit restarts now. Your chats wait until it's back.",
+                "CortexKit restarts now. Your chats wait until it's back.",
+            ),
+            ("CortexKit restarts now.", "CortexKit restarts now."),
+            ("", ""),
+        ] {
+            assert_eq!(as_on_a_row(sentence), row);
+        }
+    }
+
+    #[test]
+    fn a_run_after_an_update_offers_no_second_one() {
+        // A part needs a newer service, and the release list has it.
+        let mut observed = SetupObserved::unconfigured_current_host();
+        for part in [Component::Core, Component::Claustrum, Component::Account] {
+            observed.components.insert(part, ComponentState::Correct);
+        }
+        observed.core_binary_present = true;
+        observed.installed_core_version = Some("0.24.99".into());
+        observed.available_core_version = Some("0.25.33".into());
+        observed
+            .requires_core
+            .insert(Component::Occipital, "0.25.0".into());
+        let request = SetupRequest::install(vec![Component::Occipital]);
+        let refused = setup::plan_setup(&observed, &request);
+        assert!(needed(&observed, &request, None).is_some(), "{refused:?}");
+        assert!(needed(&observed, &request, Some(&Updated::default())).is_none());
+    }
+
+    #[test]
+    fn the_plan_after_an_update_may_do_only_what_the_person_confirmed() {
+        use Component::{Aft, Occipital};
+        let updated = Updated {
+            confirmed: Some(vec![
+                part(Occipital, "install", Some("0.1.0")),
+                part(Aft, "keep", None),
+            ]),
+            ..Updated::default()
+        };
+        let covers = |plan: &[SetupPart]| updated.covers(plan);
+        assert!(covers(&[part(Occipital, "install", Some("0.1.0"))]));
+        // The update did a part of it already, or it is only looked at.
+        assert!(covers(&[]));
+        assert!(covers(&[
+            part(Occipital, "keep", None),
+            part(Aft, "repair", None)
+        ]));
+        for other in [
+            part(Occipital, "install", Some("0.2.0")),
+            part(Occipital, "remove", Some("0.1.0")),
+            part(Aft, "install", Some("0.1.0")),
+            part(Component::Engram, "install", Some("0.1.0")),
+        ] {
+            let plan = [part(Occipital, "install", Some("0.1.0")), other];
+            assert!(!covers(&plan), "{plan:?}");
+        }
+        // In a terminal the person confirms the plan after the update.
+        assert!(Updated::default().covers(&[part(Aft, "install", Some("0.1.0"))]));
     }
 }

@@ -953,7 +953,7 @@ not new variants of the legacy exhaustive client control enums:
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
 | `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
-| `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
+| `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). For a module's process the change can [wait for a card](#changes-from-a-modules-process) instead. |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
 
@@ -1364,7 +1364,8 @@ reads but refuses writes and new edit plans, to avoid rewriting that history.
 If the same digest already has an open phone card, `config.apply` returns
 `config_approval_pending` with `detail.digest`; it does not start another
 approval. A later explicit apply for another digest withdraws the previous
-settings card before prompting locally or on the phone. An automatic request
+settings card before prompting locally or on the phone. The service files that
+card again if its change still waits. An automatic request
 does not replace an explicit approval. A revert that preserves a
 concurrent save may return `config_changed_since_review` with
 `detail.recovery_path`; the same recovery entry is shown in status under
@@ -1403,6 +1404,98 @@ no sibling, without overriding umask or directory restrictions. On macOS the
 folder's inheritable access-control list (ACL) applies just as it does to a
 file you create there.
 Windows uses the inherited security descriptor in this case.
+
+#### One card for changed settings files
+
+While settings approval is on, the service watches the settings files. A change
+that nobody approved has no effect until a person approves it on a card on a
+paired device. The files it watches are the service's own (`daemon.jsonc`), those
+of the modules, and those of workspaces. A project's own file and `subc.jsonc`
+never get such a card.
+
+- **One quiet time for all files.** The card comes 30 seconds after the last
+  change in any of them, and at the latest 5 minutes after the first change that
+  isn't on a card yet.
+- **It holds everything that waits.** An invalid file is reported in
+  `status.file_errors` and left out. So is a change that a paired device can't
+  approve. `pending_settings_card_reason` says then what is needed:
+  `approve this change in Alfonso on this computer`, or
+  `too many changes for the phone card` for one module with more than 64 changes.
+- **At most 64 changes** fit on a card. If more wait, as many modules as fit go on
+  the first one, those that waited longest first. The others follow when it is
+  decided.
+- **While a card is out,** a change in a file on it withdraws it at once. A change
+  in another file leaves it alone. When nothing has changed for two minutes (at
+  the latest after five), a new card with everything takes its place. There is
+  never more than one.
+- **A "no" puts the approved bytes back** for the files on the card. A change made
+  after the card was filed stays and gets its own turn.
+- **No answer is no "no".** The files stay as they are and the change goes on
+  waiting. How long a card stays, and when the service asks again, is under
+  [Approval cards on a paired device](#approval-cards-on-a-paired-device).
+
+`status.pending_proposals` follows the files. It counts a change only while a file
+says something else than the approved one, so nothing waits once the file is put
+back, and a card for only that change is withdrawn. A change of comments or layout
+alone has no effect and doesn't count.
+
+`config.plan_get` returns the card's plan with the display-only member
+`view.settings_file_change` with `label` and `files`, and optionally with
+`view.settings_first_changed_ms` and `view.settings_last_changed_ms`, the times at
+which the service saw the first and the last change on the card. It leaves out a
+time that it can't know, for example of a change made before it started. A plan that a new card replaced is gone:
+`config.apply` of its digest is refused with `plan_unknown`.
+
+#### Changes from a module's process
+
+The service decides from facts of the operating system whether a caller belongs to
+one of its modules, never from the request:
+
+- a module's own connection to the service always does;
+- on Windows, a process in a module's job object does;
+- on Linux, a process in a module's control group does, or one whose chain of
+  parents leads to a module;
+- on macOS, a process does if macOS holds a module responsible for it, or if its
+  chain of parents leads to one;
+- a process that can't be placed does, too: it has ended, a lookup failed, or its
+  chain ends at init without a terminal or a login session on the way;
+- the trusted Alfonso app never does, and neither does a program that it started,
+  such as `ck`. The service must recognise the app at that moment, by a live
+  connection of the same process. On macOS it's enough that the app is responsible
+  for the program. If a module's process stands between the program and the app,
+  the program is the module's.
+
+This only chooses how the person is asked. The approval itself protects the
+settings in both cases.
+
+**`config.apply` from such a caller** asks nobody to verify while settings
+approval is on, also with `settings_changes: "no_prompt"`. The service writes the
+plan's edits into the settings files, next to other changes that wait there and
+with comments and layout kept, and drops the plan. A plan without edits already
+describes what is in the files, so it is only dropped. The reply is a success:
+
+```json
+{"op":"config.apply","applied":false,"waiting":true,"message":"This change waits for approval. …"}
+```
+
+It has no `generation`, so a client that doesn't know it can't take the change for
+applied. The files then get the card that is described above.
+
+Where no card would come for all of the plan, the service never answers this way
+and asks as it asks everybody: for a project's own file, a policy root,
+`subc.jsonc`, the settings of Connected Devices, more than 64 changes, and on a
+computer without Connected Devices or with approval on paired devices switched
+off.
+
+**`person_only`** refuses `config.unstamp` and `config.rollback` from such a caller,
+the recovery unstamp included, before anything is shown to a person. An apply of a
+plan that turns settings approval on or off, or goes back to earlier settings, is
+refused in the same way. `config.stamp` itself is answered, because it only makes
+a plan. This holds with settings approval off, too.
+Everything else works as for every other caller while approval is off.
+
+Samples are `apply-waiting.json` and `unstamp-person-only.json` in
+`vectors/config-settings-v1/`.
 
 #### Safety-level reads, answer state and plans
 
@@ -2047,13 +2140,14 @@ need neither that path nor the kept index pair.
 
 `ck setup alfonso-desktop` is opt-in; a first install started by the small
 downloaded Alfonso includes it. On Linux it installs the per-user app
-and a desktop entry that reopens it through `ck app open alfonso-desktop`.
+and a desktop entry that runs the app's own `alfonso-launcher`, or
+`ck app open alfonso-desktop` for an older app without one.
 `ck upgrade` downloads a new version and keeps it until the app is closed; see
 the [setup contract](setup-and-upgrade-contract.md). The install path is
 `<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and `ck app place-waiting` place
 the required `alfonso-desktop-page-view` and `alfonso-desktop-bus` (the app's
 way to the desktop's file and folder dialogs) and, when included in the release
-archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
+archive, `alfonso-desktop-pdf` and `alfonso-launcher` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in
 the shared kept index, subject to the same current admission and app policy.
@@ -2728,6 +2822,84 @@ counting withdraws this record before it stops anything. The new image then
 starts with the active settings, and the approved ones keep waiting for a
 restart. If the record changed or can't be removed, the upgrade is refused with
 the same `upgrade_busy` reason.
+
+### Approval cards on a paired device
+
+The service asks a paired device to approve a settings change with a channel-0
+`REQUEST` to `callosum`, the approval surface. The body is a `ConsentRequest`
+(`subc_protocol::consent`): `protocol` (`consent/v1`), the whole `plan`, and
+`plan_digest`, `base_revision` and `input_vector`, which repeat the plan's own.
+The answer is a `ConsentResponse` with the same three members and a `decision`.
+
+**A card can wait without an end.** The service files a card by itself for changed
+settings files. The change waits until a person answers, also for days.
+
+- **The surface says that it can do this** by listing `consent.waits/v1` next to
+  `consent/v1` in its HELLO `control_ops`. It isn't an operation: the service
+  never sends a request with that name.
+- **The request** to such a surface has the optional member `waits: true`. The
+  service keeps no timer for it, and the surface doesn't end the card by itself.
+- **`replaces`**, also optional, is the `plan_digest` of a waiting card whose place
+  this one takes.
+- Both members stand beside the plan, not in it, so they don't change the digest.
+- **An absent `waits`** means that the card has an end, as before: the service
+  waits five minutes and then withdraws it. That holds for every card that
+  belongs to a program's own `config.apply`, and for every surface that doesn't
+  list `consent.waits/v1`.
+
+**What the surface answers.**
+
+| Answer | Meaning | What the service does |
+| --- | --- | --- |
+| `approved` | A person said yes. | Applies the plan if nothing changed. |
+| `declined` | A person said no. Only ever that. | Puts the approved files back. |
+| `expired` | The card ended without a person's answer. | Leaves the files as they are. The change goes on waiting. |
+| `ERROR` `approval_plan_too_large` | The plan doesn't fit on a card. | Files the changes of one module after the other if there are several. A single module's change isn't asked about again until it is a different one. `config.status` says that it is to be approved in the Alfonso app on this computer. |
+| `ERROR` `approval_surface_unavailable` | Nobody can answer yet, for example because no phone is paired. | Asks again when the surface connects anew, and every five minutes while the change waits. |
+| any other error, an unknown `decision`, or an answer that can't be read | No answer. | As for `approval_surface_unavailable`. |
+
+A surface may answer `expired` to a request without `waits`, too. An older
+service doesn't know the word and takes it as unanswered, never as a "no".
+
+**A further change while a card is out.** The service waits until nothing has
+changed for two minutes, and at the latest five minutes after the first such
+change. Then it sends a request with the new plan, which holds everything that
+waits, and with `replaces`. It sends no `CANCEL` for the earlier one: the surface
+exchanges the cards and then answers the earlier request with `expired`. An answer
+counts only for the digest it repeats, so a yes for the earlier card never
+approves the new plan. If a file on the card itself changed, its plan is over, and
+the service withdraws the card at once.
+
+**When the service cancels.** For a card with `waits` it sends a `CANCEL` frame
+with the request's correlation number only when it no longer wants the plan: it
+was approved elsewhere, its files were put back or changed again, or settings
+approval was turned off. The surface takes the card away and needn't answer. The
+service never cancels because a request merely ends without an answer, for example
+when it drains, stops or updates the surface's module, or stops itself.
+
+**When the connection breaks** or either side starts again, the request is gone,
+but the card isn't: the surface keeps it. The service files again when the surface
+is connected and ready, at the latest a minute later, and with the same digest as
+long as the files, the approved settings and the modules are the same. The surface
+recognizes the digest, so nobody is alerted twice. If a person answered meanwhile,
+it answers the new request at once. If no request with that digest has come two
+minutes after the connection is back, it withdraws the card.
+
+An answer that was given while the connection was down counts for the first request
+with that digest only. A change that a person declined and that is proposed again
+later is a new card.
+
+**A waiting card holds up nothing.** No drain, stop or restart waits for it, and an
+in-place upgrade of the service isn't refused because of it. The new service files
+the card again.
+
+**An older surface**, one without `consent.waits/v1`, may end a card by itself and
+report that as `declined`. So the service ends the request first, after five
+minutes. The files stay as they are and `config.status` goes on saying that the
+change waits, but the service doesn't file the card again by itself. It does when
+something changes, when the surface connects anew, and when the service starts.
+
+The samples are in [`vectors/consent-waits-v1/`](../vectors/consent-waits-v1/).
 
 ### Paired device presence
 

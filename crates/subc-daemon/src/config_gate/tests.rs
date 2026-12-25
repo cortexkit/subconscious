@@ -64,6 +64,7 @@ fn snapshot() -> GateSnapshot {
 }
 fn phone() -> PhoneSurface {
     PhoneSurface {
+        keeps_cards: false,
         module_id: "callosum".into(),
         connection: 90,
         spawn_generation: 1,

@@ -688,10 +688,12 @@ uses the following fields (`?` here denotes an optional key):
 | `install.binary_changed` | `binary:string`, `path:string`, `component:string` |
 | `install.signature_invalid` | `binary:string`, `path:string` |
 | `install.old_layout` | `path:string` (the legacy `ck` binary) |
+| `install.macos_too_old` | `version:string` (what this Mac has), `oldest:string` (the oldest macOS that CortexKit supports), `hint:string` (what the person can do); `severity` is `warning` and there is never a `fix`. Absent when the version can't be read |
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
+| `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Code Tools finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
 | `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
@@ -1023,7 +1025,7 @@ older `ck` without the stream.
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
-| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. |
+| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. The [samples](../vectors/ck-setup-stream-v1/README.md) named `protection-*` show it; the service in most other samples can't say. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
@@ -1064,21 +1066,29 @@ the action `configure`. It isn't a module: `module_id` is null and nothing is
 downloaded. It comes last, after everything else is installed, and it never makes
 setup fail:
 
-The same part changes the one Linux setting that Alfonso needs,
-`kernel.yama.ptrace_scope`, when it is 0 and Alfonso is installed. The person
+The same part changes the one Linux setting that keeps programs from looking into
+each other, `kernel.yama.ptrace_scope`, when it is 0. Until then, the vault gives its
+keys to no command of a Fonso, on any computer, and where Alfonso is installed, its
+window stays empty. The texts name Alfonso only where it is. The person
 types one password for everything on the page. The row, the question's kind and the
 states are the same, whatever is missing; only the texts differ. With more than one
 thing, `body` has a numbered heading as an entry of its own before each thing's text.
 
 It also installs the packages that a module's own doctor asks for with a
-`setup_step`. The only one now is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
+`setup_step`. The only one now that installs something is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
 Fedora, Red Hat and systems made from them. The commands are `ck`'s own; the module
 names only the id, and an unknown id changes nothing. When the module itself is still
 to be installed, the row is there if the step may be needed, and ends as `done` when it
-turns out not to be.
+turns out not to be. The step `aft.saved_keys` stands for the setting above, which
+setup sees by itself.
 
-1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
-   means "Not now" and gives the state `not_now`. The question is missing when there
+What a person leaves here isn't lost: [`ck stack status`](#ckstackstatusv1) lists it
+in `unfinished` at any later time, and another run of setup asks again.
+
+1. A `question` of kind `operator_prompt` with one choice, "Do it now". Its optional
+   member `headings` (since `ck` 0.25.37) lists the places in `body` that are headings,
+   counted from zero, for example `[1, 3, 5]`. The lines after a heading belong to it.
+   Leaving the question means "Not now" and gives the state `not_now`. The question is missing when there
    is nothing an administrator could install; then the row goes straight to
    `limited`.
 2. `prompt`, while the system's own window asks for the administrator's password, then
@@ -1088,7 +1098,7 @@ turns out not to be.
 3. `done`, or `limited` with a sentence: the administrator's password was refused,
    the account has no password that CortexKit could ask for, another file on the
    computer turns the setting off again at the next start, the kernel has no such
-   setting, or the packages couldn't be installed. After the packages, setup asks the
+   setting (said only where Alfonso is installed), or the packages couldn't be installed. After the packages, setup asks the
    module's doctor again, and only its answer counts.
 
 A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
@@ -1102,6 +1112,9 @@ the question was open; nothing was applied; retry with a new plan),
 `choice_refused` (a checklist answer omitted a locked or required part; the
 sentence names the parts, `retry` is false, and setup asks again with a new `id`
 and the original starting ticks),
+`macos_too_old` (this Mac's macOS is older than CortexKit supports, and nothing was
+downloaded or changed; the sentence names both versions and what to do; `retry` is
+false; removing with `--uninstall` never gives this code),
 `not_installed` (finish setup first; `retry` is false),
 `daemon_not_running` (start CortexKit and try again; `retry` is true),
 `needs_repair` (use Repair with setup; `retry` is false),
@@ -1114,9 +1127,9 @@ as terminal setup, including releasing it while waiting for a checklist answer
 or confirmation and checking for changes when it takes the lock again.
 
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
-uses these error codes. The technical cause is in `detail`; the person-facing
-sentence is exactly the text below, with the values for what stands in `<…>`. A
-code can have more than one sentence.
+uses these error codes, besides `macos_too_old` from the list above. The technical
+cause is in `detail`; the person-facing sentence is exactly the text below, with
+the values for what stands in `<…>`. A code can have more than one sentence.
 
 | Code | Retry | When | Sentence |
 |---|---|---|---|
@@ -1316,6 +1329,7 @@ repaired release can replace it.
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
+| `macos_too_old` | This Mac's macOS is older than CortexKit supports. There is no run, `run_id` is null, and nothing was downloaded or changed. The `sentence` names both versions and what to do. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
@@ -1489,19 +1503,22 @@ settings that would need to change.
 `{schema, safety_level:string|null, safety_level_changed:boolean|null}`.
 `safety_level` is null if the requested level was not fully applied.
 `safety_level_changed` is null if the command could not determine whether
-settings changed. On failure the object also includes `safety_level_reason`
-(`"declined"`, `"unavailable"`, or `"failed"`).
+settings changed. If the level isn't in force the object also includes
+`safety_level_reason`: `"declined"`, `"unavailable"` or `"failed"`, or `"waiting"`
+if the change waits for the person's approval. Only `"waiting"` ends with exit
+code 0.
 
 ### `ck.stack.status/v1`
 
-`stack status [--timeout <secs>]`: `{schema, source:"daemon"|"manager+roster",
+`stack status [--timeout <secs>] [--quick]`: `{schema, source:"daemon"|"manager+roster",
 manager:"loaded"|"running"|"not_loaded"|"unknown",
 stopped_marker:"absent"|"present"|"stale"|"unknown", stopped_by_person:boolean|null,
 login_start:"on"|"off"|"unknown", daemon_pid:number|null,
 daemon_start_time:number|null, daemon_version:string, roster_error:RosterError|null,
 manager_error:string|null, modules:[{name:string,
 state:"running"|"stopped"|"indeterminate", health:"healthy"|"unhealthy"|"unknown",
-detail:string|null}]}`. The timeout bounds the daemon wait (default 2 seconds).
+detail:string|null}], unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
+and the look for `unfinished`, which go on side by side (default 2 seconds).
 `stopped_by_person` reflects the stop marker: `true` when present, `false` when
 absent or stale, and `null` when it could not be read. `login_start` reports the
 stack service's persistent login-start setting, independently of whether it is running.
@@ -1509,6 +1526,52 @@ When offline, the report uses the service manager and the roster; daemon version
 and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
+
+`unfinished` says what a setup left undone, at any later time, also after a restart of
+the computer. The member is always there. An empty list says that `ck` looked at
+everything and nothing is missing. `null` says that `ck` doesn't know: CortexKit isn't
+installed, a setup or an update is working, or something couldn't be read, for example
+because the service is stopped, and nothing else was found. The look starts programs of
+the modules, so a program that asks often adds `--quick`: `ck` then doesn't look, and
+the member is `null`. Each entry is
+`{component:string, name:string, text:string, in_setup:boolean}`:
+
+- `component` is the id that the [setup stream](#cksetupeventv1) uses for the same
+  thing. Several entries can have the same one.
+- `name` is what to call it, such as "Saved keys".
+- `text` is plain text for a person: what doesn't work now. It names no command. Without
+  `in_setup`, it also says where the person changes it.
+- `in_setup` is `true` when another `ck setup --stream` takes it up. Otherwise, the person
+  does it elsewhere.
+
+| `component` | `in_setup` | What is missing |
+|---|---|---|
+| `core` | true | Setup was cut off in the middle, and nobody works on it any more. |
+| `claustrum` | true | The Credential Vault isn't installed. |
+| `claustrum` | false | The vault waits for its password since the computer started. The stream never takes that password. |
+| `operator_prompt` | true | "Verify it's you" can't be asked, or only at this computer's own screen. |
+| `operator_prompt` | false | It can't be asked because the account has no password, or because polkit isn't there. |
+| `operator_prompt` | true | Programs may look into each other: commands get no saved keys, and Alfonso's window stays empty where it is installed. |
+| `operator_prompt` | true | Code Tools misses bubblewrap, and setup can install it on this system. |
+| `safety_level` | true | No safety level is in force, and nobody was asked for one. |
+| `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
+| `synapse` | true | Local AI Engine runs and has none of its search models. |
+
+What a person has declined for good isn't in the list: a safety level that they were
+asked for and left open. Neither is what setup can't change: a kernel without
+`kernel.yama.ptrace_scope`, and a service that runs as root. Something that can't be read
+in time is left out, so an entry can be missing on a slow computer, and most need the
+running service. The look asks nobody, changes nothing, and starts no program that could
+open a window. More kinds can follow.
+
+```json
+{
+  "component": "operator_prompt",
+  "in_setup": true,
+  "name": "Saved keys",
+  "text": "Your Fonsos' commands can't use your saved keys."
+}
+```
 
 ### `ck.stack.result/v1`
 
@@ -1622,6 +1685,10 @@ or undone:
 
 `error` also appears without `plan` when `ck --json upgrade` finds that another
 update runs: `upgrade_running` with its `run_id`.
+
+On a Mac whose macOS is older than CortexKit supports, every form of the command but
+`--undo` and `--last` has the `error` `macos_too_old` and the exit status 1, and
+downloads and changes nothing. With `--check`, `updates` is empty then.
 
 `hub_step` reports the automatic first-hub step after a successful upgrade,
 or why it was skipped when a required module was missing or did not answer.
@@ -1754,6 +1821,7 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | `signature_invalid` | The index signature did not verify. |
 | `index_invalid` | The index is malformed or otherwise invalid. |
 | `unsupported_platform` | The planner does not support this platform. |
+| `macos_too_old` | This Mac's macOS is older than CortexKit supports. The list isn't read, so `signed_at_ms` is null. `message` is a sentence for the person. |
 | `release_incomplete` | The release is missing a required asset. |
 | `recovery_needed` | An update or a setup was cut off. The reason also has `plan_digest`, `installed` and `of`, as in [the review](#ckupgradev1). |
 | `busy` | Another `ck` is in the middle of changing the installation. |

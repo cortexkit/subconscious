@@ -264,7 +264,8 @@ the desktop app or have a trusted phone available when you apply from `ck`.
 If a touched file has unapproved edits, settle them before applying the level.
 A stamped apply commits one generation; unstamped plans apply one file at a
 time, so a later failure can leave earlier files changed. Run `ck safety` to
-see where you ended up. `ck safety set` exits nonzero if declined, if approval
+see where you ended up. When an agent runs it while settings approval is on, the
+level waits for your card and the command says so. `ck safety set` exits nonzero if declined, if approval
 is unavailable, or if it fails. Its JSON reports `safety_level` (or `null`),
 `safety_level_changed` (`null` if a write could not be confirmed), and a
 `safety_level_reason` on failure.

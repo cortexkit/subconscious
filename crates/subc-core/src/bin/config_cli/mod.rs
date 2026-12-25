@@ -189,10 +189,26 @@ pub(super) async fn run(
         print!("{text}");
         return Ok(());
     }
+    if applies && !json_output.enabled {
+        if let Some(text) = waiting_text(&reply) {
+            println!("{text} {WHERE_IT_SHOWS}");
+            return Ok(());
+        }
+    }
     // Keep the complete daemon view visible, including new diagnostic fields.
     // A summary must not hide files included in the daemon's program-identity
     // check, or any protection gap, from the person reviewing the plan.
     print_json(&reply_view(reply, json_output))
+}
+
+/// `ck` adds this for a reader at a terminal.
+pub(super) const WHERE_IT_SHOWS: &str = "`ck config status` shows when it counts.";
+
+/// What to say when the change waits for the person instead of being applied.
+fn waiting_text(reply: &Value) -> Option<&str> {
+    (reply["waiting"] == true && reply["applied"] == false)
+        .then(|| reply["message"].as_str())
+        .flatten()
 }
 
 fn reply_view(mut reply: Value, json_output: JsonOutput) -> Value {
@@ -277,6 +293,20 @@ mod tests {
             matches!(result, Err(CkError::Rejected { code: Some(ref code), .. }) if code == "config_review_timeout"),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn config_cli_apply_says_that_a_change_waits() {
+        let waiting = subc_control::config::ConfigApplyWaiting::new();
+        let reply = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(
+            waiting_text(&reply),
+            Some("This change waits for approval. The person gets one card for everything that waits.")
+        );
+        assert_eq!(reply["applied"], false);
+        assert_eq!(reply["waiting"], true);
+        let applied = json!({"op":"config.apply","generation":3,"restart_required":false});
+        assert_eq!(waiting_text(&applied), None);
     }
 
     #[test]

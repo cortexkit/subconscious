@@ -171,6 +171,21 @@ fn password_vault(folder: &Path, args: &[String]) -> Option<i32> {
                 0
             }
         }
+        "bootstrap --replace-empty --password-stdin" => {
+            let password = read();
+            if folder.join("holds-something").exists() {
+                53
+            } else {
+                fs::rename(folder.join("chosen"), folder.join("aside")).unwrap();
+                add("chosen", &password);
+                add("open", "");
+                eprintln!(
+                    "The empty vault that was here is now in `{}`.",
+                    folder.join("aside").display()
+                );
+                0
+            }
+        }
         "unlock --password-stdin" => {
             let entered = read();
             add("entered", &entered);
@@ -183,10 +198,13 @@ fn password_vault(folder: &Path, args: &[String]) -> Option<i32> {
             }
         }
         "key status --json" => {
-            println!(
-                "{}",
-                json!({"key_source": "password", "open": folder.join("open").exists()})
-            );
+            let mut status =
+                json!({"key_source": "password", "open": folder.join("open").exists()});
+            // An older vault doesn't say this.
+            if let Ok(never_used) = fs::read_to_string(folder.join("never-used")) {
+                status["never_used"] = (never_used == "true").into();
+            }
+            println!("{status}");
             0
         }
         _ => return None,

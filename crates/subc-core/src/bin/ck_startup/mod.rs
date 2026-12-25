@@ -42,6 +42,7 @@ pub(super) fn prepare(argv: &[std::ffi::OsString]) {
     }
     #[cfg(target_os = "macos")]
     {
+        subc_os::settle_before_forks();
         // The install script hands setup /dev/tty.
         let _ = subc_os::name_the_input_terminal();
         if may_change_apps(argv) {

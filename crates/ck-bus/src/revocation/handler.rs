@@ -70,7 +70,7 @@ impl Area {
         &self.revoker
     }
 
-    fn plane(&self) -> Option<RevocationPlane> {
+    pub(super) fn plane(&self) -> Option<RevocationPlane> {
         let ready = self.ready.borrow().clone()?;
         RevocationPlane::from_ready(&ready)
     }

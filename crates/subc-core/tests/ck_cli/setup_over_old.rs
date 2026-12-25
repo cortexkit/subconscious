@@ -299,7 +299,7 @@ fn setup_without_a_terminal_updates_an_old_vault_first_and_goes_on() {
     assert_exit(&output, 0);
     assert!(shown.starts_with(PAGE), "{shown}");
     let updated = shown.find("upgraded ck-auth 0.4.0 → 0.8.0").unwrap();
-    assert!(shown.contains("`ck upgrade --undo` puts the previous versions back"));
+    assert!(!shown.contains("undo"), "{shown}");
     assert!(
         shown.find("CortexKit setup\n").unwrap() > updated,
         "{shown}"
@@ -367,10 +367,12 @@ fn setup_ends_with_the_reason_of_an_update_that_failed() {
     let error = kinds(&events, "error").next().unwrap();
     assert_eq!(error["code"], "download_failed");
     assert_eq!(error["retry"], true);
-    assert_eq!(
-        kinds(&events, "notice").last().unwrap()["text"],
-        "Setup itself hasn't changed anything. Try again when you want to go on."
-    );
+    // The error says it, so nothing says it again.
+    assert!(error["sentence"]
+        .as_str()
+        .unwrap()
+        .contains("nothing was changed"));
+    assert_eq!(kinds(&events, "notice").count(), 0);
     assert_eq!(states(&events, "core"), [""; 0], "setup began");
     assert_eq!(old.vault_version(), OLD_VAULT);
 }
@@ -447,9 +449,27 @@ fn setup_stream_updates_first_and_goes_on_in_the_same_stream() {
     }
     assert_eq!(states(&events, "claustrum"), ["working", "done"]);
     assert_eq!(states(&events, "core").last(), Some(&"done"));
-    let backup = kinds(&events, "part")
-        .position(|part| part["text"].as_str().unwrap().contains("Saving a backup"));
-    assert!(backup.is_some(), "{events:?}");
+    // Every step comes once, in the form of setup's own lines, and the part ends
+    // with what the update did.
+    let mut said: Vec<_> = kinds(&events, "part")
+        .filter(|part| part["component"] == "claustrum")
+        .map(|part| part["text"].as_str().unwrap())
+        .collect();
+    said.dedup();
+    let place = |text: &str| said.iter().position(|line| *line == text);
+    assert!(
+        said.iter().any(|line| line.starts_with("saving a backup")),
+        "{said:?}"
+    );
+    assert!(place("installing").is_some(), "{said:?}");
+    assert_eq!(place("Installing."), None, "{said:?}");
+    assert_eq!(
+        said.iter().filter(|line| **line == "installing").count(),
+        1,
+        "{said:?}"
+    );
+    assert_eq!(said.last(), Some(&"updated"), "{said:?}");
+    assert_eq!(place("already current"), None, "{said:?}");
     assert_eq!(old.vault_version(), VAULT_VERSION);
 }
 
@@ -533,7 +553,7 @@ mod unix {
         let (code, shown) = in_terminal(&old.command(&["setup", "--yes"]), &[]);
         assert_eq!(code, 0, "{shown}");
         assert!(shown.replace("\r\n", " ").contains(PAGE), "{shown}");
-        assert!(shown.contains("`ck upgrade --undo` puts"), "{shown}");
+        assert!(!shown.contains("undo"), "{shown}");
         assert_eq!(old.vault_version(), VAULT_VERSION);
     }
 }
@@ -570,11 +590,75 @@ mod service {
         connection: PathBuf,
         _previous: ScriptedDescribeDaemon,
         next: ScriptedDescribeDaemon,
-        _owner: tokio::task::JoinHandle<()>,
+        _owners: Vec<tokio::task::JoinHandle<()>>,
+    }
+
+    /// The endpoint that only the service's owner can use. It answers every
+    /// request with an error, and the ones for module control with the codes in
+    /// `module_control`, one after the other; the last one stays.
+    /// `unknown_control_op` is what a service says that is older than this approval.
+    fn serve_owner(
+        daemon: &ScriptedDescribeDaemon,
+        module_control: &'static [&'static str],
+    ) -> tokio::task::JoinHandle<()> {
+        let path = daemon.connection_file_path.with_file_name("o.sock");
+        let owner = tokio::net::UnixListener::bind(&path).unwrap();
+        let info = subc_transport::read_for_client(&daemon.connection_file_path).unwrap();
+        write_atomic_with_local_endpoint(
+            &daemon.connection_file_path,
+            &info,
+            Some(&LocalEndpoint::Unix { path }),
+        )
+        .unwrap();
+        let (last, first) = module_control.split_last().unwrap();
+        tokio::spawn(async move {
+            let mut first = first.iter();
+            while let Ok((mut stream, _)) = owner.accept().await {
+                let known = subc_transport::authenticate_server(
+                    &mut stream,
+                    &info.key,
+                    &info.daemon_id,
+                    &info.daemon_ver,
+                    READ_TIMEOUT,
+                )
+                .await;
+                if known.is_err() {
+                    continue;
+                }
+                while let Ok(Some(request)) = read_frame(&mut stream).await {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let code = if body["op"] == "supervisor.authorize_module_control" {
+                        first.next().unwrap_or(last)
+                    } else {
+                        "unknown_control_op"
+                    };
+                    let answer = Frame::build_with_version(
+                        request.header.ver,
+                        FrameType::Error,
+                        Flags::new(false, Priority::Passive, false).with_daemon_origin(),
+                        0,
+                        0,
+                        request.header.corr,
+                        serde_json::to_vec(&json!({"code": code, "message": "not in this test"}))
+                            .unwrap(),
+                    )
+                    .unwrap();
+                    if write_frame(&mut stream, &answer).await.is_err() {
+                        break;
+                    }
+                    let _ = stream.flush().await;
+                }
+            }
+        })
     }
 
     impl Restarts {
         async fn new(name: &str) -> Self {
+            Self::start(name, false).await
+        }
+
+        /// `declines`: the person says no to the update.
+        async fn start(name: &str, declines: bool) -> Self {
             let old = old_core(name);
             let build = build();
             let text = |key: &str| build[key].as_str().unwrap().to_owned();
@@ -586,53 +670,14 @@ mod service {
             )
             .await;
             let connection = old.fixture._root.path().join("connection.json");
+            // The update connects to the new service's endpoint for its owner.
+            let mut owners = vec![serve_owner(&next, &["unknown_control_op"])];
+            if declines {
+                // Setup asks for itself first, and then the update does.
+                let answers = &["unknown_control_op", "operator_declined"];
+                owners.push(serve_owner(&previous, answers));
+            }
             fs::copy(&previous.connection_file_path, &connection).unwrap();
-            // The update connects to the new service's endpoint for its owner. This
-            // one refuses every request there, as a service that is older than the
-            // approval for module control does.
-            let owner_path = next.connection_file_path.with_file_name("o.sock");
-            let owner = tokio::net::UnixListener::bind(&owner_path).unwrap();
-            let info = subc_transport::read_for_client(&next.connection_file_path).unwrap();
-            write_atomic_with_local_endpoint(
-                &next.connection_file_path,
-                &info,
-                Some(&LocalEndpoint::Unix { path: owner_path }),
-            )
-            .unwrap();
-            let _owner = tokio::spawn(async move {
-                while let Ok((mut stream, _)) = owner.accept().await {
-                    let known = subc_transport::authenticate_server(
-                        &mut stream,
-                        &info.key,
-                        &info.daemon_id,
-                        &info.daemon_ver,
-                        READ_TIMEOUT,
-                    )
-                    .await;
-                    if known.is_err() {
-                        continue;
-                    }
-                    while let Ok(Some(request)) = read_frame(&mut stream).await {
-                        let answer = Frame::build_with_version(
-                            request.header.ver,
-                            FrameType::Error,
-                            Flags::new(false, Priority::Passive, false).with_daemon_origin(),
-                            0,
-                            0,
-                            request.header.corr,
-                            serde_json::to_vec(
-                                &json!({"code": "unknown_control_op", "message": "not supported"}),
-                            )
-                            .unwrap(),
-                        )
-                        .unwrap();
-                        if write_frame(&mut stream, &answer).await.is_err() {
-                            break;
-                        }
-                        let _ = stream.flush().await;
-                    }
-                }
-            });
             write_executable(
                 &old.fixture.tools.join("systemctl"),
                 "#!/bin/sh\nif [ \"$2\" = restart ]; then exec cp \"$FIXTURE_NEW_CONNECTION\" \"$FIXTURE_CONNECTION\"; fi\nif [ \"$2\" = show ]; then echo \"FragmentPath=$XDG_CONFIG_HOME/systemd/user/cortexkit-subc.service\"; echo 'NeedDaemonReload=no'; fi\n",
@@ -642,7 +687,7 @@ mod service {
                 connection,
                 _previous: previous,
                 next,
-                _owner,
+                _owners: owners,
             }
         }
 
@@ -672,6 +717,30 @@ mod service {
             "{shown}"
         );
         assert!(run.old.root().join("bin/ck-mc").is_file());
+    }
+
+    /// A "no" is no error, and setup doesn't go on without the update.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn setup_stream_ends_quietly_when_the_update_is_not_approved() {
+        let run = Restarts::start("old-declined", true).await;
+        let service = fixture_binary_path(&run.old.root().join("bin"), "ck-subc");
+        let before = fs::read(&service).unwrap();
+        let command = run.command(&["setup", "mc", "--stream"]);
+        let (code, events) = tokio::task::spawn_blocking(move || {
+            stream(command, agree, Some("update-first-declined"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, 0, "{}", story(&events));
+        assert_eq!(kinds(&events, "error").count(), 0, "{events:?}");
+        assert_eq!(kinds(&events, "nothing_changed").count(), 1, "{events:?}");
+        let said: Vec<_> = kinds(&events, "notice")
+            .map(|notice| notice["text"].as_str().unwrap())
+            .collect();
+        assert!(said.contains(&"The update wasn't approved."), "{said:?}");
+        assert_eq!(states(&events, "mc"), [""; 0], "setup began");
+        assert_eq!(fs::read(&service).unwrap(), before);
+        assert!(!run.old.root().join("bin/ck-mc").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

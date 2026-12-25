@@ -418,8 +418,7 @@ fn safety_question(asked: bool) -> [(Value, Value); 2] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_safety_level_that_nobody_was_asked_for_is_named_at_the_end() {
-    const SENTENCE: &str =
-        "No safety level is chosen yet. `ck safety set balanced` sets the recommended one.";
+    const SENTENCE: &str = "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do. `ck safety set balanced` sets the recommended level.";
     let mut open = vec![safety_levels(None)];
     open.extend(safety_question(false));
     let shown = setup_with_safety("safe-1", open).await;

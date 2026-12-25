@@ -3,6 +3,10 @@ use std::{
     env, fmt, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use crate::cli_output::println;
@@ -25,7 +29,7 @@ use super::{
     runtime::{self, CommandRunner, RuntimePlatform, RuntimeStatus, SystemCommandRunner},
     text, uninstall,
     validation::{self, Validator},
-    vault_password::{self, BootstrapCheck, PasswordPrompt},
+    vault_password::{self, BootstrapCheck, PasswordPrompt, QuestionPrompt},
 };
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
@@ -84,10 +88,13 @@ pub struct SetupBackend {
     /// Asks the person at the terminal for the vault's password. Without it,
     /// a vault that needs one fails.
     password_prompt: Option<PasswordPrompt>,
+    /// Asks whether to start again with an empty vault. Only a run that gives
+    /// the new vault everything that the old one had from setup gets this.
+    question_prompt: Option<QuestionPrompt>,
+    /// This run replaced a vault that was never used.
+    vault_replaced: Arc<AtomicBool>,
     /// This run created the vault's key, so the last page says where it is.
     created_vault_key: bool,
-    /// The person chose or entered the vault's password in the vault's step.
-    vault_has_password: bool,
     /// Something of this run didn't work, even if setup itself succeeds.
     unfinished: bool,
     /// The person has read already why this run stopped.
@@ -578,8 +585,9 @@ impl SetupBackend {
             app_needs_newer_system: None,
             continues_first_install,
             password_prompt: None,
+            question_prompt: None,
+            vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         })
@@ -590,6 +598,18 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn set_password_prompt(&mut self, prompt: PasswordPrompt) {
         self.password_prompt = Some(prompt);
+    }
+
+    /// Lets this run offer to start again with an empty vault. Only for a run
+    /// where [`super::renews_vault`] is true.
+    pub fn set_question_prompt(&mut self, prompt: QuestionPrompt) {
+        self.question_prompt = Some(prompt);
+    }
+
+    /// Becomes true when this run replaces a vault that was never used. The
+    /// caller can still read it while the plan is applied.
+    pub fn vault_replaced(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.vault_replaced)
     }
 
     /// The app this run placed, in a first install that the small Alfonso
@@ -1076,7 +1096,7 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn complete_unchanged_part(&mut self, component: Component) {
         if !self.show_limit(component) {
-            super::presentation::done(component, "already current");
+            super::presentation::done(component, super::presentation::ALREADY_CURRENT);
         }
         self.active_part = None;
     }
@@ -1514,12 +1534,7 @@ impl SetupBackend {
         let graphical = subc_os::login_session::has_graphical_session(subc_os::effective_uid());
         #[cfg(not(target_os = "linux"))]
         let graphical = true;
-        if let Some(hint) = runtime::linger_hint(
-            self.platform,
-            graphical,
-            self.vault_has_password,
-            &mut self.runner,
-        ) {
+        if let Some(hint) = runtime::linger_hint(self.platform, graphical, &mut self.runner) {
             super::presentation::summary_note(hint.into());
         }
         if changed {
@@ -1904,7 +1919,8 @@ impl SetupBackend {
                 .failed_bootstrap_directory = Some(directory);
             return Err(error);
         }
-        self.created_vault_key = !existing.unwrap_or(directory.existed_before);
+        self.created_vault_key = self.vault_replaced.load(Ordering::Relaxed)
+            || !existing.unwrap_or(directory.existed_before);
         println!("  initialized claustrum credentials");
         Ok(())
     }
@@ -1993,7 +2009,6 @@ impl SetupBackend {
                 bootstrap_result(status)
             });
             if code != Some(vault_password::TOO_SHORT) {
-                self.vault_has_password = result.is_ok();
                 return result;
             }
             // The question has the same rule, so this comes only from a vault
@@ -2008,12 +2023,25 @@ impl SetupBackend {
     fn unlock_kept_vault(&mut self, auth: &Path) -> Result<(), String> {
         use ck_ui::setup::{PasswordForm, PASSWORD_WRONG};
 
+        let still_locked = || vault_password::KEPT_VAULT_LOCKED.to_owned();
         let mut form = PasswordForm::unlock_kept_vault();
+        let mut holds_something = false;
         loop {
-            let password = self.password_prompt.as_ref().and_then(|ask| ask(form));
-            let Some(password) = password.filter(|password| !password.is_empty()) else {
-                return Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
-            };
+            let password = self
+                .password_prompt
+                .as_ref()
+                .and_then(|ask| ask(form))
+                .ok_or_else(still_locked)?;
+            // The person can recover or unlock the vault in another terminal
+            // meanwhile.
+            if password.is_empty() {
+                let key_status = self.vault_key_status(auth);
+                return if vault_password::is_open(key_status.as_ref()) {
+                    Ok(())
+                } else {
+                    Err(still_locked())
+                };
+            }
             let mut command = Command::new(auth);
             command.args(["unlock", vault_password::PASSWORD_ARG]);
             super::presentation::log(format!(
@@ -2023,17 +2051,69 @@ impl SetupBackend {
             ));
             let status = vault_password::run_with_password(&mut command, &password)
                 .map_err(|error| format!("could not run ck auth unlock: {error}"))?;
-            match status.code() {
-                Some(0) => {
-                    self.vault_has_password = true;
+            if status.success() {
+                return Ok(());
+            }
+            let key_status = self.vault_key_status(auth);
+            if vault_password::is_open(key_status.as_ref()) {
+                return Ok(());
+            }
+            if status.code() != Some(vault_password::WRONG_PASSWORD) {
+                super::presentation::log(format!("ck auth unlock failed with {status}"));
+                return Err(still_locked());
+            }
+            form = PasswordForm::unlock_kept_vault();
+            let never_used = !holds_something && vault_password::never_used(key_status.as_ref());
+            if !never_used {
+                form = form
+                    .with_status(PASSWORD_WRONG)
+                    .with_note(&self.recovery_while_waiting());
+                continue;
+            }
+            let Some(ask) = &self.question_prompt else {
+                form = form
+                    .with_status(PASSWORD_WRONG)
+                    .with_note(&[vault_password::START_AGAIN_IN_SETUP.to_owned()]);
+                continue;
+            };
+            if vault_password::offer_to_start_again(ask) {
+                if self.replace_kept_vault(auth)? {
                     return Ok(());
                 }
-                Some(vault_password::WRONG_PASSWORD) => {
-                    form = PasswordForm::unlock_kept_vault().with_status(PASSWORD_WRONG);
+                holds_something = true;
+                form = form.with_note(&self.recovery_while_waiting());
+            }
+        }
+    }
+
+    fn recovery_while_waiting(&self) -> Vec<String> {
+        vault_password::recovery_while_setup_waits(&config::claustrum_data_dir(
+            &self.paths.data_dir,
+        ))
+    }
+
+    /// Makes a new vault with a new password in place of one that was never
+    /// used. False when the vault holds something after all, and then nothing
+    /// was changed.
+    fn replace_kept_vault(&mut self, auth: &Path) -> Result<bool, String> {
+        use ck_ui::setup::{PasswordForm, PASSWORD_TOO_SHORT};
+        use vault_password::Replaced;
+
+        let mut form = PasswordForm::choose_for_vault();
+        loop {
+            let password = self
+                .password_prompt
+                .as_ref()
+                .and_then(|ask| ask(form))
+                .ok_or_else(|| vault_password::KEPT_VAULT_LOCKED.to_owned())?;
+            match vault_password::replace_empty(auth, &password)? {
+                Replaced::Yes => {
+                    self.vault_replaced.store(true, Ordering::Relaxed);
+                    return Ok(true);
                 }
-                _ => {
-                    super::presentation::log(format!("ck auth unlock failed with {status}"));
-                    return Err(vault_password::KEPT_VAULT_LOCKED.to_owned());
+                Replaced::HoldsSomething => return Ok(false),
+                Replaced::TooShort => {
+                    form = PasswordForm::choose_for_vault().with_status(PASSWORD_TOO_SHORT);
                 }
             }
         }
@@ -2186,17 +2266,7 @@ fn run_auth_bootstrap(
             }
         }
     }
-    #[cfg(unix)]
-    let mut command = {
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", "umask 077; exec \"$@\"", "ck-auth-bootstrap"])
-            .arg(auth);
-        command
-    };
-    #[cfg(not(unix))]
-    let mut command = Command::new(auth);
-    command.arg("bootstrap");
+    let mut command = auth_bootstrap_command(auth);
     if let Some(key_path) = key_path {
         command.arg("--key-path").arg(key_path);
     }
@@ -2212,6 +2282,22 @@ fn run_auth_bootstrap(
         file_modes::tighten_owned_file(key_path, 0o600)?;
     }
     Ok(())
+}
+
+/// `ck auth bootstrap`, which makes only files that nobody else can read.
+pub(super) fn auth_bootstrap_command(auth: &Path) -> Command {
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "umask 077; exec \"$@\"", "ck-auth-bootstrap"])
+            .arg(auth);
+        command
+    };
+    #[cfg(not(unix))]
+    let mut command = Command::new(auth);
+    command.arg("bootstrap");
+    command
 }
 
 fn bootstrap_result(status: std::process::ExitStatus) -> Result<(), String> {
@@ -2964,6 +3050,12 @@ mod tests {
                    cat > '{root}/input'\n\
                    cat '{root}/input'; cat '{root}/input' >&2\n\
                    [ \"$(wc -m < '{root}/input')\" -gt 12 ] || exit 51 ;;\n\
+                 'bootstrap --replace-empty --password-stdin')\n\
+                   cat > '{root}/input'\n\
+                   cat '{root}/input'; cat '{root}/input' >&2\n\
+                   [ \"$(wc -m < '{root}/input')\" -gt 12 ] || exit 51\n\
+                   [ ! -e '{root}/holds-something' ] || exit 53\n\
+                   echo 'The empty vault that was here is now in `/srv/aside`.' >&2 ;;\n\
                  'key status --json') cat '{root}/key-status' ;;\n\
                  *) exit 2 ;;\n\
                  esac\n",
@@ -3148,7 +3240,10 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert_eq!(calls[..2], [CHECK, STATUS]);
-        assert_eq!(calls[2..], [UNLOCK; 5]);
+        // After each wrong one, setup looks for what can help.
+        let (last, wrong) = calls[2..].split_last().unwrap();
+        assert_eq!(last, UNLOCK);
+        assert_eq!(wrong, [UNLOCK, STATUS].repeat(4));
         assert_eq!(asked[0], title);
         assert_eq!(asked.len(), 5);
         for question in &asked[1..] {
@@ -3158,7 +3253,7 @@ mod tests {
         // An empty field leaves it locked.
         let (result, calls, asked) = vault_step(KEPT_VAULT, locked, 0, &["wrong", ""]);
         assert_eq!(result, refusal);
-        assert_eq!(calls, [CHECK, STATUS, UNLOCK]);
+        assert_eq!(calls, [CHECK, STATUS, UNLOCK, STATUS, STATUS]);
         assert_eq!(asked.len(), 2);
 
         // It is open already.
@@ -3166,6 +3261,226 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert_eq!(calls, [CHECK, STATUS, "bootstrap"]);
         assert!(asked.is_empty());
+    }
+
+    /// The step for a kept vault whose password the person doesn't know.
+    #[cfg(unix)]
+    struct Forgotten {
+        root: ScratchDir,
+        backend: SetupBackend,
+        result: Result<(), String>,
+        calls: Vec<String>,
+        /// What the questions for a password said below their usual text.
+        notes: Vec<Vec<String>>,
+        offers: usize,
+        log: String,
+    }
+
+    /// `offer` is the answer to the offer to start again, or `None` for a run
+    /// that may not offer it.
+    #[cfg(unix)]
+    fn forgotten(
+        never_used: Option<bool>,
+        holds_something: bool,
+        offer: Option<Option<usize>>,
+        answers: &'static [&'static str],
+    ) -> Forgotten {
+        use std::sync::Mutex;
+
+        let root = ScratchDir::new("setup-vault-forgotten");
+        let mut backend = backend_without_user_manager(&root);
+        backend.platform = RuntimePlatform::Linux;
+        backend.runner = Box::new(SystemCommandRunner);
+        password_vault(&backend, &root, 0);
+        fs::write(root.join("check"), KEPT_VAULT).unwrap();
+        let mut status = serde_json::json!({"key_source": "password", "open": false});
+        if let Some(never_used) = never_used {
+            status["never_used"] = never_used.into();
+        }
+        fs::write(root.join("key-status"), status.to_string()).unwrap();
+        if holds_something {
+            fs::write(root.join("holds-something"), "").unwrap();
+        }
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&notes);
+        backend.set_password_prompt(Arc::new(move |mut form| {
+            use ck_ui::setup::PasswordForm;
+            let mut notes = seen.lock().unwrap();
+            let answer = answers.get(notes.len())?;
+            let body = form.page().body;
+            let usual = if form.page().fields.len() == 2 {
+                PasswordForm::choose_for_vault()
+            } else {
+                PasswordForm::unlock_kept_vault()
+            };
+            notes.push(body[usual.page().body.len()..].to_vec());
+            form.paste(answer);
+            Some(form.into_password())
+        }));
+        let offers = Arc::new(Mutex::new(0));
+        if let Some(answer) = offer {
+            let offers = Arc::clone(&offers);
+            backend.set_question_prompt(Arc::new(move |_| {
+                *offers.lock().unwrap() += 1;
+                answer
+            }));
+        }
+        let mut result = Ok(());
+        let (log, _) = setup_log_of(&root, || result = backend.bootstrap_claustrum(None));
+        let calls = fs::read_to_string(root.join("arguments")).unwrap();
+        let notes = notes.lock().unwrap().clone();
+        let offers = *offers.lock().unwrap();
+        Forgotten {
+            root,
+            backend,
+            result,
+            calls: calls.lines().map(str::to_owned).collect(),
+            notes,
+            offers,
+            log,
+        }
+    }
+
+    #[cfg(unix)]
+    impl Forgotten {
+        fn replacements(&self) -> usize {
+            self.calls
+                .iter()
+                .filter(|call| *call == "bootstrap --replace-empty --password-stdin")
+                .count()
+        }
+
+        fn assert_says_that_the_recovery_key_is_needed(&self, question: usize) {
+            let vault = self.backend.paths.data_dir.join("claustrum");
+            assert_eq!(
+                self.notes[question],
+                [
+                    String::new(),
+                    "Forgot it? You need your recovery key. Run this in another terminal while Setup waits here:".to_owned(),
+                    format!(
+                        "  ck auth recover --data-dir {}",
+                        components::display_home_path(&vault)
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_that_was_never_used_is_replaced_after_a_yes() {
+        let run = forgotten(
+            Some(true),
+            false,
+            Some(Some(1)),
+            &["wrong", "too short", "correct horse battery"],
+        );
+        assert_eq!(run.result, Ok(()));
+        assert_eq!(run.offers, 1);
+        assert_eq!(run.replacements(), 2, "{:?}", run.calls);
+        assert_eq!(
+            fs::read_to_string(run.root.join("input")).unwrap(),
+            "correct horse battery\n"
+        );
+        // The rest of the run treats it as a new vault.
+        assert!(run.backend.vault_replaced().load(Ordering::Relaxed));
+        assert!(run.backend.created_vault_key);
+        assert!(
+            run.log
+                .contains("The empty vault that was here is now in `/srv/aside`."),
+            "{}",
+            run.log
+        );
+        let environment = fs::read_to_string(run.root.join("environment")).unwrap();
+        for text in [&run.log, &environment, &run.calls.join("\n")] {
+            for secret in ["correct horse", "too short"] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_yes_a_vault_that_was_never_used_stays() {
+        for answer in [Some(0), None] {
+            let run = forgotten(Some(true), false, Some(answer), &["wrong", ""]);
+            assert_eq!(
+                run.result,
+                Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
+            );
+            assert_eq!((run.offers, run.replacements()), (1, 0));
+            assert!(!run.backend.vault_replaced().load(Ordering::Relaxed));
+            assert!(run.notes[1].is_empty());
+        }
+        // This run would leave a new vault without the modules' permissions.
+        let run = forgotten(Some(true), false, None, &["wrong", ""]);
+        assert_eq!(run.replacements(), 0);
+        assert_eq!(
+            run.notes[1],
+            [
+                "",
+                "Forgot it? Run `ck setup`. There you can start again with an empty vault."
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_that_does_not_say_never_used_is_never_replaced() {
+        for never_used in [Some(false), None] {
+            // The answer would be a yes.
+            let run = forgotten(never_used, false, Some(Some(1)), &["wrong", "wrong", ""]);
+            assert_eq!(
+                run.result,
+                Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
+            );
+            assert_eq!((run.offers, run.replacements()), (0, 0));
+            run.assert_says_that_the_recovery_key_is_needed(1);
+            run.assert_says_that_the_recovery_key_is_needed(2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_that_holds_something_after_all_stays_and_is_not_offered_again() {
+        let run = forgotten(
+            Some(true),
+            true,
+            Some(Some(1)),
+            &["wrong", "correct horse battery", "wrong", ""],
+        );
+        assert_eq!(
+            run.result,
+            Err(vault_password::KEPT_VAULT_LOCKED.to_owned())
+        );
+        assert_eq!((run.offers, run.replacements()), (1, 1));
+        run.assert_says_that_the_recovery_key_is_needed(2);
+        run.assert_says_that_the_recovery_key_is_needed(3);
+        assert!(!run.backend.vault_replaced().load(Ordering::Relaxed));
+        assert!(!run.backend.created_vault_key);
+    }
+
+    /// `ck auth recover` in another terminal opens the vault while setup waits.
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_opened_in_another_terminal_is_enough_whatever_is_typed() {
+        for answer in ["anything", ""] {
+            let root = ScratchDir::new("setup-vault-opened-elsewhere");
+            let mut backend = backend_without_user_manager(&root);
+            backend.platform = RuntimePlatform::Linux;
+            backend.runner = Box::new(SystemCommandRunner);
+            password_vault(&backend, &root, 0);
+            fs::write(root.join("check"), KEPT_VAULT).unwrap();
+            let status = root.join("key-status");
+            fs::write(&status, r#"{"key_source":"password","open":false}"#).unwrap();
+            backend.set_password_prompt(Arc::new(move |mut form| {
+                fs::write(&status, r#"{"key_source":"password","open":true}"#).unwrap();
+                form.paste(answer);
+                Some(form.into_password())
+            }));
+            assert_eq!(backend.bootstrap_claustrum(None), Ok(()));
+            assert!(!backend.created_vault_key);
+        }
     }
 
     #[cfg(unix)]
@@ -3623,8 +3938,9 @@ mod tests {
             app_needs_newer_system: None,
             continues_first_install: false,
             password_prompt: None,
+            question_prompt: None,
+            vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         }
@@ -3751,8 +4067,9 @@ mod adoption_tests {
             app_needs_newer_system: None,
             continues_first_install: false,
             password_prompt: None,
+            question_prompt: None,
+            vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         };
@@ -3836,8 +4153,9 @@ mod adoption_tests {
             app_needs_newer_system: None,
             continues_first_install: false,
             password_prompt: None,
+            question_prompt: None,
+            vault_replaced: Arc::default(),
             created_vault_key: false,
-            vault_has_password: false,
             unfinished: false,
             told: false,
         };

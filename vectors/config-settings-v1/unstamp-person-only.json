@@ -1,0 +1,9 @@
+{
+  "reply": {
+    "code": "person_only",
+    "message": "Only a person can turn settings protection on or off or go back to earlier settings, in Alfonso or in a terminal of their own."
+  },
+  "request": {
+    "op": "config.unstamp"
+  }
+}

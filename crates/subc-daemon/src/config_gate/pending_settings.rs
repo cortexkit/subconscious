@@ -105,7 +105,7 @@ struct RestoreFiles {
     restored: Vec<PathBuf>,
 }
 
-fn plan_file_paths(plan: &super::super::PendingPlan) -> BTreeSet<PathBuf> {
+pub(super) fn plan_file_paths(plan: &super::super::PendingPlan) -> BTreeSet<PathBuf> {
     use crate::config_store::ProjectFileApproval;
     plan.changed
         .iter()
@@ -948,9 +948,6 @@ impl RuntimeOwner {
                 let file = CapturedFile::open(&path);
                 if daemon_approved || !file.as_ref().is_ok_and(|file| file.bytes.is_none()) {
                     files.record(&path, &file);
-                    // This in-process reviewer needs no connection or quiet
-                    // period. Its canonical file is still rechecked at review.
-                    files.immediate_path = Some(path);
                 }
                 Ok(files)
             })
@@ -1136,6 +1133,41 @@ impl RuntimeOwner {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// The service's own settings file.
+    pub(crate) fn own_settings_path(&self) -> PathBuf {
+        super::super::daemon_settings::path(&self.capturer)
+    }
+
+    /// Show when the changes on a card were made.
+    pub(crate) fn set_settings_change_times(
+        &self,
+        digest: &Digest,
+        times: super::ChangeTimes,
+    ) -> Result<()> {
+        if let Some(plan) = self.lock()?.gate.plans.get_mut(digest) {
+            plan.view.settings_first_changed_ms = times.first_ms;
+            plan.view.settings_last_changed_ms = times.last_ms;
+        }
+        Ok(())
+    }
+
+    /// Whether the service no longer wants an answer for this plan: it is gone
+    /// or being put back, the approved settings changed, or somebody is asked
+    /// about another plan.
+    pub(crate) fn settings_card_unwanted(&self, digest: &Digest, attempt: u64) -> Result<bool> {
+        let state = self.lock()?;
+        let (store, body) = state.store.loaded_admission_state();
+        Ok(store != StoreState::Stamped
+            || state
+                .gate
+                .plans
+                .get(digest)
+                .is_none_or(|plan| plan.restoring || plan.view.base_revision != body.base_revision)
+            || state
+                .active_settings_approval()
+                .is_some_and(|(_, current, _)| current != attempt))
     }
 
     pub(crate) fn claim_automatic_settings_plan(&self, digest: &Digest, token: u64) -> Result<()> {

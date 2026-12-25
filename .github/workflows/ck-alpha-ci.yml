@@ -132,11 +132,18 @@ jobs:
         include:
           - platform: macos
             runner: macos-latest
+          # The oldest macOS that setup accepts.
+          - platform: macos 15
+            runner: macos-15
           - platform: linux
             runner: ubuntu-latest
           - platform: windows
             runner: windows-latest
     steps:
+      - name: Show which macOS this is
+        if: ${{ runner.os == 'macOS' }}
+        run: sw_vers
+
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@1.100.1
@@ -166,6 +173,11 @@ jobs:
       - name: Prove CLI update-check contract
         run: bash scripts/gate.sh test alpha-cli
 
+      # macOS treats a program in an app differently, so the menu runs from one here.
+      - name: The CortexKit menu on macOS
+        if: ${{ runner.os == 'macOS' }}
+        run: cargo test --locked -p ck-menu
+
   alpha-protection:
     name: Updates with settings protection (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
@@ -179,6 +191,9 @@ jobs:
         include:
           - platform: macos
             runner: macos-latest
+          # The oldest macOS that CortexKit supports.
+          - platform: macos 15
+            runner: macos-15
           - platform: linux
             runner: ubuntu-latest
     steps:

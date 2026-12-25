@@ -1,27 +1,26 @@
 //! Setup's last part on Linux, for which an administrator types a password
-//! once: let CortexKit ask whether it's you, let Alfonso work, and install what
-//! keeps commands within their limits. A computer that joins others in the terminal
-//! does it before the pairing.
+//! once: let CortexKit ask whether it's you, keep programs from looking into each
+//! other, and install what keeps commands within their limits. A computer that joins
+//! others in the terminal does it before the pairing.
 
 use std::io::{self, Write as _};
 
 use ck_ui::{screens::upgrade::wrap_verbatim, setup::Question};
-use subc_control::operator_prompt::{OperatorPromptState, NO_POLKIT, SETUP_COMMAND};
+use subc_control::operator_prompt::{NO_POLKIT, SETUP_COMMAND};
 use subc_core::setup::{
     app_protection::{self, Changed, Protection},
+    left_over::{sentence, without_protection, LeftOver, LIMITS, VERIFY, WITHOUT_LIMITS},
     operator_prompt::{
-        app_protection_result, app_protection_state, install, missing, missing_for_the_command,
-        nothing_to_install, print_commands, uninstall, Administrator, InstallError, Missing,
-        Progress, Work, APP_PROTECTION_EFFECT, LIMITS_WHY, NO_APP_PROTECTION, PASSWORD_CONDITION,
+        app_protection_result, app_protection_state, install, limits_why, missing,
+        missing_for_the_command, nothing_to_install, print_commands, uninstall, Administrator,
+        InstallError, Missing, Progress, Work, APP_PROTECTION_EFFECT, NO_APP_PROTECTION,
+        PASSWORD_CONDITION,
     },
     presentation::{self, SetupEvent, SetupSession, StreamQuestion},
     setup_steps::{self, Needed, Outcome, Proof},
     Component, SetupOperation, SetupPlan, SetupRequest,
 };
 
-const NAME: &str = "Verify it's you";
-const APP: &str = "Alfonso";
-const LIMITS: &str = "Limits for commands";
 const NOW: &str = "Do it now";
 const NOT_NOW: &str = "Not now";
 const INSTALLING: &str = "Installing bubblewrap. This can take a few minutes.";
@@ -31,8 +30,11 @@ const WAITING: &str = "Another program is installing something. Setup waits unti
 #[derive(Clone, Debug)]
 pub(super) struct Planned {
     prompt: Option<Missing>,
-    /// [`Protection::On`] also without an app that it could protect.
+    /// [`Protection::Unavailable`] only with `app`.
     protection: Protection,
+    /// Alfonso is on this computer, or this run installs it. It needs the setting,
+    /// too, and not only commands that use saved keys.
+    app: bool,
     /// The module that knows whether packages are missing is there at the end.
     ask_module: bool,
     /// What that module said.
@@ -44,6 +46,7 @@ impl Planned {
         Work {
             rule: self.rule().is_some(),
             app_protection: self.protection == Protection::Off,
+            app: self.app,
             step: self.needed.as_ref().map(|needed| needed.step),
         }
     }
@@ -51,6 +54,10 @@ impl Planned {
     /// The rule that the administrator is asked for.
     fn rule(&self) -> Option<&Missing> {
         self.prompt.as_ref().filter(|missing| missing.rule)
+    }
+
+    fn protection_name(&self) -> &'static str {
+        LeftOver::Protection { app: self.app }.name()
     }
 }
 
@@ -78,11 +85,7 @@ pub(super) fn plan(
             .contains(&SetupOperation::InstallComponent { component })
     };
     let app = app_protection::app_is_installed() || installs(Component::AlfonsoDesktop);
-    let protection = if app {
-        app_protection::read()
-    } else {
-        Protection::On
-    };
+    let protection = app_protection_state(app);
     let everything = !only_the_app || protection == Protection::Off;
     let prompt = everything.then(missing).flatten();
     let mut ask_module = everything
@@ -105,6 +108,7 @@ pub(super) fn plan(
     (prompt.is_some() || protection != Protection::On || ask_module).then_some(Planned {
         prompt,
         protection,
+        app,
         ask_module,
         needed: None,
     })
@@ -149,8 +153,15 @@ fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
     }
     if planned.protection == Protection::Off {
         items.push(Item {
-            title: "Let Alfonso work",
-            text: vec!["One Linux setting keeps other programs from changing Alfonso while it runs. Without it, Alfonso's window stays empty.".into()],
+            title: if planned.app {
+                "Let Alfonso work"
+            } else {
+                "Let commands use your saved keys"
+            },
+            text: vec![format!(
+                "One Linux setting keeps other programs from looking into a running one. Without it, {}.",
+                without_protection(planned.app)
+            )],
         });
     }
     if let Some(needed) = &planned.needed {
@@ -165,7 +176,7 @@ fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
         };
         items.push(Item {
             title: "Keep commands within their limits",
-            text: vec![format!("Setup installs bubblewrap, a small program from {from}{rule}. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.")],
+            text: vec![format!("Setup installs bubblewrap, a small program from {from}{rule}. Without it, {WITHOUT_LIMITS}.")],
         });
     }
     items
@@ -229,6 +240,20 @@ fn question(planned: &Planned, columns: Option<usize>) -> Question {
     question
 }
 
+/// Which lines of the app's page are the titles of its things.
+fn headings(planned: &Planned) -> Vec<usize> {
+    // The first line speaks about all of them.
+    let mut line = 1;
+    items(planned, false)
+        .iter()
+        .map(|item| {
+            let title = line;
+            line += 1 + item.text.len();
+            title
+        })
+        .collect()
+}
+
 /// "a", "a and b", or "a, b and c".
 fn and(parts: &[&str]) -> String {
     match parts {
@@ -240,17 +265,10 @@ fn and(parts: &[&str]) -> String {
 
 /// What Linux asks for the password for.
 fn purpose(work: Work) -> String {
-    if work
-        == (Work {
-            app_protection: true,
-            ..Work::default()
-        })
-    {
-        return "Alfonso works on this computer".into();
-    }
     let parts: Vec<_> = [
         (work.rule, "CortexKit can ask whether it's you"),
-        (work.app_protection, "Alfonso works"),
+        (work.app_protection && work.app, "Alfonso works"),
+        (work.app_protection, "commands can use your saved keys"),
         (work.step.is_some(), "commands keep within their limits"),
     ]
     .into_iter()
@@ -265,9 +283,12 @@ pub(super) async fn finish(session: &SetupSession, planned: Option<Planned>, may
     let Some(mut planned) = planned else {
         return;
     };
-    if !app_protection::app_is_installed() {
+    if planned.app && !app_protection::app_is_installed() {
         // Setup had to leave the app out after all.
-        planned.protection = Protection::On;
+        planned.app = false;
+        if planned.protection == Protection::Unavailable {
+            planned.protection = Protection::On;
+        }
     }
     if planned.ask_module {
         planned.needed = setup_steps::find();
@@ -289,9 +310,11 @@ pub(super) fn command(remove: bool, interactive: bool) -> io::Result<()> {
     if !interactive {
         return print_commands();
     }
+    let app = app_protection::app_is_installed();
     let planned = Planned {
         prompt: missing_for_the_command(),
-        protection: app_protection_state(),
+        protection: app_protection_state(app),
+        app,
         ask_module: true,
         needed: setup_steps::find(),
     };
@@ -319,25 +342,23 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
     let planned = Planned {
         prompt: Some(missing()?),
         protection: Protection::On,
+        app: false,
         ask_module: false,
         needed: None,
     };
     in_the_terminal(Some(session), &planned, true).0.pop()
 }
 
-/// What stays as it is without the step.
-const STILL_WITHOUT_LIMITS: &str = "A command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.";
-
 fn in_the_app(session: &SetupSession, planned: &Planned) {
     let stream = session.stream().expect("checked by the caller");
     let work = planned.work();
     let not_now = || {
-        let mut text = vec!["Not set up yet."];
+        let mut text = vec!["Not set up yet.".to_owned()];
         if work.app_protection {
-            text.push("Alfonso won't work on this computer until then: its window stays empty.");
+            text.push(LeftOver::Protection { app: work.app }.problem());
         }
         if work.step.is_some() {
-            text.push(STILL_WITHOUT_LIMITS);
+            text.push(LeftOver::Limits.problem());
         }
         stream.operator_prompt("not_now", &text.join(" "));
     };
@@ -345,7 +366,9 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
     let mut outcome = None;
     if !work.is_empty() {
         let question = question(planned, None);
-        if stream.ask(question, StreamQuestion::new("operator_prompt", NOT_NOW)) != Some(0) {
+        let mut meta = StreamQuestion::new("operator_prompt", NOT_NOW);
+        meta.headings = headings(planned);
+        if stream.ask(question, meta) != Some(0) {
             return not_now();
         }
         stream.operator_prompt("working", "Waiting for the administrator's password.");
@@ -371,7 +394,7 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
             Ok(result) => outcome = result,
             Err(InstallError::Closed) => return not_now(),
             Err(InstallError::Failed(error)) => {
-                presentation::log(format!("{NAME}: {error}"));
+                presentation::log(format!("{VERIFY}: {error}"));
                 refused = true;
             }
         }
@@ -390,6 +413,7 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
                 } else {
                     "Linux didn't allow it, so nobody can confirm anything on this computer yet. CortexKit itself works."
                 }
+                .into()
             }
             _ => {
                 presentation::log(&left.prompt.message);
@@ -399,24 +423,40 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
     }
     match planned.protection {
         Protection::On => {}
-        Protection::Unavailable => limits.push(NO_APP_PROTECTION),
+        Protection::Unavailable => limits.push(NO_APP_PROTECTION.into()),
         Protection::Off => {
             let changed = app_protection::after_change();
             if changed != Changed::Lasting {
-                presentation::log(format!("{APP}: {}", app_protection_result(&changed)));
+                presentation::log(format!(
+                    "{}: {}",
+                    planned.protection_name(),
+                    app_protection_result(&changed, planned.app)
+                ));
             }
             match changed {
                 Changed::Lasting => {}
-                Changed::StillOff if refused => limits.push("Linux didn't allow the change for Alfonso, so its window stays empty on this computer."),
-                Changed::StillOff => limits.push("Linux didn't keep the change for Alfonso, so its window stays empty on this computer."),
-                Changed::UntilRestart(_) => limits.push("Alfonso works until this computer restarts. Another setting on this computer then turns the change off again."),
+                Changed::StillOff => limits.push(format!(
+                    "Linux didn't {} the change, so {}.",
+                    if refused { "allow" } else { "keep" },
+                    without_protection(planned.app)
+                )),
+                Changed::UntilRestart(_) => limits.push(format!(
+                    "{} until this computer restarts. Another setting on this computer then turns the change off again.",
+                    if planned.app {
+                        "Alfonso works, and commands can use your saved keys,"
+                    } else {
+                        "Commands can use your saved keys"
+                    }
+                )),
             }
         }
     }
-    let mut limits: Vec<_> = limits.into_iter().map(str::to_owned).collect();
     if let Some(needed) = &planned.needed {
         if refused {
-            limits.push(format!("Linux didn't allow it. {STILL_WITHOUT_LIMITS}"));
+            limits.push(format!(
+                "Linux didn't allow it. {}",
+                LeftOver::Limits.problem()
+            ));
         } else {
             limits.extend(step_problem(needed, outcome, false));
         }
@@ -430,18 +470,22 @@ fn in_the_app(session: &SetupSession, planned: &Planned) {
 
 /// What works now, for the app.
 fn done(work: Work) -> String {
-    let mut text = match (work.rule, work.app_protection, work.step.is_some()) {
-        (true, true, true) => "CortexKit can ask whether it's you, Alfonso can work, and commands keep within their limits.",
-        (true, true, false) => "CortexKit can ask whether it's you, and Alfonso can work.",
-        (true, false, true) => "CortexKit can ask whether it's you, and commands keep within their limits.",
-        (false, true, true) => "Alfonso can work on this computer, and commands keep within their limits.",
-        (false, true, false) => "Alfonso can work on this computer.",
-        (true, false, false) => "CortexKit can ask whether it's you.",
-        (false, false, true) => "Commands keep within their limits on this computer.",
-        // Setup left out what was missing, or the module doesn't miss anything.
-        (false, false, false) => "Nothing to set up.",
-    }
-    .to_owned();
+    let parts: Vec<_> = [
+        (work.rule, "CortexKit can ask whether it's you"),
+        (work.app_protection && work.app, "Alfonso can work"),
+        (work.app_protection, "commands can use your saved keys"),
+        (work.step.is_some(), "commands keep within their limits"),
+    ]
+    .into_iter()
+    .filter_map(|(done, part)| done.then_some(part))
+    .collect();
+    let mut text = match parts.as_slice() {
+        // The module doesn't miss anything after all.
+        [] => "Nothing to set up.".into(),
+        [one] if work.rule => sentence(one),
+        [one] => sentence(&format!("{one} on this computer")),
+        [first @ .., last] => sentence(&format!("{}, and {last}", first.join(", "))),
+    };
     if work.app_protection {
         text.push(' ');
         text.push_str(APP_PROTECTION_EFFECT_IN_THE_APP);
@@ -507,15 +551,12 @@ fn step_problem(needed: &Needed, outcome: Option<Outcome>, terminal: bool) -> Op
 
 /// The app's person has a desktop. These sentences name no command, and don't
 /// speak about logins over SSH.
-fn app_sentence(missing: &Missing) -> &'static str {
-    match (&missing.prompt.state, missing.prompt.reason.as_deref()) {
-        (OperatorPromptState::PasswordMissing, _) => {
-            "Your account on this computer has no password, so CortexKit can't check whether it's you. Set one in the system's settings, under Users."
-        }
-        (_, Some(NO_POLKIT)) => {
-            "This Linux has no polkit, which asks for passwords, so nobody can confirm anything on this computer. Install the package polkitd or polkit, then run Setup again."
-        }
-        _ => "CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here.",
+fn app_sentence(missing: &Missing) -> String {
+    let text = LeftOver::Confirm(missing.clone()).text();
+    if missing.prompt.reason.as_deref() == Some(NO_POLKIT) {
+        format!("{text} The package is called polkitd or polkit. Then run Setup again.")
+    } else {
+        text
     }
 }
 
@@ -530,10 +571,10 @@ fn in_the_terminal(
     let work = planned.work();
     let mut lines = Vec::new();
     if let Some(prompt) = planned.prompt.as_ref().filter(|missing| !missing.rule) {
-        lines.push(format!("{NAME}: {}", prompt.prompt.message));
+        lines.push(format!("{VERIFY}: {}", prompt.prompt.message));
     }
     if planned.protection == Protection::Unavailable {
-        lines.push(format!("{APP}: {NO_APP_PROTECTION}"));
+        lines.push(format!("Alfonso: {NO_APP_PROTECTION}"));
     }
     if work.is_empty() {
         return (lines, true);
@@ -543,15 +584,17 @@ fn in_the_terminal(
             "Do it later with `{SETUP_COMMAND}`. It needs the administrator password once."
         );
         if work.rule {
-            lines.push(format!("{NAME}: {why}. {how}"));
+            lines.push(format!("{VERIFY}: {why}. {how}"));
         }
         if work.app_protection {
             lines.push(format!(
-                "{APP}: it won't work on this computer yet, and its window stays empty. {how}"
+                "{}: {} {how}",
+                planned.protection_name(),
+                LeftOver::Protection { app: work.app }.problem()
             ));
         }
         if work.step.is_some() {
-            lines.push(format!("{LIMITS}: {why}. {LIMITS_WHY} {how}"));
+            lines.push(format!("{LIMITS}: {why}. {} {how}", limits_why()));
         }
         lines
     };
@@ -603,7 +646,7 @@ fn in_the_terminal(
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
-            presentation::log(format!("{NAME}: {error}"));
+            presentation::log(format!("{VERIFY}: {error}"));
             let why = "not set up, because Linux didn't allow it";
             return (later(lines, why), false);
         }
@@ -611,8 +654,8 @@ fn in_the_terminal(
     let mut worked = true;
     if work.rule {
         lines.push(match missing() {
-            None => format!("{NAME}: set up"),
-            Some(left) => format!("{NAME}: {}", left.prompt.message),
+            None => format!("{VERIFY}: set up"),
+            Some(left) => format!("{VERIFY}: {}", left.prompt.message),
         });
     }
     if work.app_protection {
@@ -624,8 +667,9 @@ fn in_the_terminal(
             format!(". {APP_PROTECTION_EFFECT}")
         };
         lines.push(format!(
-            "{APP}: {}{effect}",
-            app_protection_result(&changed)
+            "{}: {}{effect}",
+            planned.protection_name(),
+            app_protection_result(&changed, planned.app)
         ));
     }
     if let Some(needed) = &planned.needed {
@@ -645,6 +689,7 @@ mod tests {
     use subc_control::operator_prompt::OperatorPrompt;
 
     /// `rule`, `alfonso` and `step` are the three things that can be missing.
+    /// Without Alfonso, the setting can still be missing: see [`only_keys`].
     fn planned(rule: bool, alfonso: bool, step: Option<&str>) -> Planned {
         Planned {
             prompt: rule.then(|| Missing {
@@ -658,8 +703,17 @@ mod tests {
             } else {
                 Protection::On
             },
+            app: alfonso,
             ask_module: true,
             needed: step.map(Needed::sample),
+        }
+    }
+
+    /// A computer without Alfonso whose setting is off.
+    fn only_keys(rule: bool, step: Option<&str>) -> Planned {
+        Planned {
+            protection: Protection::Off,
+            ..planned(rule, false, step)
         }
     }
 
@@ -684,8 +738,8 @@ mod tests {
             "   password. Without this, nobody can confirm anything on this computer.",
             "",
             "2. Let Alfonso work",
-            "   One Linux setting keeps other programs from changing Alfonso while it runs. Without",
-            "   it, Alfonso's window stays empty.",
+            "   One Linux setting keeps other programs from looking into a running one. Without it,",
+            "   your Fonsos' commands can't use your saved keys, and Alfonso's window stays empty.",
             "",
             "3. Keep commands within their limits",
             "   Setup installs bubblewrap, a small program from Ubuntu, with the rule that Ubuntu",
@@ -718,6 +772,41 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn without_alfonso_the_page_speaks_only_of_saved_keys() {
+        let page = question(&only_keys(false, None), None);
+        assert_eq!(
+            page.body[1..],
+            [
+                "Let commands use your saved keys",
+                "One Linux setting keeps other programs from looking into a running one. Without it, your Fonsos' commands can't use your saved keys.",
+            ]
+        );
+        for rule in [false, true] {
+            for step in [None, Some(DEBIAN)] {
+                let with = planned(rule, true, step).work();
+                let without = only_keys(rule, step).work();
+                assert!(without.app_protection);
+                for text in [purpose(without), done(without)] {
+                    assert!(!text.contains("Alfonso"), "{text}");
+                    assert!(text.contains("ommands can use your saved keys"), "{text}");
+                }
+                for text in [purpose(with), done(with)] {
+                    assert!(text.contains("Alfonso"), "{text}");
+                    assert!(text.contains("commands can use your saved keys"), "{text}");
+                }
+            }
+        }
+        assert_eq!(
+            done(only_keys(false, None).work()),
+            "Commands can use your saved keys on this computer. A debugger now needs administrator rights to look into a running program."
+        );
+        assert_eq!(
+            done(planned(true, true, Some(DEBIAN)).work()),
+            "CortexKit can ask whether it's you, Alfonso can work, commands can use your saved keys, and commands keep within their limits. A debugger now needs administrator rights to look into a running program."
+        );
+    }
+
     /// The app gets the same words as paragraphs, and never a command.
     #[test]
     fn the_app_and_the_terminal_say_the_same() {
@@ -737,12 +826,24 @@ mod tests {
                     assert_eq!(words(&app), words(&terminal));
                     assert!(app.title.chars().count() <= 80);
                     assert!(app.body.iter().all(|line| !line.is_empty()));
+                    let titles: Vec<_> = headings(&planned)
+                        .iter()
+                        .map(|line| {
+                            app.body[*line].trim_start_matches(|c: char| !c.is_alphabetic())
+                        })
+                        .collect();
+                    let things: Vec<_> = items(&planned, false)
+                        .iter()
+                        .map(|item| item.title)
+                        .collect();
+                    assert_eq!(titles, things);
                     assert!(app.body.iter().all(|line| line.chars().count() <= 500));
                     assert!(!words(&app).contains(['`', '/']));
                     // The full screen has room for 70 columns here.
                     assert!(terminal.body.iter().all(|line| line.chars().count() <= 70));
                     assert_eq!(words(&app).contains("pairing a phone"), rule);
                     assert_eq!(words(&app).contains("window stays empty"), alfonso);
+                    assert_eq!(words(&app).contains("your saved keys"), alfonso);
                     assert_eq!(words(&app).contains("bubblewrap"), step.is_some());
                 }
             }

@@ -66,8 +66,13 @@ fn the_wizard_refuses_with_the_text_ck_upgrade_check_prints() {
     let ck = PathBuf::from(env!("CARGO_BIN_EXE_ck-under-test"));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     // Nothing installed by ck setup, then a CortexKit program in the managed
-    // folder that ck setup didn't install.
-    for unowned in [false, true] {
+    // folder that ck setup didn't install, then a macOS that is too old, which
+    // is said before anything else.
+    for (unowned, old_macos) in [(false, false), (true, false), (true, true)] {
+        std::env::set_var(
+            "CK_TEST_MACOS_VERSION",
+            if old_macos { "14.7" } else { "15.0" },
+        );
         let root = ScratchDir::new(if unowned {
             "wizard-refusal-unowned"
         } else {
@@ -109,7 +114,12 @@ fn the_wizard_refuses_with_the_text_ck_upgrade_check_prints() {
             Some(refusal.as_str())
         );
         assert!(check.rows.is_empty() && check.stages.is_empty());
-        if unowned {
+        if old_macos {
+            assert_eq!(
+                refusal,
+                "CortexKit needs macOS 15 or newer. This Mac has macOS 14.7. Update macOS in System Settings, General, Software Update, then update CortexKit again."
+            );
+        } else if unowned {
             assert!(
                 refusal.contains("~/.local/share/cortexkit/bin/ck-aft"),
                 "{refusal}"

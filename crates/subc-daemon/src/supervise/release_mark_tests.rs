@@ -109,6 +109,38 @@ impl Computer {
         fs::rename(staged, &self.release.spec.program).unwrap();
     }
 
+    /// Put the installed program into an app of its own, with a link in its place, as
+    /// `ck` does with a module that comes as an app.
+    #[cfg(target_os = "macos")]
+    fn put_into_app(&self) {
+        let program = &self.release.spec.program;
+        let name = program.file_name().unwrap().to_str().unwrap();
+        let app = program.with_file_name("Module A.app");
+        let inside = app.join("Contents/MacOS").join(name);
+        fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        fs::create_dir(app.join("Contents/Resources")).unwrap();
+        fs::write(app.join("Contents/Resources/notices.txt"), "notices").unwrap();
+        fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.cortexkit.module-a</string><key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#
+            ),
+        )
+        .unwrap();
+        fs::rename(program, &inside).unwrap();
+        assert!(std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .status()
+            .unwrap()
+            .success());
+        std::os::unix::fs::symlink(
+            PathBuf::from("Module A.app/Contents/MacOS").join(name),
+            program,
+        )
+        .unwrap();
+    }
+
     /// Our list entry for the installed program.
     fn entry(&self, version: serde_json::Value) -> serde_json::Value {
         let program = &self.release.spec.program;
@@ -175,6 +207,22 @@ impl Computer {
         self.owner().mark_ready(&running.spawn).unwrap();
         running
     }
+}
+
+/// codesign writes the hashes of an app's `Info.plist` and of its resources into the
+/// app's program. Both files lie outside the program.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_release_in_an_app_of_its_own_starts_and_is_marked() {
+    let computer = computer!(a_release_in_an_app_of_its_own_starts_and_is_marked);
+    computer.install("1.0.0");
+    computer.put_into_app();
+    computer.keep(10, json!({"widget": computer.entry(json!("1.0.0"))}));
+    computer.release.approve_program();
+
+    let running = computer.start_ready(39).await;
+    running.is_marked();
+    running.stop().await;
 }
 
 /// An update: the new version gets its mark with the settings that were active

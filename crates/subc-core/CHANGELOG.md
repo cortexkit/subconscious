@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.25.37
+
+- macOS: a part of CortexKit that comes as an app of its own is recognised as CortexKit's own. Until now the vault refused it, and `ck doctor` said that it isn't the version that CortexKit installed.
+- Linux: for an account without a password, `ck setup operator-prompt` and `ck doctor` name both steps: set a password, then run `ck setup operator-prompt`.
+- Linux: Alfonso's icon in the applications menu runs the app's own launcher when the app brings one. An Alfonso that is open already comes to the front, and the app also opens when the CortexKit service doesn't run. Before, the icon did nothing then.
+- Windows: the shortcut in the Start menu carries the name by which the taskbar knows Alfonso, so that a pinned Alfonso and the open one share a button.
+- The setup stream names the headings of the page for the administrator's password in `headings`.
+- When setup updates an older CortexKit first, the stream names each step once and in one style, and a part ends with what the update did. After a failed update that changed nothing, it says so once.
+- Linux: when you forgot the password of a vault that was never used, plain `ck setup` offers to start again with an empty one, for example after a setup that was cut off before the recovery key. It asked for the password again and again. Nothing happens without your yes. The old vault moves aside, and setup goes on as on a new computer. An older Credential Vault doesn't say whether it was ever used, and then setup makes no offer.
+- Linux: the summary of setup no longer says that your vault asks for its password after a logout. It asks only after a restart of the computer.
+- After a wrong password, `ck setup` and `ck upgrade` say what helps when you forgot it: your recovery key, with the commands to copy, or `ck setup` for a vault that was never used.
+- Linux: setup and `ck setup operator-prompt` offer to change `kernel.yama.ptrace_scope` on every computer where it is 0, also on a server without Alfonso. Red Hat, Rocky Linux, AlmaLinux and Debian start with it. Without the change, your Fonsos' commands can't use your saved keys, and until now nobody said so. The page, its result and the printed commands name saved keys, and Alfonso only where it is installed.
+- `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Code Tools finds the same (`aft.saved_keys`), it stands in the report once.
+- `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished` (`null` when `ck` can't say): each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.
+- `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
+- `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings protection is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
+- Windows and Linux: Alfonso opens after an update was taken back. The installed Alfonso stays as it is then, but the older release list came back, which doesn't know a newer Alfonso, and the service refused to open the app until the next update.
+- macOS: CortexKit needs macOS 15 or newer. On an older one, the install script, `ck setup` and `ck upgrade` say so before they download or change anything, and how to go on. It is also said by `ck upgrade --check` and `--dry-run`, by the update report, and in the streams that apps read, with the code `macos_too_old`. If the version can't be read, setup and updates go on and note it in their log. `ck upgrade --undo` and `ck setup --uninstall` work on every macOS.
+- macOS: `ck doctor` warns when macOS is older than 15.
+- macOS: the apps of the service and of the menu say that they need macOS 15.
+- An update that you didn't confirm says so, and nothing else. With an older service it could say that the update couldn't start and to try again later.
+- `ck doctor` no longer reports its own checks as load of the CortexKit service. If the service was busy while they ran, doctor measures again afterwards.
+- macOS: `ck doctor` no longer says now and then that a healthy part's check "exited without a report". macOS ended the check's process before it had started.
+- `ck upgrade` and its help no longer mention `ck upgrade --undo`, and an update no longer ends with a line about undo. `ck upgrade --undo` itself and `ck doctor` work as before.
+
 ## 0.25.36
 
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.

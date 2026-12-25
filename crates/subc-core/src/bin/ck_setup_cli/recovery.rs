@@ -7,7 +7,11 @@ use std::time::Duration;
 use ck_ui::setup::Question;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use subc_core::setup::{callosum, presentation, ModuleControl};
+use subc_core::setup::{
+    callosum,
+    left_over::{LeftOver, RecoveryKey, MAKE_RECOVERY_KEY},
+    presentation, ModuleControl,
+};
 
 use presentation::{SetupEvent, SetupSession};
 
@@ -19,11 +23,6 @@ const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
 const CONFLICT: &str =
     "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
-const APP_NOT_SET_UP: &str = "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.";
-const APP_CONFLICT: &str =
-    "Your computers keep different recovery keys. Open Sign-ins & keys in Alfonso to see which.";
-const APP_PENDING: &str =
-    "A recovery key change isn't finished yet. Open Sign-ins & keys in Alfonso to see it.";
 const NEEDS_TERMINAL: &str = "Run the recovery key command in a terminal.";
 const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
 const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
@@ -196,14 +195,23 @@ impl Summary {
 
     fn stream_note(self) -> SetupEvent {
         let (kind, line) = match self {
-            Self::Created | Self::Imported | Self::Kept => ("text", self.line()),
-            Self::NotNow | Self::NotSetUp => ("recovery_key", APP_NOT_SET_UP),
-            Self::Pending { .. } => ("recovery_key", APP_PENDING),
-            Self::Conflict => ("recovery_key", APP_CONFLICT),
+            Self::Created | Self::Imported | Self::Kept => ("text", self.line().into()),
+            Self::NotNow | Self::NotSetUp => (
+                "recovery_key",
+                format!("Recovery key: not set up yet. {MAKE_RECOVERY_KEY}"),
+            ),
+            Self::Pending { .. } => (
+                "recovery_key",
+                LeftOver::RecoveryKey(RecoveryKey::ChangePending).text(),
+            ),
+            Self::Conflict => (
+                "recovery_key",
+                LeftOver::RecoveryKey(RecoveryKey::Conflict).text(),
+            ),
         };
         SetupEvent::StreamNote {
             kind,
-            line: line.into(),
+            line,
             lines: Vec::new(),
         }
     }
@@ -570,26 +578,7 @@ impl<'a> Offer<'a> {
     }
 
     fn devices_report(&self) -> Option<Value> {
-        use super::super::{discover_connection_file, policy_root_cli, CkClient};
-
-        bounded(Duration::from_secs(5), async {
-            let mut client = CkClient::connect(discover_connection_file(self.connection).ok()?)
-                .await
-                .ok()?;
-            let route =
-                policy_root_cli::open_management(&mut client, callosum::MODULE, "setup-recovery")
-                    .await
-                    .ok()?;
-            let result = client
-                .route_request_value(
-                    route,
-                    json!({"method": callosum::DEVICES_READ, "params": {}}),
-                )
-                .await;
-            client.route_goodbye(route).await;
-            result.ok()
-        })
-        .flatten()
+        bounded(Duration::from_secs(5), read_devices(self.connection)).flatten()
     }
 
     fn healthy(&self, timeout: Duration) -> bool {
@@ -831,6 +820,68 @@ impl<'a> Offer<'a> {
         }
         Err("The Credential Vault did not report healthy within 60 seconds. Run \"ck health claustrum\" to check it.".into())
     }
+}
+
+async fn read_devices(connection: Option<&Path>) -> Option<Value> {
+    use super::super::{discover_connection_file, policy_root_cli, CkClient};
+
+    let mut client = CkClient::connect(discover_connection_file(connection).ok()?)
+        .await
+        .ok()?;
+    let route = policy_root_cli::open_management(&mut client, callosum::MODULE, "setup-recovery")
+        .await
+        .ok()?;
+    let result = client
+        .route_request_value(
+            route,
+            json!({"method": callosum::DEVICES_READ, "params": {}}),
+        )
+        .await;
+    client.route_goodbye(route).await;
+    result.ok()
+}
+
+/// Why this computer has no finished recovery key, or `None` if it has one or
+/// nobody can tell. `program` is the vault's own, and the vault must run and be
+/// open: without it, the program looks for the vault's key itself, for which the
+/// system could open a window. Dropping the future ends the program.
+pub(in super::super) async fn what_is_missing(
+    program: &Path,
+    connection: &Path,
+) -> Option<RecoveryKey> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(["status", "--json"])
+        .env("SUBC_CONNECTION_FILE", connection)
+        .env_remove(subc_client_rs::terminal_confirm::AGENT_ENV)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let output = command.output().await.ok()?;
+    let status: Status = output
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&output.stdout).ok())
+        .flatten()?;
+    if status.recovery_key_id.0.is_some() && !status.recovery_change_pending {
+        return None;
+    }
+    // It only decides which command the terminal names.
+    let devices = tokio::time::timeout(Duration::from_millis(500), read_devices(Some(connection)))
+        .await
+        .ok()
+        .flatten();
+    left_over(&status, membership(devices.as_ref(), true))
+}
+
+fn left_over(status: &Status, membership: Membership) -> Option<RecoveryKey> {
+    Some(match decide(Some(status), true, membership) {
+        Decision::Kept => return None,
+        Decision::Pending { .. } => RecoveryKey::ChangePending,
+        Decision::Conflict => RecoveryKey::Conflict,
+        Decision::Create | Decision::CreateLater => RecoveryKey::Nowhere,
+        Decision::Import(id) => RecoveryKey::Elsewhere(id.into()),
+        Decision::ImportLater | Decision::Unheard => RecoveryKey::Unheard,
+    })
 }
 
 fn later_line(membership: Membership) -> &'static str {

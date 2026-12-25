@@ -27,6 +27,7 @@ fn phone() -> PhoneSurface {
         channel_registered: true,
         program_admitted: true,
         active_registration: true,
+        keeps_cards: false,
     }
 }
 

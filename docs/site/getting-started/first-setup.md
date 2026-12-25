@@ -21,7 +21,7 @@ The plan lists each program to install and numbers the steps, such as downloadin
 
 On a first install, `ck setup` asks these questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.
 
-If this computer has an older CortexKit that setup can't build on, setup starts with one more question: **Update CortexKit first?** Choose **Update** to update it and go on, or **Cancel** to stop without making changes. The update is the one that [`ck upgrade`](../using-ck/update-and-undo.md) does, and you can undo it in the same way.
+If this computer has an older CortexKit that setup can't build on, setup starts with one more question: **Update CortexKit first?** Choose **Update** to update it and go on, or **Cancel** to stop without making changes. The update is the one that [`ck upgrade`](../using-ck/update.md) does.
 
 1. On a computer with a desktop: **Install the Alfonso app, too?** In [Alfonso](./alfonso.md) you talk to your Fonsos and answer their questions. The question names the size of the download. With **Yes**, setup installs the app in the same run. After a **No**, setup doesn't ask again; `ck setup alfonso-desktop` installs the app at any time.
 2. After it shows the plan: **Install CortexKit?** Choose **Install** to go ahead or **Cancel** to stop without making changes.
@@ -103,7 +103,15 @@ During setup, this can happen when the first computer becomes the hub, or when a
 When setup is done, it prints `Done.` It then names what is still missing:
 
 - `Alfonso isn't installed.` on a computer that can have the app, with the command that installs it.
-- `No safety level is chosen yet.` when nobody could be asked for one. `ck safety set balanced` sets the recommended one.
+- `No safety level is chosen yet` when nobody could be asked for one. `ck safety set balanced` sets the recommended one.
+
+You can look again at any later time, also after a restart:
+
+```sh
+ck stack status
+```
+
+If something is still missing, it ends with a list that begins with `Not finished yet:`. Each line says what doesn't work now, for example `Saved keys: Your Fonsos' commands can't use your saved keys.` Run `ck setup` again to finish it. It asks only about what is missing. For the few things that setup doesn't do itself, such as opening a locked vault, the line names the command.
 
 After a first install, it also prints how to connect an agent:
 

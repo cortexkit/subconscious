@@ -5,7 +5,7 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, S
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 27] = [
+pub const FRAMES: [&str; 29] = [
     "setup-confirm-120x36",
     "setup-working-120x36",
     "setup-question-120x36",
@@ -27,6 +27,8 @@ pub const FRAMES: [&str; 27] = [
     "setup-password-short-80x24",
     "setup-unlock-120x36",
     "setup-kept-vault-120x36",
+    "setup-unlock-forgotten-80x24",
+    "setup-kept-vault-forgotten-80x24",
     "setup-checklist-tick-100x30",
     "setup-checklist-untick-100x30",
     "setup-checklist-locked-100x30",
@@ -259,6 +261,39 @@ pub fn view(name: &str) -> SetupView {
             ]);
             let mut form = PasswordForm::unlock_kept_vault();
             form.paste("correct horse");
+            view.password = Some(form.page());
+        }
+        "setup-unlock-forgotten-80x24" => {
+            view.header.clear();
+            let note = [
+                "Forgot it? You need your recovery key. In another terminal, run:",
+                "  ck module stop claustrum",
+                "  ck auth recover --data-dir ~/.local/share/cortexkit/claustrum",
+                "  ck module start claustrum",
+            ]
+            .map(String::from);
+            let form = PasswordForm::unlock_vault()
+                .with_status(ck_ui::setup::PASSWORD_WRONG)
+                .with_note(&note);
+            view.password = Some(form.page());
+        }
+        "setup-kept-vault-forgotten-80x24" => {
+            view.rows = rows([
+                running,
+                (Working, "protecting credentials"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+                (Waiting, "waiting"),
+            ]);
+            let note = [
+                "Forgot it? You need your recovery key. Run this in another terminal while Setup waits here:",
+                "  ck auth recover --data-dir ~/.local/share/cortexkit/claustrum",
+            ]
+            .map(String::from);
+            let form = PasswordForm::unlock_kept_vault()
+                .with_status(ck_ui::setup::PASSWORD_WRONG)
+                .with_note(&note);
             view.password = Some(form.page());
         }
         other => panic!("no setup frame named {other}"),

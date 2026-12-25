@@ -1,0 +1,700 @@
+//! `unfinished` of `ck stack status`: what a setup left undone, looked up at a later
+//! time, and what another `ck setup --stream` does about it. The computer is a folder
+//! of the test, and one stand-in for the service answers both commands.
+
+use super::*;
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+/// Answers a request by its name, as often and in whatever order it comes.
+type Answers = Arc<dyn Fn(&str, &Value) -> Option<Value> + Send + Sync>;
+
+struct Service {
+    connection: PathBuf,
+    asked: Arc<Mutex<Vec<String>>>,
+    _folder: TempDir,
+}
+
+impl Service {
+    async fn start(name: &str, answers: Answers) -> Self {
+        use subc_transport::connection_file;
+        let folder = TempDir::new(name);
+        let connection = folder.join("subc-conn.json");
+        let tcp = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let info = ConnectionInfo {
+            schema: SCHEMA_VERSION,
+            wire_version: Some(PROTOCOL_VERSION),
+            endpoints: vec![Endpoint {
+                host: std::net::Ipv4Addr::LOCALHOST.to_string(),
+                port: tcp.local_addr().unwrap().port(),
+            }],
+            key: generate_key().unwrap(),
+            daemon_id: generate_daemon_id().unwrap(),
+            pid: std::process::id(),
+            daemon_ver: "stand-in".into(),
+        };
+        // Settings are read over the socket that only this account reaches.
+        let socket = folder.join("s.sock");
+        let unix = tokio::net::UnixListener::bind(&socket).unwrap();
+        connection_file::write_atomic_with_local_endpoint(
+            &connection,
+            &info,
+            Some(&connection_file::LocalEndpoint::Unix { path: socket }),
+        )
+        .unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let service = (info, answers, Arc::clone(&asked));
+        tokio::spawn({
+            let service = service.clone();
+            async move {
+                while let Ok((stream, _)) = tcp.accept().await {
+                    tokio::spawn(serve(stream, service.clone()));
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = unix.accept().await {
+                tokio::spawn(serve(stream, service.clone()));
+            }
+        });
+        Self {
+            connection,
+            asked,
+            _folder: folder,
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+async fn serve(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin + Send,
+    (info, answers, asked): (ConnectionInfo, Answers, Arc<Mutex<Vec<String>>>),
+) {
+    let known = subc_transport::authenticate_server(
+        &mut stream,
+        &info.key,
+        &info.daemon_id,
+        &info.daemon_ver,
+        TIMEOUT,
+    )
+    .await;
+    if known.is_err() {
+        return;
+    }
+    while let Ok(Some(request)) = subc_transport::read_frame(&mut stream).await {
+        if request.header.ty != FrameType::Request {
+            continue;
+        }
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let name = body["op"].as_str().or(body["method"].as_str()).unwrap();
+        asked.lock().unwrap().push(name.to_owned());
+        let answer = if name == "route.open" {
+            Some(json!({"op": "route.open", "route_channel": 42, "route_epoch": 7}))
+        } else {
+            answers(name, &body)
+        };
+        let (kind, answer) = match answer {
+            // The service is there and never answers.
+            Some(Value::Null) => continue,
+            Some(answer) => (FrameType::Response, answer),
+            None => (
+                FrameType::Error,
+                json!({"code": "unknown_op", "message": "not in this test"}),
+            ),
+        };
+        let frame = Frame::build_with_version(
+            request.header.ver,
+            kind,
+            request.header.flags,
+            request.header.channel,
+            request.header.epoch,
+            request.header.corr,
+            serde_json::to_vec(&answer).unwrap(),
+        )
+        .unwrap();
+        if subc_transport::write_frame(&mut stream, &frame)
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// How the parts of the computer are that the service knows.
+#[derive(Clone, Copy)]
+struct State {
+    locked: bool,
+    level: Option<&'static str>,
+    /// Somebody was asked for a safety level.
+    asked: bool,
+    /// The search models are on this computer.
+    models: bool,
+}
+
+const GOOD: State = State {
+    locked: false,
+    level: Some("balanced"),
+    asked: true,
+    models: true,
+};
+
+fn answers(state: State) -> Answers {
+    Arc::new(move |name, body| {
+        Some(match name {
+            "supervisor.list" => json!({"op": name, "generation": 1, "modules": []}),
+            "supervisor.authorize_module_control" => json!({"op": name, "required": false}),
+            "supervisor.health_probe" => {
+                let mut report =
+                    json!({"op": name, "module_id": body["module_id"], "status": "ok"});
+                if state.locked && body["module_id"] == "claustrum" {
+                    report["status"] = json!("degraded");
+                    report["metrics"] = json!({"locked": "password_needed"});
+                }
+                report
+            }
+            "server.describe" => json!({"op": name, "subc_ops": [
+                "config.safety_question", "config.safety_asked",
+            ]}),
+            "config.safety_levels" => json!({
+                "op": name, "stamped": false, "matches": state.level, "nearest": "open",
+                "differs": [], "entries": [{
+                    "module_id": "daemon", "display_name": "CortexKit service",
+                    "path": "/settings_changes", "current": "no_prompt",
+                    "matched_levels": ["open"], "levels": {},
+                }],
+            }),
+            "config.safety_question" => json!({"op": name, "asked": state.asked, "texts": {}}),
+            "config.safety_asked" => json!({"op": name, "asked": true}),
+            "callosum.devices_read" => {
+                json!({"hub": null, "self": {"fingerprint": "local"}, "devices": []})
+            }
+            "models.catalog" => json!({"models": [{
+                "id": "qwen3-embedding-0.6b", "name": "Qwen3 Embedding 0.6B", "task": "embed",
+                "download_bytes": 1203010848,
+                "install_state": if state.models { "installed" } else { "not_installed" },
+                "backends": [{"runnable": true}],
+            }]}),
+            _ => return None,
+        })
+    })
+}
+
+struct Computer {
+    fixture: SetupFixture,
+    index: SignedIndex,
+}
+
+impl Computer {
+    /// Everything is set up here.
+    fn new(name: &str) -> Self {
+        let fixture = installed(name);
+        let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+        let computer = Self { fixture, index };
+        computer.write(
+            "etc/os-release",
+            "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID=\"12\"\n",
+        );
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "1\n");
+        computer.recovery_key(r#""recovery_key_id":"0123456789abcdef0123456789abcdef""#);
+        computer.code_tools("printf '{\"schema\":\"ck.doctor-check/v1\",\"findings\":[]}\\n'");
+        computer
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.fixture._root.path().join("system").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn program(&self, name: &str) -> PathBuf {
+        self.fixture.data_home.join("cortexkit/bin").join(name)
+    }
+
+    /// The vault's program, which notes each look at its status. `differs` replaces
+    /// members of an answer that otherwise says that there is no key anywhere.
+    fn recovery_key(&self, differs: &str) {
+        let mut status = json!({
+            "recovery_key_id": null, "recovery_change_pending": false,
+            "fleet_recovery_key_id": null, "fleet_recovery_key_conflict": false,
+        });
+        let differs: Value = serde_json::from_str(&format!("{{{differs}}}")).unwrap();
+        for (name, value) in differs.as_object().unwrap() {
+            status[name] = value.clone();
+        }
+        write_executable(
+            &self.program("ck-auth"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = status ]; then echo x >>'{}'; echo '{status}'; exit 0; fi\nexec '{}' \"$@\"\n",
+                self.status_looks().display(),
+                env!("CARGO_BIN_EXE_vault-cli-fixture"),
+            ),
+        );
+    }
+
+    fn status_looks(&self) -> PathBuf {
+        self.fixture._root.path().join("status-looks")
+    }
+
+    fn code_tools(&self, check: &str) {
+        write_executable(
+            &self.program("ck-aft"),
+            &format!("#!/bin/sh\n[ \"$1 $2\" = 'doctor check' ] || exit 2\n{check}\n"),
+        );
+    }
+
+    fn bubblewrap_is_missing(&self) {
+        self.code_tools(
+            r#"printf '{"schema":"ck.doctor-check/v1","findings":[{"id":"sandbox.bubblewrap_unavailable","severity":"warning","summary":"Commands are not kept within their limits","evidence":[],"fix":{"class":"none","needs_stop":false},"setup_step":{"id":"aft.bubblewrap"}}]}\n'"#,
+        );
+    }
+
+    fn command(&self, prompt: &str, service: Option<&Service>, args: &[&str]) -> Command {
+        let mut command = stream_command(&self.fixture, &self.index, args);
+        command
+            .env(
+                "CK_TEST_SYSTEM_ROOT",
+                self.fixture._root.path().join("system"),
+            )
+            .env("CK_TEST_OPERATOR_PROMPT", prompt)
+            .env("CK_TEST_OPERATOR_PROMPT_INSTALL", "must not run");
+        if let Some(service) = service {
+            command.env("SUBC_CONNECTION_FILE", &service.connection);
+        }
+        command
+    }
+
+    fn status(&self, prompt: &str, service: Option<&Service>) -> Vec<Value> {
+        let unfinished = self.unfinished(prompt, service);
+        unfinished
+            .as_array()
+            .unwrap_or_else(|| panic!("no list: {unfinished}"))
+            .clone()
+    }
+
+    /// The list, or null when `ck` can't say whether anything is missing.
+    fn unfinished(&self, prompt: &str, service: Option<&Service>) -> Value {
+        let output = self
+            .command(prompt, service, &["stack", "status", "--json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["unfinished"].take()
+    }
+
+    /// Another run, as the app starts it, in which nobody answers anything but
+    /// "Install".
+    fn stream(&self, prompt: &str, service: Option<&Service>) -> Vec<Value> {
+        let args = ["setup", "--stream", "--first-computer"];
+        let mut run = SetupRun::new(&mut self.command(prompt, service, &args));
+        loop {
+            let event = run.next();
+            match (event["type"].as_str().unwrap(), event["kind"].as_str()) {
+                ("question", Some("confirm_plan")) => run.answer(&event, Some(0)),
+                ("question", _) => run.answer(&event, None),
+                ("secret_needed", _) => {
+                    run.send(json!({"type":"secret", "id":event["id"], "words":null}));
+                }
+                ("summary", _) => return run.finish(0, None),
+                ("end", _) => panic!("ended early: {:?}\n{}", run.captured, run.log()),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `component`, `name` and `in_setup` of each entry.
+fn rows(left: &[Value]) -> Vec<(&str, &str, bool)> {
+    left.iter()
+        .map(|row| {
+            assert_eq!(row.as_object().unwrap().len(), 4, "{row}");
+            assert!(row["text"].as_str().unwrap().ends_with('.'), "{row}");
+            (
+                row["component"].as_str().unwrap(),
+                row["name"].as_str().unwrap(),
+                row["in_setup"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Whether the run says something about `component` that a person can act on: a row
+/// that it works on, or a question.
+fn takes_up(run: &[Value], component: &str) -> bool {
+    let question = match component {
+        "synapse" => "search_models",
+        other => other,
+    };
+    let planned = run.iter().find(|line| line["type"] == "plan").unwrap()["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|part| part["component"] == component && part["action"] != "keep");
+    planned || run.iter().any(|line| line["kind"] == question)
+}
+
+/// The rule behind `in_setup`: a second run takes up each entry that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_run_takes_up_everything_that_has_in_setup() {
+    let computer = Computer::new("unfinished-all");
+    let state = State {
+        level: None,
+        asked: false,
+        models: false,
+        ..GOOD
+    };
+    let service = Service::start("unf-all", answers(state)).await;
+    // The first run installs Local AI Engine, and the person leaves every question.
+    computer.stream("ready", Some(&service));
+
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    computer.bubblewrap_is_missing();
+    let left = computer.status("rule", Some(&service));
+    assert_eq!(
+        rows(&left),
+        [
+            ("operator_prompt", "Verify it's you", true),
+            ("operator_prompt", "Saved keys", true),
+            ("operator_prompt", "Limits for commands", true),
+            ("safety_level", "Safety level", true),
+            ("synapse", "Local AI Engine", true),
+        ],
+        "{left:#?}"
+    );
+    let again = computer.stream("rule", Some(&service));
+    for (component, name, _) in rows(&left) {
+        assert!(takes_up(&again, component), "{name}: {again:#?}");
+    }
+    let page = again
+        .iter()
+        .find(|line| line["kind"] == "operator_prompt")
+        .unwrap();
+    assert_eq!(
+        page["title"],
+        "Three things that only an administrator can allow"
+    );
+    // Setup's last word about the page is made of the same sentences.
+    let not_now = again
+        .iter()
+        .find(|line| line["state"] == "not_now")
+        .unwrap();
+    for text in [&left[1]["text"], &left[2]["text"]] {
+        assert!(
+            not_now["text"]
+                .as_str()
+                .unwrap()
+                .contains(text.as_str().unwrap()),
+            "{text} isn't in {not_now}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_left_where_everything_is_set_up_or_was_declined() {
+    let computer = Computer::new("unfinished-none");
+    let service = Service::start("unf-none", answers(GOOD)).await;
+    assert_eq!(computer.status("ready", Some(&service)), [] as [Value; 0]);
+    // Somebody was asked for a level and chose none.
+    let declined = State {
+        level: None,
+        ..GOOD
+    };
+    let service = Service::start("unf-declined", answers(declined)).await;
+    assert_eq!(computer.status("ready", Some(&service)), [] as [Value; 0]);
+    // Nothing that setup does changes these two.
+    let without = computer.fixture._root.path().join("system/proc");
+    fs::remove_dir_all(without).unwrap();
+    assert_eq!(computer.status("ready", Some(&service)), [] as [Value; 0]);
+    let output = computer
+        .command("ready", Some(&service), &["stack", "status"])
+        .output()
+        .unwrap();
+    assert!(!text(&output.stdout).contains("Not finished yet"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_vaults_own_matters_are_done_elsewhere() {
+    let computer = Computer::new("unfinished-vault");
+    let service = Service::start("unf-vault", answers(GOOD)).await;
+    for (differs, starts, command) in [
+        (
+            "",
+            "This computer has no recovery key yet",
+            "ck auth recovery-key create",
+        ),
+        (
+            r#""fleet_recovery_key_id":"fedcba9876543210fedcba9876543210""#,
+            "This computer has no recovery key yet",
+            "ck auth recovery-key import --expect-id fedcba9876543210fedcba9876543210",
+        ),
+        (
+            r#""recovery_change_pending":true"#,
+            "A recovery key change isn't finished yet.",
+            "ck auth status",
+        ),
+        (
+            r#""fleet_recovery_key_conflict":true"#,
+            "Your computers keep different recovery keys.",
+            "ck auth status",
+        ),
+    ] {
+        computer.recovery_key(differs);
+        let left = computer.status("ready", Some(&service));
+        assert_eq!(rows(&left), [("recovery_key", "Recovery key", false)]);
+        let said = left[0]["text"].as_str().unwrap();
+        assert!(said.starts_with(starts), "{said}");
+        assert!(said.contains("Sign-ins & keys"), "{said}");
+        let output = computer
+            .command("ready", Some(&service), &["stack", "status"])
+            .output()
+            .unwrap();
+        let shown = text(&output.stdout);
+        let block = shown.split_once("Not finished yet:\n").unwrap().1;
+        assert!(block.contains(&format!("Run `{command}`.")), "{shown}");
+        assert!(!block.contains("ck setup"), "{shown}");
+    }
+    // The stream says where, and doesn't ask: the app makes the key itself.
+    computer.recovery_key("");
+    let run = computer.stream("ready", Some(&service));
+    assert!(run
+        .iter()
+        .any(|line| line["type"] == "summary_note" && line["kind"] == "recovery_key"));
+    assert!(run.iter().all(|line| line["type"] != "secret_needed"));
+
+    // While it's locked, only that counts, and the stream can't open it.
+    let locked = State {
+        locked: true,
+        ..GOOD
+    };
+    let service = Service::start("unf-locked", answers(locked)).await;
+    let left = computer.status("ready", Some(&service));
+    assert_eq!(rows(&left), [("claustrum", "Credential Vault", false)]);
+    let args = ["setup", "--stream", "--first-computer"];
+    let run = SetupRun::new(&mut computer.command("ready", Some(&service), &args));
+    let run = run.finish(1, None);
+    assert!(run.iter().any(|line| line["code"] == "vault_locked"));
+}
+
+/// Without a running service, the vault's program would look for the vault's key
+/// itself, and the system could open a window for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_service_the_vaults_program_is_not_started() {
+    let computer = Computer::new("unfinished-offline");
+    computer.recovery_key("");
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let output = computer
+        .command("rule", None, &["stack", "status", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        rows(report["unfinished"].as_array().unwrap()),
+        [
+            ("operator_prompt", "Verify it's you", true),
+            ("operator_prompt", "Saved keys", true),
+        ]
+    );
+    assert!(!computer.status_looks().exists());
+    stack_vectors::sample("status-unfinished", output, 0, |stdout| stdout);
+}
+
+#[test]
+fn a_quick_status_does_not_look_and_starts_no_module_program() {
+    let computer = Computer::new("unfinished-quick");
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let started = computer.fixture._root.path().join("started");
+    computer.code_tools(&format!("echo x >'{}'", started.display()));
+    for (arguments, looks) in [
+        (&["stack", "status", "--quick", "--json"][..], false),
+        (&["stack", "status", "--json"], true),
+    ] {
+        let output = computer.command("rule", None, arguments).output().unwrap();
+        assert_exit(&output, 0);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        // Without a look nobody knows, and that is no "nothing is missing".
+        assert_eq!(report["unfinished"].is_null(), !looks, "{report}");
+        assert_eq!(started.exists(), looks);
+    }
+}
+
+/// What is slow is left out, and the rest comes in time. Nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_look_ends_in_time_and_writes_nothing() {
+    let computer = Computer::new("unfinished-slow");
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let ended = computer.fixture._root.path().join("ended");
+    computer.code_tools(&format!("sleep 20; echo x >'{}'", ended.display()));
+    let service = Service::start(
+        "unf-slow",
+        Arc::new(|name, _| match name {
+            "supervisor.list" => Some(json!({"op": name, "generation": 1, "modules": []})),
+            _ => Some(Value::Null),
+        }),
+    )
+    .await;
+    let files = |root: &Path| vault_password::files(root);
+    let before = (
+        files(&computer.fixture.home),
+        files(&computer.fixture.tools),
+    );
+    let started = Instant::now();
+    let output = computer
+        .command(
+            "rule",
+            Some(&service),
+            &["stack", "status", "--json", "--timeout", "3"],
+        )
+        .output()
+        .unwrap();
+    let took = started.elapsed();
+    assert_exit(&output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        rows(report["unfinished"].as_array().unwrap()),
+        [
+            ("operator_prompt", "Verify it's you", true),
+            ("operator_prompt", "Saved keys", true),
+        ]
+    );
+    // Three seconds for the look, and the rest for a slow computer. Neither the
+    // module's 20 seconds nor a request's own limit would fit.
+    assert!(took < Duration::from_secs(9), "it took {took:?}");
+    assert_eq!(
+        before,
+        (
+            files(&computer.fixture.home),
+            files(&computer.fixture.tools)
+        )
+    );
+    // It asked, and no request changes anything.
+    let asked = service.asked();
+    assert!(
+        asked.contains(&"config.safety_levels".to_owned()),
+        "{asked:?}"
+    );
+    for name in &asked {
+        assert!(
+            [
+                "supervisor.list",
+                "supervisor.health_probe",
+                "config.safety_levels",
+            ]
+            .contains(&name.as_str()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_setup_that_was_cut_off_is_finished_by_the_next_run() {
+    let computer = Computer::new("unfinished-cut-off");
+    let archive = stored_zip(&[
+        ("ck-mc", b"#!/bin/sh\necho 'ck-mc ck-mc-alpha.22464bf2'\n"),
+        ("THIRD-PARTY-NOTICES.md", b"A license notice."),
+    ]);
+    let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
+    let point = "program-placed-before-notices";
+    install_crashes::kill_at(
+        computer.fixture.command(&index, &["setup", "mc"]),
+        &computer.fixture._root.path().join(point),
+        point,
+    );
+    let left = computer.status("ready", None);
+    assert_eq!(rows(&left), [("core", "CortexKit", true)], "{left:?}");
+
+    // The app's button starts setup without naming a part.
+    let mut run = SetupRun::new(&mut stream_command(
+        &computer.fixture,
+        &index,
+        &["setup", "--stream", "--first-computer"],
+    ));
+    let plan = run.event("plan");
+    assert!(plan["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|part| part["component"] == "core"));
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    loop {
+        let event = run.next();
+        match event["type"].as_str().unwrap() {
+            "question" => run.answer(&event, None),
+            "summary" => break,
+            "end" => panic!("ended early: {:?}\n{}", run.captured, run.log()),
+            _ => {}
+        }
+    }
+    run.finish(0, None);
+    // Without a service nobody can say more than that nothing is left of the
+    // setup that was cut off.
+    assert_eq!(computer.unfinished("ready", None), Value::Null);
+    assert!(computer.program("ck-mc").is_file());
+}
+
+#[test]
+fn a_vault_that_is_not_installed_is_in_the_next_plan() {
+    let computer = Computer::new("unfinished-no-vault");
+    for program in ["ck-auth", "ck-claustrum"] {
+        fs::remove_file(computer.program(program)).unwrap();
+    }
+    let left = computer.status("ready", None);
+    assert_eq!(rows(&left), [("claustrum", "Credential Vault", true)]);
+    let args = ["setup", "--stream", "--first-computer"];
+    let mut run = SetupRun::new(&mut computer.command("ready", None, &args));
+    let plan = run.event("plan");
+    assert!(takes_up(&[plan], "claustrum"));
+}
+
+/// The block at the end of the command, word by word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_terminal_says_the_same_in_one_block() {
+    let computer = Computer::new("unfinished-terminal");
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let state = State {
+        level: None,
+        asked: false,
+        locked: true,
+        ..GOOD
+    };
+    let service = Service::start("unf-terminal", answers(state)).await;
+    let output = computer
+        .command("rule", Some(&service), &["stack", "status"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let shown = text(&output.stdout);
+    assert!(
+        shown.ends_with(
+            "
+Not finished yet:
+- Credential Vault: Your vault is locked since this computer started. Run `ck auth unlock`.
+- Verify it's you: CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here.
+- Saved keys: Your Fonsos' commands can't use your saved keys.
+- Safety level: No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.
+To finish the rest, run `ck setup`.
+"
+        ),
+        "{shown}"
+    );
+}
+
+/// `ck stack status` before anything was set up.
+#[test]
+fn a_computer_without_an_installation_has_no_list_of_what_is_unfinished() {
+    let computer = Computer {
+        fixture: SetupFixture::fresh("unfinished-fresh"),
+        index: serve_signed_index(|base| setup_index(base, None)),
+    };
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    assert_eq!(computer.unfinished("rule", None), Value::Null);
+}

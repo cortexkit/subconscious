@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.95
+
+- When this computer's hub becomes another one, the modules' credentials for the old hub
+  end at once and their hub connections are closed, before the link goes to the new hub.
+  Each module gets a new credential that names the new hub as soon as the link is up.
+  Before, a module read the new hub for up to ten minutes and still believed it was the
+  old one. A broken link that comes back to the same hub changes nothing, and neither do
+  the credentials for this computer's own message bus.
+- Settings protection can be turned on. This module has no settings, but refused every
+  question about them, and the service took that for a refusal of the whole plan.
+
 ## 0.13.94
 
 - Built with cortexkit-doctor 0.7.0. Nothing else changes.

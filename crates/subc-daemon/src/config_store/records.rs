@@ -441,6 +441,17 @@ impl StoreBody {
         })
     }
 
+    /// What differed from the approved settings when the files were last
+    /// recorded, without program files.
+    pub(crate) fn recorded_settings_changes(&self) -> BTreeSet<crate::config_gate::InputKey> {
+        self.proposal
+            .iter()
+            .flat_map(|proposal| proposal.diff.keys())
+            .filter_map(|key| serde_json::from_str::<crate::config_gate::InputKey>(key).ok())
+            .filter(|key| !key.is_program())
+            .collect()
+    }
+
     /// The modules whose program files differ in the recorded proposal.
     pub(crate) fn proposed_programs(&self) -> BTreeSet<String> {
         self.proposal

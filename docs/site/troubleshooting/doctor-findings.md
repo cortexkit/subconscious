@@ -25,11 +25,11 @@ Findings you are likely to see:
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
 | The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
-| CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password. See [Approvals](../how-it-works/approvals.md). |
+| CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password, and `ck setup operator-prompt` after it. See [Approvals](../how-it-works/approvals.md). |
 | Code Tools can't fully keep limited commands within their limits, because bubblewrap is missing or its rule isn't switched on (Linux). | Run the command shown: `ck setup operator-prompt`. It needs the administrator password once. On a Linux system that Setup doesn't know, `ck doctor` shows no command; install the package `bubblewrap` with your system's own tools. See [Limits for commands](../getting-started/install-linux.md#limits-for-commands). |
 | No safety level is in force on this computer. | Choose one: `ck safety set balanced`, or `open`, `careful` or `locked`. |
 | No safety level can be in force: the CortexKit service refuses every change of a setting. | If you run `ck` with `sudo` or from another account, use the account that CortexKit runs under. Otherwise send a doctor report. |
-| CortexKit can't check Alfonso, because other programs on this computer may change a running one. | Run `ck setup operator-prompt`. It needs the administrator password once. See [The setting that Alfonso needs](../getting-started/install-linux.md#the-setting-that-alfonso-needs). |
+| Other programs on this computer may look into a running one (Linux). Until that's off, your Fonsos' commands can't use your saved keys, and Alfonso's window stays empty if you have the app here. | Run `ck setup operator-prompt`. It needs the administrator password once. See [The setting for saved keys and Alfonso](../getting-started/install-linux.md#the-setting-for-saved-keys-and-alfonso). |
 | CortexKit can open Alfonso only on Linux 5.9 or later. | Update your Linux system. The rest of CortexKit works without Alfonso. |
 | CortexKit can't recognize Alfonso, because your Linux kernel can't keep other programs from changing a running one. | Use a kernel with Yama, the part of Linux that prevents this. The kernel that your Linux system came with usually has it. The rest of CortexKit works without Alfonso. |
 | A program on this computer or in its network inspects encrypted connections, and CortexKit accepts it because its certificate is on this computer's list. | Nothing is wrong. Whoever runs that program can read what CortexKit sends to the internet, as with your browser. See [Company networks and antivirus programs](./inspected-connections.md). |
@@ -38,11 +38,12 @@ Findings you are likely to see:
 | This computer's network settings leave the choice of a proxy to a script or to automatic detection, which CortexKit doesn't use, and it can't connect to the internet without a proxy. | Check that this computer is online. If your network has a proxy, set `HTTPS_PROXY` to its address. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy). |
 | Changes to CortexKit's settings wait for your approval. | Look at them in Alfonso: Settings, Settings protection. See [Settings protection](../how-it-works/settings.md#settings-protection). |
 | Settings protection is off (a note, shown by `--verbose`). | The note names the reason and what turns it on. If you turned it off yourself, nothing is said. |
+| CortexKit needs macOS 15 or newer, and this Mac has an older one. | Update macOS in System Settings, General, Software Update. Until then CortexKit gets no updates, and parts of it can fail. `ck setup --uninstall` still works. |
 | This installation is missing a program. | Run `ck setup`. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
-| An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates and undo](../how-it-works/updates.md). |
+| An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates](../how-it-works/updates.md). |
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |
 | This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |

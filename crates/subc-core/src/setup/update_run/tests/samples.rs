@@ -489,6 +489,11 @@ fn streams() -> BTreeMap<&'static str, String> {
         ("refused-bad-args", Refusal::BadArgs, None),
         ("refused-ckni", Refusal::Ckni, None),
         ("refused-not-installed", Refusal::NotInstalled, None),
+        (
+            "refused-macos-too-old",
+            Refusal::MacosTooOld(macos_too_old()),
+            None,
+        ),
         ("refused-run-not-found", Refusal::RunNotFound, None),
         (
             "refused-not-started",
@@ -501,6 +506,10 @@ fn streams() -> BTreeMap<&'static str, String> {
         samples.insert(name, fixed(&out));
     }
     samples
+}
+
+fn macos_too_old() -> crate::setup::MacosTooOld {
+    crate::setup::macos_version::with("14.7", crate::setup::macos_too_old).unwrap()
 }
 
 fn no_space() -> BackupReview {
@@ -635,6 +644,12 @@ fn reviews() -> BTreeMap<&'static str, String> {
         ),
         ("review-offline", 0, &none, error("offline")),
         ("review-refused", 0, &none, error("check_refused")),
+        (
+            "review-macos-too-old",
+            0,
+            &none,
+            Err(macos_too_old().update_error()),
+        ),
         ("review-busy", 0, &none, left(Unfinished::Busy)),
         (
             "review-recovery-needed",

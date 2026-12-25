@@ -41,7 +41,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Safety(safety_cli::Action::Show) => JsonForm::Schema("ck.safety.status/v1"),
         Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
-            stack_cli::Action::Status(_) => JsonForm::Schema("ck.stack.status/v1"),
+            stack_cli::Action::Status { .. } => JsonForm::Schema("ck.stack.status/v1"),
             stack_cli::Action::Stop(_)
             | stack_cli::Action::Start(_)
             | stack_cli::Action::Restart(_) => JsonForm::Schema("ck.stack.result/v1"),

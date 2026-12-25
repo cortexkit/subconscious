@@ -106,6 +106,24 @@ fn only_an_id_from_the_table_is_offered() {
     assert_eq!(needed("mc", asked, UBUNTU_24), None);
 }
 
+/// It installs nothing, so it must not take the place of a package that is missing.
+#[test]
+fn the_step_for_saved_keys_does_not_hide_the_packages() {
+    let only = answer(json!({"setup_step": {"id": "aft.saved_keys"}})).unwrap();
+    assert!(asks_for_protection(MODULE, &only.findings()[0]));
+    assert!(!asks_for_protection("mc", &only.findings()[0]));
+    assert_eq!(needed(MODULE, asked_for(&only), DEBIAN), None);
+
+    let mut asked = asked_for(&only);
+    asked.extend(asked_for(
+        &answer(json!({"setup_step": {"id": "aft.bubblewrap"}})).unwrap(),
+    ));
+    let needed = needed(MODULE, asked, DEBIAN).unwrap();
+    assert_eq!(needed.step.packages, ["bubblewrap"]);
+    let unknown = answer(json!({"setup_step": {"id": "aft.something_else"}})).unwrap();
+    assert!(!asks_for_protection(MODULE, &unknown.findings()[0]));
+}
+
 /// A finding may carry commands for a person to read. They stay words.
 #[cfg(target_os = "linux")]
 #[test]

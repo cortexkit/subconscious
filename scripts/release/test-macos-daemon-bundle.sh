@@ -35,7 +35,7 @@ EOF
 cat > "$FIXTURE_DIR/bin/vtool" <<'EOF'
 #!/bin/sh
 [ "${CK_TEST_NO_BUILD_VERSION:-}" != 1 ] || exit 0
-printf 'cmd LC_BUILD_VERSION\n platform MACOS\n minos 13.4\n'
+printf 'cmd LC_BUILD_VERSION\n platform MACOS\n minos %s\n' "${CK_TEST_MINOS:-11.0}"
 EOF
 cat > "$FIXTURE_DIR/bin/codesign" <<'EOF'
 #!/bin/sh
@@ -116,7 +116,7 @@ assert plistlib.loads((contents / "Info.plist").read_bytes()) == {
     "CFBundleVersion": "1.2.3",
     "CFBundleShortVersionString": "1.2.3",
     "LSUIElement": True,
-    "LSMinimumSystemVersion": "13.4",
+    "LSMinimumSystemVersion": "15.0",
 }
 assert (contents / "Resources/THIRD-PARTY-NOTICES.md").read_text() == "daemon notices\n"
 log = (root / "sign.log").read_text()
@@ -141,6 +141,13 @@ if CK_TEST_NO_BUILD_VERSION=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled 
 fi
 grep -Fq 'vtool found no LC_BUILD_VERSION' "$FIXTURE_DIR/error"
 [[ ! -e "$FIXTURE_DIR/no-build/Subconscious.app" ]]
+
+# A program that needs a newer macOS than the oldest supported one says so. The
+# versions are compared as numbers: 9.9 is older than 15.0.
+for pair in 15.4=15.4 26.1=26.1 9.9=15.0; do
+  minimum=$(CK_TEST_MINOS="${pair%=*}" "$SCRIPT_DIR/macos-minimum-version.sh" "$FIXTURE_DIR/ck-subc")
+  [[ "$minimum" == "${pair#*=}" ]] || { echo "minos ${pair%=*} became $minimum, expected ${pair#*=}" >&2; exit 1; }
+done
 
 CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alpha" "$FIXTURE_DIR/notices.md"
 [[ ! -e "$FIXTURE_DIR/alpha/Subconscious.app/Contents/embedded.provisionprofile" ]]

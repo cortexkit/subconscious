@@ -2,17 +2,19 @@
 //!
 //! Such a finding names the step that solves it, and nothing else: an id. What the
 //! step is called, which packages it installs and which commands run as
-//! administrator is written here. An id that isn't in [`STEPS`] only informs, so a
-//! module, or a program that exchanged one, can't make an administrator run
-//! anything.
+//! administrator is written here. An id that isn't in [`STEPS`] and isn't
+//! [`PROTECTION_STEP`] only informs, so a module, or a program that exchanged one,
+//! can't make an administrator run anything.
 
 #[cfg(target_os = "linux")]
 use std::path::Path;
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use cortexkit_doctor::{runner, CheckOutput, Finding, Mode};
 use subc_control::ModuleProtocol;
 use subc_daemon::daemon_config;
+
+use super::app_protection::Protection;
 
 /// The program from the packages. Only for a guess, before the module that knows
 /// it better is installed.
@@ -89,6 +91,23 @@ static STEPS: [Step; 4] = [
         rule: None,
     },
 ];
+
+/// The step that turns on [`super::app_protection`]. It has no row above, because it
+/// installs nothing and is the same on every system. Setup sees by itself whether
+/// that setting is off, so this id only leads to the same place.
+const PROTECTION_STEP: &str = "aft.saved_keys";
+
+/// Whether a module's finding is about the setting that `ck doctor` reports itself.
+pub fn is_our_own_finding(module: &str, finding: &Finding) -> bool {
+    asks_for_protection(module, finding) && super::app_protection::read() == Protection::Off
+}
+
+fn asks_for_protection(module: &str, finding: &Finding) -> bool {
+    module == MODULE
+        && finding
+            .setup_step()
+            .is_some_and(|id| id.as_str() == PROTECTION_STEP)
+}
 
 fn step(module: &str, id: &str, system: System) -> Option<&'static Step> {
     STEPS
@@ -195,13 +214,35 @@ fn needed(module: &str, asked: Vec<Asked>, os_release: &str) -> Option<Needed> {
 /// `None` when nothing is missing, when Setup can't change it here, and when the
 /// module isn't installed.
 pub fn find() -> Option<Needed> {
+    find_with(&runner::Options::new())
+}
+
+/// How much of the time in [`find_within`] is kept for ending a program that
+/// doesn't answer.
+pub const TIME_TO_STOP: Duration = Duration::from_millis(300);
+
+/// The same for a caller that waits only for `limit`. A module that is slower is
+/// ended before that, and then it isn't known.
+pub fn find_within(limit: Duration) -> Option<Needed> {
+    let ending = TIME_TO_STOP / 3;
+    let mut limits = runner::Limits::default();
+    limits.check = limit.checked_sub(TIME_TO_STOP)?;
+    limits.exit_grace = ending;
+    limits.term_to_kill = ending;
+    find_with(&runner::Options::new().with_limits(limits))
+}
+
+fn find_with(options: &runner::Options) -> Option<Needed> {
     let os_release = os_release()?;
-    let answer = module_answer()?;
+    let answer = module_answer(options)?;
     needed(MODULE, asked_for(&answer), &os_release)
 }
 
 /// Whether `ck setup operator-prompt` offers something about this finding.
 pub fn is_offered(module: &str, finding: &Finding) -> bool {
+    if asks_for_protection(module, finding) {
+        return super::app_protection::read() == Protection::Off;
+    }
     finding.setup_step().is_some_and(|id| {
         os_release()
             .and_then(|text| system(&text))
@@ -248,7 +289,7 @@ impl Needed {
     /// Ask the module again. Only its answer counts: a package manager's success
     /// doesn't show that the program can do its work on this computer.
     pub fn proof(&self) -> Proof {
-        let Some(answer) = module_answer() else {
+        let Some(answer) = module_answer(&runner::Options::new()) else {
             return Proof::Unknown;
         };
         // The finding can come back without a step, which means that Setup can't
@@ -262,9 +303,9 @@ impl Needed {
     }
 }
 
-fn module_answer() -> Option<CheckOutput> {
+fn module_answer(options: &runner::Options) -> Option<CheckOutput> {
     let program = module_program()?;
-    match runner::check(program, Mode::Quick, &runner::Options::new()) {
+    match runner::check(program, Mode::Quick, options) {
         Ok(answer) => Some(answer),
         Err(error) => {
             super::presentation::log(format!("the doctor of {MODULE}: {}", error.as_str()));

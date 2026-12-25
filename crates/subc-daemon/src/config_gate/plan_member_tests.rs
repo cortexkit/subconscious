@@ -91,6 +91,10 @@ fn published_apply_plan_members_are_classified() {
     let mut seen_names = BTreeSet::new();
     for folder in folders {
         let folder_name = folder.file_name().unwrap().to_str().unwrap().to_owned();
+        // These samples show the request around a plan. The plan inside is a stand-in.
+        if folder_name == "consent-waits-v1" {
+            continue;
+        }
         let mut files = Vec::new();
         vector_files(&folder, &mut files);
         files.sort();

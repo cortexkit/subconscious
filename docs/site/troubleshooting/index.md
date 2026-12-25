@@ -85,7 +85,7 @@ If a CortexKit program is missing, `ck doctor` tells you to run `ck setup`, whic
 CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor`; it names the cause and what to do. The most frequent ones:
 
 - **You started Alfonso from its program file.** Close it, and open it from the menu or with `ck app open alfonso-desktop`.
-- **Your system lets programs change each other while they run.** Run `ck setup operator-prompt`, then close Alfonso and open it again. See [The setting that Alfonso needs](../getting-started/install-linux.md#the-setting-that-alfonso-needs).
+- **Your system lets programs look into each other while they run.** Run `ck setup operator-prompt`, then close Alfonso and open it again. See [The setting for saved keys and Alfonso](../getting-started/install-linux.md#the-setting-for-saved-keys-and-alfonso).
 
 ## Known limits
 

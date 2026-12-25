@@ -6,6 +6,7 @@
 - CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.3). A computer on which nothing started any more because of this starts again after the update.
 - Windows: CortexKit can be installed and updated on a Windows in any language. Where Windows isn't in English, setup didn't see that the service ran, waited three minutes and put everything back. Updates that restart the service, `ck stack` and `ck setup --uninstall` had the same problem.
 - Windows: setup works when the name of your account folder has a letter such as ü or ł, or letters of another alphabet. Windows was told a damaged path, and the service never started.
+- Windows: when the install command fails, the PowerShell window stays open with the reason. It closed at once.
 - Linux: `ck stack` and `ck setup --uninstall` understand systemd in every language.
 - CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.2). A computer on which nothing started any more because of this starts again after the update.
 - When CortexKit can't read its approved settings and so starts no modules, `ck` and `ck doctor` say that and what to do. `ck` said that the service was stopped, and `ck doctor` that it couldn't check the modules' health.

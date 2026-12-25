@@ -50,10 +50,10 @@ usage:
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
   callosum, thalamus, prefrontal, occipital, colliculus, engram, alfonso-desktop.
 
-  Bare setup installs CortexKit and all available components. The plan says why
-  a component was left out and marks fusiform, striatum and broca as Windows
-  previews. Explicit picks also install their needs: for example,
-  ck setup --with basal adds cingulate and entorhinal (and their needs).
+  Bare setup installs CortexKit and all available components. The plan with
+  --verbose says why a component was left out. Explicit picks also install their
+  needs: for example, ck setup --with basal adds cingulate and entorhinal (and
+  their needs).
   Setup always includes Credential Vault and CortexKit account.
   On a computer with a desktop, bare setup also asks whether to install the
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,
@@ -66,11 +66,11 @@ usage:
   browser extension is a separate release asset, not a binary.
 
   --dry-run shows the parts without changing anything. Interactive setup shows
-  that list and asks Continue? [y/N] before changes; --yes (-y)
-  skips the confirmation. After the local message bus is live, setup asks if
-  this is your first computer. With --yes, in ckni, or without a terminal,
-  setup makes this computer its own hub if it has no hub and has never linked
-  to one. Pass --add-computer to join your other computers instead.
+  that list and asks before it changes anything; --yes (-y) skips that question.
+  Then setup asks if this is your first computer. With --yes, in ckni, or
+  without a terminal, setup makes this computer its own hub if it has no hub and
+  has never linked to one. Pass --add-computer to join your other computers
+  instead.
   --safety-level picks a safety level; --yes picks Balanced if the safety
   question is still open. Neither skips a question about CortexKit's settings.
   --convert requires --confirm before applying a conversion. --verbose shows the

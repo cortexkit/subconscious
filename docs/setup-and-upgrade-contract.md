@@ -392,11 +392,10 @@ The command surface is:
 - `ck setup` selects CortexKit and all components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
   `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
-  `occipital`, `colliculus`, and `engram`. Bare setup explains why it left out each
+  `occipital`, `colliculus`, and `engram`. The plan with
+  `--verbose` says why bare setup left out an
   optional component, including dependents whose needs could not be satisfied.
-  It still installs the rest. CortexKit and the vault cannot be left out. The plan
-  marks fusiform, striatum and broca as Windows previews: they are offered
-  before their own tests run natively there.
+  It still installs the rest. CortexKit and the vault cannot be left out.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot

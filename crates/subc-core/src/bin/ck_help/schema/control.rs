@@ -19,7 +19,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         value("--helper", "id", "used by ck itself: the background process that --wait starts")]),
     command!("app trust", "<app-path>", "trust a development build after you verify it's you", true, []),
     command!("app trusted", "", "list trusted development builds", true, []),
-    command!("app untrust", "<cdhash>", "remove a trusted build by its 40-digit hexadecimal CDHash", true, []),
+    command!("app untrust", "<build>", "remove a trusted build: its CDHash on macOS, its checksum or path elsewhere", true, []),
 
     command!("config", "<command>", "plan, apply, and inspect service configuration changes", false, [],
         detail = "Plans only prepare a view. Apply its digest to request approval on a trusted surface."),

@@ -7,6 +7,7 @@
 - Several shared settings can be confirmed with one "Verify it's you" (`subc-daemon` 0.75.2), as soon as all your computers have this version.
 - Linux: somebody who forgot the vault's password and has no recovery key can use CortexKit on that computer again. After a wrong password, `ck setup` in a terminal asks how to go on: enter the password again, open the vault with the recovery key, or start from the beginning. The last one moves CortexKit's old folder aside, for example to `cortexkit.before-20261225-182233`, and runs Setup anew. Nothing is deleted, and the settings stay. Until now Setup only named the recovery key. `ck upgrade` and setups for single modules point to `ck setup`.
 - Where a password locks the vault, the page about the recovery key and the last page of Setup say what it means to have none: "If you forget your password, everything saved in CortexKit on this computer is lost."
+- `ck setup --help` no longer speaks of Windows previews, and the help of `ck app` names commands that work.
 
 ## 0.25.41
 

@@ -316,6 +316,10 @@ enum MacStampRule {
 }
 
 impl OperatorAppStamp {
+    pub(crate) fn is_alfonso(&self) -> bool {
+        self.app.app == "alfonso-desktop"
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture(app: &str, pid: u32) -> Self {
         Self {

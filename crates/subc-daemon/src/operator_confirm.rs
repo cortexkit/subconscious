@@ -781,6 +781,7 @@ pub(crate) const ALFONSO_NAME: &str = "Alfonso";
 pub(crate) struct PromptNames<'a> {
     requester: Option<&'a str>,
     opener_display_name: Option<&'a str>,
+    opened_by_alfonso: bool,
 }
 
 use crate::cortexkit_modules::GENERIC_MODULE_DISPLAY_NAME as GENERIC_MODULE_PROMPT_NAME;
@@ -794,7 +795,25 @@ impl<'a> PromptNames<'a> {
         Self {
             requester: module_prompt_name(requester_id, requester_display_name),
             opener_display_name,
+            opened_by_alfonso: false,
         }
+    }
+
+    /// Whether the service has recognised the program behind the route's connection as
+    /// Alfonso. The route itself only says so for a module that asks for it with a
+    /// capability, and the person should read the same name for every module.
+    pub(crate) fn opened_by_alfonso(mut self, recognised: bool) -> Self {
+        self.opened_by_alfonso = recognised;
+        self
+    }
+
+    fn is_alfonso(&self, binding: &RouteBinding) -> bool {
+        matches!(binding.principal, Principal::Direct)
+            && (self.opened_by_alfonso
+                || binding
+                    .operator_app
+                    .as_ref()
+                    .is_some_and(crate::operator_apps::OperatorAppStamp::is_alfonso))
     }
 
     pub(crate) fn asked_by(&self) -> &'a str {
@@ -1252,15 +1271,7 @@ impl OperatorConfirms {
         }
         let requester = names.asked_by();
         let opener = match &binding.principal {
-            // The recognition that the service itself made when this route opened.
-            Principal::Direct
-                if binding
-                    .operator_app
-                    .as_ref()
-                    .is_some_and(|stamp| stamp.app.app == "alfonso-desktop") =>
-            {
-                ALFONSO_NAME
-            }
+            Principal::Direct if names.is_alfonso(binding) => ALFONSO_NAME,
             Principal::Direct => "a local program",
             Principal::Reserved { module_id } => {
                 module_prompt_name(module_id, names.opener_display_name).unwrap_or_else(|| {

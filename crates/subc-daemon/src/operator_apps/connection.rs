@@ -876,6 +876,13 @@ impl ControlHandler {
             .await
     }
 
+    /// For the name in a question only. It approves nothing.
+    async fn is_alfonso(&self, connection: ConnectionId) -> bool {
+        self.operator_shortcut_stamp(connection)
+            .await
+            .is_some_and(|stamp| stamp.is_alfonso())
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) async fn desktop_route_refusal(
         &self,
@@ -1451,16 +1458,20 @@ impl ControlHandler {
                                 _ => None,
                             };
                             let device = PhoneContext::fingerprint(binding).is_some();
+                            let unnamed = !device
+                                && matches!(binding.principal, Principal::Direct)
+                                && binding.operator_app.is_none();
                             (
                                 Arc::clone(&binding.flow),
                                 binding.client_connection_id,
                                 opener_module,
                                 device,
+                                unnamed,
                             )
                         })
                 })
                 .map_err(RouterError::Forwarding)?;
-            let Some((flow, opener, opener_module, device)) = route_facts else {
+            let Some((flow, opener, opener_module, device, unnamed)) = route_facts else {
                 return Ok(not_permitted());
             };
             let opener_display = opener_module.and_then(|id| {
@@ -1471,7 +1482,7 @@ impl ControlHandler {
                     .manifest
                     .display_name
             });
-            let stamp = if restrict && !device {
+            let stamp = if (restrict && !device) || unnamed {
                 self.operator_shortcut_stamp(opener).await
             } else {
                 None
@@ -1504,6 +1515,11 @@ impl ControlHandler {
                             module_id,
                             registration.manifest.display_name.as_deref(),
                             opener_display.as_deref(),
+                        )
+                        .opened_by_alfonso(
+                            unnamed
+                                && binding.is_some()
+                                && stamp.as_ref().is_some_and(OperatorAppStamp::is_alfonso),
                         ),
                         &self.forwarding,
                         &self.registry,
@@ -1591,7 +1607,11 @@ impl ControlHandler {
                                     matches!(binding.principal, Principal::Direct),
                                 )
                             });
-                            (binding.flow.clone(), opener_module, opener)
+                            let unnamed = (matches!(binding.principal, Principal::Direct)
+                                && binding.operator_app.is_none()
+                                && PhoneContext::fingerprint(binding).is_none())
+                            .then_some(binding.client_connection_id);
+                            (binding.flow.clone(), opener_module, opener, unnamed)
                         })
                     })
                     .map_err(RouterError::Forwarding)?
@@ -1599,8 +1619,8 @@ impl ControlHandler {
                 None
             };
         // Keep registry lookups outside the forwarding lock used for admission.
-        let (flow, opener_display_name, opener) =
-            if let Some((flow, opener_module, candidate)) = route_facts {
+        let (flow, opener_display_name, opener, opened_by_alfonso) =
+            if let Some((flow, opener_module, candidate, unnamed)) = route_facts {
                 let opener_display_name = opener_module.and_then(|id| {
                     self.registry
                         .get_module(&id)
@@ -1619,9 +1639,14 @@ impl ControlHandler {
                 } else {
                     None
                 };
-                (Some(flow), opener_display_name, opener)
+                let opened_by_alfonso = match (&opener, unnamed) {
+                    (_, None) => false,
+                    (Some((_, _, _, Some(stamp))), Some(_)) => stamp.is_alfonso(),
+                    (_, Some(connection)) => self.is_alfonso(connection).await,
+                };
+                (Some(flow), opener_display_name, opener, opened_by_alfonso)
             } else {
-                (None, None, None)
+                (None, None, None, false)
             };
         let confirms = self.forwarding.operator_confirms();
         self.forwarding
@@ -1652,7 +1677,8 @@ impl ControlHandler {
                     opener_display_name
                         .as_deref()
                         .filter(|_| same_binding.is_some()),
-                );
+                )
+                .opened_by_alfonso(opened_by_alfonso && same_binding.is_some());
                 let asked_by = names.asked_by();
                 let phone = binding.and_then(|binding| {
                     PhoneContext::from_route(binding, asked_by, &self.forwarding, &self.registry)

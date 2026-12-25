@@ -3,6 +3,7 @@
 ## 0.1.92
 
 - On Windows, `windows_acl::verify_current_owner` accepts files that SYSTEM or Administrators own, as `verify_owner_only` does. A program that a person runs as administrator makes its files that way.
+- On Windows, `spawn_detached` starts the program also when this process's job forbids leaving it. The program then stays in the job. It failed with "Access is denied".
 
 ## 0.1.91
 

@@ -35,8 +35,10 @@ case "$mode" in
     mkdir -p "$cargo_home"
     # Read the archive on stdin: GNU tar takes a `-f` name with a colon
     # (`D:\a\_temp\...` on Windows runners) as host:path and fails.
-    tar -xzf - target < "$archive"
-    tar -xzf - -C "$cargo_home" registry git < "$archive"
+    # Unpacking takes minutes on Windows, so read the archive only once: target/ goes
+    # into the checkout, and the downloaded crates go into Cargo's home. -P allows
+    # their absolute names, and S leaves the targets of symbolic links as they are.
+    tar -xzPf - --transform "s,^\(registry\|git\)\(/\|\$\),$cargo_home/\1\2,S" < "$archive"
     ;;
   pack)
     mkdir -p "$cargo_home/registry" "$cargo_home/git"

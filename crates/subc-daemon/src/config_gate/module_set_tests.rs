@@ -765,12 +765,11 @@ fn protection_goes_on_with_one_question_that_names_the_proxy() {
     // A proxy that can't be used is a mistake in the file, and no question can settle that.
     computer.write_settings("daemon", r#"{"proxy": {"address": "ftp://proxy.example"}}"#);
     let view = plan(&owner, PlanKind::Stamp);
-    assert!(!crate::config_gate::proxy_change::takes_a_yes(
-        &view.not_standard
-    ));
+    assert_eq!(view.refusals.len(), 1);
+    assert_eq!(view.refusals[0].path, "/proxy/address");
     assert_eq!(
         begin(&owner, &view, &facts).err().unwrap().code,
-        "approval_surface_unavailable"
+        "plan_refused"
     );
 
     computer.write_settings("daemon", PROXY);

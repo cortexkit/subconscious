@@ -6926,16 +6926,16 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
             &"55".repeat(32),
         )
     });
-    // With the wait that people get. This update writes no settings line, so it
-    // has nothing to ask the stopped service, which would take ten seconds.
+    // This update writes no settings line, so it has nothing to ask the stopped
+    // service. The wait for it is far longer than an update on a busy computer.
     let started = Instant::now();
     let output = fixture
         .command(&index, &["upgrade"])
-        .env_remove("CK_TEST_SERVICE_WAIT_MS")
+        .env("CK_TEST_SERVICE_WAIT_MS", "240000")
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    assert!(started.elapsed() < Duration::from_secs(9));
+    assert!(started.elapsed() < Duration::from_secs(200));
     assert_eq!(text(&output.stdout), upgrade_hand_made_ckbus_output());
     assert_eq!(fs::read(&config).unwrap(), before);
 }

@@ -150,7 +150,14 @@ impl LaunchSpecDigest {
             );
             field(&mut hash, script.path.as_os_str().as_encoded_bytes());
         }
-        if let Some(program) = spec.program.to_str() {
+        // With settings protection on, a start uses the resolved spelling of the
+        // approved program (`\\?\C:\...`), and the settings file has the usual
+        // one. Both name the same launch.
+        #[cfg(windows)]
+        let program = std::fs::canonicalize(&spec.program).unwrap_or_else(|_| spec.program.clone());
+        #[cfg(not(windows))]
+        let program = &spec.program;
+        if let Some(program) = program.to_str() {
             field(&mut hash, b"utf8-program");
             field(&mut hash, program.as_bytes());
         } else {
@@ -160,14 +167,13 @@ impl LaunchSpecDigest {
             {
                 use std::os::unix::ffi::OsStrExt;
                 field(&mut hash, b"unix-program");
-                field(&mut hash, spec.program.as_os_str().as_bytes());
+                field(&mut hash, program.as_os_str().as_bytes());
             }
             #[cfg(windows)]
             {
                 use std::os::windows::ffi::OsStrExt;
                 field(&mut hash, b"windows-program");
-                let bytes = spec
-                    .program
+                let bytes = program
                     .as_os_str()
                     .encode_wide()
                     .flat_map(u16::to_le_bytes)
@@ -175,7 +181,7 @@ impl LaunchSpecDigest {
                 field(&mut hash, &bytes);
             }
             #[cfg(not(any(unix, windows)))]
-            field(&mut hash, spec.program.to_string_lossy().as_bytes());
+            field(&mut hash, program.to_string_lossy().as_bytes());
         }
         hash.update((spec.args.len() as u64).to_le_bytes());
         for arg in &spec.args {

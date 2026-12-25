@@ -3,6 +3,7 @@
 ## 0.75.2
 
 - Shared settings can be confirmed together: the service reads a setting whose signature covers a list of up to 64 digests (`cortexkit-fleet-records` 0.2.7), and says so with `fleet-setting-list/v1` in `HELLO_ACK` and `server.describe`. Older services refuse such a setting.
+- On Windows with Settings protection on, `ck module list` no longer says "pending (spec)" for every module. The service compared two spellings of the same program.
 
 ## 0.75.1
 

@@ -518,8 +518,10 @@ mod tests {
         let paths = fixture.paths();
         let state_before = fs::read(paths.state_path()).unwrap();
         let start = Instant::now();
-        let quit = fixture.call(Mode::Quit, QUIT_TIMEOUT).unwrap_err();
-        assert!(start.elapsed() >= Duration::from_secs(10));
+        let quit = fixture
+            .call(Mode::Quit, Duration::from_secs(1))
+            .unwrap_err();
+        assert!(start.elapsed() >= Duration::from_secs(1));
         assert_eq!(quit.exit, 3);
         assert!(quit.reason.contains("the menu did not quit"));
         let forget = fixture

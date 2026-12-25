@@ -37,6 +37,66 @@ impl ConsentDecision {
     }
 }
 
+crate::config::open_string_enum! {
+    /// How the change of an author came into a settings file.
+    ///
+    /// `Command` means only that the file changed while a command of the agent
+    /// ran. Say it like that: the agent may not have changed the file itself.
+    ConfigAuthorBy { Tool => "tool", Command => "command" }
+}
+impl From<crate::session::ConfigEditBy> for ConfigAuthorBy {
+    fn from(by: crate::session::ConfigEditBy) -> Self {
+        match by {
+            crate::session::ConfigEditBy::Tool => Self::Tool,
+            crate::session::ConfigEditBy::Command => Self::Command,
+        }
+    }
+}
+
+/// An agent that changed a settings file of a plan. For display only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigPlanAuthor {
+    /// Absent for a quick session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub by: ConfigAuthorBy,
+    /// Whether a worker of this agent made the change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker: bool,
+    /// What the agent wrote about its command. It can say anything, so show it
+    /// as a quotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+impl ConfigPlanAuthor {
+    pub fn new(by: impl Into<ConfigAuthorBy>) -> Self {
+        Self {
+            agent_id: None,
+            by: by.into(),
+            worker: false,
+            description: None,
+        }
+    }
+}
+
+/// Who changed the file that a change is in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigAuthorRow {
+    /// Positions in the list of authors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<usize>,
+    /// Whether a person, a program or somebody unknown changed the file, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub others: bool,
+}
+impl ConfigAuthorRow {
+    pub fn new(authors: Vec<usize>, others: bool) -> Self {
+        Self { authors, others }
+    }
+}
+
 /// Canonical plan view and exact approval binding, not a caller-composed summary.
 ///
 /// `field_directions` and `field_texts` say what the plan's changes mean. Each
@@ -44,6 +104,9 @@ impl ConsentDecision {
 /// is empty, which means that the daemon didn't compute it. Neither is part of
 /// what a person approves: whoever shows them must also show the path and the
 /// plain values when asked.
+///
+/// `authors` and `field_authors` say who changed the settings files, as far as
+/// that was known when the card was filed. They are for display only, too.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConsentRequest {
@@ -56,6 +119,13 @@ pub struct ConsentRequest {
     pub field_directions: Vec<ConfigFieldDirection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_texts: Vec<ConfigFieldText>,
+    /// Everybody whom a row of `field_authors` names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<ConfigPlanAuthor>,
+    /// One row for every change, in the plan's order. Empty means that nothing
+    /// is known about any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_authors: Vec<ConfigAuthorRow>,
     /// The card waits until somebody answers or the service withdraws it with
     /// CANCEL, also for days. Sent only to a surface that advertises
     /// [`CONSENT_WAITS_V1`]. It isn't part of the plan or its digest.
@@ -79,6 +149,8 @@ impl ConsentRequest {
             plan,
             field_directions: Vec::new(),
             field_texts: Vec::new(),
+            authors: Vec::new(),
+            field_authors: Vec::new(),
             waits: false,
             replaces: None,
         })
@@ -93,6 +165,18 @@ impl ConsentRequest {
     /// Each change in words, in the plan's order.
     pub fn with_field_texts(mut self, rows: Vec<ConfigFieldText>) -> Self {
         self.field_texts = rows;
+        self
+    }
+
+    /// Who changed the settings files: the authors, and for each change in the
+    /// plan's order the positions of those who changed its file.
+    pub fn with_authors(
+        mut self,
+        authors: Vec<ConfigPlanAuthor>,
+        rows: Vec<ConfigAuthorRow>,
+    ) -> Self {
+        self.authors = authors;
+        self.field_authors = rows;
         self
     }
 

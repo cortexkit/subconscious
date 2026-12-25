@@ -191,6 +191,33 @@ test("operator review readiness reads the daemon's typed hints", async () => {
   });
 });
 
+test("an edit note is sent as it is, and the reply says whether it was recorded", async () => {
+  const note = {
+    path: "/a.jsonc", before: null, after: `sha256:${"a".repeat(64)}`, by: "command",
+    agent_id: "agent_a", worker: true, description: "Tidy the settings",
+  } as const;
+  const op = "config.edit_note";
+  await withProvider([op], async ({ provider, peer, socket }) => {
+    for (const recorded of [true, false]) {
+      const sent = provider.configEditNote(note);
+      const request = await peer.read(socket);
+      expect(request.header).toMatchObject({ ty: FrameType.Request, channel: 0, epoch: 0 });
+      expect(json(request)).toEqual({ op, ...note });
+      await peer.write(socket, frame(FrameType.Response, request.header.corr, { op, recorded }));
+      expect(await sent).toBe(recorded);
+    }
+    const invalid = rejectionOf(provider.configEditNote(note));
+    const next = await peer.read(socket);
+    await peer.write(socket, frame(FrameType.Response, next.header.corr, { op }));
+    expect(await invalid).toMatchObject({ code: "protocol_error" });
+  });
+  await withProvider(legacyOps, async ({ provider, peer, socket }) => {
+    const refusal = provider.configEditNote(note).catch((error: unknown) => error);
+    await expectNoRequest(peer, socket);
+    expect(await refusal).toMatchObject({ code: "not_supported", kind: "not_sent" });
+  });
+});
+
 interface FrameStep {
   kind: "frame";
   peer: string;

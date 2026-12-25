@@ -1430,6 +1430,13 @@ impl ControlHandler {
                 }
                 if op
                     .as_ref()
+                    .is_some_and(|probe| probe.op == subc_protocol::session::CONFIG_EDIT_NOTE_OP)
+                {
+                    // Rare, so it takes no room on the stack of all other operations.
+                    return Box::pin(self.handle_config_edit_note(ctx, frame)).await;
+                }
+                if op
+                    .as_ref()
                     .is_some_and(|probe| probe.op == subc_protocol::session::MODULE_RESTART_SELF_OP)
                 {
                     return self.handle_module_restart_self(ctx, frame).await;

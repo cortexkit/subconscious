@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use subc_config::{ApprovalChannel, ConfigFieldText, Digest, Generation, Plan};
 pub use subc_protocol::config::ConfigDeclarationPending;
+pub use subc_protocol::consent::{ConfigAuthorBy, ConfigAuthorRow, ConfigPlanAuthor};
 
 mod safety_levels;
 pub use safety_levels::*;
@@ -438,6 +439,21 @@ pub struct ConfigPlanView {
     /// and the plain values when asked, because a person approves those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_texts: Vec<ConfigFieldText>,
+    /// The agents that changed the plan's settings files, as far as the service
+    /// knows it. Every one of them is named by a row in `field_authors` or by
+    /// `service_file_authors`. For display only, and not part of the approval
+    /// digest. `config.plan_get` can name more of them than the first reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<ConfigPlanAuthor>,
+    /// Who changed the file of each change, in `plan.changeset.fields` order. An
+    /// empty list means that nothing is known about any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_authors: Vec<ConfigAuthorRow>,
+    /// The same for `subc.jsonc`, whose changes aren't in
+    /// `plan.changeset.fields`. Absent when the plan doesn't change that file or
+    /// nothing is known about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_file_authors: Option<ConfigAuthorRow>,
     /// Every program file that turning settings approval on with this plan
     /// approves. For display only, and not part of the approval digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -606,6 +622,9 @@ impl ConfigPlanView {
             tightening_only: false,
             field_directions: Vec::new(),
             field_texts: Vec::new(),
+            authors: Vec::new(),
+            field_authors: Vec::new(),
+            service_file_authors: None,
             programs: Vec::new(),
             program_changes: Vec::new(),
             standard: None,

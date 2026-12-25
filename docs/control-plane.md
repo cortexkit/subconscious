@@ -1598,8 +1598,9 @@ every Fonso, so it tells the service with `config.edit_note`:
  "agent_id": "agent_…", "worker": false, "description": "Raise the output limit"}
 ```
 
+- `path` is the file's absolute path, spelled as in `view.settings_file_change.files`.
 - `before` and `after` are the SHA-256 of the file's bytes around the change, or
-  `null` where there was no file.
+  `null` where there was no file. Both must be there.
 - `by` is `tool` for a write, edit, move, delete or undo with a file tool, which is
   exact. It is `command` for a command: the file changed while it ran, and nobody
   knows more than that.
@@ -1612,7 +1613,9 @@ Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller
 stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, such as the
 one in core 0.25.42, doesn't know it yet, and its plans name nobody. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
-doesn't watch and for a note that changes nothing. Notes may come late and in any
+doesn't watch and for a note that changes nothing. It watches the files that can get
+[the card](#one-card-for-changed-settings-files) and `subc.jsonc`, and none while
+settings approval is off. Notes may come late and in any
 order. The service keeps the last 64 for each file, in memory only.
 
 **From notes to names.** For a changed file the service starts at the approved bytes
@@ -1622,8 +1625,8 @@ don't, it follows them back from what lies there now as far as they go, names th
 and says that somebody else changed it, too. So a missing note never puts another's
 change on a Fonso. After a restart of the service, no name is known.
 
-A plan for changed settings files then has two more optional members, in
-`config.plan_get` and on the phone card:
+A plan for changed settings files then has more optional members. `authors` and
+`field_authors` are in `config.plan`, in `config.plan_get` and on the phone card:
 
 ```json
 "authors": [
@@ -1632,18 +1635,35 @@ A plan for changed settings files then has two more optional members, in
 "field_authors": [{"authors": [0, 1]}, {"authors": [0], "others": true}, {"others": true}]
 ```
 
+A change of `subc.jsonc` isn't one of the plan's `fields`, so it has a row of its own,
+`service_file_authors`. It's in the plan only, because such a change never gets the
+phone card:
+
+```json
+"service_file_authors": {"authors": [0], "others": true}
+```
+
 - `field_authors` has one row for every change, in the plan's order. The numbers point
   into `authors`. A row names everybody who changed the change's file, because a file
   is all that a note is about.
+- `service_file_authors` is there only when the plan changes `subc.jsonc` and an author
+  of that change is known.
+- Every author in `authors` is named by at least one row. The service leaves out an
+  author that no row names, and on the phone card those of `subc.jsonc` only.
 - `others: true` means a person, a program, or somebody unknown. A plan about which
-  nothing at all is known has neither member.
+  nothing at all is known has none of the three members.
 - For an author with `by: "command"`, say that the file changed while a command of
   that Fonso ran, not that the Fonso changed it.
 - `description` is what the Fonso wrote. Show it as a quotation. It can say anything.
-- Neither member is part of the plan's digest or of what a person signs. Each is left
-  out of the phone card when it would take more than 16 KB.
+- None of them is part of the plan's digest or of what a person signs. The phone card
+  has neither `authors` nor `field_authors` when one of them would take more than
+  16 KB, because neither says anything without the other.
 - A name that comes after the phone card was filed shows in `config.plan_get`, but the
   card isn't filed again for a name alone.
+
+Samples are `edit-note.*.json`, `plan-authors.json`, `plan-service-file-authors.json`
+and `consent-request-authors.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md).
 
 `status.pending_proposals` follows the files. It counts a change only while a file
 says something else than the approved one, so nothing waits once the file is put
@@ -3731,6 +3751,7 @@ They do not count other replies or timeouts as failures.
  | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
+ | `config.edit_note` | Request | Say who changed a settings file; Code Tools only ([Who changed a settings file](#who-changed-a-settings-file)). |
 | `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |

@@ -40,6 +40,12 @@
 - `resolveProvider` and `resolveProviders` ask the service only for the modules
   with that capability, not for the whole list of modules. Older services still
   send it.
+## 0.30.4
+
+- Add `SubcProvider.configEditNote(note)` for Code Tools: it tells the service
+  which agent changed a settings file, so that the person who approves the change
+  sees the name. `false` means that the service doesn't watch the file, or that
+  the note changes nothing. An older service gives `not_supported`.
 
 ## 0.30.3
 

@@ -19,6 +19,10 @@ use live_upgrade::registration_channel_exit_code;
 pub use live_upgrade::{ResumeRefused, ResumeScopeSync, UpgradeNotice};
 pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
+mod edit_note;
+pub use edit_note::{
+    ConfigAuthorBy, ConfigAuthorRow, ConfigEditBy, ConfigEditNote, ConfigPlanAuthor,
+};
 mod operator_app;
 mod operator_review;
 mod permission_setup;
@@ -429,6 +433,7 @@ enum ModuleControlReply {
     Control(Box<ModuleControlResponseToModule>),
     RouteAuthorize(RouteAuthorizeResponse),
     OperatorReviewReady(OperatorReviewReady),
+    EditNote(subc_protocol::session::ConfigEditNoteReply),
 }
 
 impl ModuleControlReply {
@@ -724,6 +729,7 @@ struct ModuleHandleShared {
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
     supports_fleet_deliver: bool,
+    supports_edit_note: bool,
     supports_activity: bool,
     connection_runtime: tokio::runtime::Handle,
     connection_token: u64,
@@ -867,6 +873,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::fleet_settings::FLEET_DELIVER_OP),
+            supports_edit_note: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::session::CONFIG_EDIT_NOTE_OP),
             supports_activity: ack
                 .subc_capabilities
                 .iter()

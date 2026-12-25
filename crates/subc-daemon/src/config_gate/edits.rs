@@ -867,7 +867,11 @@ impl RuntimeOwner {
                 "the plan has been superseded",
             ));
         }
-        Ok(plan.view.clone())
+        let mut view = plan.view.clone();
+        // A note can arrive after the plan was made.
+        plan.changed_files
+            .name_authors(&self.edit_notes(), &mut view);
+        Ok(view)
     }
 
     pub(crate) fn plan_discard(&self, digest: &Digest) -> Result<()> {

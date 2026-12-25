@@ -121,6 +121,8 @@ pub struct RuntimeOwner {
     #[cfg(test)]
     pub(crate) project_carry_test: Mutex<ProjectCarryTest>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
+    /// Who changed which settings file, as Code Tools told it.
+    edit_notes: Mutex<super::edit_notes::EditNotes>,
     /// What the log said last about the proxy that modules get.
     logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
     policy_root_ledger: Option<std::path::PathBuf>,
@@ -1556,6 +1558,7 @@ impl RuntimeOwner {
             route_policy_authority: std::sync::OnceLock::new(),
             mark_publisher: std::sync::OnceLock::new(),
             refused_program_watch: Default::default(),
+            edit_notes: Mutex::default(),
             newest_list_ms: Default::default(),
             origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
@@ -2938,6 +2941,15 @@ impl RuntimeOwner {
             plan.view.field_texts.clone_from(&view.field_texts);
             view.tightening_only = plan.tightening_only(store);
             plan.view.tightening_only = view.tightening_only;
+            let (_, body) = store.loaded_admission_state();
+            plan.changed_files = plan.find_changed_files(body, &approved);
+            plan.changed_files
+                .name_authors(&self.edit_notes(), &mut view);
+            plan.view.authors.clone_from(&view.authors);
+            plan.view.field_authors.clone_from(&view.field_authors);
+            plan.view
+                .service_file_authors
+                .clone_from(&view.service_file_authors);
         }
         state.reviewed(&view.digest, Instant::now());
         state

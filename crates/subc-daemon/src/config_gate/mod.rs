@@ -12,8 +12,10 @@ pub(crate) mod approved_edits;
 pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;
+mod edit_notes;
 pub mod fleet;
 mod left_out;
+mod plan_authors;
 mod plan_texts;
 pub(crate) mod program;
 pub mod project_layers;
@@ -398,6 +400,7 @@ struct PendingPlan {
     delivery: Option<crate::config_store::DeliverySnapshot>,
     project_files: Vec<crate::config_store::ProjectFileApproval>,
     project_capture: Option<capture_plan::ProjectCapture>,
+    changed_files: plan_authors::ChangedFiles,
 }
 
 impl PendingPlan {
@@ -991,6 +994,7 @@ impl ConfigGate {
                 delivery,
                 project_files,
                 project_capture: None,
+                changed_files: Default::default(),
             },
         );
         Ok(view)

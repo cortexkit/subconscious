@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.16
+
+- Add `session::ConfigEditNote` and `ConfigEditNoteReply` for the new operation `config.edit_note` (`CONFIG_EDIT_NOTE_OP`): Code Tools tells the service which agent changed a settings file, and with a file tool or while a command ran.
+- `ConsentRequest` has the optional members `authors` (`ConfigPlanAuthor`) and `field_authors` (`ConfigAuthorRow`): who changed the settings files on an approval card, with one row for every change in the plan's order. Set them with `with_authors`. The digest doesn't cover them, and older readers ignore them.
+
 ## 0.40.15
 
 - Add `fleet_settings::FLEET_SETTING_LIST_CAPABILITY` (`fleet-setting-list/v1`): the daemon reads shared settings that one signature covers together.

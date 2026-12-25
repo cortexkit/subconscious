@@ -127,6 +127,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     subc_protocol::policy_root::GET_OP,
     subc_protocol::policy_root::ROTATE_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
+    subc_protocol::session::CONFIG_EDIT_NOTE_OP,
     #[cfg(feature = "key-list")]
     subc_protocol::session::TRUST_KEYS_GET_OP,
 ];

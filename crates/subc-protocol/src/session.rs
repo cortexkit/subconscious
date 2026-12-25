@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subc_config::Digest;
 
 use crate::{
     call_mode::CallMode,
@@ -49,6 +50,100 @@ pub const PRESENCE_REQUEST_OP: &str = "presence.request";
 /// Reply operation for a review-bearing presence request.
 pub const PRESENCE_REVIEW_ANSWER_OP: &str = "presence.review_answer";
 pub const OPERATOR_REVIEW_READY_OP: &str = "operator.review_ready";
+
+/// Tells the service who changed a settings file. Only `reserved:aft` may send it.
+pub const CONFIG_EDIT_NOTE_OP: &str = "config.edit_note";
+
+/// One change of a settings file and who made it. The service puts the names
+/// beside a plan for the file; they are for display and approve nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ConfigEditNote {
+    op: ConfigEditNoteOp,
+    /// The absolute path, spelled as in `view.settings_file_change.files`.
+    pub path: String,
+    /// The SHA-256 of the file's bytes before the change, or `None` where there
+    /// was no file. The member must be there, also when it is `null`: a note
+    /// without it says nothing about where the change started.
+    #[serde(deserialize_with = "present_digest")]
+    pub before: Option<Digest>,
+    /// The same for the bytes after the change.
+    #[serde(deserialize_with = "present_digest")]
+    pub after: Option<Digest>,
+    pub by: ConfigEditBy,
+    /// The agent's id. Absent for a quick session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Whether a worker of this agent made the change.
+    #[serde(default)]
+    pub worker: bool,
+    /// The command's own description, in the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl ConfigEditNote {
+    /// A note without a name. Set the other members before sending it.
+    pub fn new(
+        path: impl Into<String>,
+        before: Option<Digest>,
+        after: Option<Digest>,
+        by: ConfigEditBy,
+    ) -> Self {
+        Self {
+            op: ConfigEditNoteOp::Note,
+            path: path.into(),
+            before,
+            after,
+            by,
+            agent_id: None,
+            worker: false,
+            description: None,
+        }
+    }
+}
+
+/// What changed the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConfigEditBy {
+    /// A file tool did, which is exact.
+    Tool,
+    /// The file changed while a command ran. Nobody knows more than that.
+    Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ConfigEditNoteOp {
+    #[serde(rename = "config.edit_note")]
+    Note,
+}
+
+/// `recorded` is false for a file that the service doesn't watch and for a note
+/// that changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigEditNoteReply {
+    op: ConfigEditNoteOp,
+    pub recorded: bool,
+}
+
+impl ConfigEditNoteReply {
+    pub fn new(recorded: bool) -> Self {
+        Self {
+            op: ConfigEditNoteOp::Note,
+            recorded,
+        }
+    }
+}
+
+fn present_digest<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Digest>, D::Error> {
+    Option::deserialize(deserializer)
+}
 
 #[cfg(feature = "key-list")]
 pub const TRUST_KEYS_GET_OP: &str = "trust.keys_get";

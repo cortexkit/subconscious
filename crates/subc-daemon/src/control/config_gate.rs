@@ -12,6 +12,7 @@ mod callers;
 mod daemon_readers;
 pub(super) use daemon_readers::preview_approved_daemon;
 mod delivery_worker;
+mod edit_note;
 mod fleet;
 mod pending_settings;
 mod phone;

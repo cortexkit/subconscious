@@ -62,6 +62,7 @@ import {
 } from "./socket.js";
 
 import { ModuleConfig, type ModuleConfigOptions } from "./config.js";
+import type { ConfigEditNote } from "./edit-note.js";
 import { hooksProblem, type ModuleHookInput } from "./hooks.js";
 import { LIVE_UPGRADE_CAPABILITY, LOCAL_ENDPOINT_CLIENTS_ONLY, RESUME_REFUSED,
   raceAbort, resumeDeadline, untilResumeDeadline } from "./live-upgrade.js";
@@ -991,6 +992,25 @@ export class SubcProvider {
       throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
     }
     return { op, desktop: reply.desktop, paired_devices: reply.paired_devices };
+  }
+
+  /**
+   * Tell the service who changed a settings file, so that the person who approves the change
+   * sees the name. Only Code Tools may send this; the service refuses others with
+   * `caller_forbidden`. `false` means that the service doesn't watch the file, or that the note
+   * changes nothing. Never retried: a change whose note is lost counts as somebody else's.
+   */
+  async configEditNote(note: ConfigEditNote): Promise<boolean> {
+    this.checkControlSendAllowed();
+    const op = "config.edit_note";
+    if (!this.advertisesControlOp(op)) {
+      throw new SubcProviderError(`${op} is not supported by the daemon`, "not_supported", "not_sent");
+    }
+    const { recorded } = await this.controlCall({ ...note, op }) as { recorded?: unknown };
+    if (typeof recorded !== "boolean") {
+      throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    }
+    return recorded;
   }
 
   /** Confirm one unchanged write on this route using only the legacy summary. Never retried. */

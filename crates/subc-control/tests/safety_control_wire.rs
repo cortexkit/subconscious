@@ -249,6 +249,28 @@ fn safety_control_wire_field_texts_are_outside_the_plan() {
 }
 
 #[test]
+fn safety_control_wire_authors_are_outside_the_plan() {
+    let bare = ConfigPlanView::new(Plan::new(
+        1,
+        0,
+        "daemon",
+        Default::default(),
+        subc_config::Changeset::new(),
+    ))
+    .unwrap();
+    let mut wire = to_value(&bare).unwrap();
+    for member in ["authors", "field_authors", "service_file_authors"] {
+        assert!(wire.get(member).is_none(), "{member}");
+    }
+    wire["authors"] = json!([{"agent_id":"agent_a","by":"tool"}, {"by":"command","worker":true}]);
+    wire["field_authors"] = json!([{"authors":[0]}, {"others":true}]);
+    wire["service_file_authors"] = json!({"authors":[1],"others":true});
+    let named: ConfigPlanView = from_value(wire.clone()).unwrap();
+    assert_eq!(to_value(&named).unwrap(), wire);
+    assert_eq!(named.plan.digest().unwrap(), bare.digest);
+}
+
+#[test]
 fn safety_control_wire_authorize_module_control_has_strict_request_and_tolerant_reply() {
     let request = SupervisorAuthorizeModuleControlRequest::Authorize {};
     let wire = json!({"op": "supervisor.authorize_module_control"});

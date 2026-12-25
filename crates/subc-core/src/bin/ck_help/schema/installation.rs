@@ -36,7 +36,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--convert", "plan conversion for aft"),
         flag("--confirm", "apply the requested conversion"),
     ], detail = "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements."),
-    command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval", false, [
+    command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval, or PowerShell 7 on Windows", false, [
         flag("--uninstall", "take back what this command set up"),
         flag("--stream", "ask in an app, which reads JSON lines"),
     ]),

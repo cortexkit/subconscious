@@ -87,7 +87,7 @@ pub(super) async fn look(connection: Option<&Path>, limit: Duration) -> Option<V
 
 fn limits_within(limit: Duration) -> Seen {
     let started = std::time::Instant::now();
-    let found = setup_steps::find_within(limit).map(|_| LeftOver::Limits);
+    let found = setup_steps::find_within(limit).map(|needed| needed.left_over());
     // An Agent Foundational Toolkit that was stopped for being slow looks like one that misses
     // nothing. It gets a little less than `limit`, so that it can be stopped.
     let stopped = started.elapsed() + setup_steps::TIME_TO_STOP >= limit;

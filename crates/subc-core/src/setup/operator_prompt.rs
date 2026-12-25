@@ -14,12 +14,10 @@ use subc_presence::polkit::RuleState;
 
 #[cfg(target_os = "linux")]
 use super::app_protection;
-#[cfg(target_os = "linux")]
-use super::setup_steps;
 use super::{
     app_protection::Protection,
     left_over::{without_protection, WITHOUT_LIMITS},
-    setup_steps::{Outcome, Step},
+    setup_steps::{self, Outcome, Step},
 };
 
 /// CortexKit's two files outside the person's own folders.
@@ -652,7 +650,17 @@ pub fn app_protection_state(app: bool) -> Protection {
 /// else there, what it is for on stderr, and an error, so that nobody takes the printed
 /// command for done. No password prompt or privileged mutation happens unseen. In a
 /// terminal, the command shows Setup's own page instead.
+///
+/// On Windows, the command installs PowerShell 7 and needs no administrator's shell.
 pub fn print_commands() -> io::Result<()> {
+    if let Some(needed) = setup_steps::find().filter(|needed| needed.step.is_powershell()) {
+        eprintln!(
+            "{} This command installs PowerShell 7.",
+            needed.left_over().problem()
+        );
+        println!("{}", setup_steps::powershell_command());
+        return Err(io::Error::other("nothing has changed yet. Without a terminal, this command only prints what has to run. In a terminal, it does it."));
+    }
     #[cfg(target_os = "linux")]
     {
         let missing = missing_for_the_command();

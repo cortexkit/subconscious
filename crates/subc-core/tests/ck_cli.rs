@@ -72,6 +72,9 @@ mod setup_desktop_app;
 mod setup_desktop_bootstrap;
 #[path = "ck_cli/setup_over_old.rs"]
 mod setup_over_old;
+#[cfg(windows)]
+#[path = "ck_cli/setup_powershell.rs"]
+mod setup_powershell;
 #[cfg(unix)]
 #[path = "ck_cli/setup_proxy.rs"]
 mod setup_proxy;

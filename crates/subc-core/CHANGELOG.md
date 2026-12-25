@@ -11,6 +11,7 @@
 - When a module that you added yourself keeps Settings protection off, setup and `ck doctor` name it and say what helps. An update wrote that only to its log.
 - On a computer without CortexKit, `ck stack`, `ck safety` and `ck app open` say so and name `ck setup`. They named files that don't exist, or a setup step that doesn't help there.
 - When an earlier "Verify it's you" question is still open on the screen, `ck` says that it has to be cancelled there first. It only said that an earlier one is stuck.
+- On Windows, Setup offers to install PowerShell 7 with winget when Agent Foundational Toolkit has no shell that it can keep within its limits. Without one, Fonsos can't run any command there. `ck stack status` lists it while it's missing, and `ck setup operator-prompt` installs it later, also for an app with `--stream`.
 
 ## 0.25.41
 

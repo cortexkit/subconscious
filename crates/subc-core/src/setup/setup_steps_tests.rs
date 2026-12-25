@@ -40,7 +40,11 @@ fn answer(finding: Value) -> Result<CheckOutput, cortexkit_doctor::DecodeError> 
 }
 
 fn needed_for(finding: Value, os_release: &str) -> Option<Needed> {
-    needed(MODULE, asked_for(&answer(finding).unwrap()), os_release)
+    needed(
+        MODULE,
+        asked_for(&answer(finding).unwrap()),
+        system(os_release)?,
+    )
 }
 
 #[test]
@@ -102,8 +106,8 @@ fn only_an_id_from_the_table_is_offered() {
     }
     // Another module can't borrow the step.
     let asked = asked_for(&answer(finding(json!({"id": "aft.bubblewrap"}))).unwrap());
-    assert!(needed(MODULE, asked.clone(), UBUNTU_24).is_some());
-    assert_eq!(needed("mc", asked, UBUNTU_24), None);
+    assert!(needed(MODULE, asked.clone(), system(UBUNTU_24).unwrap()).is_some());
+    assert_eq!(needed("mc", asked, system(UBUNTU_24).unwrap()), None);
 }
 
 /// It installs nothing, so it must not take the place of a package that is missing.
@@ -112,16 +116,84 @@ fn the_step_for_saved_keys_does_not_hide_the_packages() {
     let only = answer(json!({"setup_step": {"id": "aft.saved_keys"}})).unwrap();
     assert!(asks_for_protection(MODULE, &only.findings()[0]));
     assert!(!asks_for_protection("mc", &only.findings()[0]));
-    assert_eq!(needed(MODULE, asked_for(&only), DEBIAN), None);
+    assert_eq!(
+        needed(MODULE, asked_for(&only), system(DEBIAN).unwrap()),
+        None
+    );
 
     let mut asked = asked_for(&only);
     asked.extend(asked_for(
         &answer(json!({"setup_step": {"id": "aft.bubblewrap"}})).unwrap(),
     ));
-    let needed = needed(MODULE, asked, DEBIAN).unwrap();
+    let needed = needed(MODULE, asked, system(DEBIAN).unwrap()).unwrap();
     assert_eq!(needed.step.packages, ["bubblewrap"]);
     let unknown = answer(json!({"setup_step": {"id": "aft.something_else"}})).unwrap();
     assert!(!asks_for_protection(MODULE, &unknown.findings()[0]));
+}
+
+/// Each system has its own steps, and the other one's ids mean nothing there.
+#[test]
+fn powershell_is_a_step_only_on_windows() {
+    let powershell = json!({"setup_step": {"id": "aft.powershell"}});
+    for os_release in [UBUNTU_24, UBUNTU_22, DEBIAN, FEDORA, ROCKY, MINT] {
+        assert_eq!(needed_for(powershell.clone(), os_release), None);
+    }
+    let on_windows = |module: &str, id: &str| {
+        let answer = answer(json!({"setup_step": {"id": id}})).unwrap();
+        needed(module, asked_for(&answer), WINDOWS)
+    };
+    let found = on_windows(MODULE, "aft.powershell").unwrap();
+    assert!(found.step.is_powershell());
+    assert_eq!(found.left_over(), LeftOver::PowerShell);
+    for (module, id) in [
+        (MODULE, "aft.bubblewrap"),
+        (MODULE, "aft.saved_keys"),
+        (MODULE, "aft.something_else"),
+        ("mc", "aft.powershell"),
+    ] {
+        assert_eq!(on_windows(module, id), None, "{module}: {id}");
+    }
+}
+
+/// Without a program that the test names, not even a Windows with winget has one here.
+#[test]
+fn a_test_never_finds_the_real_winget() {
+    assert_eq!(winget(), None);
+    assert_eq!(install_powershell(&mut || {}), WingetEnd::Other(None));
+    let finding = answer(json!({"setup_step": {"id": "aft.powershell"}})).unwrap();
+    assert!(!is_offered(MODULE, &finding.findings()[0]));
+}
+
+#[test]
+fn each_documented_code_has_its_meaning_and_an_unknown_one_is_no_guess() {
+    use WingetEnd::*;
+    for (code, end) in [
+        (0, Complete),
+        (0x8A150008, Offline),
+        (0x8A150045, Offline),
+        (0x8A15004B, Offline),
+        (0x8A150107, Offline),
+        (0x80073CF5, Offline),
+        (0x8A15002B, AlreadyThere),
+        (0x8A15008E, AlreadyThere),
+        (0x8A15010D, AlreadyThere),
+        (0x8A15010E, AlreadyThere),
+        (0x80073CFB, AlreadyThere),
+        (0x80073D06, AlreadyThere),
+        (0x8A150105, DiskFull),
+        (0x80073CF4, DiskFull),
+        (0x8A15010C, Refused),
+        (0x80073CF8, Refused),
+    ] {
+        assert_eq!(WingetEnd::from_code(code), end, "{code:#X}");
+    }
+    // An older winget that doesn't know an argument, a wrong checksum, a policy, and
+    // codes that aren't winget's.
+    for code in [
+        0x8A150002, 0x8A150011, 0x8A15010F, 0x8A15FFFF, 1, 1602, 1618, 0xC0000005,
+    ] {
+        assert_eq!(WingetEnd::from_code(code), Other(Some(code)), "{code:#X}");
+    }
 }
 
 /// A finding may carry commands for a person to read. They stay words.

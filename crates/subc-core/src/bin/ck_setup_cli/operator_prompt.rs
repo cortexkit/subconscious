@@ -2,6 +2,9 @@
 //! once: let CortexKit ask whether it's you, keep programs from looking into each
 //! other, and install what keeps commands within their limits. A computer that joins
 //! others in the terminal does it before the pairing.
+//!
+//! On Windows, the only thing that can be missing is PowerShell 7, and Setup asks for
+//! no password.
 
 use std::{
     io::{self, Write as _},
@@ -24,7 +27,7 @@ use subc_core::setup::{
         NO_APP_PROTECTION, PASSWORD_CONDITION,
     },
     presentation::{self, command_block, SetupEvent, SetupSession, SetupStream, StreamQuestion},
-    setup_steps::{self, Needed, Outcome, Proof},
+    setup_steps::{self, Needed, Outcome, Proof, WingetEnd},
     Component, CutOff, SetupOperation, SetupPlan, SetupRequest, Unfinished,
 };
 
@@ -35,6 +38,8 @@ use super::super::{
 const NOW: &str = "Do it now";
 const NOT_NOW: &str = "Not now";
 const INSTALLING: &str = "Installing bubblewrap. This can take a few minutes.";
+const INSTALLING_POWERSHELL: &str = "Installing PowerShell 7. This can take a few minutes.";
+const POWERSHELL_WORKS: &str = "Fonsos can run commands on this computer.";
 const WAITING: &str = "Another program is installing something. Setup waits until it's done.";
 
 /// For a run that does only this part and finds nothing to do.
@@ -77,6 +82,13 @@ impl Planned {
     /// The rule that the administrator is asked for.
     fn rule(&self) -> Option<&Missing> {
         self.prompt.as_ref().filter(|missing| missing.rule)
+    }
+
+    /// PowerShell 7 is missing on this Windows. Then nothing else is.
+    fn powershell(&self) -> Option<&Needed> {
+        self.needed
+            .as_ref()
+            .filter(|needed| needed.step.is_powershell())
     }
 
     /// Also when an administrator can't change what is missing.
@@ -192,7 +204,12 @@ fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
             )],
         });
     }
-    if let Some(needed) = &planned.needed {
+    if planned.powershell().is_some() {
+        items.push(Item {
+            title: "PowerShell 7",
+            text: vec!["Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, Fonsos can't run commands on this computer.".into()],
+        });
+    } else if let Some(needed) = &planned.needed {
         let from = needed.system_name.unwrap_or("your Linux system");
         let rule = if needed.step.has_rule() {
             format!(
@@ -220,8 +237,19 @@ fn question(planned: &Planned, columns: Option<usize>) -> Question {
         2 => ("Two things", "once, for both"),
         _ => ("Three things", "once, for all three"),
     };
-    let lead =
-        format!("Linux asks for the administrator's password {once}. CortexKit doesn't see it.");
+    let (title, lead) = if planned.powershell().is_some() {
+        (
+            "One thing that Fonsos need on Windows".into(),
+            "It takes about a minute, and Windows asks nothing.".into(),
+        )
+    } else {
+        (
+            format!("{count} that only an administrator can allow"),
+            format!(
+                "Linux asks for the administrator's password {once}. CortexKit doesn't see it."
+            ),
+        )
+    };
     let numbered = items.len() > 1;
     // The full-screen page has a frame of ten columns.
     let room = columns.map(|columns| columns.saturating_sub(10));
@@ -259,11 +287,7 @@ fn question(planned: &Planned, columns: Option<usize>) -> Question {
     } else {
         &[NOW]
     };
-    let mut question = Question::paragraphs(
-        &format!("{count} that only an administrator can allow"),
-        &[],
-        choices,
-    );
+    let mut question = Question::paragraphs(&title, &[], choices);
     question.body = body;
     question
 }
@@ -465,6 +489,10 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
 /// Returns whether the administrator allowed it.
 fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
     let stream = session.stream().expect("checked by the caller");
+    if let Some(needed) = planned.powershell() {
+        powershell_in_the_app(stream, planned, needed);
+        return false;
+    }
     let work = planned.work();
     let not_now = || {
         let mut text = vec!["Not set up yet.".to_owned()];
@@ -598,6 +626,76 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
     allowed
 }
 
+/// The same page for PowerShell 7. Windows asks nothing, so no line announces a question
+/// of the system.
+fn powershell_in_the_app(stream: &SetupStream, planned: &Planned, needed: &Needed) {
+    let mut meta = StreamQuestion::new("operator_prompt", NOT_NOW);
+    meta.headings = headings(planned);
+    let end = (stream.ask(question(planned, None), meta) == Some(0)).then(|| {
+        stream.operator_prompt("working", INSTALLING_POWERSHELL);
+        setup_steps::install_powershell(&mut || {})
+    });
+    match end {
+        None | Some(WingetEnd::Refused) => stream.operator_prompt(
+            "not_now",
+            &format!("Not set up yet. {}", needed.left_over().problem()),
+        ),
+        Some(end) => match powershell_problem(needed.proof(), end, false) {
+            None => stream.operator_prompt("done", POWERSHELL_WORKS),
+            Some(problem) => stream.operator_prompt("limited", &problem),
+        },
+    }
+}
+
+/// What to say after winget, or `None` when the module can use what is there now.
+fn powershell_problem(proof: Proof, end: WingetEnd, terminal: bool) -> Option<String> {
+    if proof == Proof::Works {
+        return None;
+    }
+    presentation::log(format!("PowerShell 7: {end:X?}, {proof:?}"));
+    let again = if terminal {
+        format!("run `{SETUP_COMMAND}`")
+    } else {
+        "run Setup again".into()
+    };
+    let doctor = if terminal {
+        "`ck doctor` says more."
+    } else {
+        "CortexKit's doctor says more."
+    };
+    Some(match end {
+        WingetEnd::Complete if proof == Proof::Unknown => format!(
+            "Setup installed PowerShell 7, but couldn't check whether Fonsos can run commands now. {doctor}"
+        ),
+        WingetEnd::Complete => format!(
+            "Setup installed PowerShell 7, but Fonsos still can't run commands on this computer. {doctor}"
+        ),
+        WingetEnd::AlreadyThere => format!(
+            "PowerShell 7 is on this computer already, but Fonsos still can't run commands. {doctor}"
+        ),
+        WingetEnd::Refused => "The installation of PowerShell 7 was stopped.".into(),
+        WingetEnd::Offline => format!(
+            "Setup couldn't download PowerShell 7. Check the internet connection, then {again}."
+        ),
+        WingetEnd::DiskFull => format!(
+            "The disk is full, so Setup couldn't install PowerShell 7. Free some space, then {again}."
+        ),
+        WingetEnd::TookTooLong => format!(
+            "PowerShell 7 wasn't installed after 15 minutes, so Setup ended the installation. Wait a little, then {again}."
+        ),
+        // `ck setup operator-prompt` in a terminal has no log.
+        WingetEnd::Other(Some(code)) if !presentation::is_listening() => format!(
+            "PowerShell 7 couldn't be installed: winget ended with the code 0x{code:08X}. To try again, {again}."
+        ),
+        WingetEnd::Other(None) if !presentation::is_listening() => format!(
+            "PowerShell 7 couldn't be installed, because winget didn't run. To try again, {again}."
+        ),
+        WingetEnd::Other(_) => format!(
+            "PowerShell 7 couldn't be installed. Setup's log says why. To try again, {again}."
+        ),
+    })
+}
+
 /// What works now, for the app.
 fn done(work: Work) -> String {
     let parts: Vec<_> = [
@@ -706,6 +804,9 @@ fn in_the_terminal(
     planned: &Planned,
     may_ask: bool,
 ) -> InTheTerminal {
+    if let Some(needed) = planned.powershell() {
+        return powershell_in_the_terminal(session, planned, needed, may_ask);
+    }
     let work = planned.work();
     let end = |lines, worked| InTheTerminal {
         lines,
@@ -832,6 +933,63 @@ fn in_the_terminal(
         ));
     }
     end(lines, worked)
+}
+
+fn powershell_in_the_terminal(
+    session: Option<&SetupSession>,
+    planned: &Planned,
+    needed: &Needed,
+    may_ask: bool,
+) -> InTheTerminal {
+    let left = needed.left_over();
+    let end = |text: String, worked| InTheTerminal {
+        lines: vec![format!("{}: {text}", left.name())],
+        for_an_administrator: None,
+        worked,
+    };
+    let later = |why: &str| {
+        format!(
+            "{why}. {} Do it later with `{SETUP_COMMAND}`.",
+            left.problem()
+        )
+    };
+    if !may_ask {
+        return end(later("not set up yet"), true);
+    }
+    let columns = terminal_size::terminal_size().map_or(100, |(width, _)| width.0);
+    let answer = super::ask_on_terminal(session, &question(planned, Some(columns.into())));
+    if answer != Some(0) {
+        return end(later("not set up"), true);
+    }
+    let run = || {
+        println!("{INSTALLING_POWERSHELL}");
+        let mut dots = false;
+        let installed = setup_steps::install_powershell(&mut || {
+            print!(".");
+            dots = true;
+            // Only the sign that something is going on. The work doesn't depend on it.
+            let _ = io::stdout().flush();
+        });
+        if dots {
+            println!();
+        }
+        installed
+    };
+    let installed = match session {
+        Some(session) => session.with_terminal(run),
+        None => Ok(run()),
+    };
+    match installed {
+        Ok(WingetEnd::Refused) => end(later("not set up"), true),
+        Ok(installed) => match powershell_problem(needed.proof(), installed, true) {
+            None => end(POWERSHELL_WORKS.into(), true),
+            Some(problem) => end(problem, false),
+        },
+        Err(error) => {
+            presentation::log(format!("PowerShell 7: {error}"));
+            end(later("not set up"), false)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1018,5 +1176,68 @@ mod tests {
         );
         assert!(last(None).starts_with("If your account on this computer has no password"));
         assert!(!last(None).contains('`'));
+    }
+
+    /// The page for Windows, word by word. The terminal wraps the same words.
+    #[test]
+    fn the_page_for_powershell_reads_as_approved() {
+        let planned = Planned {
+            needed: Some(Needed::powershell_sample()),
+            ..planned(false, false, None)
+        };
+        let page = question(&planned, None);
+        assert_eq!(page.title, "One thing that Fonsos need on Windows");
+        assert_eq!(page.choices, ["Do it now"]);
+        assert_eq!(headings(&planned), [1]);
+        assert_eq!(
+            page.body,
+            [
+                "It takes about a minute, and Windows asks nothing.",
+                "PowerShell 7",
+                "Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, Fonsos can't run commands on this computer.",
+            ]
+        );
+        let terminal = question(&planned, Some(80));
+        assert_eq!(terminal.choices, ["Do it now", "Not now"]);
+        let words = |body: &[String]| {
+            let text = body.join(" ");
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(words(&terminal.body), words(&page.body));
+        assert!(terminal.body.iter().all(|line| line.chars().count() <= 70));
+    }
+
+    #[test]
+    fn each_end_of_winget_has_its_sentence_and_only_the_terminal_names_a_command() {
+        use WingetEnd::*;
+        for (end, starts) in [
+            (
+                Complete,
+                "Setup installed PowerShell 7, but Fonsos still can't",
+            ),
+            (AlreadyThere, "PowerShell 7 is on this computer already"),
+            (
+                Offline,
+                "Setup couldn't download PowerShell 7. Check the internet",
+            ),
+            (DiskFull, "The disk is full"),
+            (
+                TookTooLong,
+                "PowerShell 7 wasn't installed after 15 minutes",
+            ),
+            (Other(Some(1)), "PowerShell 7 couldn't be installed"),
+            (Other(None), "PowerShell 7 couldn't be installed"),
+        ] {
+            let text = |terminal| powershell_problem(Proof::StillMissing, end, terminal).unwrap();
+            assert!(text(false).starts_with(starts), "{}", text(false));
+            assert!(!text(false).contains('`'), "{}", text(false));
+            assert!(text(true).starts_with(starts) && text(true).contains("`ck "));
+            // What winget said doesn't count when the module can work.
+            assert_eq!(powershell_problem(Proof::Works, end, false), None);
+        }
+        let unknown = powershell_problem(Proof::Unknown, Complete, false).unwrap();
+        assert!(unknown.contains("couldn't check"), "{unknown}");
+        let code = powershell_problem(Proof::StillMissing, Other(Some(0x8A15_0011)), true).unwrap();
+        assert!(code.contains("0x8A150011"), "{code}");
     }
 }

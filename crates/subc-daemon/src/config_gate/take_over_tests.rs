@@ -953,6 +953,12 @@ async fn a_process_that_kept_running_starts_again_only_as_approved() {
     // The process still runs what was approved.
     assert_eq!(spawn.check(), Ok(()));
     kill(aft.pid);
+    // It hadn't taken its settings yet. The service's delivery worker, which this
+    // fixture doesn't have, records such an exit before the next start.
+    until(|| !service.owner.delivery_exits().unwrap().is_empty()).await;
+    for exited in service.owner.delivery_exits().unwrap() {
+        service.owner.delivery_record_exit(&exited).unwrap();
+    }
     until(|| {
         let status = aft.module.status().unwrap();
         !status.process_alive && status.state == ModuleState::Stopped

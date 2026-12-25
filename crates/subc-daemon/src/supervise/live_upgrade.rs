@@ -5343,7 +5343,8 @@ mod unix {
         }
 
         async fn wait_until(mut condition: impl FnMut() -> bool) {
-            timeout(Duration::from_secs(5), async {
+            // A start alone may wait five seconds for the settings owner.
+            timeout(Duration::from_secs(20), async {
                 while !condition() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }

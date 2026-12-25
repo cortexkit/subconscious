@@ -41,7 +41,7 @@ Cross-builds are static (`CGO_ENABLED=0`); signing and distribution are separate
 
 The script downloads the committed module graph, verifies its checksums, copies
 the pinned upstream module into a temporary build directory, applies
-the three `.patch` files beside this one with zero fuzz, and builds through a temporary module
+the four `.patch` files beside this one with zero fuzz, and builds through a temporary module
 replacement. It never modifies the module cache or commits upstream source.
 Tests must use the same script so they exercise the carried patches.
 Release hosts without the pinned Go version can run
@@ -69,6 +69,12 @@ after a power cut the operating system's own delay comes on top, as before.
 an unclean end NATS reads the whole store again before it opens its port. While that count
 grows, the engine waits without a limit and sends the wrapper a `starting` frame with it
 once a second. A start in which no block was read for a minute ends the engine.
+
+`source-retry.patch` brings the hub's messages in as soon as the link is back. NATS asks
+the sources of a stream again when a link comes up, but not while it waits for the answer
+to an earlier request, up to 30 seconds. A request sent while the link was down never gets
+one, so with the patch the new link ends that wait. The patch also lowers the longest wait
+after a failed request from two minutes to ten seconds.
 
 With `--hub`, the engine waits for `state.hub_listener` before starting NATS.
 It does not read `server.conf` while idle: ck-bus writes that file during hub

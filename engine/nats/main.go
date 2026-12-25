@@ -14,7 +14,7 @@ import (
 )
 
 const version = "0.1.9"
-const patchID = "reload-signaturecb-1+consumer-flush-1+recovery-progress-1"
+const patchID = "reload-signaturecb-1+consumer-flush-1+recovery-progress-1+source-retry-1"
 
 // How often the status is looked at, which wakes an idle computer each time. It is also
 // how late a lost or a new link shows. NATS tries a lost link again only after a second.

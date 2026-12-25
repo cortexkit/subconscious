@@ -3,6 +3,7 @@
 ## 0.1.5
 
 - The menu asks for the state with `ck stack status --quick`, which starts no programs of the modules.
+- macOS: the menu appears in the menu bar. It ended right after its start, because it took macOS's answer "this is already so" for a failure.
 
 ## 0.1.4
 

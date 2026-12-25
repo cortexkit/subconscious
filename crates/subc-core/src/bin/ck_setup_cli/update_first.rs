@@ -415,9 +415,9 @@ mod tests {
     fn a_run_after_an_update_offers_no_second_one() {
         // A part needs a newer service, and the release list has it.
         let mut observed = SetupObserved::unconfigured_current_host();
-        observed
-            .components
-            .insert(Component::Core, ComponentState::Correct);
+        for part in [Component::Core, Component::Claustrum, Component::Account] {
+            observed.components.insert(part, ComponentState::Correct);
+        }
         observed.core_binary_present = true;
         observed.installed_core_version = Some("0.24.99".into());
         observed.available_core_version = Some("0.25.33".into());

@@ -70,6 +70,26 @@ impl ModuleHandler for Sample {
     }
 }
 
+/// The daemon has checked the settings against the schema before it asks, so a module
+/// that only declares its settings has nothing to refuse. A refusal here would keep
+/// settings protection off on every computer with such a module.
+#[tokio::test]
+async fn the_default_review_refuses_nothing() {
+    struct OnlyDeclares;
+    #[async_trait]
+    impl ModuleHandler for OnlyDeclares {
+        async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+            HandlerOutcome::Response(body)
+        }
+    }
+    let request = serde_json::from_str(include_str!(
+        "../../../subc-protocol/tests/golden/config_gate/config_review_request.json"
+    ))
+    .unwrap();
+    let reply = OnlyDeclares.config_review(request).await;
+    assert_eq!(reply, ConfigReviewReply::new(vec![], vec![]));
+}
+
 struct ProjectErrors(Sample);
 
 #[async_trait]

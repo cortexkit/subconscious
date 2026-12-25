@@ -607,6 +607,7 @@ async fn an_ordinary_setting_from_a_phone_asks_there() {
         channel_registered: true,
         program_admitted: true,
         active_registration: true,
+        keeps_cards: false,
     });
     let order = owner.next_settings_request_order();
     let challenge = owner

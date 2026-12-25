@@ -594,11 +594,12 @@ mod service {
     }
 
     /// The endpoint that only the service's owner can use. It answers every
-    /// request with an error, and the one for module control with `module_control`.
+    /// request with an error, and the ones for module control with the codes in
+    /// `module_control`, one after the other; the last one stays.
     /// `unknown_control_op` is what a service says that is older than this approval.
     fn serve_owner(
         daemon: &ScriptedDescribeDaemon,
-        module_control: &'static str,
+        module_control: &'static [&'static str],
     ) -> tokio::task::JoinHandle<()> {
         let path = daemon.connection_file_path.with_file_name("o.sock");
         let owner = tokio::net::UnixListener::bind(&path).unwrap();
@@ -609,7 +610,9 @@ mod service {
             Some(&LocalEndpoint::Unix { path }),
         )
         .unwrap();
+        let (last, first) = module_control.split_last().unwrap();
         tokio::spawn(async move {
+            let mut first = first.iter();
             while let Ok((mut stream, _)) = owner.accept().await {
                 let known = subc_transport::authenticate_server(
                     &mut stream,
@@ -625,7 +628,7 @@ mod service {
                 while let Ok(Some(request)) = read_frame(&mut stream).await {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     let code = if body["op"] == "supervisor.authorize_module_control" {
-                        module_control
+                        first.next().unwrap_or(last)
                     } else {
                         "unknown_control_op"
                     };
@@ -668,9 +671,11 @@ mod service {
             .await;
             let connection = old.fixture._root.path().join("connection.json");
             // The update connects to the new service's endpoint for its owner.
-            let mut owners = vec![serve_owner(&next, "unknown_control_op")];
+            let mut owners = vec![serve_owner(&next, &["unknown_control_op"])];
             if declines {
-                owners.push(serve_owner(&previous, "operator_declined"));
+                // Setup asks for itself first, and then the update does.
+                let answers = &["unknown_control_op", "operator_declined"];
+                owners.push(serve_owner(&previous, answers));
             }
             fs::copy(&previous.connection_file_path, &connection).unwrap();
             write_executable(

@@ -2504,18 +2504,15 @@ pub trait ModuleHandler: Send + Sync + 'static {
 
     /// Pure review of supplied snapshots and base. Do not read mutable files,
     /// environment, network or secrets here. Runs off the connection reader.
+    ///
+    /// The daemon has checked the settings against the schema of
+    /// [`Self::config_declaration`] before it asks. Implement this only to refuse
+    /// what a schema can't express. The default refuses nothing.
     async fn config_review(
         &self,
         _request: config::ConfigReviewRequest,
     ) -> config::ConfigReviewReply {
-        config::ConfigReviewReply::new(
-            vec![],
-            vec![config::ConfigReviewRefusal::new(
-                "value_invalid",
-                vec![],
-                vec!["module has no config review implementation".into()],
-            )],
-        )
+        config::ConfigReviewReply::new(vec![], vec![])
     }
 
     /// Ask the person on the phone that opened the route to verify a request.

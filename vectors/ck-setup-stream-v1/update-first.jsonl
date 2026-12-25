@@ -1,23 +1,21 @@
 {"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.9"}
 {"parts":[{"action":"configure","component":"core","download_bytes":0,"from_version":"0.17.9","limit":null,"module_id":"subconscious","name":"CortexKit","planned":"would configure","version":"0.17.9"},{"action":"configure","component":"aft","download_bytes":0,"from_version":null,"limit":null,"module_id":"aft","name":"Agent Foundational Toolkit","planned":"would configure","version":null},{"action":"keep","component":"insula","download_bytes":0,"from_version":null,"limit":null,"module_id":"insula","name":"Usage Limits","planned":"already current","version":null},{"action":"update","component":"claustrum","download_bytes":237,"from_version":"0.4.0","limit":null,"module_id":"claustrum","name":"Credential Vault","planned":"would update 0.4.0 → 0.8.0","version":"0.8.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":237,"type":"plan"}
 {"body":["The Credential Vault on this computer has version 0.4.0. Setup updates it to 0.8.0 first, then goes on."],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"Downloading 1 part.","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"downloading 1 part","total_bytes":null,"type":"part"}
 {"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":237,"type":"part"}
 {"component":"claustrum","done_bytes":237,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":237,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"Saving a backup, so that you can go back for 24 hours.","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"Installing.","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"installing","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"Checking that every part works.","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"updated","total_bytes":null,"type":"part"}
-{"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":12,"title":"Your computers","type":"question"}
-{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"configuring","total_bytes":null,"type":"part"}
-{"component":"core","schema":"ck.setup.event/v1","seq":14,"state":"done","text":"configured","type":"part"}
-{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":15,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
-{"component":"aft","done_bytes":null,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"checking","total_bytes":null,"type":"part"}
-{"component":"insula","done_bytes":null,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"checking","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":18,"state":"working","text":"checking","total_bytes":null,"type":"part"}
-{"component":"aft","schema":"ck.setup.event/v1","seq":19,"state":"done","text":"already current","type":"part"}
-{"component":"insula","schema":"ck.setup.event/v1","seq":20,"state":"done","text":"already current","type":"part"}
-{"component":"claustrum","schema":"ck.setup.event/v1","seq":21,"state":"done","text":"already current","type":"part"}
-{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":22,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"exit_code":0,"schema":"ck.setup.event/v1","seq":23,"type":"end"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"saving a backup, so that you can go back for 24 hours","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"checking that every part works","total_bytes":null,"type":"part"}
+{"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":10,"title":"Your computers","type":"question"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"configuring","total_bytes":null,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":12,"state":"done","text":"configured","type":"part"}
+{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":13,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
+{"component":"aft","done_bytes":null,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"insula","done_bytes":null,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"aft","schema":"ck.setup.event/v1","seq":17,"state":"done","text":"already current","type":"part"}
+{"component":"insula","schema":"ck.setup.event/v1","seq":18,"state":"done","text":"already current","type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":19,"state":"done","text":"updated","type":"part"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":20,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":21,"type":"end"}

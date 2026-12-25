@@ -8,6 +8,8 @@
   Before, a module read the new hub for up to ten minutes and still believed it was the
   old one. A broken link that comes back to the same hub changes nothing, and neither do
   the credentials for this computer's own message bus.
+- Settings protection can be turned on. This module has no settings, but refused every
+  question about them, and the service took that for a refusal of the whole plan.
 
 ## 0.13.94
 

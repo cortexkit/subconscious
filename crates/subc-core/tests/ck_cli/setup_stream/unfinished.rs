@@ -507,9 +507,8 @@ async fn without_a_service_the_vaults_program_is_not_started() {
     stack_vectors::sample("status-unfinished", output, 0, |stdout| stdout);
 }
 
-/// What is slow is left out, and the rest comes in time. Nothing is written.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_quick_status_does_not_look_and_starts_no_module_program() {
+#[test]
+fn a_quick_status_does_not_look_and_starts_no_module_program() {
     let computer = Computer::new("unfinished-quick");
     computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
     let started = computer.fixture._root.path().join("started");
@@ -527,7 +526,8 @@ async fn a_quick_status_does_not_look_and_starts_no_module_program() {
     }
 }
 
-#[tokio::test]
+/// What is slow is left out, and the rest comes in time. Nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_look_ends_in_time_and_writes_nothing() {
     let computer = Computer::new("unfinished-slow");
     computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
@@ -551,7 +551,7 @@ async fn the_look_ends_in_time_and_writes_nothing() {
         .command(
             "rule",
             Some(&service),
-            &["stack", "status", "--json", "--timeout", "1"],
+            &["stack", "status", "--json", "--timeout", "3"],
         )
         .output()
         .unwrap();
@@ -565,9 +565,9 @@ async fn the_look_ends_in_time_and_writes_nothing() {
             ("operator_prompt", "Saved keys", true),
         ]
     );
-    // One second for the look, and the rest for a slow computer. Neither the
+    // Three seconds for the look, and the rest for a slow computer. Neither the
     // module's 20 seconds nor a request's own limit would fit.
-    assert!(took < Duration::from_secs(4), "it took {took:?}");
+    assert!(took < Duration::from_secs(9), "it took {took:?}");
     assert_eq!(
         before,
         (

@@ -11,5 +11,5 @@
   "source": "manager+roster",
   "stopped_by_person": false,
   "stopped_marker": "absent",
-  "unfinished": []
+  "unfinished": null
 }

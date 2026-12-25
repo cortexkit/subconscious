@@ -1881,8 +1881,8 @@ impl ControlHandler {
                     return Err(error.with_settings_review_paths(vec![captured.file.path.clone()]))
                 }
             };
-            let reply: subc_protocol::config::ConfigReviewReply = serde_json::from_slice(&reply)
-                .map_err(|_| {
+            let reply: subc_protocol::config::ConfigReviewReply =
+                crate::config_gate::review::read_reply(&reply).map_err(|_| {
                     GateError::new(
                         "module_review_invalid",
                         format!("{module}: malformed config.review reply"),
@@ -1963,8 +1963,8 @@ impl ControlHandler {
                 .review_config_tuple(runtime, &tuple.module, base.as_ref(), &candidate)
                 .await
                 .map_err(|error| error.with_settings_review_paths(paths()))?;
-            let reply: subc_protocol::config::ConfigReviewReply = serde_json::from_slice(&bytes)
-                .map_err(|_| {
+            let reply: subc_protocol::config::ConfigReviewReply =
+                crate::config_gate::review::read_reply(&bytes).map_err(|_| {
                     GateError::new(
                         "module_review_invalid",
                         format!("{}: malformed project config.review reply", tuple.module),

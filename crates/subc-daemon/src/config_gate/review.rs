@@ -8,6 +8,24 @@ use subc_protocol::config::{ConfigLayer, ConfigReviewReply, ConfigView};
 
 use super::{GateError, Result};
 
+/// The only reason in the reply of a module that declares settings but has no
+/// review of its own, if it was built with `subc-client-rs` before 0.52.28.
+const NO_REVIEW: &str = "module has no config review implementation";
+
+/// Reads a module's reply to `config.review`.
+///
+/// A module without a review of its own has nothing to refuse: the daemon has
+/// checked the settings against its schema already. So its refusal is dropped.
+/// Taken at its word it would keep every plan that asks this module from being
+/// approved, and with that settings protection from being turned on.
+pub(crate) fn read_reply(reply: &[u8]) -> serde_json::Result<ConfigReviewReply> {
+    let mut reply: ConfigReviewReply = serde_json::from_slice(reply)?;
+    reply
+        .refusals
+        .retain(|refusal| !(refusal.paths.is_empty() && refusal.reasons == [NO_REVIEW]));
+    Ok(reply)
+}
+
 /// Returns the daemon's list of changed fields unless the module refused them.
 ///
 /// Only `reply.refusals` counts. The plan, the approval and the delivered view
@@ -32,10 +50,14 @@ pub(crate) fn checked_fields(
             .filter(|p| p.starts_with('/') && p.len() <= 1024)
             .collect();
         let attribution = attributed_review_refusals(base, candidate, &reply.refusals);
-        return Err(
-            GateError::new("module_review_refused", format!("{module}: {paths:?}"))
-                .with_settings_review_paths(attribution),
-        );
+        let message = if paths.is_empty() {
+            format!("{module} refused its settings and named none of them")
+        } else {
+            let paths: Vec<_> = paths.into_iter().map(String::as_str).collect();
+            format!("{module} refused these settings: {}", paths.join(", "))
+        };
+        return Err(GateError::new("module_review_refused", message)
+            .with_settings_review_paths(attribution));
     }
     Ok(
         expected_fields(module, schema, base, base_schema, candidate)?
@@ -630,6 +652,27 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.settings_review_paths, [PathBuf::from("user.jsonc")]);
+    }
+
+    #[test]
+    fn a_module_without_a_review_of_its_own_refuses_nothing() {
+        let read = |refusals: Value| {
+            let reply = json!({"op": "config.review", "fields": [], "refusals": refusals});
+            read_reply(&serde_json::to_vec(&reply).unwrap()).unwrap()
+        };
+        let none = json!({
+            "code": "value_invalid", "paths": [],
+            "reasons": ["module has no config review implementation"],
+        });
+        assert_eq!(read(json!([none])).refusals, []);
+        // Everything else that a module says stays a refusal.
+        for refusal in [
+            json!({"code": "value_invalid", "paths": [], "reasons": []}),
+            json!({"code": "value_invalid", "paths": [], "reasons": ["too many workers"]}),
+            json!({"code": "value_invalid", "paths": ["/count"], "reasons": none["reasons"]}),
+        ] {
+            assert_eq!(read(json!([none, refusal])).refusals.len(), 1, "{refusal}");
+        }
     }
 
     #[test]

@@ -559,7 +559,7 @@ fn stack_help_explains_wait_without_running_a_command() {
 fn stack_restart_help_and_timeout_parsing() {
     let output = ck_command().args(["stack", "--help"]).output().unwrap();
     assert_exit(&output, 0);
-    assert!(text(&output.stdout).contains("restart and wait for health"));
+    assert!(text(&output.stdout).contains("restart CortexKit and wait until it is healthy"));
 
     let output = ck_command()
         .args(["stack", "restart", "--help"])

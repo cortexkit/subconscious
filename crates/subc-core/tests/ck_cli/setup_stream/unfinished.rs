@@ -10,16 +10,16 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Answers a request by its name, as often and in whatever order it comes.
-type Answers = Arc<dyn Fn(&str, &Value) -> Option<Value> + Send + Sync>;
+pub(super) type Answers = Arc<dyn Fn(&str, &Value) -> Option<Value> + Send + Sync>;
 
-struct Service {
-    connection: PathBuf,
+pub(super) struct Service {
+    pub(super) connection: PathBuf,
     asked: Arc<Mutex<Vec<String>>>,
     _folder: TempDir,
 }
 
 impl Service {
-    async fn start(name: &str, answers: Answers) -> Self {
+    pub(super) async fn start(name: &str, answers: Answers) -> Self {
         use subc_transport::connection_file;
         let folder = TempDir::new(name);
         let connection = folder.join("subc-conn.json");
@@ -69,7 +69,7 @@ impl Service {
         }
     }
 
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 }

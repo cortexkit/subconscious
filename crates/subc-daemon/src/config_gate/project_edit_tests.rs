@@ -321,10 +321,11 @@ async fn project_edit_dirty_sibling_stays_proposed_and_capture_clears_dirty_targ
         assert!(body.proposal.is_some());
     }
 
-    std::fs::write(&workspace, b"{\"limit\": 3}").unwrap();
+    // The same setting changes in the file after the plan was made.
     let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 7)])
         .await
         .unwrap();
+    std::fs::write(&workspace, b"{\"limit\": 3}").unwrap();
     apply_edit(&rig, plan).await;
     assert_eq!(std::fs::read(&workspace).unwrap(), b"{\"limit\": 3}");
     assert!(intents(&rig).contains_key(&workspace));
@@ -352,6 +353,50 @@ async fn project_edit_dirty_sibling_stays_proposed_and_capture_clears_dirty_targ
             .unwrap(),
         Default::default()
     );
+}
+
+#[tokio::test]
+async fn project_edit_is_written_beside_a_change_that_waits_in_the_workspace_file() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["other"] = json!({
+            "type": "integer", "description": "Other", "default": 0,
+            "x-ck-layers": ["user", "workspace", "project"]
+        });
+    });
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let workspace = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let waits = "{\n  // an agent's\n  \"limit\": 5,\n}\n";
+    std::fs::write(&workspace, waits).unwrap();
+
+    let mut other = edit("workspace", None, Some("W"), 7);
+    other.path = "/other".into();
+    apply_edit(&rig, prepare(&rig, vec![other]).await.unwrap()).await;
+    let text = std::fs::read_to_string(&workspace).unwrap();
+    assert!(text.contains("// an agent's\n  \"limit\": 5"), "{text}");
+    assert_eq!(
+        crate::config_gate::capture::parse_layer(text.as_bytes()).unwrap(),
+        json!({"limit": 5, "other": 7})
+    );
+    assert!(intents(&rig).is_empty());
+    let mut state = rig.owner.lock().unwrap();
+    let status = state
+        .store
+        .body()
+        .unwrap()
+        .project_write_back_status("a", &workspace)
+        .unwrap();
+    assert!(status.pending_proposal && !status.write_back_behind);
+    drop(state);
+
+    // The yes to what waits adds only the agent's setting.
+    let plan = rig.prepare().await.unwrap();
+    let (_, review) = plan.project_reviews().next().unwrap();
+    let base = &review.base.as_ref().unwrap().effective;
+    let next = &review.approval.view.effective;
+    assert_eq!((&base["limit"], &next["limit"]), (&json!(4), &json!(5)));
+    assert_eq!((&base["other"], &next["other"]), (&json!(7), &json!(7)));
 }
 
 #[tokio::test]
@@ -858,6 +903,63 @@ async fn project_edit_prepublication_failure_does_not_block_the_next_approval() 
         crate::config_gate::capture::parse_layer(&std::fs::read(path).unwrap()).unwrap()["limit"],
         5
     );
+}
+
+#[tokio::test]
+async fn project_edit_that_was_not_written_is_written_before_a_card_is_made() {
+    let rig = CaptureRig::new();
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let path = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    *rig.owner.project_write_hook.lock().unwrap() = Some(Arc::new(|_| {
+        Err(GateError::new("write_back_failed", "the disk is full"))
+    }));
+    let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 6)])
+        .await
+        .unwrap();
+    apply_edit(&rig, plan).await;
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":4}"#);
+    let due = BTreeSet::from([path.clone(), rig.workspace.join("another.jsonc")]);
+    let held = BTreeSet::from([path.clone()]);
+    assert_eq!(
+        rig.owner.retry_workspace_files(&due, None).await,
+        held,
+        "no card may ask to undo it"
+    );
+    *rig.owner.project_write_hook.lock().unwrap() = None;
+    // A project joined the workspace in the meantime.
+    rig.set_projects(vec![
+        member("A", Some("W"), &[]),
+        member("B", Some("W"), &[]),
+    ]);
+    assert_eq!(rig.owner.retry_workspace_files(&due, None).await, held);
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":6}"#);
+    assert!(intents(&rig).is_empty());
+    assert!(rig.owner.retry_workspace_files(&due, None).await.is_empty());
+}
+
+#[tokio::test]
+async fn project_edit_that_was_not_written_gives_way_to_a_newer_value() {
+    let rig = CaptureRig::new();
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let path = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 6)])
+        .await
+        .unwrap();
+    std::fs::write(&path, br#"{"limit":5}"#).unwrap();
+    apply_edit(&rig, plan).await;
+    assert!(intents(&rig).contains_key(&path));
+    assert!(
+        rig.owner
+            .retry_workspace_files(&BTreeSet::from([path.clone()]), None)
+            .await
+            .is_empty(),
+        "the newer value waits for a card"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"limit":5}"#);
 }
 
 #[tokio::test]

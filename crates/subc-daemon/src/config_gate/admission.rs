@@ -74,6 +74,12 @@ pub(crate) struct AdmittedProgram {
     evidence: Option<crate::program_origin::ProgramOriginEvidence>,
 }
 
+impl AdmittedProgram {
+    pub(super) fn base(&self) -> &Digest {
+        &self.program_base
+    }
+}
+
 /// A module as the first-party mark sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MarkView {
@@ -327,10 +333,7 @@ impl AdmissionCache {
     /// Why the approved store doesn't let `module` start, for a person.
     pub(crate) fn stopped_reason(&self, module: &str) -> Option<StoppedReason> {
         if self.is_recovering() {
-            return Some(StoppedReason::new(
-                codes::STORE_UNREADABLE,
-                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.",
-            ));
+            return Some(StoppedReason::store_unreadable());
         }
         if self.state != StoreState::Stamped {
             return None;
@@ -664,6 +667,16 @@ impl SpawnAdmission {
     }
 }
 
+/// A store that can't be read or written for a moment, for example on a full
+/// disk, delays a start and doesn't fail it.
+fn start_later(module: &str, error: GateError) -> GateError {
+    if error.code != "config_store_io" {
+        return error;
+    }
+    tracing::warn!(module_id = %module, detail = %error.detail, "the module's start waits for the approved store");
+    GateError::new("config_delivery_deferred", error.detail)
+}
+
 fn approved_command(authority: &ModuleAdmission) -> Result<&ModuleSpec> {
     authority
         .command
@@ -945,7 +958,7 @@ impl RuntimeOwner {
                 if AdmissionCache::from_state(&state).is_recovering() {
                     return Err(GateError::new("config_gated", error.detail));
                 }
-                return Err(error);
+                return Err(start_later(&spec.module_id, error));
             }
             // Setup or a person can have changed the file since the last poll.
             self.reread_unstamped_daemon_settings(&mut state);
@@ -956,8 +969,9 @@ impl RuntimeOwner {
                 super::super::daemon_settings::proxy(state.gate.daemon_view.as_ref()),
             )
         };
-        let mut admission =
-            self.capture_spawn_program(spec, authority, Capture::Spawn, unstamped_at_prepare)?;
+        let mut admission = self
+            .capture_spawn_program(spec, authority, Capture::Spawn, unstamped_at_prepare)
+            .map_err(|error| start_later(&spec.module_id, error))?;
         admission.proxy = proxy;
         Ok(admission)
     }

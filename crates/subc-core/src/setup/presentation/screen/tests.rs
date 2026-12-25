@@ -257,6 +257,33 @@ fn a_failed_step_outside_the_plan_is_not_finished_either() {
     assert_eq!(renderer.closing_lines(true)[0], first);
 }
 
+/// The page has a frame and wraps its lines, so a command can't be copied from it.
+#[test]
+fn a_command_to_copy_stands_whole_in_the_terminal_and_not_on_the_page() {
+    let scratch = ScratchDir::new("setup-screen-command");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    let command = "sudo /bin/sh -c '\nfirst\nsecond'";
+    renderer.handle(SetupEvent::SummaryCommand {
+        line: "Ask one to run this command:".into(),
+        command: command.into(),
+    });
+    renderer.handle(SetupEvent::Summary {
+        settings_path: PathBuf::from("/settings/subc.jsonc"),
+    });
+    let summary = view(&renderer).summary.unwrap();
+    assert!(summary.iter().all(|(line, _)| !line.contains("sudo")));
+    assert!(summary.iter().any(|(line, _)| line
+        == "Ask one to run this command. It stands in the terminal when you close this page."));
+    let closing = renderer.closing_lines(true).join("\n");
+    assert!(
+        closing.contains(&format!(
+            "\n\nAsk one to run this command:\n\n{command}\n\n"
+        )),
+        "{closing}"
+    );
+}
+
 #[test]
 fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     let scratch = ScratchDir::new("setup-screen-summary");
@@ -479,7 +506,7 @@ fn both_closing_pages_say_whether_settings_protection_is_on() {
         ),
         (
             TurnOn::NobodyToAsk("Set it up with `ck setup operator-prompt`.".into()),
-            "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck setup operator-prompt`.",
+            "Settings protection is off for now. Set it up with `ck setup operator-prompt`.",
         ),
     ] {
         let scratch = ScratchDir::new("setup-closing-protection");

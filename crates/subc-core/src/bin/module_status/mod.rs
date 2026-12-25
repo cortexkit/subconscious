@@ -6,7 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::{format_exit, inline_views, stop_for_update::local_clock_time, terminal_safe_string};
+use super::{
+    format_exit, inline_views, modules_array, stop_for_update::local_clock_time,
+    terminal_safe_string,
+};
 
 pub(super) fn enabled_drift_marker(module: &Value) -> &'static str {
     match (
@@ -31,6 +34,15 @@ pub(super) fn stopped_reason(module: &Value) -> Option<subc_control::StoppedReas
         return None;
     }
     serde_json::from_value(module.get("stopped")?.clone()).ok()
+}
+
+/// Why the service starts no module at all, when that is so.
+pub(super) fn nothing_starts(modules: &Value) -> Option<String> {
+    modules_array(modules).iter().find_map(|module| {
+        let reason = stopped_reason(module)?;
+        (reason.code == subc_control::stopped_codes::STORE_UNREADABLE)
+            .then(|| terminal_safe_string(&reason.message))
+    })
 }
 
 /// [`stopped_reason`] as a sentence for the terminal.
@@ -111,5 +123,27 @@ pub(super) fn runtime_status_text(module: &Value) -> String {
             "starting".to_string()
         }
         other => inline_views::runtime_state_label(module, other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::nothing_starts;
+
+    #[test]
+    fn the_first_page_says_why_nothing_starts() {
+        let stopped = |code: &str| {
+            json!({"modules": [
+                {"module_id": "aft", "state": "running"},
+                {"module_id": "broca", "stopped": {"code": code, "message": "Why."}},
+            ]})
+        };
+        assert_eq!(
+            nothing_starts(&stopped("store_unreadable")).as_deref(),
+            Some("Why.")
+        );
+        assert_eq!(nothing_starts(&stopped("switched_off")), None);
     }
 }

@@ -53,6 +53,9 @@ pub struct LocalHubIdentity {
 #[async_trait]
 pub trait LocalHub: Send + Sync {
     async fn identity(&self) -> Result<LocalHubIdentity, String>;
+    /// The port in `identity`, or `None` while it isn't known. The leaf asks on every pass:
+    /// the hub moves to another port when another program takes the one it had.
+    fn leaf_port(&self) -> Option<u16>;
     /// Issues this machine's own leaf user JWT, as `hub_leaf_issue` does for a peer.
     async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure>;
     /// The digest of the grant `issue` would give now, or `None` while it isn't known.
@@ -73,6 +76,10 @@ impl LocalHub for NoLocalHub {
 
     async fn issue(&self, _leaf_nkey: &str) -> Result<String, KeyFailure> {
         Err(NO_LOCAL_HUB.into())
+    }
+
+    fn leaf_port(&self) -> Option<u16> {
+        None
     }
 
     fn leaf_grant_digest(&self) -> Option<String> {

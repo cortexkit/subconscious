@@ -2,8 +2,8 @@
   "reply": {
     "op": "config.plan",
     "view": {
-      "base_revision": 12,
-      "digest": "sha256:be2ae0ea41fbf5fce956261c37f593d0099d0e6beccaac4f2e3ef6bb8aa11f8c",
+      "base_revision": 13,
+      "digest": "sha256:315cf8472938ace633aa0128795dee3c80816510cfdf8a6118901ce9bc5c90c7",
       "field_directions": [
         {
           "direction": "loosens",
@@ -16,7 +16,7 @@
           "{\"module\":\"demo\",\"project\":null}": 6
         },
         "base_generation": 6,
-        "base_revision": 12,
+        "base_revision": 13,
         "changeset": {
           "affected_projects": [],
           "apply_plan": {

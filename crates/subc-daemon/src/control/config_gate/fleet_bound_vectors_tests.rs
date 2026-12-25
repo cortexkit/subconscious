@@ -9,8 +9,6 @@ use super::{
 use crate::control::ControlHandler;
 use crate::machine_id::MachineId;
 use crate::router::RouteCtx;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_fleet_records::Record;
 use serde_json::{json, Value};
 use subc_config::{ApprovalChannel, FieldChange, Layer};
 use subc_control::config::{ConfigControlResponse, ConfigFleetPlan, ConfigPlanView};
@@ -27,23 +25,10 @@ fn bound_spend_properties() -> Value {
 }
 
 fn normalize_fleet_plan(reply: &Value, id: &str) -> ConfigFleetPlan {
-    let mut plan = ConfigFleetPlan::from_reply(&serde_json::to_vec(reply).unwrap()).unwrap();
-    let bytes = URL_SAFE_NO_PAD.decode(&plan.record_b64url).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
-        plan.record
-    );
-    let Record::Setting(mut record) = Record::decode(&bytes).unwrap() else {
-        panic!("expected a setting record: {reply}");
-    };
-    // Replace the random id and wall-clock time before signing so the held
-    // record and its digests are stable in the subsequent replies as well.
-    record.id = id.to_owned();
-    record.issued_at_ms = test_support::NOW_MS;
-    let bytes = Record::Setting(record).canonical_bytes().unwrap();
-    plan.record = serde_json::from_slice(&bytes).unwrap();
-    plan.record_b64url = URL_SAFE_NO_PAD.encode(bytes);
-    plan
+    let plan = ConfigFleetPlan::from_reply(&serde_json::to_vec(reply).unwrap()).unwrap();
+    // Before signing, so that the held record and its digests are stable in
+    // the subsequent replies as well.
+    test_support::with_fixed_id(plan, id)
 }
 
 async fn read_replies(

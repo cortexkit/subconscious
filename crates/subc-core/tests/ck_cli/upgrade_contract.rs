@@ -567,8 +567,38 @@ async fn upgrade_hub_step_refusal_reports_retry_without_failing_the_upgrade() {
     daemon.assert_complete().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_makes_no_hub_of_a_computer_that_joins_others() {
+    let (output, mut daemon) = upgrade_after(
+        |root| {
+            let path = root.join("installer-manifest.json");
+            let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            manifest["mutations"].as_array_mut().unwrap().push(json!({
+                "kind": "computer-answer", "path": root, "joins_others": true,
+            }));
+            fs::write(&path, manifest.to_string()).unwrap();
+        },
+        vec![read_no_hub()],
+    )
+    .await;
+    assert_exit(&output, 0);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.get("hub_step").is_none());
+    assert!(!text(&output.stderr).contains("Message-bus hub:"));
+    daemon.assert_complete().await;
+}
+
 async fn upgrade_with_hub_steps(steps: Vec<ScriptedControlStep>) -> (Output, ScriptedDaemon) {
-    let (mut fixture, index, _, config, before_config) = super::upgrade_backup::setup();
+    upgrade_after(|_| {}, steps).await
+}
+
+/// An update of an installation that `prepare` changes first.
+async fn upgrade_after(
+    prepare: impl FnOnce(&Path),
+    steps: Vec<ScriptedControlStep>,
+) -> (Output, ScriptedDaemon) {
+    let (mut fixture, index, root, config, before_config) = super::upgrade_backup::setup();
+    prepare(&root);
     let daemon = ScriptedDaemon::start_sessions_before_update_checks(
         "upgrade-hub-step",
         vec![

@@ -7,6 +7,9 @@ use subc_control::{
     ConnectionDescribeRequest, ConnectionDevBuild,
 };
 
+#[cfg(feature = "key-list")]
+mod trust_keys;
+
 /// How long `app.trust` waits for its answer. The service itself waits up to
 /// `OPERATOR_RESPONSE_BUDGET` for the person. The 10 seconds on top let its own
 /// answer arrive first, so a question that times out there isn't reported as an

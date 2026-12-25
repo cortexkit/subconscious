@@ -88,6 +88,7 @@ pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
     "config.schema",
     "config.show",
     "config.fleet_status",
+    "config.fleet_renew",
     "config.watch",
     "config.status",
     "config.safety_levels",

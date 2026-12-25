@@ -196,6 +196,23 @@ impl ControlHandler {
         None
     }
 
+    /// Whether the service recognises this connection as the desktop app's now.
+    /// macOS and Windows keep the answer per connection. An app that hasn't sent
+    /// `connection.describe` or opened a route has none yet, so look first.
+    #[cfg(feature = "key-list")]
+    pub(super) async fn is_desktop_connection(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<bool, RouterError> {
+        let fresh = self.review_evidence(connection).await;
+        #[cfg(target_os = "macos")]
+        self.recognize_setup_peer(connection).await;
+        #[cfg(windows)]
+        let _ = self.operator_shortcut_stamp(connection).await;
+        let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
+        self.review_desktop_mark(connection, stamps.get(&connection), fresh.as_ref())
+    }
+
     fn review_desktop_mark(
         &self,
         connection: ConnectionId,

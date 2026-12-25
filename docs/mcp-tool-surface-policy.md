@@ -192,6 +192,14 @@ frozen policy enables was always intended to be present (its absence was an
 outage, not a decision). The frozen object is the POLICY (which tools WOULD be
 exposed); the served list is `frozen_policy ∩ live_catalog`.
 
+While a session is open, the gateway follows `catalog.watch` and fetches the
+catalog when its generation has changed, at most every half second. All sessions
+get the same fetched copy, and each applies its own policy to it. With a service
+that refuses the watch, it fetches the catalog every two seconds. Without a
+session it does neither. Tests:
+`a_quiet_session_asks_for_nothing_and_still_hears_of_a_change` (`crates/subc-mcp/src/catalog_feed/tests.rs`) and
+`sessions_with_different_rights_filter_the_same_fetched_catalog` (`crates/subc-mcp/src/catalog_feed/tests.rs`).
+
 ### 5.3 Refresh modes
 
 Config-file edits during a live session do not change the frozen policy;

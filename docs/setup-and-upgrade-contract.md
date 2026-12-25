@@ -754,6 +754,13 @@ message bus that doesn't report link history is not enough to start the flow.
 `--first-computer` and `--add-computer` keep their explicit behavior. Previews
 do not ask or make changes.
 
+Setup keeps the answer "Add this computer to my other computers" in the install
+manifest, as a row of the kind `computer-answer`. While it is there, neither
+`ck upgrade` nor an unattended `ck setup` makes this computer a hub, and nobody is
+told about a hub. The row goes when the person answers "first", and at the next of
+these commands after this computer got a hub or was paired with another computer.
+An interactive `ck setup` still asks and offers "add" first.
+
 For the first computer, setup makes it its own hub unless it is already the
 hub, then enables the shared registry. Setup waits briefly for the hub to
 become ready. If the hub or registry step cannot finish, setup continues and

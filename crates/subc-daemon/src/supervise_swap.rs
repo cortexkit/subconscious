@@ -483,6 +483,7 @@ async fn run_swap_inner(
                             state.drain_disposition_detail = Some(self_restart::detail(reason));
                         });
                     }
+                    let cause = runtime.failure_context(runtime.self_restart_reason.is_some());
                     if let Err(error) = restart_child_with_budget_policy(
                         spec,
                         runtime,
@@ -492,11 +493,12 @@ async fn run_swap_inner(
                         child,
                         runtime.drain_limit,
                         runtime.self_restart_reason.is_none(),
+                        &cause,
                     )
                     .await
                     {
                         warn!(module_id,%error,"plain restart after a lost swap cutover failed");
-                        fail_snapshot(snapshot, Some(module_id), None, &FailureContext::operator());
+                        fail_snapshot(snapshot, Some(module_id), None, &cause);
                     }
                 }
                 return;

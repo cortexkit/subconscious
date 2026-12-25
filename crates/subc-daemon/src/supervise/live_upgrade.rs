@@ -386,7 +386,18 @@ impl Replacing {
     fn restarted(&mut self) {
         self.outcome = Disposition::Restarted;
     }
+
+    /// The module has no process yet, but its actor still tries to start one.
+    fn pending(&mut self) {
+        self.outcome = Disposition::Pending;
+    }
 }
+
+/// How long an upgrade report waits for a start that is tried again and again.
+/// While a module is pending, the daemon refuses every rescan, every further
+/// upgrade and every command for this module, so the report can't wait for a
+/// start that never succeeds. The actor goes on trying after this time.
+const PENDING_START_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug)]
 struct UpgradeReport {
@@ -439,6 +450,28 @@ impl UpgradeState {
             .modules
             .get(module)
             .copied()
+    }
+
+    /// Take a pending module without a process out of the report's open entries
+    /// once its actor no longer tries to start it, or has tried for too long.
+    /// `limit` is the actor's own note of that time.
+    pub(super) fn settle_pending_start(
+        &self,
+        module: &str,
+        has_child: bool,
+        respawn_pending: bool,
+        limit: &mut Option<tokio::time::Instant>,
+    ) {
+        if has_child || self.disposition(module) != Some(Disposition::Pending) {
+            *limit = None;
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let until = *limit.get_or_insert(now + PENDING_START_LIMIT);
+        if !respawn_pending || now >= until {
+            *limit = None;
+            self.update(module, Disposition::Stopped);
+        }
     }
 
     #[allow(dead_code)] // The resume bootstrap owns the report's initial cohort.
@@ -808,6 +841,8 @@ mod unix {
 
     #[derive(Debug)]
     pub(in crate::supervise) enum ActorRequest {
+        /// `None` keeps the module out of the handover. The new image then
+        /// treats it as at a cold start: it follows the settings.
         Select(oneshot::Sender<io::Result<Option<Selection>>>),
         Stop(oneshot::Sender<io::Result<()>>),
         Park(oneshot::Sender<io::Result<output::Park>>),
@@ -822,7 +857,8 @@ mod unix {
     #[derive(Debug)]
     pub(crate) struct AnnouncedRestart {
         pub(crate) release_failed: Option<io::Error>,
-        pub(crate) replacement: io::Result<()>,
+        /// As the answer of `restart_stopped`.
+        pub(crate) replacement: io::Result<bool>,
     }
 
     impl ActorRequest {
@@ -999,7 +1035,10 @@ mod unix {
         }
 
         /// The old image restarts stopped modules on unwind without counting
-        /// these starts toward their crash-restart limit.
+        /// these starts toward their crash-restart limit. `true` means that the
+        /// module runs, or that its actor starts it as soon as the settings
+        /// owner is free. `false` means that it stays off for now: it is
+        /// disabled or waits for an approval.
         pub(crate) async fn restart_stopped(
             &self,
             ids: Vec<String>,
@@ -1146,15 +1185,26 @@ mod unix {
         #[cfg(target_os = "linux")]
         let cgroup = match &child.subtree_target {
             crate::subtree_resources::Target::Cgroup(path) => {
-                if let Some(verified) = child.child.verified_adoptee() {
-                    match &verified.containment {
+                // The next image finds a carried cgroup container by its
+                // recorded row, so its witness is that of any other cgroup.
+                let container = child
+                    .child
+                    .container()
+                    .filter(|container| container.cgroup().is_some());
+                if container
+                    .as_ref()
+                    .is_some_and(|container| !container.cgroup_can_be_handed_over())
+                {
+                    return None;
+                }
+                match child.child.verified_adoptee() {
+                    Some(verified) if container.is_none() => match &verified.containment {
                         Containment::Cgroup(target) => target.witness(pid),
                         _ => None,
-                    }
-                } else {
-                    CgroupTarget::capture(path)
+                    },
+                    _ => CgroupTarget::capture(path)
                         .ok()
-                        .and_then(|target| target.witness(pid))
+                        .and_then(|target| target.witness(pid)),
                 }
             }
             _ => None,
@@ -1294,11 +1344,13 @@ mod unix {
                         _ => Selection::Restarting,
                     })
                     .or_else(|| {
-                        lock_snapshot(snapshot).ok().map(|state| {
+                        lock_snapshot(snapshot).ok().and_then(|state| {
                             if state.enabled && state.respawn_pending {
-                                Selection::Restarting
+                                Some(Selection::Restarting)
+                            } else if state.waits_to_start_later() {
+                                None
                             } else {
-                                Selection::Stopped
+                                Some(Selection::Stopped)
                             }
                         })
                     });
@@ -1342,17 +1394,7 @@ mod unix {
                 let result = if child.is_none()
                     && lock_snapshot(snapshot).is_ok_and(|state| state.enabled)
                 {
-                    liveness.track(spec.module_id.clone(), snapshot.clone());
-                    spawn_and_mark_running_async(spec, runtime, snapshot)
-                        .await
-                        .map(|next| {
-                            *child = Some(next);
-                            true
-                        })
-                        .map_err(|error| {
-                            liveness.untrack_if_current(&spec.module_id, snapshot);
-                            io::Error::other(error)
-                        })
+                    start_after_unwind(spec, runtime, liveness, snapshot, child).await
                 } else {
                     Ok(false)
                 };
@@ -1391,8 +1433,7 @@ mod unix {
                     if child.is_some() {
                         return Err(release_failed.unwrap_or_else(|| io::Error::other("announced child is still owned")));
                     }
-                    let replacement = spawn_and_mark_running_async(spec, runtime, snapshot)
-                        .await.map(|next| *child = Some(next)).map_err(io::Error::other);
+                    let replacement = start_after_unwind(spec, runtime, liveness, snapshot, child).await;
                     Ok(AnnouncedRestart { release_failed, replacement })
                 }
                 .await;
@@ -1410,22 +1451,74 @@ mod unix {
         }
     }
 
+    /// Start a module that a failed upgrade had stopped. The answer is that of
+    /// `restart_stopped`. It doesn't wait for a start that was put off.
+    async fn start_after_unwind(
+        spec: &ModuleSpec,
+        runtime: &SupervisorRuntimeConfig,
+        liveness: &SupervisorProcessLiveness,
+        snapshot: &SharedSnapshot,
+        child: &mut Option<SupervisedChild>,
+    ) -> io::Result<bool> {
+        let failure = runtime.failure_context(true);
+        match restart::start_child(spec, runtime, liveness, snapshot, child, &failure).await {
+            Ok(()) => Ok(true),
+            Err(SuperviseError::ConfigHeld { .. }) => Ok(respawn_still_pending(snapshot)),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+
+    /// Start the replacement of a carried module and report what became of it.
     async fn spawn_replacement(
         spec: &ModuleSpec,
         runtime: &SupervisorRuntimeConfig,
+        liveness: &SupervisorProcessLiveness,
         snapshot: &SharedSnapshot,
-    ) -> Result<SupervisedChild, SuperviseError> {
+        child: &mut Option<SupervisedChild>,
+        failure: &FailureContext,
+    ) -> Result<(), SuperviseError> {
         let mut replacing = runtime
             .supervisor_handle
             .as_ref()
             .map(|handle| handle.upgrade_state.begin_replacement(&spec.module_id));
         let mut runtime = runtime.clone();
         runtime.replacement_ticket = replacing.as_ref().map(|replacing| replacing.ticket.clone());
-        let result = spawn_and_mark_running_async(spec, &runtime, snapshot).await;
-        if result.is_ok() {
-            if let Some(replacing) = &mut replacing {
+        let result = restart::start_child(spec, &runtime, liveness, snapshot, child, failure).await;
+        if let Some(replacing) = &mut replacing {
+            if child.is_some() {
                 replacing.restarted();
+            } else if respawn_still_pending(snapshot) {
+                replacing.pending();
             }
+        }
+        result
+    }
+
+    /// Make a scheduled start. If an upgrade report still waits for this module,
+    /// only the process started here may register, and the report learns of it.
+    pub(in crate::supervise) async fn admit_scheduled_child(
+        spec: &ModuleSpec,
+        runtime: &SupervisorRuntimeConfig,
+        snapshot: &SharedSnapshot,
+        kind: RespawnKind,
+    ) -> Result<SupervisedChild, SuperviseError> {
+        let id = &spec.module_id;
+        let Some(mut replacing) = runtime
+            .supervisor_handle
+            .as_ref()
+            .filter(|handle| handle.upgrade_state.disposition(id) == Some(Disposition::Pending))
+            .map(|handle| handle.upgrade_state.begin_replacement(id))
+        else {
+            return admit_running_child_async(spec, runtime, snapshot, kind).await;
+        };
+        let mut runtime = runtime.clone();
+        runtime.replacement_ticket = Some(replacing.ticket.clone());
+        let result = admit_running_child_async(spec, &runtime, snapshot, kind).await;
+        if result.is_ok() {
+            replacing.restarted();
+        } else {
+            // The actor may try again. If it doesn't, it settles the entry.
+            replacing.pending();
         }
         result
     }
@@ -1460,14 +1553,10 @@ mod unix {
             .await
             .is_ok()
         {
-            liveness.track(id.clone(), snapshot.clone());
-            match spawn_replacement(spec, runtime, snapshot).await {
-                Ok(replacement) => *child = Some(replacement),
-                Err(error) => {
-                    warn!(module_id = %id, %error, "planned restart after Held child failed");
-                    fail_snapshot(snapshot, Some(id), None, &failure);
-                    liveness.untrack_if_current(id, snapshot);
-                }
+            if let Err(error) =
+                spawn_replacement(spec, runtime, liveness, snapshot, child, &failure).await
+            {
+                warn!(module_id = %id, %error, "planned restart after Held child failed");
             }
         } else {
             let _ = update_snapshot(snapshot, Some(id), |state| {
@@ -1506,10 +1595,10 @@ mod unix {
         Group,
         #[cfg(target_os = "linux")]
         Cgroup(CgroupTarget),
-        /// A member of a carried container's group. Signals reach only this
-        /// process; the rebuilt container owns the group. When `pin` is set
-        /// the process is the group's first module process, which only the
-        /// container may reap, because its pid reserves the group id.
+        /// A member of a carried container's group or cgroup. Signals reach
+        /// only this process; the rebuilt container owns the others. When
+        /// `pin` is set the process is the group's first module process, which
+        /// only the container may reap, because its pid reserves the group id.
         Carried {
             pin: bool,
         },
@@ -1649,6 +1738,22 @@ mod unix {
                 io::ErrorKind::WouldBlock,
                 "adopted cgroup remains populated",
             ))
+        }
+
+        /// Kill what is left in the cgroup and wait until it is empty.
+        async fn end(&self) -> io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match self.settle(true) {
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    result => return result,
+                }
+            }
         }
     }
 
@@ -1909,7 +2014,11 @@ mod unix {
     }
 
     #[cfg(target_os = "linux")]
-    fn cgroup_matches(pid: u32, path: &Path) -> bool {
+    pub(in crate::supervise) fn cgroup_matches(pid: u32, path: &Path) -> bool {
+        #[cfg(test)]
+        if let Some(member) = crate::supervise::fake_cgroups::is_member(pid, path) {
+            return member;
+        }
         let Ok(relative) = path.strip_prefix("/sys/fs/cgroup") else {
             return false;
         };
@@ -2018,10 +2127,19 @@ mod unix {
     pub(crate) struct PreparedAdoption {
         witness: ChildWitness,
         recorded: live_children::RecordedChild,
-        /// A proven carried container and its recorded row, rebuilt when the
-        /// module is installed or stopped.
-        carried: Option<(CarriedContainerWitness, live_children::RecordedChild)>,
+        /// The proven carried container, rebuilt when the module is installed
+        /// or stopped.
+        carried: Option<ProvenContainer>,
+        /// The recorded row of a carried cgroup container, until the rebuilt
+        /// container owns that row.
+        cgroup_row: Option<live_children::RecordedChild>,
         process: AdoptedProcess,
+    }
+
+    enum ProvenContainer {
+        Group(CarriedContainerWitness, live_children::RecordedChild),
+        #[cfg(target_os = "linux")]
+        Cgroup(live_children::RecordedChild, subc_cgroup::Placement),
     }
 
     pub(crate) struct UnresolvedChild {
@@ -2031,6 +2149,9 @@ mod unix {
         /// A rebuilt carried container to end once the module process has
         /// exited, before any replacement starts.
         container: Option<containment::Slot>,
+        /// The recorded row of a carried cgroup container that was not
+        /// rebuilt. It is ended by that row before any replacement starts.
+        cgroup_row: Option<live_children::RecordedChild>,
     }
 
     struct HeldExit {
@@ -2113,19 +2234,122 @@ mod unix {
         )
     }
 
+    /// Every fact a carried cgroup container needs before this image takes it
+    /// over. The previous image hands over the module's cgroup but not that it
+    /// is a container, so the recorded row must prove it: this boot and
+    /// session, and exactly the cgroup that was handed over, which must be one
+    /// of this daemon's own and still hold the module process. `Err` says what
+    /// is not proven.
+    #[cfg(target_os = "linux")]
+    fn prove_carried_cgroup(
+        witness: &ChildWitness,
+        process: Option<&live_children::RecordedChild>,
+        row: &live_children::RecordedChild,
+        placement: Option<&subc_cgroup::Placement>,
+    ) -> Result<subc_cgroup::Placement, String> {
+        let ContainmentWitness::Cgroup {
+            path,
+            device,
+            inode,
+        } = &witness.containment
+        else {
+            return Err("the module was not handed over in a cgroup".into());
+        };
+        let path = Path::new(path);
+        let facts = row.child.container.as_ref();
+        if !row.child.is_cgroup_container()
+            || row.child.module_id != witness.module_id
+            || facts.and_then(|facts| facts.cgroup_path.as_deref()) != Some(path)
+            || row.child.cgroup_name.is_none()
+            || process.map(|process| &process.child.cgroup_name) != Some(&row.child.cgroup_name)
+        {
+            return Err("the recorded container is not the cgroup that was handed over".into());
+        }
+        let boot = facts
+            .and_then(|facts| facts.boot_id.as_deref())
+            .unwrap_or("");
+        if !subc_os::boot_id::is_current(boot).map_err(|error| error.to_string())? {
+            return Err("the container was recorded in another boot".into());
+        }
+        let session = subc_os::process_group::session_id(std::process::id())
+            .map_err(|error| error.to_string())?;
+        if session.is_none() || facts.and_then(|facts| facts.session_id) != session {
+            return Err("the container was recorded in another session".into());
+        }
+        // The first process in the cgroup can have exited, but no process in
+        // it can be older than the cgroup.
+        if row
+            .child
+            .start_time
+            .is_none_or(|created| created > witness.start_time)
+            || row.child.start_time != facts.and_then(|facts| facts.created_start_time)
+        {
+            return Err("the container's recorded start time is wrong".into());
+        }
+        let placement =
+            placement.ok_or_else(|| "the service has no cgroup folder of its own".to_owned())?;
+        match crate::cgroup_recovery::trusted_path(Some(placement), path) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("the cgroup is gone".into()),
+            Err(live_children::RetainedReason::ContainerUnverifiable(error)) => return Err(error),
+            Err(reason) => return Err(reason.waiting_message(witness.pid)),
+        }
+        let handed_over = FileIdentity {
+            device: *device,
+            inode: *inode,
+        };
+        if CgroupTarget::from_witness(path.to_owned(), handed_over)
+            .directory
+            .is_none()
+        {
+            return Err("the cgroup folder is not the one that was handed over".into());
+        }
+        if !cgroup_matches(witness.pid, path) {
+            return Err("the module process is not in the cgroup".into());
+        }
+        Ok(placement.clone())
+    }
+
     pub(crate) fn reconcile_child_with_container(
         witness: ChildWitness,
         record: Option<&live_children::RecordedChild>,
         container_record: Option<&live_children::RecordedChild>,
     ) -> io::Result<ReconciledChild> {
-        reconcile_child_with_fence(witness, record, container_record, true)
+        reconcile_child_with_fence(
+            witness,
+            record,
+            container_record,
+            true,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+    }
+
+    /// Reconcile a module whose handed-over cgroup is recorded as a carried
+    /// container in `row`. It is taken over together with that container or
+    /// not at all.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reconcile_child_with_cgroup(
+        witness: ChildWitness,
+        record: Option<&live_children::RecordedChild>,
+        row: &live_children::RecordedChild,
+        placement: Option<&subc_cgroup::Placement>,
+    ) -> io::Result<ReconciledChild> {
+        reconcile_child_with_fence(witness, record, Some(row), true, placement)
     }
 
     pub(crate) fn reconcile_child_with_unrecorded_fence(
         witness: ChildWitness,
         record: Option<&live_children::RecordedChild>,
     ) -> io::Result<ReconciledChild> {
-        reconcile_child_with_fence(witness, record, None, false)
+        reconcile_child_with_fence(
+            witness,
+            record,
+            None,
+            false,
+            #[cfg(target_os = "linux")]
+            None,
+        )
     }
 
     fn reconcile_child_with_fence(
@@ -2133,6 +2357,7 @@ mod unix {
         record: Option<&live_children::RecordedChild>,
         container_record: Option<&live_children::RecordedChild>,
         fence_recorded: bool,
+        #[cfg(target_os = "linux")] placement: Option<&subc_cgroup::Placement>,
     ) -> io::Result<ReconciledChild> {
         let mut watcher = async_watch(witness.pid).ok();
         let owned = subc_os::child_exit::observe(witness.pid);
@@ -2159,21 +2384,44 @@ mod unix {
         });
         // A carried container is taken over only together with a running,
         // verified module process; otherwise its row stays held for settlement.
+        let adoptable = matches!(owned, Ok(None))
+            && matches
+            && authenticated_launch
+            && witness.spawn_generation != 0
+            && watcher.is_some();
         let carried = witness
             .carried_container
             .as_ref()
-            .filter(|_| {
-                matches!(owned, Ok(None))
-                    && matches
-                    && authenticated_launch
-                    && witness.spawn_generation != 0
-                    && watcher.is_some()
-            })
+            .filter(|_| adoptable)
             .filter(|carried| {
                 prove_carried_container(&witness, carried, container_record).unwrap_or(false)
             })
             .cloned()
-            .zip(container_record.cloned());
+            .zip(container_record.cloned())
+            .map(|(carried, row)| ProvenContainer::Group(carried, row));
+        let cgroup_row = container_record
+            .filter(|row| row.child.is_cgroup_container())
+            .cloned();
+        #[cfg(target_os = "linux")]
+        let carried = match &cgroup_row {
+            None => carried,
+            Some(row) => {
+                let proof = if adoptable {
+                    prove_carried_cgroup(&witness, roster, row, placement)
+                } else {
+                    Err("its module process has exited or could not be verified".into())
+                };
+                match proof {
+                    Ok(placement) => Some(ProvenContainer::Cgroup(row.clone(), placement)),
+                    Err(reason) => {
+                        warn!(module_id = %witness.module_id, pid = witness.pid, %reason,
+                            "could not take over a module's carried cgroup; ending the module with everything in it, and starting it again");
+                        None
+                    }
+                }
+            }
+        };
+        let in_container = witness.carried_container.is_some() || cgroup_row.is_some();
         // The handed-over pin reserves the group id until its container is
         // settled, so no module path may reap it, proven takeover or not.
         let carried_pin = witness
@@ -2181,9 +2429,7 @@ mod unix {
             .as_ref()
             .is_some_and(|carried| carried.pin_pid == witness.pid);
         let mut containment = match &witness.containment {
-            _ if witness.carried_container.is_some() => {
-                Some(Containment::Carried { pin: carried_pin })
-            }
+            _ if in_container => Some(Containment::Carried { pin: carried_pin }),
             ContainmentWitness::ProcessGroup {
                 leader_pid,
                 leader_start_time,
@@ -2231,7 +2477,7 @@ mod unix {
             .map(|record| {
                 Arc::new(VerifiedChild {
                     recorded: record.child.clone(),
-                    containment: if witness.carried_container.is_some() {
+                    containment: if in_container {
                         Containment::Carried { pin: carried_pin }
                     } else if is_contained || authenticated_launch && (exited_owned || gone) {
                         containment.take().unwrap_or(Containment::LeaderOnly)
@@ -2254,7 +2500,7 @@ mod unix {
             // An exited module with a handed-over container still waits for
             // that container to be settled, as a held child.
             if exited_owned || gone {
-                if witness.carried_container.is_none() && verified.reap().is_ok() {
+                if !in_container && verified.reap().is_ok() {
                     return Ok(ReconciledChild::Exited);
                 }
             } else if matches!(owned, Ok(None))
@@ -2268,6 +2514,7 @@ mod unix {
                         witness,
                         recorded: roster.expect("verified roster").clone(),
                         carried,
+                        cgroup_row,
                         process: AdoptedProcess {
                             watcher,
                             verified: verified.clone(),
@@ -2284,13 +2531,15 @@ mod unix {
             && matches!(owned, Ok(None))
             && verified
                 .as_ref()
-                .is_some_and(|verified| verified.signal(Signal::KILL).is_ok());
+                .is_some_and(|verified| verified.signal(Signal::KILL).is_ok())
+            // Ending a recorded cgroup container ends the module with it.
+            || cgroup_row.is_some();
         #[cfg(target_os = "linux")]
         let unverified_cgroup = match containment {
             Some(Containment::Cgroup(target)) => Some(target),
             _ => None,
         };
-        let unverified_group = if verified.is_some() || witness.carried_container.is_some() {
+        let unverified_group = if verified.is_some() || in_container {
             None
         } else {
             match &witness.containment {
@@ -2313,7 +2562,7 @@ mod unix {
             #[cfg(target_os = "linux")]
             unverified_cgroup,
         };
-        if witness.carried_container.is_none()
+        if !in_container
             && (exited_owned || gone)
             && exit.try_resolution().is_ok_and(|resolved| resolved)
         {
@@ -2324,6 +2573,7 @@ mod unix {
             exit,
             ending,
             container: None,
+            cgroup_row,
         })))
     }
 
@@ -2502,17 +2752,10 @@ mod unix {
                 )
                 .await;
                 if !runtime.child_roster.is_closed() {
-                    match spawn_replacement(spec, runtime, snapshot).await {
-                        Ok(replacement) => {
-                            *child = Some(replacement);
-                            handle.upgrade_state.update(id, Disposition::Restarted);
-                        }
-                        Err(error) => {
-                            warn!(module_id = %id, %error, "planned adoption restart could not launch");
-                            fail_snapshot(snapshot, Some(id), None, &failure);
-                            liveness.untrack_if_current(id, snapshot);
-                            handle.upgrade_state.update(id, Disposition::Stopped);
-                        }
+                    if let Err(error) =
+                        spawn_replacement(spec, runtime, liveness, snapshot, child, &failure).await
+                    {
+                        warn!(module_id = %id, %error, "planned adoption restart could not launch");
                     }
                 } else {
                     handle.upgrade_state.update(id, Disposition::Stopped);
@@ -2546,7 +2789,10 @@ mod unix {
         /// The group id of the proven carried container this adoption takes
         /// over, whose recorded row the resume bootstrap protects from sweep.
         pub(crate) fn carried_pgid(&self) -> Option<u32> {
-            self.carried.as_ref().map(|(carried, _)| carried.pgid)
+            match &self.carried {
+                Some(ProvenContainer::Group(carried, _)) => Some(carried.pgid),
+                _ => None,
+            }
         }
 
         /// Rebuild the proven carried container into `slot`. On failure the
@@ -2556,18 +2802,45 @@ mod unix {
             roster: &ChildRoster,
             slot: &containment::Slot,
         ) -> Option<io::Result<Arc<containment::CarriedContainment>>> {
-            let (carried, record) = self.carried.take()?;
-            let owner =
-                (carried.pin_pid == self.witness.pid).then(|| self.process.verified.clone());
-            Some(containment::adopt_after_upgrade(
-                &self.witness.module_id,
-                self.witness.pid,
-                roster,
-                slot,
-                &carried,
-                &record,
-                owner,
-            ))
+            let container = match self.carried.take()? {
+                ProvenContainer::Group(carried, record) => {
+                    let owner = (carried.pin_pid == self.witness.pid)
+                        .then(|| self.process.verified.clone());
+                    containment::adopt_after_upgrade(
+                        &self.witness.module_id,
+                        self.witness.pid,
+                        roster,
+                        slot,
+                        &carried,
+                        &record,
+                        owner,
+                    )
+                }
+                #[cfg(target_os = "linux")]
+                ProvenContainer::Cgroup(row, placement) => containment::adopt_cgroup_after_upgrade(
+                    &self.witness.module_id,
+                    self.witness.pid,
+                    roster,
+                    slot,
+                    placement,
+                    &row,
+                ),
+            };
+            if container.is_ok() {
+                self.cgroup_row = None;
+            }
+            Some(container)
+        }
+
+        /// What is needed to end this child if its takeover panics.
+        pub(crate) fn abandoned(&self) -> UnresolvedChild {
+            UnresolvedChild {
+                exit: HeldExit::for_adopted(&self.process),
+                ending: false,
+                witness: self.witness.clone(),
+                container: None,
+                cgroup_row: self.cgroup_row.clone(),
+            }
         }
 
         /// Stop a module that will not be adopted. A proven carried container
@@ -2600,6 +2873,7 @@ mod unix {
                 ending,
                 witness: self.witness,
                 container: None,
+                cgroup_row: self.cgroup_row,
             }
         }
     }
@@ -2790,6 +3064,94 @@ mod unix {
             }
         }
 
+        /// End a handed-over cgroup container that this image did not take
+        /// over, and with it a module process that is still in it. Its row
+        /// proves it as a cold start would; if this service has no cgroup of
+        /// its own, the verified module's handed-over folder does. What can't
+        /// be ended keeps its row, which holds the module back.
+        async fn settle_carried_cgroup(
+            &self,
+            row: &live_children::RecordedChild,
+            #[cfg(target_os = "linux")] unresolved: &UnresolvedChild,
+        ) {
+            let module = &row.child.module_id;
+            #[cfg(target_os = "linux")]
+            let placement = self.child_roster.cgroup_placement();
+            let reason = live_children::end_containers(
+                vec![row.clone()],
+                live_children::SweepBounds::default(),
+                #[cfg(target_os = "linux")]
+                placement.as_ref(),
+                #[cfg(target_os = "linux")]
+                self.child_roster
+                    .record_path()
+                    .unwrap_or(Path::new(live_children::LIVE_CHILDREN_FILE_NAME)),
+            )
+            .await
+            .pop()
+            .and_then(|(_, reason)| reason);
+            #[cfg(target_os = "linux")]
+            let reason = match (&unresolved.witness.containment, reason) {
+                (
+                    ContainmentWitness::Cgroup {
+                        path,
+                        device,
+                        inode,
+                    },
+                    reason @ (None | Some(live_children::RetainedReason::ContainerUnverifiable(_))),
+                ) if unresolved.exit.verified.is_some() => {
+                    let handed_over = FileIdentity {
+                        device: *device,
+                        inode: *inode,
+                    };
+                    let target = CgroupTarget::from_witness(PathBuf::from(path), handed_over);
+                    if target.directory.is_none() {
+                        reason
+                    } else {
+                        target.end().await.err().map(|error| {
+                            reason.unwrap_or_else(|| {
+                                live_children::RetainedReason::ContainerUnverifiable(
+                                    error.to_string(),
+                                )
+                            })
+                        })
+                    }
+                }
+                (_, reason) => reason,
+            };
+            if let Some(reason) = reason.as_ref().filter(|reason| reason.blocks_fresh_copy()) {
+                warn!(module_id = %module, reason = %reason.waiting_message(row.child.pid),
+                    "could not end a module's carried cgroup; the module starts once it is empty");
+                if let Some(handle) = &self.supervisor_handle {
+                    handle.upgrade_state.update(module, Disposition::Blocked);
+                }
+            }
+            if let Err(error) = self.child_roster.settle_held_row(&row.child, reason) {
+                warn!(module_id = %module, %error, "could not record the end of a module's carried cgroup");
+            }
+        }
+
+        /// End a child whose takeover panicked. Its module's supervisor is
+        /// lost with the panic, so the module can't be started again before
+        /// the next start of the service or its next configuration rescan.
+        pub(crate) fn stop_after_failed_takeover(&self, mut abandoned: UnresolvedChild) {
+            if let Some(verified) = &abandoned.exit.verified {
+                abandoned.ending = verified.signal(Signal::KILL).is_ok();
+            }
+            if let Some(module) = self
+                .supervisor_handle
+                .as_ref()
+                .and_then(|handle| handle.get(&abandoned.witness.module_id))
+            {
+                let _ =
+                    update_snapshot(&module.inner.snapshot, Some(module.module_id()), |state| {
+                        state.state = ModuleState::Failed;
+                        clear_current_process_facts(state);
+                    });
+            }
+            self.watch_unresolved_after_upgrade(abandoned, None, false);
+        }
+
         /// Wait until no recorded previous instance holds the module back,
         /// such as a carried container still being settled after it ended.
         async fn await_no_previous_instance(&self, module: &str) -> io::Result<()> {
@@ -2850,7 +3212,8 @@ mod unix {
                 .is_none()
                 .then(|| unresolved.witness.carried_container.clone())
                 .flatten();
-            let carried = container.is_some() || fence.is_some();
+            let cgroup_row = unresolved.cgroup_row.take().filter(|_| container.is_none());
+            let carried = container.is_some() || fence.is_some() || cgroup_row.is_some();
             let owner = unresolved.exit.verified.clone().filter(|verified| {
                 matches!(verified.containment, Containment::Carried { pin: true })
             });
@@ -2876,6 +3239,15 @@ mod unix {
                                     "the held child could not be safely signalled");
                             }
                         }
+                    }
+                    if let Some(row) = &cgroup_row {
+                        supervisor
+                            .settle_carried_cgroup(
+                                row,
+                                #[cfg(target_os = "linux")]
+                                &unresolved,
+                            )
+                            .await;
                     }
                     unresolved.reap().await?;
                     supervisor
@@ -2909,6 +3281,10 @@ mod unix {
 
         /// Install a verified child and its pending HELLO before releasing that
         /// child's preparation guard. Consume only validated, owned pipe fds.
+        ///
+        /// If this module cannot be taken over, it is ended with its container
+        /// and started again, and the result is still `Ok`. `Err` means that
+        /// this service cannot take over any module.
         pub(crate) async fn start_adopted_after_upgrade(
             &self,
             registered: RegisteredConfiguredModule,
@@ -2918,6 +3294,10 @@ mod unix {
             deadline: Instant,
             allow_start: bool,
         ) -> io::Result<()> {
+            let handle = self
+                .supervisor_handle
+                .as_ref()
+                .ok_or_else(|| io::Error::other("adoption requires a supervisor handle"))?;
             if !allow_start {
                 let stopped = prepared.stop_with_container(&registered.runtime.child_roster);
                 self.watch_unresolved_after_upgrade(stopped, Some(registered), false);
@@ -2952,12 +3332,9 @@ mod unix {
                 witness,
                 recorded,
                 carried: _,
+                cgroup_row: _,
                 process,
             } = prepared;
-            let handle = self
-                .supervisor_handle
-                .as_ref()
-                .ok_or_else(|| io::Error::other("adoption requires a supervisor handle"))?;
             let verified = process.verified.clone();
             let module_id = &spec.module_id;
             let pid = witness.pid;
@@ -3030,7 +3407,24 @@ mod unix {
                 )),
                 _ => Ok(admission),
             });
-            let (mut admission, admission_base) = match admission {
+            let key = program_binding::ProgramBindingKey::adopted_from_handover(
+                witness.program_key.incarnation.clone(),
+                witness.program_key.channel_launch_seq,
+            );
+            let admission = admission.and_then(|(admission, base)| {
+                let publication = witness
+                    .store_gated
+                    .then(|| {
+                        handle
+                            .publish_adopted_program_binding(module_id, key.clone())
+                            .ok_or_else(|| {
+                                io::Error::other("could not publish adopted program binding")
+                            })
+                    })
+                    .transpose()?;
+                Ok((admission, base, publication))
+            });
+            let (mut admission, admission_base, publication) = match admission {
                 Ok(admission) => admission,
                 Err(error) => {
                     tracing::info!(%module_id, %error, "carried program needs a fresh admission");
@@ -3038,6 +3432,7 @@ mod unix {
                         witness,
                         recorded,
                         carried: None,
+                        cgroup_row: None,
                         process,
                     }
                     .stop();
@@ -3057,21 +3452,6 @@ mod unix {
             };
             let group = if matches!(verified.containment, Containment::Group) {
                 plain_group::PlainGroup::from_adopted(pid, &verified).map(Arc::new)
-            } else {
-                None
-            };
-            let key = program_binding::ProgramBindingKey::adopted_from_handover(
-                witness.program_key.incarnation.clone(),
-                witness.program_key.channel_launch_seq,
-            );
-            let publication = if witness.store_gated {
-                Some(
-                    handle
-                        .publish_adopted_program_binding(module_id, key.clone())
-                        .ok_or_else(|| {
-                            io::Error::other("could not publish adopted program binding")
-                        })?,
-                )
             } else {
                 None
             };
@@ -3112,7 +3492,13 @@ mod unix {
                 Containment::Cgroup(target) => {
                     crate::subtree_resources::Target::Cgroup(target.path.clone())
                 }
-                _ => crate::subtree_resources::Target::Unavailable("no_cgroup"),
+                _ => container
+                    .as_ref()
+                    .and_then(|container| container.cgroup_path())
+                    .map_or(
+                        crate::subtree_resources::Target::Unavailable("no_cgroup"),
+                        |path| crate::subtree_resources::Target::Cgroup(path.to_owned()),
+                    ),
             };
             #[cfg(target_os = "macos")]
             let subtree_target =
@@ -3211,6 +3597,7 @@ mod unix {
                             witness,
                             ending,
                             container: container_slot,
+                            cgroup_row: None,
                         },
                         Some(RegisteredConfiguredModule {
                             spec,
@@ -3223,78 +3610,118 @@ mod unix {
                     return Ok(());
                 }
             }
-            let mut guard = runtime.child_roster.admit_adopted(
-                &recorded,
-                crate::child_roster::RecordedIdentity {
-                    plain_group: group.as_ref().map(Arc::downgrade),
-                    ..Default::default()
-                },
-            )?;
             let containment::ProcessChild::Adopted(_, process) = &child.child else {
                 unreachable!("built an adopted child")
             };
-            guard.bind_adopted_signal(
-                &verified,
-                AdoptionRecovery {
-                    exit: HeldExit::for_adopted(process),
-                    attempt,
-                    handle: handle.clone(),
-                    roster: runtime.child_roster.clone(),
-                    module: module_id.clone(),
-                    restart: true,
-                },
-            );
-            registration
-                .resume_token_record
-                .set(
-                    guard
-                        .resume_token_record()
-                        .ok_or_else(|| io::Error::other("adopted child has no token record"))?,
-                )
-                .map_err(|_| io::Error::other("adopted token already bound"))?;
-            child.roster_guard = Some(guard);
-            let pumps = child_output::resume(
-                streams,
-                super::super::spawn::capture_sink(&spec, runtime.capture_logs_dir.as_deref()),
-                &runtime.stderr_ring,
-                module_id,
-                false,
-            );
-            child.stdout_pump = pumps.stdout;
-            child.stderr_pump = pumps.stderr;
-            child.capture_stop = pumps.stop;
+            let abandoned = UnresolvedChild {
+                exit: HeldExit::for_adopted(process),
+                witness: witness.clone(),
+                ending: false,
+                container: container_slot,
+                cgroup_row: None,
+            };
+            let recovery = AdoptionRecovery {
+                exit: HeldExit::for_adopted(process),
+                attempt,
+                handle: handle.clone(),
+                roster: runtime.child_roster.clone(),
+                module: module_id.clone(),
+                restart: true,
+            };
             let snapshot = &module.inner.snapshot;
-            set_running(snapshot, &child, module_id, &runtime).map_err(io::Error::other)?;
-            self.process_liveness
-                .track(module_id.clone(), snapshot.clone());
-            registration.ready();
-            handle
-                .pending_adoptions
-                .insert_pending(resume_hello::PendingAdoption {
-                    spawn: registration,
-                    pid,
-                    start_time: start,
-                    resume_token_sha256: witness.resume_token_sha256.0,
-                    attempt_id: attempt,
-                    deadline,
-                    provider_declarations: witness.provider_declarations,
-                    launch_nonce_sha256: witness.launch_nonce_sha256.map(|hash| hash.0),
-                    delivery: admission.map(|admission| resume_hello::PendingDelivery {
-                        admission,
-                        register: runtime.register_timeout,
-                        health: runtime.health.deadline,
-                        unstamped_origin: witness.unstamped_origin,
+            let installed = (|| {
+                let mut guard = runtime.child_roster.admit_adopted(
+                    &recorded,
+                    crate::child_roster::RecordedIdentity {
+                        plain_group: group.as_ref().map(Arc::downgrade),
+                        ..Default::default()
+                    },
+                )?;
+                guard.bind_adopted_signal(&verified, recovery);
+                let token = guard.resume_token_record();
+                child.roster_guard = Some(guard);
+                registration
+                    .resume_token_record
+                    .set(
+                        token
+                            .ok_or_else(|| io::Error::other("adopted child has no token record"))?,
+                    )
+                    .map_err(|_| io::Error::other("adopted token already bound"))?;
+                let pumps = child_output::resume(
+                    streams,
+                    super::super::spawn::capture_sink(&spec, runtime.capture_logs_dir.as_deref()),
+                    &runtime.stderr_ring,
+                    module_id,
+                    false,
+                );
+                child.stdout_pump = pumps.stdout;
+                child.stderr_pump = pumps.stderr;
+                child.capture_stop = pumps.stop;
+                set_running(snapshot, &child, module_id, &runtime).map_err(io::Error::other)?;
+                self.process_liveness
+                    .track(module_id.clone(), snapshot.clone());
+                registration.ready();
+                handle
+                    .pending_adoptions
+                    .insert_pending(resume_hello::PendingAdoption {
+                        spawn: registration.clone(),
+                        pid,
+                        start_time: start,
+                        resume_token_sha256: witness.resume_token_sha256.0,
+                        attempt_id: attempt,
+                        deadline,
+                        provider_declarations: witness.provider_declarations,
+                        launch_nonce_sha256: witness.launch_nonce_sha256.map(|hash| hash.0),
+                        delivery: admission.map(|admission| resume_hello::PendingDelivery {
+                            admission,
+                            register: runtime.register_timeout,
+                            health: runtime.health.deadline,
+                            unstamped_origin: witness.unstamped_origin,
+                        }),
+                        carried: container.as_ref().map(Arc::downgrade),
+                        accepted,
+                    })
+                    .map_err(io::Error::other)
+            })();
+            if let Err(error) = installed {
+                warn!(module_id = %spec.module_id, pid, %error,
+                    "could not take over a module; ending it and starting it again");
+                child.retire_registration();
+                if let Some(guard) = child.roster_guard.take() {
+                    guard.hold_adoption();
+                }
+                drop(child);
+                self.process_liveness
+                    .untrack_if_current(&spec.module_id, snapshot);
+                let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+                    state.state = ModuleState::Restarting;
+                    clear_current_process_facts(state);
+                });
+                let abandoned = UnresolvedChild {
+                    ending: verified.signal(Signal::KILL).is_ok(),
+                    ..abandoned
+                };
+                self.watch_unresolved_after_upgrade(
+                    abandoned,
+                    Some(RegisteredConfiguredModule {
+                        spec,
+                        runtime,
+                        module,
+                        commands,
                     }),
-                    carried: container.as_ref().map(Arc::downgrade),
-                    accepted,
-                })
-                .map_err(io::Error::other)?;
+                    true,
+                );
+                return Ok(());
+            }
             self.start_monitor(spec, runtime, &module, Some(child), commands);
             Ok(())
         }
     }
     #[cfg(test)]
     mod tests {
+        #[cfg(target_os = "linux")]
+        mod carried_cgroup;
+
         use super::*;
         use cortexkit_test_support::ScratchDir;
         use std::io::Write;
@@ -3334,11 +3761,9 @@ mod unix {
         }
 
         fn recorded(pid: u32, id: &str) -> live_children::RecordedChild {
-            let observed = subc_os::Process::open(pid)
-                .unwrap()
-                .unwrap()
-                .observe()
-                .unwrap();
+            // On Linux, a spawn can return while the child still shows the
+            // test's own program. Such a record would not match the child later.
+            let observed = crate::supervise::spawn::observe_spawned_image(pid).unwrap();
             live_children::RecordedChild {
                 child: live_children::LiveChild {
                     module_id: id.into(),
@@ -4920,6 +5345,22 @@ mod unix {
             .expect("upgrade condition did not hold");
         }
 
+        /// Begins an upgrade once the started modules can be stopped by their
+        /// records and the service has finished with their start.
+        async fn begin_upgrade(
+            supervisor: &Supervisor,
+            handle: &SupervisorHandle,
+        ) -> UpgradeAttempt {
+            wait_until(|| supervisor.child_roster.programs_recorded_for_test()).await;
+            let mut attempt = None;
+            wait_until(|| {
+                attempt = handle.begin_upgrade().ok();
+                attempt.is_some()
+            })
+            .await;
+            attempt.unwrap()
+        }
+
         async fn install_test_adoptee(
             wait_test: TestWait,
             invalid_image: bool,
@@ -5145,6 +5586,88 @@ mod unix {
             drop((out, err));
             wait_for_log(&path, "ordinary stdout").await;
             wait_for_log(&path, "ordinary stderr").await;
+        }
+
+        /// The new image treats a module that the handover file doesn't list as at
+        /// a cold start: only the settings decide, also if a person had started a
+        /// module that the settings have disabled.
+        #[tokio::test]
+        async fn a_failed_module_that_waits_for_its_retry_is_left_out_of_a_handover() {
+            let scratch = ScratchDir::new("upgrade-failed-module");
+            let handle = SupervisorHandle::new();
+            let supervisor = Supervisor::new_for_test(
+                Arc::new(Registry::default()),
+                RestartPolicy::new(0, Duration::ZERO),
+            )
+            .with_handle(handle.clone());
+            let crashing = ModuleSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "exit 17".into()],
+                ..spec("sample", &scratch)
+            };
+            let module = supervisor.supervise_configured(crashing, true).unwrap();
+            wait_until(|| module.state().unwrap() == ModuleState::Failed).await;
+            let retry = module.retry_deadline_for_test();
+            assert!(retry.is_some());
+
+            let attempt = handle.begin_upgrade().unwrap();
+            let selected = attempt.select().await.unwrap();
+            assert!(selected.stopped.is_empty() && selected.restarting.is_empty());
+            assert!(selected.config_enabled.is_empty());
+            drop(attempt);
+            // An upgrade that ends here leaves the module and its retry alone.
+            assert_eq!(module.state().unwrap(), ModuleState::Failed);
+            assert_eq!(module.retry_deadline_for_test(), retry);
+
+            // A person's stop counts, whatever the module waited for.
+            module.set_enabled(false).await.unwrap();
+            let attempt = handle.begin_upgrade().unwrap();
+            assert_eq!(attempt.select().await.unwrap().stopped, ["sample"]);
+        }
+
+        #[tokio::test]
+        async fn a_module_waiting_for_its_approval_still_waits_for_it_after_an_upgrade() {
+            let (_store, owner, supervisor, _, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            let supervisor = supervisor.with_handle(handle.clone());
+            std::fs::remove_file(&spec.program).unwrap();
+            std::fs::write(&spec.program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            let parked = |module: &SupervisedModule| {
+                let state = lock_snapshot(&module.inner.snapshot).unwrap();
+                state.config_hold_parked && state.enabled && !state.process_alive
+            };
+            let module = supervisor.supervise_configured(spec.clone(), true).unwrap();
+            assert!(parked(&module), "{:?}", module.status());
+            let attempt = handle.begin_upgrade().unwrap();
+            let selected = attempt.select().await.unwrap();
+            assert!(selected.stopped.is_empty() && selected.restarting.is_empty());
+            drop(attempt);
+            assert!(parked(&module));
+
+            // The new image starts a module that the handover file doesn't list
+            // as at a cold start.
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(SupervisorHandle::new())
+                    .with_config_runtime(owner);
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            let module = supervisor
+                .start_registered_configured_async(registered, None, true)
+                .await
+                .unwrap();
+            assert!(parked(&module), "{:?}", module.status());
+            assert_eq!(module.status().unwrap().spawn_generation, 0);
         }
 
         #[tokio::test]
@@ -5940,6 +6463,414 @@ mod unix {
             assert_eq!(status.pid, Some(old_pid));
             assert_eq!(status.restart_count, 0);
             module.stop().await.unwrap();
+        }
+
+        /// Keeps the settings owner busy until it is dropped.
+        struct BusyOwner {
+            release: std::sync::mpsc::Sender<()>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl BusyOwner {
+            async fn new(owner: &Arc<crate::config_gate::runtime::RuntimeOwner>) -> Self {
+                let owner = owner.clone();
+                let (entered, busy) = oneshot::channel();
+                let (release, released) = std::sync::mpsc::channel();
+                let thread = std::thread::spawn(move || {
+                    owner.with_owner_lock_for_test(|| {
+                        let _ = entered.send(());
+                        let _ = released.recv();
+                    });
+                });
+                busy.await.unwrap();
+                Self {
+                    release,
+                    thread: Some(thread),
+                }
+            }
+        }
+
+        impl Drop for BusyOwner {
+            fn drop(&mut self) {
+                let _ = self.release.send(());
+                let _ = self.thread.take().unwrap().join();
+            }
+        }
+
+        fn disposition(handle: &SupervisorHandle) -> serde_json::Value {
+            handle.resume_report().unwrap()["modules"][0]["disposition"].clone()
+        }
+
+        fn respawn_pending(module: &SupervisedModule) -> bool {
+            lock_snapshot(&module.inner.snapshot)
+                .unwrap()
+                .respawn_pending
+        }
+
+        #[tokio::test]
+        async fn a_failed_upgrade_starts_its_modules_once_the_settings_owner_is_free() {
+            let scratch = ScratchDir::new("unwind-busy-owner");
+            let handle = SupervisorHandle::new();
+            let (_store, owner) = crate::config_gate::runtime::RuntimeOwner::unstamped_for_test();
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(handle.clone())
+                    .with_config_runtime(owner.clone());
+            let ids = ["one", "two", "told"].map(String::from);
+            let modules = ids.clone().map(|id| {
+                supervisor
+                    .supervise_configured(spec(&id, &scratch), true)
+                    .unwrap()
+            });
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            let attempt = begin_upgrade(&supervisor, &handle).await;
+            for result in attempt.stop_restarting(ids[..2].to_vec()).await.values() {
+                result.as_ref().unwrap();
+            }
+            let busy = BusyOwner::new(&owner).await;
+            let stopped = attempt.restart_stopped(ids[..2].to_vec()).await;
+            let told = attempt
+                .restart_announced(ids[2..].to_vec(), Instant::now())
+                .await;
+            assert!(
+                stopped.values().all(|result| matches!(result, Ok(true))),
+                "a start that comes later is no failed start: {stopped:?}"
+            );
+            assert!(
+                matches!(told["told"].as_ref().unwrap().replacement, Ok(true)),
+                "{told:?}"
+            );
+            // Both answers came while no module could start yet.
+            assert!(modules
+                .iter()
+                .all(|m| !m.status().unwrap().process_alive && respawn_pending(m)));
+            drop(attempt);
+            drop(busy);
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            for module in modules {
+                assert_eq!(module.status().unwrap().restart_count, 0);
+                module.set_enabled(false).await.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_start_after_a_failed_upgrade_is_tried_again_later() {
+            let scratch = ScratchDir::new("unwind-failed-start");
+            let program = scratch.join("module");
+            // Without `exec`, the process stays the program that was recorded.
+            std::fs::write(&program, "#!/bin/sh\n/bin/sleep 60\nexit 0\n").unwrap();
+            std::fs::set_permissions(
+                &program,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            let handle = SupervisorHandle::new();
+            let supervisor =
+                Supervisor::new_for_test(Arc::new(Registry::default()), RestartPolicy::default())
+                    .with_handle(handle.clone());
+            let ids = ["stopped", "told"].map(String::from);
+            let modules = ids.clone().map(|id| {
+                let spec = ModuleSpec {
+                    program: program.clone(),
+                    args: vec![],
+                    ..spec(&id, &scratch)
+                };
+                supervisor.supervise_configured(spec, true).unwrap()
+            });
+            wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            let attempt = begin_upgrade(&supervisor, &handle).await;
+            attempt.stop_restarting(vec!["stopped".into()]).await["stopped"]
+                .as_ref()
+                .unwrap();
+            std::fs::remove_file(&program).unwrap();
+            let stopped = attempt.restart_stopped(vec!["stopped".into()]).await;
+            let told = attempt
+                .restart_announced(vec!["told".into()], Instant::now())
+                .await;
+            assert!(stopped["stopped"].is_err(), "{stopped:?}");
+            assert!(
+                told["told"].as_ref().unwrap().replacement.is_err(),
+                "{told:?}"
+            );
+            for module in modules {
+                assert_eq!(module.state().unwrap(), ModuleState::Failed);
+                assert!(module.next_retry_at_ms().unwrap().is_some());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_upgrade_leaves_a_module_waiting_for_its_approval() {
+            let (_store, owner, supervisor, handler, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            let supervisor = supervisor.with_handle(handle.clone());
+            // This stand-in ends itself at its first start unless this file exists, and a module
+            // that ended itself waits for more than its approval.
+            std::fs::write(&spec.args[1], b"keep running").unwrap();
+            let program = spec.program.clone();
+            let module = supervisor.supervise_configured(spec, true).unwrap();
+            wait_until(|| module.status().unwrap().process_alive).await;
+            let attempt = begin_upgrade(&supervisor, &handle).await;
+            let started = module.status().unwrap().spawn_generation;
+            attempt.stop_restarting(vec!["a".into()]).await["a"]
+                .as_ref()
+                .unwrap();
+            // The program in place is no longer the approved one.
+            std::fs::remove_file(&program).unwrap();
+            std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            // No start before the end of the last process is recorded. The running service does
+            // that beside the upgrade.
+            for exited in owner.delivery_exits().unwrap() {
+                assert!(handler.record_config_exit_for_test(exited).await);
+            }
+            let restarted = attempt.restart_stopped(vec!["a".into()]).await;
+            assert!(matches!(restarted["a"], Ok(false)), "{restarted:?}");
+            drop(attempt);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let status = module.status().unwrap();
+            assert!(!status.process_alive && status.enabled, "{status:?}");
+            assert_eq!(status.spawn_generation, started);
+            assert!(
+                lock_snapshot(&module.inner.snapshot)
+                    .unwrap()
+                    .config_hold_parked
+            );
+        }
+
+        #[tokio::test]
+        async fn a_carried_module_stays_pending_until_its_deferred_replacement_runs() {
+            use std::os::unix::process::CommandExt;
+            let scratch = ScratchDir::new("upgrade-deferred-replacement");
+            let id = "sample";
+            let spec = spec(id, &scratch);
+            let mut old = AdoptionTestChild(
+                std::process::Command::new(&spec.program)
+                    .args(&spec.args)
+                    .envs(spec.env.iter().cloned())
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            let old_pid = old.0.id();
+            // For a moment after the start, Linux still names the test's own program.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let record = recorded(old_pid, id);
+            let ReconciledChild::Adopt(prepared) =
+                reconcile_child(witness(&record), Some(&record)).unwrap()
+            else {
+                panic!("expected verified adoption");
+            };
+            let path = scratch.join("live-children.json");
+            live_children::write_record_with_reasons(&path, &[record], BTreeMap::new()).unwrap();
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.to_owned()]);
+            let (_store, owner) = crate::config_gate::runtime::RuntimeOwner::unstamped_for_test();
+            let restart = RestartPolicy::default();
+            let supervisor = Supervisor::new_for_test(Arc::new(Registry::default()), restart)
+                .with_handle(handle.clone())
+                .with_config_runtime(owner.clone());
+            supervisor.child_roster.record_to_with_adopted(
+                path,
+                &live_children::AdoptedPids::from_classes([old_pid], []),
+            );
+            let registered = supervisor
+                .register_configured_with_health(
+                    spec,
+                    false,
+                    HealthConfig::default(),
+                    None,
+                    restart,
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            supervisor
+                .start_adopted_after_upgrade(
+                    registered,
+                    *prepared,
+                    [None, None],
+                    [1; 16],
+                    Instant::now() + Duration::from_secs(60),
+                    true,
+                )
+                .await
+                .unwrap();
+            let module = handle.get(id).unwrap();
+            let busy = BusyOwner::new(&owner).await;
+            old.0.kill().unwrap();
+            wait_until(|| respawn_pending(&module)).await;
+            assert_eq!(module.state().unwrap(), ModuleState::Restarting);
+            assert_eq!(disposition(&handle), "pending");
+            assert!(handle.adoption_blocks(id));
+            drop(busy);
+            wait_until(|| !handle.adoption_blocks(id)).await;
+            assert_eq!(disposition(&handle), "restarted");
+            assert!(module.status().unwrap().process_alive);
+            module.set_enabled(false).await.unwrap();
+        }
+
+        /// Resolve a held child of the module `a` and start its replacement, with
+        /// the settings owner busy or the program no longer the approved one.
+        async fn replace_after_held_child(busy: bool) {
+            let (_store, owner, supervisor, _, spec) =
+                crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
+                );
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, ["a".to_owned()]);
+            handle.upgrade_state.update("a", Disposition::Blocked);
+            let supervisor = supervisor.with_handle(handle.clone());
+            let RegisteredConfiguredModule {
+                spec,
+                runtime,
+                module,
+                ..
+            } = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+            let snapshot = &module.inner.snapshot;
+            let mut child = None;
+            let busy = if busy {
+                Some(BusyOwner::new(&owner).await)
+            } else {
+                std::fs::remove_file(&spec.program).unwrap();
+                std::fs::write(&spec.program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+                None
+            };
+            let liveness = &supervisor.process_liveness;
+            held_resolved(&spec, &runtime, snapshot, liveness, &mut child, true).await;
+            assert!(child.is_none(), "{:?}", module.status());
+            if busy.is_none() {
+                assert!(lock_snapshot(snapshot).unwrap().config_hold_parked);
+                // Rescans and approvals must not wait for this module's approval.
+                assert_eq!(disposition(&handle), "stopped");
+                assert!(!handle.adoption_blocks("a"));
+                return;
+            }
+            assert!(respawn_pending(&module));
+            assert_eq!(disposition(&handle), "pending");
+            drop(busy);
+            let mut replacement =
+                admit_scheduled_child(&spec, &runtime, snapshot, RespawnKind::Spawn)
+                    .await
+                    .unwrap();
+            assert_eq!(disposition(&handle), "restarted");
+            replacement.start_kill().unwrap();
+            replacement.wait().await.unwrap();
+            replacement.finish_exit(false).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_deferred_replacement_of_a_held_child_stays_pending_until_it_runs() {
+            replace_after_held_child(true).await;
+        }
+
+        /// A module can say HELLO before the daemon has finished its start. While an
+        /// upgrade waits for a module, every HELLO for it is refused except that of
+        /// the process started for it.
+        #[cfg(target_os = "linux")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_deferred_replacement_can_register_before_its_start_returns() {
+            let scratch = ScratchDir::new("upgrade-deferred-hello");
+            let id = "sample";
+            let registry = Arc::new(Registry::default());
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, [id.to_owned()]);
+            handle.capture_registration_channels_for_test();
+            let (router, auth, info) = wire_router(&registry, &handle);
+            let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+                .with_handle(handle.clone());
+            // Hold the start once its process exists.
+            let (launched, process_exists) = oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let gate = Mutex::new(Some((launched, released)));
+            supervisor.set_admission_hook_for_test(move |_, stage, _| {
+                if stage == "before_image_binding" {
+                    if let Some((launched, released)) = gate.lock().unwrap().take() {
+                        let _ = launched.send(());
+                        let _ = released.recv_timeout(Duration::from_secs(10));
+                    }
+                }
+                true
+            });
+            let mut spec = spec(id, &scratch);
+            spec.protocol = ModuleProtocol::Subc;
+            let RegisteredConfiguredModule {
+                spec,
+                runtime,
+                module,
+                ..
+            } = supervisor
+                .register_configured_with_health(
+                    spec,
+                    true,
+                    HealthConfig::default(),
+                    None,
+                    RestartPolicy::default(),
+                    Duration::from_secs(60),
+                )
+                .unwrap();
+
+            let snapshot = module.inner.snapshot.clone();
+            let start = tokio::spawn(async move {
+                admit_scheduled_child(&spec, &runtime, &snapshot, RespawnKind::Spawn).await
+            });
+            timeout(Duration::from_secs(5), process_exists)
+                .await
+                .unwrap()
+                .unwrap();
+            let launch = handle.registration_for_test(id).unwrap();
+            // The launch itself opens the channel at its end.
+            launch.ready();
+            let mut replacement = wire_registration(&router, &auth, &info, launch).await;
+            // A refusal can also close the channel before its answer is written.
+            let answer = offer_hello(&mut replacement, id, None).await;
+            assert!(!start.is_finished());
+            assert_eq!(
+                answer.map(|answer| answer.header.ty),
+                Some(subc_protocol::FrameType::HelloAck),
+                "the daemon refused the process that it had just started"
+            );
+            assert!(registry.get_module(id).unwrap().is_some());
+
+            release.send(()).unwrap();
+            let mut child = start.await.unwrap().unwrap();
+            assert_eq!(disposition(&handle), "restarted");
+            child.start_kill().unwrap();
+            child.wait().await.unwrap();
+            child.finish_exit(false).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_replacement_of_a_held_child_waits_for_its_approval() {
+            replace_after_held_child(false).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_upgrade_report_stops_waiting_for_a_start_that_never_succeeds() {
+            let handle = SupervisorHandle::new();
+            handle.begin_resume_report("attempt".into(), 1, ["a".to_owned()]);
+            let state = &handle.upgrade_state;
+            let mut limit = None;
+            state.settle_pending_start("a", false, true, &mut limit);
+            tokio::time::advance(super::super::PENDING_START_LIMIT / 2).await;
+            state.settle_pending_start("a", false, true, &mut limit);
+            assert_eq!(disposition(&handle), "pending");
+            tokio::time::advance(super::super::PENDING_START_LIMIT).await;
+            state.settle_pending_start("a", false, true, &mut limit);
+            assert_eq!(disposition(&handle), "stopped");
+            assert!(!handle.adoption_blocks("a"));
+
+            // Without a start to come, there is nothing to wait for.
+            state.update("a", Disposition::Pending);
+            state.settle_pending_start("a", false, false, &mut limit);
+            assert_eq!(disposition(&handle), "stopped");
         }
 
         #[tokio::test]

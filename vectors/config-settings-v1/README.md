@@ -366,12 +366,12 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
 
 These bodies come from the daemon's fleet settings code: the record builder
 behind `config.plan` for a `fleet` edit, the decision behind
-`config.fleet_deliver`, the replies to `config.show` and
-`config.fleet_status`, and the daemon's module-facing `config.get` and
+`config.fleet_deliver`, the replies to `config.show`, `config.fleet_status`
+and `config.fleet_renew`, and the daemon's module-facing `config.get` and
 `config.review` operations. Records are signed with fixed P-256 test keys, whose
 signatures are deterministic, at a fixed time. The planned record's id and time
-are fixed too; the daemon draws a random id and uses the current time. The
-record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
+and those of the renewed records are fixed too; the daemon draws random ids and
+uses the current time. The record's `issuer` is `subc`, the guard that enforces settings. Fleet ids and
 the modules named in the records' subjects are invented. A sample with
 `held_records` was answered while the daemon already held those records for
 the subject.
@@ -392,6 +392,7 @@ the subject.
 | `fleet-show-through-fleet.json` | `config.show` through `fleet`: an applied fleet value and defaults in a marked object, without the local settings layer |
 | `fleet-show-through-fleet-default.json` | `config.show` through `fleet`: a marked setting with no applied fleet value falls back to `default` even though the user set it locally |
 | `fleet-status.json` | The held and pending records for a subject, with state and fleet-records digests of their canonical JSON bytes (RFC 8785) |
+| `fleet-renew.json` | Two values whose key was removed, as unsigned records for a new key. `reply` has `next`, `next_reply` has the rest, and `empty_reply` answers a key that signed nothing here. A real reply holds up to 64 records; this one was cut after one |
 
 The module-facing samples replace the temporary configuration directory in
 user paths with `/home/example`. The fleet snapshot has canonical sorted-key
@@ -403,6 +404,7 @@ Regenerate these samples on Linux from the repository root:
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- fleet_deliver_vectors_match_the_samples fleet_plan_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_show_through_fleet
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_show_and_status_vectors_match_the_samples
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_renew_vector_matches_the_sample
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- config_fleet_layer_vectors_match_real_handler_bytes
 (cd vectors/config-settings-v1 && export LC_ALL=C && sha256sum *.json > SHA256SUMS)
 ```

@@ -65,8 +65,8 @@ pub struct HubRecord {
     /// False while a revocation has been recorded here but not yet read back from the
     /// hub server.
     pub revocations_pushed: bool,
-    /// The ports hub setup chose. A record from before they were chosen has none, and
-    /// its hub uses the usual ones.
+    /// The ports hub setup chose, or the ones the hub moved to since. A record from before
+    /// they were chosen has none, and its hub uses the usual ones.
     pub leaf_port: Option<u16>,
     pub admin_port: Option<u16>,
 }

@@ -862,6 +862,106 @@ fn restore_link(
     ))
 }
 
+/// Whether everything that an undo of the update in `dir` would exchange still
+/// is what the update placed. A file that can't be read counts as exchanged.
+///
+/// `ck` up to 0.25.38 writes no record before it puts the first file back, so
+/// an undo of its own that was cut off can have exchanged one without a trace.
+/// The second file is exchanged only after the first one has its record.
+pub(in crate::window) fn nothing_was_put_back(dir: &Path, snapshot: &Snapshot) -> bool {
+    look_for_exchanged(dir, snapshot).unwrap_or(false)
+}
+
+fn look_for_exchanged(dir: &Path, snapshot: &Snapshot) -> Result<bool, String> {
+    // An undo moves an app or a database here before it puts the older one back.
+    if paths::info(&dir.join("aside"))?.is_some() {
+        return Ok(false);
+    }
+    let metadata = UpdateMetadata::read(dir)?.filter(|metadata| !metadata.changes.is_empty());
+    if metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.undo_done.is_empty())
+    {
+        return Ok(false);
+    }
+    let mut left: BTreeSet<_> = (1..=snapshot.steps.len()).collect();
+    let mut seen = BTreeSet::new();
+    let changes = metadata.iter().flat_map(|metadata| &metadata.changes).rev();
+    for change in changes {
+        let active = change.state == ChangeState::Done;
+        let (path, placed) = match &change.action {
+            ChangeAction::Journal { index } | ChangeAction::Snapshot { index, .. } => {
+                left.remove(index);
+                let step = index.checked_sub(1).and_then(|at| snapshot.steps.get(at));
+                match step.and_then(|entry| placed_by(&entry.step)) {
+                    Some(placed) => placed,
+                    None => continue,
+                }
+            }
+            ChangeAction::AbsentFile { path, after_sha256 } => (
+                path.as_path(),
+                placed_state(Kind::File, Some(after_sha256.as_str())),
+            ),
+            ChangeAction::Symlink { path, after, .. } => (
+                path.as_path(),
+                after.clone().map_or(FileState::Absent, FileState::Link),
+            ),
+            // The module may not have made its database yet. It only tells
+            // something if the undo would begin with it.
+            ChangeAction::AbsentStore { anchor, .. } if active && seen.is_empty() => {
+                let there = match anchor {
+                    Some(anchor) => paths::info(&anchor.target)?.is_some(),
+                    None => false,
+                };
+                if !there {
+                    return Ok(false);
+                }
+                continue;
+            }
+            // The service starts with any release list.
+            _ => continue,
+        };
+        if active && seen.insert(path.to_owned()) && !still_there(path, &placed)? {
+            return Ok(false);
+        }
+    }
+    for index in left.into_iter().rev() {
+        if let Some((path, placed)) = placed_by(&snapshot.steps[index - 1].step) {
+            if seen.insert(path.to_owned()) && !still_there(path, &placed)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn placed_by(step: &super::journal::Step) -> Option<(&Path, FileState)> {
+    let (kind, _, placed) = placement::placement(step)?;
+    Some((&step.target, placed_state(kind, placed)))
+}
+
+fn placed_state(kind: Kind, digest: Option<&str>) -> FileState {
+    FileState::artifact(
+        kind,
+        Reading {
+            digest: digest.map(str::to_owned),
+            mode: None,
+        },
+    )
+}
+
+fn still_there(path: &Path, placed: &FileState) -> Result<bool, String> {
+    // An app's folder goes with the last app in it.
+    if *placed == FileState::Absent && path.parent().is_some_and(|parent| !parent.exists()) {
+        return Ok(true);
+    }
+    let kind = match placed {
+        FileState::Artifact(kind, _) => *kind,
+        _ => Kind::File,
+    };
+    Ok(placed.matches(&FileState::read(path, kind)?))
+}
+
 pub(super) fn restored_paths(snapshot: &Snapshot, metadata: &UpdateMetadata) -> Vec<PathBuf> {
     let mut paths = BTreeSet::new();
     for (i, change) in metadata.changes.iter().enumerate() {

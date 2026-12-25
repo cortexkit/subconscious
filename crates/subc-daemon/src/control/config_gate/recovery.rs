@@ -6,6 +6,7 @@ fn recovery_allows_request(op: Option<&str>, running_module: bool) -> bool {
         Some(
             "server.describe"
                 | "supervisor.list"
+                | "supervisor.health"
                 | "daemon.shutdown_intent"
                 | "config.status"
                 | "config.program_check"
@@ -21,7 +22,11 @@ fn recovery_allows_request(op: Option<&str>, running_module: bool) -> bool {
 }
 
 fn recovery_refusal_frame(frame: &Frame) -> Result<Frame, RouterError> {
-    control_error_frame(frame, "config_gated", "configuration store is in recovery")
+    control_error_frame(
+        frame,
+        "config_gated",
+        subc_control::StoppedReason::store_unreadable().message,
+    )
 }
 
 impl ControlHandler {

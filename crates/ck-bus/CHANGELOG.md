@@ -1,8 +1,27 @@
 # Changelog
 
+## 0.13.98
+
+- After most starts of the service the message bus is ready 10 seconds sooner. When the
+  message server wasn't listening yet, ck-bus looked again only after 10 seconds. Now it
+  looks again after a quarter of a second, and then more and more rarely, up to every 10
+  seconds.
+- While the message server is away, the log says so once at the start and then at most
+  every 10 seconds, as before. The line `ckbus.bootstrap.down` has `next_attempt_ms`, the
+  wait until the next attempt, in place of `period_ms`.
+
+## 0.13.97
+
+- When another program holds one of the message hub's two ports, the hub moves to two
+  other ports by itself. Before, it stayed failed for good, for example when two people
+  set CortexKit up on one computer at the same time. Only the ports change: the accounts,
+  the certificate and the logins of the other computers stay. The hub moves at most once
+  in 60 seconds.
+- New op `ckbus.hub_port_taken`, with which the hub's server reports a taken port.
+
 ## 0.13.96
 
-- Tested with `subc-daemon` 0.73.1. Nothing else changes.
+- Tested with `subc-daemon` 0.73.1.
 
 ## 0.13.95
 

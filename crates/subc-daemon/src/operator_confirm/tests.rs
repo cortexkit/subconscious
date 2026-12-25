@@ -617,8 +617,52 @@ async fn module_prompt_falls_back_to_id_without_display_name() {
     .await;
 }
 
+/// A module without the capability gets no stamp on its routes. The question names the
+/// app all the same, and the stamp still approves nothing.
 #[tokio::test]
-async fn module_prompt_names_alfonso_only_when_the_route_carries_its_recognition() {
+async fn module_prompt_names_alfonso_when_only_its_connection_is_recognised() {
+    for (app, opener) in [
+        ("alfonso-desktop", "Alfonso"),
+        ("another-app", "a local program"),
+    ] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let mut f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        let mut handler = (*f.handler).clone();
+        handler.operator_app_policy.windows_enabled = true;
+        f.handler = Arc::new(handler);
+        let mut module = f.module("records", 1, "nonce").await;
+        let mut opener_connection = None;
+        f.forwarding
+            .alter_operator_binding_for_test(module.key, |binding| {
+                assert!(binding.operator_app.is_none());
+                opener_connection = Some(binding.client_connection_id);
+            });
+        // A live launch entry lets the recognition be checked again on every system.
+        let pid = std::process::id();
+        let process = subc_os::Process::open(pid).unwrap().unwrap();
+        let mut stamp = crate::operator_apps::OperatorAppStamp::fixture(app, pid);
+        stamp.launch_incarnation = Some(f.handler.launch_table.publish(app, pid, process, None));
+        let connections = &f.handler.operator_apps;
+        connections
+            .lock()
+            .unwrap()
+            .insert(opener_connection.unwrap(), stamp);
+        assert!(f.request(&module, 4, "write a record").await.is_empty());
+        let shown = event(&mut events).await;
+        provider.release();
+        assert_eq!(
+            shown,
+            Event::Shown(format!(
+                "approve a request from records: write a record (requested by {opener})"
+            ))
+        );
+        assert_eq!(receive(&mut module.rx).await.header.ty, FrameType::Response);
+    }
+}
+
+#[tokio::test]
+async fn module_prompt_names_alfonso_when_the_route_carries_its_recognition() {
     for (app, opener) in [
         ("alfonso-desktop", "Alfonso"),
         ("another-app", "a local program"),

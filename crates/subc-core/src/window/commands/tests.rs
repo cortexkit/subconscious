@@ -289,11 +289,10 @@ fn disk_rows_keeps_revert_interrupted_behind_closed_newest() {
     }
     for (id, pid) in [(&older, 41), (&newer, 42)] {
         let mut locked = Locked::open(rig.windows.root(), id).unwrap();
-        locked
-            .append(Record::RevertStart {
-                owner: identity(pid, 10),
-            })
-            .unwrap();
+        for _ in 0..2 {
+            let owner = identity(pid, 10);
+            locked.append(Record::RevertStart { owner }).unwrap();
+        }
         if id == &newer {
             locked.append(Record::Abandoned).unwrap();
         }
@@ -1167,11 +1166,10 @@ fn unreadable_or_dead_owners_drive_interruption_and_abandon_preserves_artifacts(
         .message
         .contains("ck upgrade --undo"));
     let mut locked = rig.windows.lock(&id, 2).unwrap();
-    locked
-        .append(Record::RevertStart {
-            owner: identity(41, 10),
-        })
-        .unwrap();
+    for _ in 0..2 {
+        let owner = identity(41, 10);
+        locked.append(Record::RevertStart { owner }).unwrap();
+    }
     drop(locked);
     rig.host.liveness = Liveness::Unreadable;
     assert!(rig

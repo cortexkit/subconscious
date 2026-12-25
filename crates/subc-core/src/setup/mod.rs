@@ -49,6 +49,7 @@ mod inventory;
 mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
+pub(crate) mod known_digests;
 pub(crate) use inventory::{undo_rows, UndoRow};
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 #[doc(hidden)]
@@ -91,6 +92,8 @@ pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 pub use synapse::SynapseBackendCheck;
 pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]
+mod test_downloads;
+#[cfg(all(test, unix))]
 mod test_exec;
 pub mod text;
 mod uninstall;
@@ -120,6 +123,7 @@ mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;
 mod upgrade_verification;
+mod upgrade_workspace;
 mod validation;
 mod vault_key_file;
 #[doc(hidden)]
@@ -131,6 +135,8 @@ pub mod wizard;
 #[doc(hidden)]
 pub use apply::app_offer::AppOffer;
 pub use apply::data_directory;
+#[doc(hidden)]
+pub use apply::joining::{joins_other_computers, remember_computer};
 #[doc(hidden)]
 pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;

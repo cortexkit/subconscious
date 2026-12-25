@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.30.2
+
+- A managed call no longer fails because another call had a shorter `timeoutMs`.
+  When two calls wait for the same route, for example while a module restarts,
+  and the first one's time runs out, the other goes on for its own time. A
+  refusal that can't be retried still ends both.
+- After CortexKit restarts, a session has one route to a module again. Until now
+  a second one could stay open, which `closeManagedRoute` didn't close.
+- A dead connection is also noticed when a `route.open` gets no answer in time,
+  and also while the next call is already waiting. That call then runs on a new
+  connection, where before each call waited out its whole time. A module that is
+  only slow doesn't cost the connection. An open `catalogWatch`, or another
+  session that waits for its route, doesn't keep a dead connection alive.
+- A call with a short `timeoutMs` no longer closes the connection when its time
+  runs out before its route could be asked for, so other sessions' running calls
+  go on. It ends with kind `not_sent` and code `request_deadline`, and can be
+  repeated.
+
 ## 0.30.1
 
 - `ConfigView` has the optional members `left_out` and `more_left_out`: pieces of

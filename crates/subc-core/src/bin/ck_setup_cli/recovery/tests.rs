@@ -46,6 +46,21 @@ fn status(kept: bool, pending: bool, fleet: bool, conflict: bool) -> Status {
     .unwrap()
 }
 
+/// An older vault, and nothing here that could tell yet whether there are other
+/// computers.
+#[test]
+fn the_answer_first_computer_offers_a_new_key_over_an_older_vault() {
+    use SetupComputer::{Additional, First};
+    let no_key = status(false, false, false, false);
+    let unknown = membership(None, true);
+    let decision = |answer| decide(Some(&no_key), true, with_answer(unknown, answer));
+    assert_eq!(decision(Some(First)), Decision::Create);
+    assert_eq!(decision(Some(Additional)), Decision::ImportLater);
+    assert_eq!(decision(None), Decision::ImportLater);
+    let fleet = with_answer(Membership::Fleet, Some(First));
+    assert_eq!(decide(Some(&no_key), true, fleet), Decision::Unheard);
+}
+
 #[test]
 fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
     use Membership::{First, Fleet};

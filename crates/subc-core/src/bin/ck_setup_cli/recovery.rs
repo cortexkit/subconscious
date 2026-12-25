@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use subc_core::setup::{
     callosum,
     left_over::{LeftOver, RecoveryKey, MAKE_RECOVERY_KEY},
-    presentation, ModuleControl,
+    presentation, ModuleControl, SetupComputer,
 };
 
 use presentation::{SetupEvent, SetupSession};
@@ -97,6 +97,16 @@ fn membership(devices: Option<&Value>, existing_vault: bool) -> Membership {
         Membership::Unknown
     } else {
         Membership::First
+    }
+}
+
+/// `answer` is what the person said on the "Your computers" page of this run.
+/// It counts where this computer can't tell, for example while Connected
+/// Devices isn't installed yet.
+fn with_answer(membership: Membership, answer: Option<SetupComputer>) -> Membership {
+    match (membership, answer) {
+        (Membership::Unknown, Some(SetupComputer::First)) => Membership::First,
+        (known, _) => known,
     }
 }
 
@@ -469,13 +479,14 @@ impl<'a> Offer<'a> {
     pub(super) fn at_vault_boundary(
         &mut self,
         existing: bool,
-        joining: bool,
+        answer: Option<SetupComputer>,
     ) -> Result<bool, String> {
+        let joining = answer == Some(SetupComputer::Additional);
         if !existing && joining {
             return Ok(false);
         }
         let status = self.status();
-        let membership = self.current_membership(status.as_ref(), existing);
+        let membership = with_answer(self.current_membership(status.as_ref(), existing), answer);
         if joining && membership != Membership::Fleet {
             return Ok(false);
         }

@@ -155,6 +155,12 @@ impl RevertResult {
         self.report.roster_error = stack.roster_error;
     }
 
+    /// The service runs again, so a person must not read that it was stopped.
+    pub(super) fn forget_stop(&mut self) {
+        self.stack_human = None;
+        self.report.message = None;
+    }
+
     pub(super) fn stack_message(&mut self, action: &str) -> String {
         self.stack_human
             .take()

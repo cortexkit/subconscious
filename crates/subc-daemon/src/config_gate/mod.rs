@@ -8,6 +8,7 @@
 mod anchor_retry;
 mod apply;
 mod approval;
+pub(crate) mod approved_edits;
 pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;
@@ -60,7 +61,10 @@ use serde_json::Value;
 use subc_config::{Changeset, Digest, Generation, Layer, Plan, Refusal, RefusalRule};
 use subc_control::config::{ConfigFileError, ConfigFileErrorLayer, ConfigPlanView};
 
-use crate::config_store::{CommitKind, ConfigStore, HistoryEntry, StoreError, StoreState, Tuple};
+use crate::config_store::{
+    ApprovedFiles, CommitKind, ConfigStore, HistoryEntry, StoreError, StoreState, Tuple,
+    UserWriteBackIntent,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateError {
@@ -1236,7 +1240,21 @@ impl ConfigGate {
                 entry,
                 snapshot,
                 observed,
-                plan.project_files.clone(),
+                ApprovedFiles {
+                    projects: plan.project_files.clone(),
+                    users: plan
+                        .edits
+                        .iter()
+                        .flat_map(|edit| &edit.files)
+                        .map(|file| {
+                            let intent = UserWriteBackIntent {
+                                module: file.module.clone(),
+                                edits: file.edits.clone(),
+                            };
+                            (file.path.clone(), intent)
+                        })
+                        .collect(),
+                },
                 now_ms,
             )
         };

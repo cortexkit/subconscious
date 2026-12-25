@@ -3,6 +3,17 @@
 [CmdletBinding()]
 param()
 
+# `irm ... | iex` runs this text in the person's own session, where `exit` would close
+# the window together with the reason. So only a script file, or a PowerShell that was
+# started for one command, ends with exit code 1.
+$ckCommandLine = [Environment]::GetCommandLineArgs()
+$ckExitsOnFailure = -not [string]::IsNullOrEmpty($PSCommandPath) -or
+    ($ckCommandLine -match '^[-/]c(ommand)?$' -and -not ($ckCommandLine -match '^[-/]noe'))
+$ckFailed = $false
+
+try {
+# In a scope of its own, so that the settings and names below don't stay in that session.
+& {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -15,7 +26,8 @@ function Refuse {
     )
 
     [Console]::Error.WriteLine(("refusal: {0}: {1}" -f $Type, $Evidence))
-    exit 1
+    # The end of this file catches it, so no `catch` in between may take it.
+    throw 'CortexKitRefused'
 }
 
 function Get-Sha256 {
@@ -107,24 +119,26 @@ namespace CortexKit {
 function Test-SameCliFile {
     param([string]$Left, [string]$Right)
     if ([string]::IsNullOrWhiteSpace($Left) -or -not (Test-Path -LiteralPath $Left -PathType Leaf) -or -not (Test-Path -LiteralPath $Right -PathType Leaf)) { return $false }
+    # Nearly always the same path. Windows PowerShell can't compile the check below when
+    # the folder for temporary files has letters that the old code page doesn't know.
+    if ($Left -ieq $Right) { return $true }
     try { return (Get-FinalCliPath $Left) -ieq (Get-FinalCliPath $Right) }
     catch { Refuse 'cli-shadowed' "could not verify application identity for $Left ($($_.Exception.Message))" }
 }
 
 function Check-UserPath {
+    $kind = [Microsoft.Win32.RegistryValueKind]::String
     try {
         $key = Get-Item -LiteralPath 'HKCU:\Environment' -ErrorAction Stop
         try {
-            if ($key.GetValueNames() -contains 'Path') {
-                $kind = $key.GetValueKind('Path')
-                if ($kind -notin @([Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString)) {
-                    Refuse 'path-update-failed' 'HKCU Environment Path has an unsupported registry value type'
-                }
-            }
+            if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
         }
         finally { $key.Dispose() }
     }
     catch { Refuse 'path-update-failed' "could not read the user PATH registry value ($($_.Exception.Message))" }
+    if ($kind -notin @([Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString)) {
+        Refuse 'path-update-failed' 'HKCU Environment Path has an unsupported registry value type'
+    }
 }
 function Confirm-UserPath {
     param([Parameter(Mandatory = $true)][string]$CmdDir)
@@ -263,7 +277,7 @@ try {
     try {
         $env:CK_BOOTSTRAP_WINDOWS_PATH = '1'
         $setup = Invoke-Ck -FilePath $destination -ArgumentList @('setup')
-        if ($setup -ne 0) { Refuse 'setup-failed' "ck setup did not complete; run $destination setup to retry" }
+        if ($setup -ne 0) { Refuse 'setup-failed' "ck setup did not complete; to try again, run: & `"$destination`" setup" }
     }
     finally {
         $env:CK_BOOTSTRAP_WINDOWS_PATH = $previousFlag
@@ -275,3 +289,11 @@ finally {
         Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+}
+}
+catch {
+    # The person has read the reason already. Any other error shows itself.
+    if ($_.FullyQualifiedErrorId -ne 'CortexKitRefused') { throw }
+    $ckFailed = $true
+}
+if ($ckFailed -and $ckExitsOnFailure) { exit 1 }

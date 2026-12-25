@@ -18,7 +18,16 @@ impl CommandRunner for Scheduler {
     fn run(&mut self, program: &str, args: &[String]) -> Result<runtime::CommandResult, String> {
         let stdout = if program == "powershell.exe" {
             let script = args.last().unwrap();
-            if script.contains("Export-ScheduledTask") {
+            if runtime::asks_for_windows_task_state(program, args) {
+                Some(
+                    if self.xml.is_some() {
+                        "Running"
+                    } else {
+                        "Missing"
+                    }
+                    .into(),
+                )
+            } else if script.contains("Export-ScheduledTask") {
                 self.xml.clone()
             } else {
                 assert!(script.contains("Set-ScheduledTask"), "{script}");
@@ -30,16 +39,21 @@ impl CommandRunner for Scheduler {
             }
         } else {
             assert_eq!(program, "schtasks.exe");
+            let args: Vec<_> = args.iter().filter(|arg| *arg != "/HRESULT").collect();
             assert_eq!(args[1], "/TN");
             assert_eq!(args[2], PLATFORM.identifier());
             match args[0].as_str() {
-                "/Query" if args.last().unwrap() == "/XML" => self.xml.clone(),
-                "/Query" => self.xml.as_ref().map(|_| "Status: Running".into()),
+                "/Query" if *args.last().unwrap() == "/XML" => self.xml.clone(),
+                "/Query" => self.xml.as_ref().map(|_| String::new()),
                 "/Create" => {
                     assert_eq!(args[3], "/XML");
-                    let path = PathBuf::from(&args[4]);
-                    self.xml = Some(fs::read_to_string(&path).unwrap());
-                    self.imports.push(path);
+                    let copy = PathBuf::from(args[4]);
+                    self.xml = Some(runtime::login_start::decode_task_xml(
+                        &fs::read(&copy).unwrap(),
+                    ));
+                    // The copy is named after the definition and lies beside it.
+                    self.imports
+                        .push(copy.with_extension("").with_extension("xml"));
                     Some(String::new())
                 }
                 "/Delete" => self.xml.take(),

@@ -147,6 +147,8 @@ pub(super) async fn supervise_loop(
     // While one is pending the loop serves commands, so disable or drain can
     // cancel the replacement without spawning a process just to stop it.
     let mut pending_respawn: Option<PendingRespawn> = None;
+    // When the report of an upgrade stops waiting for a pending start.
+    let mut report_limit: Option<Instant> = None;
     // Commands a swap handed back to run next (see `swap::SwapEnd`). Served
     // before anything else so a stop that interrupted a swap runs at once.
     let mut requeued: VecDeque<SupervisorCommand> = VecDeque::new();
@@ -231,16 +233,24 @@ pub(super) async fn supervise_loop(
             pending_respawn = None;
             cancel_deferred_reload(
                 &runtime,
+                &snapshot,
                 &spec.module_id,
                 "respawn cancelled by a supervisor command",
             );
         }
+        upgrades.settle_pending_start(
+            &spec.module_id,
+            child.is_some(),
+            pending_respawn.is_some(),
+            &mut report_limit,
+        );
         if child.is_none()
             && pending_respawn.is_none()
             && lock_snapshot(&snapshot).is_ok_and(|state| state.waiting_for_previous_pid.is_none())
         {
             cancel_deferred_reload(
                 &runtime,
+                &snapshot,
                 &spec.module_id,
                 "respawn cancelled before a replacement was spawned",
             );
@@ -706,6 +716,7 @@ pub(super) async fn supervise_loop(
         } else if let Some(pending) = pending_respawn.clone() {
             tokio::select! {
                 _ = upgrade_events.changed() => continue,
+                _ = supervisor_sleep(report_limit) => continue,
                 _ = runtime.child_roster.closed() => {
                     pending_respawn = None;
                     let _ = update_snapshot(&snapshot, Some(&spec.module_id), |state| {
@@ -772,7 +783,13 @@ pub(super) async fn supervise_loop(
                     }
                     process_liveness.track(spec.module_id.clone(), Arc::clone(&snapshot));
                     let coalesced = lock_snapshot(&snapshot).is_ok_and(|state| state.coalesced_restart_pending);
-                    match admit_running_child_async(&spec, &runtime, &snapshot, pending.kind).await {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let admitted =
+                        live_upgrade::admit_scheduled_child(&spec, &runtime, &snapshot, pending.kind).await;
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let admitted =
+                        admit_running_child_async(&spec, &runtime, &snapshot, pending.kind).await;
+                    match admitted {
                         Ok(next_child) => {
                             child = Some(next_child);
                             if !coalesced {
@@ -1276,7 +1293,7 @@ pub(super) async fn handle_supervisor_command(
                     // Stopping it spends no crash restart budget.
                     if child.is_some() {
                         restart_child_with_budget_policy(spec, runtime, registry,
-                            process_liveness, snapshot, child, runtime.drain_limit, false).await?;
+                            process_liveness, snapshot, child, runtime.drain_limit, false, &failure).await?;
                     }
                     // The stamp is already committed. A deferred or held launch
                     // belongs to the normal retry/hold loop, not a failed apply.
@@ -1394,6 +1411,7 @@ pub(super) async fn handle_supervisor_command(
                 child,
                 runtime.drain_limit,
                 false,
+                &runtime.failure_context(true),
             )
             .await
             {
@@ -1447,6 +1465,7 @@ pub(super) async fn handle_supervisor_command(
                 child,
                 runtime.drain_limit,
                 false,
+                &runtime.failure_context(true),
             )
             .await
             {
@@ -1776,6 +1795,7 @@ pub(super) async fn handle_supervisor_command(
                     child,
                     drain_limit,
                     module_reason.is_none(),
+                    &runtime.failure_context(module_reason.is_some()),
                 )
                 .await
                 {

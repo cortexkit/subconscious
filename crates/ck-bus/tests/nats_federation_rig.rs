@@ -41,6 +41,9 @@
 //! which connection is replaced when a leaf's permissions change, after a restart, when
 //! the hub refuses the new credential, and shortly before a credential expires.
 //!
+//! Rig 12 runs the pair as a hub whose admin port another program holds. It needs only the
+//! two binaries.
+//!
 //! The standalone `tests/hub-module-rig` measures shared hub streams.
 
 #[allow(dead_code)] // The standalone hub-module rig uses the permission fixtures.
@@ -2690,7 +2693,8 @@ mod leaf_link {
     }
 
     /// What the daemon would route for the hub instance's wrapper: its catalog reads,
-    /// `ckbus.hub_server_watch` and `ckbus.hub_tls_sign`, answered by `area`.
+    /// `ckbus.hub_server_watch`, `ckbus.hub_port_taken` and `ckbus.hub_tls_sign`, answered by
+    /// `area`.
     async fn stand_in_hub_daemon(
         mut stream: TcpStream,
         mut area: Arc<HubArea>,
@@ -2755,6 +2759,12 @@ mod leaf_link {
                                 let Some(state) = states.borrow_and_update().watch_json() else { continue };
                                 send(&mut stream, FrameType::StreamData, 41, frame.header.corr, json!({"result": state})).await;
                                 continue;
+                            }
+                            Some("ckbus.hub_port_taken") => {
+                                let generation = body["params"]["generation"].as_u64().unwrap();
+                                let port = body["params"]["port"].as_u64().unwrap() as u16;
+                                let changed = area.port_taken(generation, port).await;
+                                (FrameType::Response, json!({"result": {"changed": changed}}))
                             }
                             Some("ckbus.hub_tls_sign") => {
                                 tls_signs.fetch_add(1, Ordering::SeqCst);
@@ -2822,6 +2832,90 @@ mod leaf_link {
             .unwrap();
         let info: Value = serde_json::from_str(line.strip_prefix("INFO ").unwrap()).unwrap();
         info["server_id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs the engine pair (CK_NATS_SERVER_BIN, CK_NATS_ENGINE_BIN)"]
+    async fn rig12_a_hub_whose_admin_port_is_taken_comes_up_on_other_ports() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(KeyVault::default());
+        for (root_credential, pair) in [
+            (RootCredential::BusHubOperator, KeyPair::new_operator()),
+            (RootCredential::BusHubAccount, KeyPair::new_account()),
+            (RootCredential::BusHubTls, KeyPair::new_user()),
+        ] {
+            vault.mint(&root_credential.credential_id().unwrap(), pair);
+        }
+        let files = HubFiles {
+            store_root: root.path().join("ckbus"),
+            hub_dir: root.path().join("nats-hub"),
+        };
+        let self_hub = json!({"hub": {
+            "source": "self", "fingerprint": HUB_FINGERPRINT, "generation": "1",
+            "spki_sha256": "ab".repeat(32), "candidates": [],
+        }});
+        let hub = HubArea::new(
+            HubDeps {
+                callosum: Arc::new(OneHub {
+                    body: serde_json::to_vec(&self_hub).unwrap(),
+                    bridge_port: None,
+                }),
+                devices: Arc::new(RigDevices {
+                    body: StdMutex::new(paired(&[])),
+                    notices: StdMutex::new(None),
+                }),
+                vault: vault.clone(),
+                server: Arc::new(NatsHubServer::new(Arc::new(Credentials::new(vault)))),
+                own: Arc::new(RigOwn),
+                files: files.clone(),
+                local_server_url: None,
+                account: subc_os::FIRST_ACCOUNT,
+                port_is_free: conf::port_is_free,
+            },
+            HubTiming {
+                tick: Duration::from_millis(200),
+                ..HubTiming::default()
+            },
+        );
+        hub.spawn();
+        let area = hub.clone();
+        wait_for("hub setup writes its listener", LIMIT, || {
+            let area = area.clone();
+            async move { area.current().listener.is_some() }
+        })
+        .await;
+        let ports = || {
+            let crate::federation::hub::record::RecordFile::Present(record) =
+                crate::federation::hub::record::read(&files.store_root)
+            else {
+                panic!("missing persisted hub record");
+            };
+            record.ports()
+        };
+        let old = ports();
+        // It accepts connections and says nothing, as many programs would.
+        let _held = TcpListener::bind(("127.0.0.1", old.admin)).await.unwrap();
+        let _hub_pair = HubPair::start(
+            &root.path().join("hub-pair"),
+            &files.server_conf(),
+            hub.clone(),
+        )
+        .await;
+        let took = wait_for("the hub up on other ports", Duration::from_secs(90), || {
+            let area = area.clone();
+            async move { area.health_metrics()["fed.hub_setup"] == "ready" }
+        })
+        .await;
+        note(
+            12,
+            format!("the hub was ready on other ports after {took:?}"),
+        );
+        let new = ports();
+        assert!(new.leaf != old.leaf && new.admin != old.admin);
+        assert!(!hub_server_id(new.admin).await.is_empty());
+        assert!(!conf::port_is_free(new.leaf), "the leaf listener is open");
+        assert!(conf::port_is_free(old.leaf), "nothing stays at the old one");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3300,6 +3394,10 @@ mod leaf_link {
 
         async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
             Ok(self.issue_now(leaf_nkey))
+        }
+
+        fn leaf_port(&self) -> Option<u16> {
+            Some(self.leaf_port)
         }
 
         fn leaf_grant_digest(&self) -> Option<String> {

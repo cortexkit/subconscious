@@ -12,9 +12,12 @@ use serde_json::Value;
 
 mod lifecycle;
 mod windows_task;
-pub(super) use lifecycle::connected_daemon;
 pub(crate) use lifecycle::wait_for_service_ready;
+pub(super) use lifecycle::{connected_daemon, pause_after_look};
 use lifecycle::{daemon_processes, wait_for_exit};
+#[cfg(test)]
+pub(crate) use windows_task::asks_for_state as asks_for_windows_task_state;
+pub(crate) use windows_task::{state as windows_task_state, State as WindowsTaskState};
 
 #[cfg(unix)]
 #[cfg(test)]
@@ -272,17 +275,25 @@ pub(super) fn powershell_command() -> Command {
     command
 }
 
+fn system_command(program: &str) -> Command {
+    if program == "powershell.exe" {
+        return powershell_command();
+    }
+    let mut command = Command::new(program);
+    // Some answers of these programs can only be told apart by their text, which would
+    // otherwise come in the language of the account.
+    if matches!(program, "systemctl" | "loginctl" | "launchctl") {
+        command.env("LC_ALL", "C");
+    }
+    command
+}
+
 impl CommandRunner for SystemCommandRunner {
     fn announce_restart(&mut self, connection: Option<&Path>) -> Result<(), String> {
         lifecycle::announce_restart(connection)
     }
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
-        let mut command = if program == "powershell.exe" {
-            powershell_command()
-        } else {
-            Command::new(program)
-        };
-        let output = command
+        let output = system_command(program)
             .args(args)
             .output()
             .map_err(|error| format!("could not run {program}: {error}"))?;
@@ -740,7 +751,7 @@ pub(crate) mod login_start {
         State::On
     }
 
-    pub(super) fn decode_task_xml(bytes: &[u8]) -> String {
+    pub(in crate::setup) fn decode_task_xml(bytes: &[u8]) -> String {
         // schtasks can emit UTF-16LE when writing XML to redirected stdout.
         let utf16 = bytes
             .strip_prefix(&[0xff, 0xfe])
@@ -804,10 +815,10 @@ pub fn observe<R: CommandRunner>(
         }
         RuntimePlatform::Windows => windows_task_registered(runner)?,
     };
-    Ok(RuntimeStatus {
-        registered,
-        live: service_live(platform, runner)?,
-    })
+    // A missing task can't run, and its state is slow to ask for.
+    let live =
+        (registered || platform != RuntimePlatform::Windows) && service_live(platform, runner)?;
+    Ok(RuntimeStatus { registered, live })
 }
 
 fn windows_task_registered(runner: &mut impl CommandRunner) -> Result<bool, String> {
@@ -860,31 +871,7 @@ fn service_live<R: CommandRunner>(
                 )?
                 .success
         }
-        RuntimePlatform::Windows => {
-            let result = runner.run(
-                "schtasks.exe",
-                &[
-                    "/Query".to_string(),
-                    "/TN".to_string(),
-                    platform.identifier().to_string(),
-                    "/FO".to_string(),
-                    "LIST".to_string(),
-                ],
-            )?;
-            result.success && windows_task_status(&result.stdout).as_deref() == Some("running")
-        }
-    })
-}
-
-/// The value of the `Status:` row in `schtasks /Query /FO LIST` output, trimmed
-/// and lowercased. schtasks pads the label to a column (`Status:        Running`),
-/// so match the row by its key rather than by a fixed string.
-pub(crate) fn windows_task_status(stdout: &str) -> Option<String> {
-    stdout.lines().find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.trim()
-            .eq_ignore_ascii_case("status")
-            .then(|| value.trim().to_ascii_lowercase())
+        RuntimePlatform::Windows => windows_task::state(runner)? == windows_task::State::Running,
     })
 }
 
@@ -1388,6 +1375,7 @@ pub fn deregister<R: CommandRunner>(
         ],
         RuntimePlatform::Windows => vec![
             "/Delete".to_string(),
+            "/HRESULT".to_string(),
             "/TN".to_string(),
             platform.identifier().to_string(),
             "/F".to_string(),
@@ -1405,12 +1393,12 @@ pub fn deregister<R: CommandRunner>(
     // A registration that is already gone is deregistered. A previous
     // uninstall that failed after this step leaves exactly that state, and
     // the retry must get past it rather than refuse forever.
-    // Windows says "path" when only another account still has a task in the folder.
-    if result.stderr.contains("cannot find the file specified")
-        || result.stderr.contains("cannot find the path specified")
-        || result.stderr.contains("Could not find")
-        || result.stderr.contains("No such file")
-    {
+    let already_gone = if platform == RuntimePlatform::Windows {
+        windows_task::is_missing(&result)
+    } else {
+        result.stderr.contains("Could not find") || result.stderr.contains("No such file")
+    };
+    if already_gone {
         return Ok(());
     }
     Err(format!(
@@ -1419,13 +1407,6 @@ pub fn deregister<R: CommandRunner>(
         args.join(" "),
         result.stderr.trim()
     ))
-}
-
-fn is_access_denied(explanation: &str) -> bool {
-    let explanation = explanation.to_ascii_lowercase();
-    explanation.contains("access is denied")
-        || explanation.contains("access denied")
-        || explanation.contains("0x80070005")
 }
 
 fn export_windows_task<R: CommandRunner>(runner: &mut R) -> Result<CommandResult, String> {
@@ -1504,15 +1485,82 @@ Set-ScheduledTask -TaskPath '{task_path}' -TaskName '{task_name}' -Action $a -Tr
     Ok(())
 }
 
-fn windows_create_arguments(paths: &RuntimePaths, task_name: &str) -> Vec<String> {
-    vec![
-        "/Create".into(),
-        "/TN".into(),
-        task_name.into(),
-        "/XML".into(),
-        paths.definition.to_string_lossy().into_owned(),
-        "/F".into(),
+/// The copy of a task definition that `schtasks` reads. It is gone when this is dropped.
+struct TaskCopy(PathBuf);
+
+impl TaskCopy {
+    /// `schtasks` takes a file without a byte order mark for text in the computer's old
+    /// code page, and a path with other letters would then name a folder that doesn't
+    /// exist. The definition itself stays UTF-8, because its bytes are recorded.
+    ///
+    /// The copy lies beside the definition, where only the account can write.
+    fn write(definition: &Path, xml: &str) -> Result<Self, String> {
+        use std::io::Write as _;
+        let nonce = getrandom::u64().map_err(|error| error.to_string())?;
+        let path = definition.with_extension(format!("{nonce:x}.xml"));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+        let copy = Self(path);
+        let bytes: Vec<u8> = std::iter::once(0xfeff)
+            .chain(xml.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        file.write_all(&bytes)
+            .map_err(|error| format!("could not write {}: {error}", copy.0.display()))?;
+        Ok(copy)
+    }
+}
+
+impl Drop for TaskCopy {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn register_windows_task(
+    definition: &Path,
+    xml: &str,
+    task_name: &str,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let copy = TaskCopy::write(definition, xml)?;
+    let args = [
+        "/Create",
+        "/HRESULT",
+        "/TN",
+        task_name,
+        "/XML",
+        &copy.0.to_string_lossy(),
+        "/F",
     ]
+    .map(str::to_owned);
+    let result = runner.run("schtasks.exe", &args)?;
+    if result.success {
+        return Ok(());
+    }
+    let explanation = result.explanation();
+    if windows_task::is_access_denied(&result) {
+        // Setup registers the task for the current account only, which
+        // Windows allows without administrator rights. A denial here
+        // usually means a policy forbids scheduled tasks. Elevating with a
+        // different administrator account would register the daemon for
+        // that account, so it is not suggested.
+        return Err(format!(
+            "could not register {task_name}: Task Scheduler refused to add a logon task for your account. ck setup needs no administrator rights for this, so a system policy may be blocking scheduled tasks. Task Scheduler said: {explanation}"
+        ));
+    }
+    Err(format!(
+        "could not register {task_name}: `schtasks.exe {}` said: {explanation}",
+        args.join(" ")
+    ))
+}
+
+fn read_windows_definition(definition: &Path) -> Result<String, String> {
+    fs::read_to_string(definition)
+        .map_err(|error| format!("could not read {}: {error}", definition.display()))
 }
 
 pub(crate) fn register<R: CommandRunner>(
@@ -1554,36 +1602,10 @@ pub(super) fn register_without_start<R: CommandRunner>(
                     return Ok(());
                 }
             };
-            let definition = fs::read_to_string(&paths.definition).map_err(|error| {
-                format!("could not read {}: {error}", paths.definition.display())
-            })?;
+            // The on-disk definition describes the release, not the current login switch.
+            let definition = read_windows_definition(&paths.definition)?;
             let xml = windows_task_with_enabled(&definition, enabled)?;
-            // The on-disk definition describes the release, not the current
-            // login switch. Pass a separate settings-preserving copy to schtasks.
-            let nonce = getrandom::u64().map_err(|error| error.to_string())?;
-            let definition = paths.definition.with_extension(format!("{nonce:x}.xml"));
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&definition)
-                .map_err(|error| format!("could not create {}: {error}", definition.display()))?;
-            use std::io::Write as _;
-            let written = file.write_all(xml.as_bytes());
-            drop(file);
-            let temporary = RuntimePaths {
-                definition,
-                ..paths.clone()
-            };
-            let result = written
-                .map_err(|error| {
-                    format!(
-                        "could not write {}: {error}",
-                        temporary.definition.display()
-                    )
-                })
-                .and_then(|()| register(platform, &temporary, runner));
-            let _ = fs::remove_file(&temporary.definition);
-            result
+            register_windows_task(&paths.definition, &xml, platform.identifier(), runner)
         }
     }
 }
@@ -1674,30 +1696,18 @@ fn register_with_start<R: CommandRunner>(
             "systemctl",
             vec!["--user".to_string(), "daemon-reload".to_string()],
         ),
-        RuntimePlatform::Windows => (
-            "schtasks.exe",
-            windows_create_arguments(paths, platform.identifier()),
-        ),
+        RuntimePlatform::Windows => {
+            let xml = read_windows_definition(&paths.definition)?;
+            return register_windows_task(&paths.definition, &xml, platform.identifier(), runner);
+        }
     };
     let result = runner.run(program, &args)?;
     if !result.success {
-        let explanation = result.explanation();
-        if platform == RuntimePlatform::Windows && is_access_denied(&explanation) {
-            // Setup registers the task for the current account only, which
-            // Windows allows without administrator rights. A denial here
-            // usually means a policy forbids scheduled tasks. Elevating with a
-            // different administrator account would register the daemon for
-            // that account, so it is not suggested.
-            return Err(format!(
-                "could not register {}: Task Scheduler refused to add a logon task for your account. ck setup needs no administrator rights for this, so a system policy may be blocking scheduled tasks. Task Scheduler said: {explanation}",
-                platform.identifier()
-            ));
-        }
         return Err(format!(
             "could not register {}: `{program} {}` said: {}",
             platform.identifier(),
             args.join(" "),
-            explanation
+            result.explanation()
         ));
     }
     if platform == RuntimePlatform::Linux {
@@ -2341,28 +2351,156 @@ mod tests {
     use cortexkit_test_support::ScratchDir;
 
     #[test]
-    fn windows_task_status_reads_the_padded_list_row() {
-        // schtasks pads the label to a column and ends lines with CRLF; an
-        // exact "status: running" match never saw a running daemon.
-        let running = "\r\nFolder: \\CortexKit\r\nHostName:      PC\r\nStatus:        Running\r\nLogon Mode:    Interactive only\r\n";
-        assert_eq!(windows_task_status(running).as_deref(), Some("running"));
-        let ready = running.replace("Running", "Ready");
-        assert_eq!(windows_task_status(&ready).as_deref(), Some("ready"));
-        assert_eq!(windows_task_status("TaskName: x\r\n"), None);
+    fn service_managers_on_unix_answer_in_english() {
+        for program in ["systemctl", "loginctl", "launchctl"] {
+            let command = system_command(program);
+            let language = command.get_envs().find(|(name, _)| *name == "LC_ALL");
+            assert_eq!(language, Some(("LC_ALL".as_ref(), Some("C".as_ref()))));
+        }
+        assert_eq!(system_command("ck").get_envs().count(), 0);
+    }
 
-        struct Schtasks;
-        impl CommandRunner for Schtasks {
-            fn run(&mut self, _: &str, _: &[String]) -> Result<CommandResult, String> {
-                Ok(CommandResult {
+    /// A Windows in another language: `schtasks` answers in it, PowerShell names the state.
+    struct TranslatedWindows {
+        registered: bool,
+        text: &'static str,
+        state: &'static str,
+    }
+
+    impl CommandRunner for TranslatedWindows {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            if asks_for_windows_task_state(program, args) {
+                return Ok(CommandResult {
                     success: true,
                     exit_code: Some(0),
-                    stdout: "Folder: \\CortexKit\r\nStatus:        Running\r\n".to_string(),
-                    stderr: String::new(),
-                })
+                    stdout: format!("{}\r\n", self.state),
+                    ..CommandResult::default()
+                });
+            }
+            assert_eq!(program, "schtasks.exe");
+            Ok(CommandResult {
+                success: self.registered,
+                exit_code: Some(i32::from(!self.registered)),
+                stdout: self.text.into(),
+                ..CommandResult::default()
+            })
+        }
+    }
+
+    #[test]
+    fn a_translated_windows_shows_the_same_task_as_an_english_one() {
+        let (german, french) = (
+            "Status:        Wird ausgef\u{fc}hrt\r\n",
+            "Statut:        En cours d'ex\u{e9}cution\r\n",
+        );
+        for text in ["Status:        Running\r\n", german, french] {
+            for (registered, state, live) in [
+                (true, "Running", true),
+                (true, "Ready", false),
+                (true, "Disabled", false),
+                (true, "Missing", false),
+                (false, "Missing", false),
+            ] {
+                let status = observe(
+                    RuntimePlatform::Windows,
+                    &mut TranslatedWindows {
+                        registered,
+                        text,
+                        state,
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    status,
+                    RuntimeStatus { registered, live },
+                    "{state}: {text}"
+                );
             }
         }
-        let status = observe(RuntimePlatform::Windows, &mut Schtasks).unwrap();
-        assert!(status.registered && status.live);
+    }
+
+    /// What `schtasks /Create` was given, read the way it reads a file: without a byte
+    /// order mark it would be text in the old code page.
+    struct Importer {
+        exit_code: u32,
+        text: &'static str,
+        imported: Vec<(PathBuf, String)>,
+    }
+
+    impl CommandRunner for Importer {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            assert_eq!(program, "schtasks.exe");
+            let [create, hresult, tn, _, xml, file, force] = args else {
+                panic!("{args:?}")
+            };
+            assert_eq!(
+                [create.as_str(), hresult, tn, xml, force],
+                ["/Create", "/HRESULT", "/TN", "/XML", "/F"]
+            );
+            let bytes = fs::read(file).unwrap();
+            assert!(bytes.starts_with(&[0xff, 0xfe]), "no byte order mark");
+            self.imported
+                .push((file.into(), login_start::decode_task_xml(&bytes)));
+            Ok(CommandResult {
+                success: self.exit_code == 0,
+                exit_code: Some(self.exit_code.cast_signed()),
+                stderr: self.text.into(),
+                ..CommandResult::default()
+            })
+        }
+    }
+
+    #[test]
+    fn windows_registers_a_copy_that_keeps_every_letter_and_removes_it() {
+        let platform = RuntimePlatform::Windows;
+        let root = fixture_dir("J\u{fc}rgen \u{142} \u{65e5}\u{672c}");
+        let paths = runtime_paths(platform, &root.join("bin"), root.path());
+        let definition = desired_definition_for_user(platform, &paths, "PC\\J\u{fc}rgen \u{142}");
+        fs::write(&paths.definition, &definition).unwrap();
+        for (exit_code, text, expected) in [
+            (0, "", None),
+            (
+                0x8007_0005,
+                "FEHLER: Zugriff verweigert\r\n",
+                Some("a system policy may be"),
+            ),
+            (
+                0x8004_131f,
+                "FEHLER: Das Format ist falsch.\r\n",
+                Some("Das Format ist falsch"),
+            ),
+        ] {
+            for enabled in [None, Some(login_start::State::Off)] {
+                let mut runner = Importer {
+                    exit_code,
+                    text,
+                    imported: Vec::new(),
+                };
+                let registered = match enabled {
+                    None => register(platform, &paths, &mut runner),
+                    Some(login) => register_without_start(platform, &paths, &mut runner, login),
+                };
+                match expected {
+                    None => registered.unwrap(),
+                    Some(expected) => {
+                        let error = registered.unwrap_err();
+                        assert!(error.contains(expected), "{error}");
+                    }
+                }
+                let [(copy, imported)] = runner.imported.as_slice() else {
+                    panic!("{:?}", runner.imported)
+                };
+                let given = match enabled {
+                    None => definition.clone(),
+                    Some(_) => windows_task_with_enabled(&definition, false).unwrap(),
+                };
+                assert_eq!(*imported, given);
+                assert!(imported.contains(&*xml_text(&paths.daemon.to_string_lossy())));
+                assert_eq!(copy.parent(), paths.definition.parent());
+                assert!(!copy.exists(), "the copy stayed behind");
+                assert_eq!(fs::read_to_string(&paths.definition).unwrap(), definition);
+            }
+        }
     }
 
     #[derive(Default)]
@@ -2389,8 +2527,10 @@ mod tests {
                         .is_some_and(|s| s.contains("Export-ScheduledTask"))
                 {
                     self.task_xml.clone().unwrap_or_default()
+                } else if asks_for_windows_task_state(program, args) {
+                    "Running".to_string()
                 } else {
-                    "state = running\nStatus: Running".to_string()
+                    "state = running".to_string()
                 },
                 stderr: String::new(),
             })
@@ -2717,9 +2857,9 @@ mod tests {
         fn run(&mut self, _program: &str, _args: &[String]) -> Result<CommandResult, String> {
             Ok(CommandResult {
                 success: false,
-                exit_code: Some(1),
+                exit_code: Some(0x8007_0005_u32.cast_signed()),
                 stdout: String::new(),
-                stderr: "ERROR: Access is denied. (0x80070005)".to_string(),
+                stderr: "ERROR: Access is denied.".to_string(),
             })
         }
     }
@@ -2764,6 +2904,7 @@ mod tests {
     fn windows_access_denied_says_no_elevation_is_needed() {
         let root = fixture_dir("windows-access-denied");
         let paths = runtime_paths(RuntimePlatform::Windows, &root.join("bin"), root.path());
+        fs::write(&paths.definition, "<Task/>").unwrap();
         let error =
             register(RuntimePlatform::Windows, &paths, &mut AccessDeniedRunner).unwrap_err();
 
@@ -2940,7 +3081,7 @@ mod tests {
     fn persistent_registration_is_not_mistaken_for_liveness_on_macos_or_windows() {
         for (platform, inactive_output) in [
             (RuntimePlatform::Macos, "state = waiting"),
-            (RuntimePlatform::Windows, "Status: Ready"),
+            (RuntimePlatform::Windows, "Ready"),
         ] {
             // A successful service-manager query can still report an inactive
             // job. Persistence alone must not pass setup.
@@ -3031,10 +3172,12 @@ mod tests {
                 exit_code: Some(if success { 0 } else { 1 }),
                 stdout: if joined.contains("show -p FragmentPath") {
                     format!("FragmentPath={}", self.fragment)
+                } else if asks_for_windows_task_state(program, args) {
+                    if live { "Running" } else { "Ready" }.to_string()
                 } else if live {
-                    "state = running\nStatus: Running".to_string()
+                    "state = running".to_string()
                 } else {
-                    "state = waiting\nStatus: Ready".to_string()
+                    "state = waiting".to_string()
                 },
                 stderr: String::new(),
             })
@@ -3541,28 +3684,49 @@ mod tests {
     /// must carry the manager's words.
     #[test]
     fn deregistering_an_absent_registration_is_already_done() {
-        struct NotFound(&'static str);
+        struct NotFound(u32, &'static str);
         impl CommandRunner for NotFound {
             fn run(&mut self, _p: &str, _a: &[String]) -> Result<CommandResult, String> {
                 Ok(CommandResult {
                     success: false,
-                    exit_code: Some(1),
+                    exit_code: Some(self.0.cast_signed()),
                     stdout: String::new(),
-                    stderr: format!("ERROR: The system cannot find the {} specified.", self.0),
+                    stderr: self.1.into(),
                 })
             }
         }
         let root = fixture_dir("deregister-absent");
         let paths = runtime_paths(RuntimePlatform::Windows, &root.join("bin"), root.path());
-        for missing in ["file", "path"] {
+        for (code, text) in [
+            (
+                0x8007_0002,
+                "ERROR: The system cannot find the file specified.",
+            ),
+            (
+                0x8007_0002,
+                "FEHLER: Das System kann die angegebene Datei nicht finden.",
+            ),
+            (
+                0x8007_0003,
+                "FEHLER: Das System kann den angegebenen Pfad nicht finden.",
+            ),
+        ] {
             deregister(
                 RuntimePlatform::Windows,
                 &paths,
                 None,
-                &mut NotFound(missing),
+                &mut NotFound(code, text),
             )
             .unwrap();
         }
+        let refused = deregister(
+            RuntimePlatform::Windows,
+            &paths,
+            None,
+            &mut NotFound(0x8007_0005, "FEHLER: Zugriff verweigert"),
+        )
+        .unwrap_err();
+        assert!(refused.contains("Zugriff verweigert"), "{refused}");
         let error =
             deregister(RuntimePlatform::Macos, &paths, None, &mut RefusingRunner).unwrap_err();
         assert!(error.contains("Bootstrap failed: 5"), "{error}");
@@ -3697,8 +3861,10 @@ mod reconciliation_tests {
                 self.task_xml.clone()
             } else if command.contains("show -p FragmentPath") {
                 format!("FragmentPath={}", self.paths.definition.display())
+            } else if asks_for_windows_task_state(program, args) {
+                "Running".to_string()
             } else {
-                "state = running\nStatus: Running".to_string()
+                "state = running".to_string()
             };
             Ok(CommandResult {
                 success: true,

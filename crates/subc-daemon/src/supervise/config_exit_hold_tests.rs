@@ -142,6 +142,36 @@ async fn held_pending_work(work: &str, operator_restart: bool) {
 }
 
 #[tokio::test]
+async fn a_waiting_reload_of_a_module_that_is_switched_off_says_so() {
+    let (_scratch, _, supervisor, _, spec) =
+        crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test();
+    let RegisteredConfiguredModule {
+        module, runtime, ..
+    } = supervisor
+        .register_configured_with_health(
+            spec,
+            true,
+            Default::default(),
+            None,
+            Default::default(),
+            DEFAULT_REGISTER_TIMEOUT,
+        )
+        .unwrap();
+    let cancelled = |enabled| {
+        let (reply, mut answer) = oneshot::channel();
+        *runtime.deferred_reload_reply.lock().unwrap() = Some(reply);
+        module.inner.snapshot.lock().unwrap().enabled = enabled;
+        cancel_deferred_reload(&runtime, &module.inner.snapshot, "a", "gone");
+        answer.try_recv().unwrap().unwrap_err()
+    };
+    assert!(matches!(cancelled(false), SuperviseError::Disabled { .. }));
+    assert!(matches!(
+        cancelled(true),
+        SuperviseError::ReloadFailed { .. }
+    ));
+}
+
+#[tokio::test]
 async fn deferred_restart_keeps_target_unavailable_wire_code() {
     deferred_wire_code("restart", "target_unavailable").await;
 }
@@ -229,7 +259,7 @@ async fn stale_config_exit_hold_keeps_reload_work_and_answers_its_caller() {
             Default::default(),
             None,
             Default::default(),
-            DEFAULT_REGISTER_TIMEOUT,
+            Duration::from_secs(1),
         )
         .unwrap();
     update_snapshot(&module.inner.snapshot, Some("a"), |state| {

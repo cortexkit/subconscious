@@ -365,6 +365,62 @@ async fn prepared_id_is_used_for_receipt_and_handover_failure() {
     }
 }
 
+/// The next service image reads the manifests from disk, so a change that still
+/// waits is written before the handover.
+#[tokio::test]
+async fn an_upgrade_writes_the_catalog_manifests_before_the_handover() {
+    use crate::{registry::CatalogLifecycle, supervise::ModuleState};
+    use subc_control::ModuleProtocol;
+
+    let mut service = Service::new(false).await;
+    let store = service.root.path().join("catalog-manifests.json");
+    let (records, writer) =
+        crate::catalog_manifest_store::open_with_delay(store.clone(), Duration::MAX).await;
+    let registry = service.handler.registry.clone();
+    registry
+        .set_catalog_store(
+            records,
+            writer,
+            [("notes".to_owned(), ModuleProtocol::Subc)].into_iter(),
+        )
+        .unwrap();
+    registry
+        .catalog_install(
+            "notes",
+            ModuleProtocol::Subc,
+            CatalogLifecycle {
+                state: ModuleState::Stopped,
+                enabled: true,
+                draining_to_replace: false,
+            },
+        )
+        .unwrap();
+    let connection = crate::ConnectionId::new(77);
+    registry
+        .register_with_control_ops(
+            subc_protocol::manifest::ModuleManifest::builder("notes", "0.2.0").build(),
+            subc_protocol::PROTOCOL_VERSION,
+            connection,
+            vec![],
+        )
+        .unwrap();
+    registry.deregister_connection(connection).unwrap();
+    assert!(!store.exists());
+
+    service.send_prepare(1).await;
+    let id = service.approval(1).await;
+    service.place();
+    service.commit(2, &id).await;
+    service.wire.recv(2, FrameType::Response).await;
+    service.assert_handover_failed(&id).await;
+    let file: Value = serde_json::from_slice(&fs::read(&store).unwrap()).unwrap();
+    assert_eq!(
+        file["modules"]["notes"]["declaration"]["manifest"]["module_version"],
+        "0.2.0"
+    );
+    service.wire.close().await;
+}
+
 /// Something that refuses an upgrade, for as long as the returned value lives.
 type Block = fn(&mut Service) -> Box<dyn std::any::Any>;
 

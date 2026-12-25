@@ -292,6 +292,9 @@ describe("RouteHandle fencing and endpoint validation", () => {
       const { client, internals, socket } = clientHarness();
       socket.writes.length = 0;
       socket.queueWrites = queueWrites;
+      // The timeout also starts a check of the connection. Its window never ends
+      // here, so only the late answer decides about the connection.
+      internals.opts.sleep = () => new Promise<void>(() => {});
       let late!: (frame: Frame) => void;
       internals.controlRpc = async (_body: Uint8Array, _accept: unknown, onLate: (frame: Frame) => void) => {
         late = onLate;
@@ -301,6 +304,8 @@ describe("RouteHandle fencing and endpoint validation", () => {
         { kind: "management_surface", module_id: "provider" },
         { project_root: "/tmp", harness: "test", session: "late" },
       ))).toMatchObject({ code: "request_deadline" });
+      expect(socket.writes.map((frame) => frame.header.ty)).toEqual([FrameType.Ping]);
+      socket.writes.length = 0;
       if (!queueWrites) internals.closeStarted = true;
       late(buildFrame(FrameType.Response, 0, 0, 0, 1n, json({
         op: "route.open", route_channel: 23, route_epoch: 9,

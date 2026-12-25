@@ -208,6 +208,7 @@ impl SettingsWorker {
         self.take_feedback();
         // The card stays while the files can't be read as a whole: an approval
         // checks them again before it commits.
+        let unwritten = self.runtime.retry_user_files().await;
         let Ok(observed) = self.runtime.pending_settings_fingerprints().await else {
             return;
         };
@@ -238,7 +239,7 @@ impl SettingsWorker {
                 self.withdraw().await;
             }
         }
-        self.history.all(Event::BaseChanged(base));
+        self.history.compare_with(base, &files);
         self.take_down_standing(Some((base, &files)));
         self.history.elapse(
             now,
@@ -264,15 +265,33 @@ impl SettingsWorker {
             self.surface = connection;
             self.history.all(Event::SurfaceConnected(now));
         }
-        let reason = self.waiting_reason();
-        let _ = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
-            if !changed.is_empty() {
-                owner.clear_changed_settings_review_errors(&changed)?;
+        let mut due = self.history.due(&files, now, surface, self.open.is_some());
+        // A file without what was approved for it would lead to a card that asks
+        // to undo that. It gets its turn once the service has written it.
+        let permit = self.handler.upgrade_settings_guard();
+        if let (Ok(unwritten), Ok(permit)) = (unwritten, permit) {
+            due.retain(|path| !unwritten.contains(path));
+            if !due.is_empty() {
+                let held = self
+                    .runtime
+                    .retry_workspace_files(&due, permit.map(Arc::new))
+                    .await;
+                due.retain(|path| !held.contains(path));
             }
-            owner.set_pending_settings_card_reason(base, reason)
+        } else {
+            due.clear();
+        }
+        // For files that are reviewed now, the reason is published afterwards.
+        let reason = due.is_empty().then(|| self.waiting_reason());
+        let watched = files.all_paths();
+        let _ = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
+            owner.clear_changed_settings_review_errors(&changed, watched.as_ref())?;
+            if let Some(reason) = reason {
+                owner.set_pending_settings_card_reason(base, reason)?;
+            }
+            Ok(())
         })
         .await;
-        let due = self.history.due(&files, now, surface, self.open.is_some());
         if !due.is_empty() {
             self.file(base, files, due, surface).await;
             self.publish_reason(base).await;
@@ -346,7 +365,8 @@ impl SettingsWorker {
                 base: card.base,
                 current_base: self.current_base(card.base),
                 result: match result {
-                    Decision::Settled | Decision::Kept => Review::Settled,
+                    Decision::Settled => Review::Settled,
+                    Decision::Kept => Review::Kept,
                     Decision::Withdrawn => Review::Ready,
                     Decision::Held => Review::Held,
                     Decision::Unanswered => Review::Unfinished,
@@ -517,8 +537,13 @@ impl SettingsWorker {
             self.history.each(due, result(current, Review::Ready));
             return;
         }
+        let settled = capture.settled;
         self.history
-            .each(capture.settled, result(base, Review::Settled));
+            .each(settled.iter().cloned(), result(base, Review::Settled));
+        let _ = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
+            owner.clear_settings_review_success(base, &settled)
+        })
+        .await;
         let Some(prepared) = capture.plan else {
             self.history.each(due, Event::Capture { covered: false });
             return;
@@ -831,7 +856,7 @@ impl SettingsWorker {
         let now = Instant::now();
         for path in new {
             let result = if error.code == "settings_decline_kept" {
-                Review::Settled
+                Review::Kept
             } else if together || failed.contains(&path) {
                 Review::Retry(now)
             } else {

@@ -152,6 +152,26 @@ fn a_process_that_is_not_checked_yet_is_worth_asking_again() {
     assert_eq!(outcome, TurnOn::TurnedOn);
 }
 
+/// `ck doctor` only looks, so it must not keep the service busy with the same plan.
+#[test]
+fn a_look_makes_one_plan() {
+    let not_yet = json!({"standard": false, "not_standard": [
+        {"module_id": "aft", "code": "process_not_checked", "message": "Not yet."}]});
+    let standing = against(vec![never_on(), stamp(not_yet), discard()], |connection| {
+        with_client(Some(connection), |client| Box::pin(client.standing(None))).unwrap()
+    });
+    assert_eq!(standing, Standing::NotStandard(vec!["Not yet.".into()]));
+    let busy = (
+        json!({"op": "config.stamp"}),
+        FrameType::Error,
+        json!({"code": "config_busy", "message": "Busy."}),
+    );
+    let standing = against(vec![never_on(), busy], |connection| {
+        with_client(Some(connection), |client| Box::pin(client.standing(None))).unwrap()
+    });
+    assert_eq!(standing, Standing::Unknown);
+}
+
 /// `since_ms` is null when the service doesn't know when protection was turned
 /// off. The service's history of approved settings can still tell that it was.
 #[test]
@@ -187,7 +207,7 @@ fn without_anybody_to_ask_it_stays_off_and_says_what_helps() {
     });
     assert_eq!(
         outcome.line().unwrap(),
-        "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck x`."
+        "Settings protection is off for now. Set it up with `ck x`."
     );
     let (on, reason) = outcome.state().unwrap();
     assert!(!on && !reason.unwrap().contains('`'), "an app shows this");
@@ -322,4 +342,10 @@ fn doctor_looks_and_leaves_no_plan_behind() {
         standing(vec![status(json!({"on": true, "since_ms": 7}))]),
         Standing::On { waiting: 2 }
     );
+    // The service doesn't say then whether protection is on.
+    for state in ["store_missing", "store_unverified"] {
+        let mut exchange = status(json!(null));
+        exchange.2["status"]["state"] = json!(state);
+        assert_eq!(standing(vec![exchange]), Standing::Unreadable);
+    }
 }

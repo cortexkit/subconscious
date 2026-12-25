@@ -3,6 +3,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -28,6 +30,8 @@ use super::{
         self, IndexAsset, IndexRefusal, ReleaseIndex, ReleaseIndexStores, SignedIndex,
     },
     synapse::{cuda_bundle, nvidia_driver},
+    upgrade_assets::PreparedUpgradeAsset,
+    upgrade_prefetch, upgrade_workspace,
 };
 
 /// Digests of the two files involved in a managed placement.
@@ -381,6 +385,15 @@ impl ReleaseArtifactSource {
     }
 }
 
+/// Why a download failed: on its way, or at the file on this computer.
+enum DownloadError {
+    Network(String),
+    File(String),
+}
+
+/// What the download program printed, and the digest of the file.
+type Downloaded = (Vec<release_index::Said>, Result<String, DownloadError>);
+
 /// A release asset downloaded, digest-verified, and extracted into a temp dir
 /// that is removed on drop. `candidate` is the binary at the archive root.
 pub(super) struct FetchedCandidate {
@@ -421,9 +434,22 @@ impl FetchedCandidate {
     }
 }
 
+impl From<PreparedUpgradeAsset> for FetchedCandidate {
+    fn from(program: PreparedUpgradeAsset) -> Self {
+        Self {
+            archive: program.archive(),
+            temp: program.workspace,
+            candidate: program.candidate,
+            archive_sha256: program.archive_sha256,
+            cuda_bundle: program.cuda_bundle,
+            notices: program.notices,
+        }
+    }
+}
+
 impl Drop for FetchedCandidate {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.temp);
+        upgrade_workspace::remove(&self.temp);
     }
 }
 
@@ -473,6 +499,8 @@ impl ReleaseArtifactSource {
         binary_home: &Path,
         inventory: &Inventory,
     ) -> Result<(), String> {
+        // Each program is unpacked while the next one downloads.
+        let mut waiting: Option<(&'static str, FetchedCandidate)> = None;
         for binary in self.release_binaries(component)? {
             let destination = desired_binary_path(binary_home, binary);
             if destination.is_file()
@@ -482,12 +510,28 @@ impl ReleaseArtifactSource {
             {
                 continue;
             }
-            let candidate = self.fetch_candidate(component, binary)?;
-            self.prefetched
-                .entry(component)
-                .or_default()
-                .insert(binary, candidate);
+            let last = waiting.take();
+            let next = self.download_candidate(component, binary, true, |source| {
+                source.unpack_ahead(component, last)
+            })?;
+            waiting = Some((binary, next));
         }
+        self.unpack_ahead(component, waiting)
+    }
+
+    fn unpack_ahead(
+        &mut self,
+        component: Component,
+        downloaded: Option<(&'static str, FetchedCandidate)>,
+    ) -> Result<(), String> {
+        let Some((binary, mut candidate)) = downloaded else {
+            return Ok(());
+        };
+        self.unpack(component, binary, &mut candidate)?;
+        self.prefetched
+            .entry(component)
+            .or_default()
+            .insert(binary, candidate);
         Ok(())
     }
 
@@ -520,43 +564,93 @@ impl ReleaseArtifactSource {
         binary: &str,
         show_progress: bool,
     ) -> Result<FetchedCandidate, String> {
+        let unpacked = upgrade_prefetch::take_unpacked(&self.lookup_asset(component, binary)?);
+        if let Some(Ok(program)) = unpacked {
+            return Ok(program.into());
+        }
+        let mut fetched = self.download_candidate(component, binary, show_progress, |_| Ok(()))?;
+        self.unpack(component, binary, &mut fetched)?;
+        Ok(fetched)
+    }
+
+    /// Download and check an archive on a second thread while `meanwhile` runs
+    /// on this one. Nothing is said about the download before `meanwhile` is
+    /// done, and if that fails, the download ends.
+    fn download_candidate(
+        &mut self,
+        component: Component,
+        binary: &str,
+        show_progress: bool,
+        meanwhile: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<FetchedCandidate, String> {
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
-        let asset = self.lookup_asset(component, binary)?;
-        let mut fetched = FetchedCandidate::workspace(binary, None)?;
+        let started = self.lookup_asset(component, binary).and_then(|asset| {
+            let fetched = FetchedCandidate::workspace(binary, None)?;
+            #[cfg(unix)]
+            file_modes::create_new_file(&fetched.archive, 0o600)?;
+            Ok((asset, fetched))
+        });
+        let (asset, mut fetched) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                meanwhile(self)?;
+                return Err(error);
+            }
+        };
         let archive = fetched.archive.clone();
-        #[cfg(unix)]
-        file_modes::create_new_file(&archive, 0o600)?;
         let progress = |done_bytes| {
-            super::presentation::emit(super::presentation::SetupEvent::DownloadProgress {
-                component,
-                state: super::presentation::PartState::Working {
-                    phrase: "downloading".into(),
-                },
-                done_bytes: Some(done_bytes),
-                total_bytes: Some(asset.bytes),
-                redraw_terminal: false,
-            });
+            if show_progress {
+                super::presentation::emit(super::presentation::SetupEvent::DownloadProgress {
+                    component,
+                    state: super::presentation::PartState::Working {
+                        phrase: "downloading".into(),
+                    },
+                    done_bytes: Some(done_bytes),
+                    total_bytes: Some(asset.bytes),
+                    redraw_terminal: false,
+                });
+            }
         };
         let expected = asset.sha256.to_ascii_lowercase();
-        let download = || -> Result<Option<String>, String> {
-            if show_progress {
-                progress(0);
-            }
-            release_index::download(&asset.url, &archive)
-                .map_err(|raw| self.network_download_error(binary, &raw))?;
-            file_modes::set_new_file_mode(&archive, 0o600)?;
-            let actual = digest_file(&archive)?;
-            Ok((actual != expected).then(|| {
+        let stop = AtomicBool::new(false);
+        let download = || {
+            let mut said = Vec::new();
+            let digest = release_index::download_beside(&asset.url, &archive, &stop, &mut said)
+                .map_err(DownloadError::Network)
+                .and_then(|()| {
+                    file_modes::set_new_file_mode(&archive, 0o600)
+                        .and_then(|()| digest_file(&archive))
+                        .map_err(DownloadError::File)
+                });
+            (said, digest)
+        };
+        let finish = |source: &Self, (said, digest): Downloaded| {
+            said.iter().for_each(release_index::Said::log);
+            let actual = digest.map_err(|error| match error {
+                DownloadError::Network(raw) => source.network_download_error(binary, &raw),
+                DownloadError::File(reason) => reason,
+            })?;
+            Ok::<_, String>((actual != expected).then(|| {
                 format!(
                     "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
                 )
             }))
         };
+        let first = thread::scope(|scope| {
+            let first = scope.spawn(download);
+            meanwhile(self).inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
+            progress(0);
+            Ok::<_, String>(first.join().unwrap_or_else(|_| {
+                let stopped = DownloadError::Network("it stopped".into());
+                (Vec::new(), Err(stopped))
+            }))
+        })?;
         // A download can arrive damaged. One more try then saves the person a
         // whole new run; a file that is wrong at its source fails again.
-        if let Some(damaged) = download()? {
+        if let Some(damaged) = finish(self, first)? {
             super::presentation::log(format!("{damaged}. Downloading it again."));
-            if let Some(damaged) = download()? {
+            progress(0);
+            if let Some(damaged) = finish(self, download())? {
                 return Err(damaged);
             }
         }
@@ -576,7 +670,6 @@ impl ReleaseArtifactSource {
             );
         }
         fetched.archive_sha256 = expected;
-        self.unpack(component, binary, &mut fetched)?;
         Ok(fetched)
     }
 
@@ -642,6 +735,11 @@ impl ReleaseArtifactSource {
             super::desktop::validate_helpers(&candidate)?;
         }
         fetched.candidate = candidate;
+        // Only the app's archive is kept for later. One that isn't in this
+        // folder was kept before.
+        if component != Component::AlfonsoDesktop && archive.starts_with(&fetched.temp) {
+            let _ = fs::remove_file(&archive);
+        }
         Ok(())
     }
 }
@@ -1539,6 +1637,14 @@ pub fn upgrade_roster(
     upgrade_roster_for_session(installed, desktop_session::current())
 }
 
+/// The names of all programs and files that an update can replace.
+pub(super) fn upgrade_labels() -> Vec<&'static str> {
+    upgrade_roster_for_session(Component::ALL, DesktopSession::Ready)
+        .into_iter()
+        .map(|target| target.label())
+        .collect()
+}
+
 fn upgrade_roster_for_session(
     installed: impl IntoIterator<Item = Component>,
     session: DesktopSession,
@@ -1938,6 +2044,9 @@ fn display_path_from(path: &Path, home: Option<&Path>) -> String {
         shown
     }
 }
+
+#[cfg(all(test, unix))]
+mod prefetch_tests;
 
 #[cfg(test)]
 mod display_path_tests {

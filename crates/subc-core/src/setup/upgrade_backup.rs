@@ -510,9 +510,10 @@ impl UpgradeBackupPlan {
                 .get(target.component.label())
                 .and_then(|entry| entry.assets.get(platform.label())?.get(target.label()))
                 .map_or(0, |asset| asset.bytes);
-            // The download, the unpacked files and their placed copies are on
-            // the disk at the same time.
-            self.nvidia_part_bytes = archive.saturating_add(2 * cuda_bundle::UNPACKED_BYTES);
+            // Beside the unpacked files lies first the download and then,
+            // without it, their placed copies.
+            self.nvidia_part_bytes = cuda_bundle::UNPACKED_BYTES
+                .saturating_add(archive.max(cuda_bundle::UNPACKED_BYTES));
         } else if target.module_id().is_none() || nvidia_driver::present() {
             return;
         }

@@ -841,6 +841,9 @@ fn print_dashboard(
         "ck {} · service running (pid {pid}, up {uptime}, {clients} clients)",
         env!("CARGO_PKG_VERSION")
     );
+    if let Some(why) = module_status::nothing_starts(&snapshot.modules) {
+        println!("{why}");
+    }
     print_dashboard_module_summary(&snapshot.modules, &snapshot.health);
     if let Some(alerts) = dashboard_alerts_line(&snapshot.describe) {
         println!("{alerts}");
@@ -855,12 +858,8 @@ fn print_dashboard(
         }
     }
     let cli_sha = env!("SUBC_BUILD_GIT_SHA");
-    if snapshot
-        .describe
-        .get("build_git_sha")
-        .and_then(Value::as_str)
-        .is_some_and(|daemon_sha| daemon_sha != cli_sha)
-    {
+    let daemon_sha = snapshot.describe["build_git_sha"].as_str();
+    if daemon_sha.is_some_and(|sha| sha != cli_sha) {
         print_build_skew(&snapshot.describe);
     }
 
@@ -9714,6 +9713,7 @@ mod tests {
             assert!(parse_command("setup", &test_tail(&tail)).is_err());
         }
         assert!(SETUP_HELP.contains("ck setup operator-prompt [--uninstall]"));
+        assert!(SETUP_HELP.contains("ck setup operator-prompt --stream"));
     }
 
     #[test]

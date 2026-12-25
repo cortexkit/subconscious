@@ -146,6 +146,12 @@ impl ConfigStore {
         });
         hooks.fail_at = Some(point);
     }
+    #[cfg(test)]
+    pub(crate) fn clear_test_publication_failure(&mut self) {
+        if let Some(hooks) = &mut self.hooks {
+            hooks.fail_at = None;
+        }
+    }
     /// Changing the failure flag never bypasses a pending anchor; retry remains
     /// explicit so the delivery caller cannot mistake a flag change for a commit.
     pub fn set_test_anchor_failure(&mut self, fail: bool) -> io::Result<()> {

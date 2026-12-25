@@ -120,10 +120,11 @@ pub struct NatsHubServer {
 /// One cached connection, shared with the timer that releases it.
 type Slot = Arc<Mutex<Option<Cached>>>;
 
-/// An open connection, the account it signed into, and when.
+/// An open connection, the account it signed into, the port it dialled, and when.
 struct Cached {
     open: OpenClient,
     account: String,
+    admin_port: u16,
     opened: tokio::time::Instant,
     generation: u64,
 }
@@ -133,8 +134,9 @@ struct Cached {
 pub(crate) const CONNECTION_REUSE: Duration = Duration::from_secs(10 * 60);
 
 impl Cached {
-    fn usable(&self, account: &str) -> bool {
+    fn usable(&self, account: &str, admin_port: u16) -> bool {
         self.account == account
+            && self.admin_port == admin_port
             && self.opened.elapsed() < CONNECTION_REUSE
             && self.open.client.connection_state() == async_nats::connection::State::Connected
     }
@@ -213,10 +215,11 @@ impl NatsHubServer {
     /// A system-account connection. The system account lists the hub operator key as
     /// its signing key, so the operator key signs this user.
     async fn system(&self, record: &HubRecord) -> Result<NatsSystem, KeyFailure> {
+        let admin_port = record.ports().admin;
         let mut cached = self.system_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
-            .filter(|open| open.usable(&record.system_account))
+            .filter(|open| open.usable(&record.system_account, admin_port))
         {
             return Ok(NatsSystem::from_client(open.open.client.clone()));
         }
@@ -243,16 +246,18 @@ impl NatsHubServer {
             &mut cached,
             open,
             &record.system_account,
+            admin_port,
         );
         Ok(NatsSystem::from_client(client))
     }
 
     /// A hub-account connection for the JetStream API.
     async fn admin(&self, record: &HubRecord) -> Result<async_nats::Client, KeyFailure> {
+        let admin_port = record.ports().admin;
         let mut cached = self.admin_connection.lock().await;
         if let Some(open) = cached
             .as_ref()
-            .filter(|open| open.usable(&record.hub_account))
+            .filter(|open| open.usable(&record.hub_account, admin_port))
         {
             return Ok(open.open.client.clone());
         }
@@ -277,6 +282,7 @@ impl NatsHubServer {
             &mut cached,
             open,
             &record.hub_account,
+            admin_port,
         ))
     }
 
@@ -288,6 +294,7 @@ impl NatsHubServer {
         cached: &mut Option<Cached>,
         open: OpenClient,
         account: &str,
+        admin_port: u16,
     ) -> async_nats::Client {
         let client = open.client.clone();
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
@@ -295,6 +302,7 @@ impl NatsHubServer {
         *cached = Some(Cached {
             open,
             account: account.to_owned(),
+            admin_port,
             opened,
             generation,
         });
@@ -545,6 +553,12 @@ impl HubServer for NatsHubServer {
             .map(|links| links.len())
             .map_err(|error| error.message.into())
     }
+
+    async fn disconnect(&self) {
+        for slot in [&self.system_connection, &self.admin_connection] {
+            *slot.lock().await = None;
+        }
+    }
 }
 
 /// This machine's id, once bootstrap is ready.
@@ -597,4 +611,115 @@ fn unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use nkeys::KeyPair;
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::federation::test_support::KeyVault;
+
+    /// A server that speaks just enough NATS to be connected to.
+    struct StandInServer {
+        port: u16,
+        open: watch::Receiver<usize>,
+    }
+
+    impl StandInServer {
+        async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (count, open) = watch::channel(0);
+            let count = Arc::new(count);
+            tokio::spawn(async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let count = count.clone();
+                    count.send_modify(|open| *open += 1);
+                    tokio::spawn(async move {
+                        let (read, mut write) = stream.into_split();
+                        let info = json!({
+                            "server_id": "NSERVER", "server_name": "stand-in",
+                            "version": "2.15.3", "proto": 1, "host": "127.0.0.1",
+                            "port": port, "headers": true, "max_payload": 1_048_576,
+                            "auth_required": true, "nonce": "abcdefghijklmno",
+                        });
+                        let _ = write.write_all(format!("INFO {info}\r\n").as_bytes()).await;
+                        let mut lines = BufReader::new(read).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if line == "PING" {
+                                let _ = write.write_all(b"PONG\r\n").await;
+                            }
+                        }
+                        count.send_modify(|open| *open -= 1);
+                    });
+                }
+            });
+            Self { port, open }
+        }
+
+        async fn has_open(&self, connections: usize) {
+            let mut open = self.open.clone();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                open.wait_for(|open| *open == connections),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{} open, not {connections}", *self.open.borrow()))
+            .unwrap();
+        }
+
+        fn record(&self) -> HubRecord {
+            HubRecord {
+                operator_public: String::new(),
+                operator_key_id: String::new(),
+                account_key_id: String::new(),
+                tls_key_id: String::new(),
+                system_account: "ASYS".into(),
+                hub_account: "AHUB".into(),
+                cert_der: Vec::new(),
+                spki_sha256: String::new(),
+                issued: BTreeMap::new(),
+                removed: BTreeMap::new(),
+                revocations: BTreeMap::new(),
+                revocations_pushed: true,
+                leaf_port: Some(1),
+                admin_port: Some(self.port),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_connection_to_the_old_port_stays_after_a_change_of_ports() {
+        let vault = KeyVault::default();
+        for (root, pair) in [
+            (RootCredential::BusHubOperator, KeyPair::new_operator()),
+            (RootCredential::BusHubAccount, KeyPair::new_account()),
+        ] {
+            vault.mint(&root.credential_id().unwrap(), pair);
+        }
+        let hub = NatsHubServer::new(Arc::new(Credentials::new(Arc::new(vault))));
+        let (old, new) = (StandInServer::start().await, StandInServer::start().await);
+        drop(hub.system(&old.record()).await.unwrap());
+        drop(hub.admin(&old.record()).await.unwrap());
+        old.has_open(2).await;
+
+        hub.disconnect().await;
+        old.has_open(0).await;
+
+        // A request that was under way can still have opened one. The next request sees
+        // that it leads to another port.
+        drop(hub.system(&old.record()).await.unwrap());
+        drop(hub.admin(&old.record()).await.unwrap());
+        old.has_open(2).await;
+        drop(hub.system(&new.record()).await.unwrap());
+        drop(hub.admin(&new.record()).await.unwrap());
+        new.has_open(2).await;
+        old.has_open(0).await;
+    }
 }

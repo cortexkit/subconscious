@@ -5,6 +5,8 @@
 //! and the app publishes it to the fleet. Nothing on this computer changes
 //! until the signed record comes back through the fleet's key registry.
 //! `config.fleet_status` reports what this computer did with each held record.
+//! `config.fleet_renew` prepares the values that one device key signed for
+//! signing with another key.
 
 use serde::{Deserialize, Serialize};
 pub use subc_protocol::fleet_settings::FleetRecordState;
@@ -72,6 +74,30 @@ impl ConfigFleetPlan {
             payload_b64url,
             subject_key,
         ))
+    }
+}
+
+/// A fleet value that applies on this computer, as an unsigned record that
+/// follows the held one. Show the person the value before signing it: a lost
+/// device may have signed something that the person never wanted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigFleetRenewal {
+    pub module_id: String,
+    /// The JSON pointer of the marked setting.
+    pub pointer: String,
+    /// What to sign. `payload_b64url` has the bytes of the held record's value.
+    #[serde(flatten)]
+    pub plan: ConfigFleetPlan,
+}
+
+impl ConfigFleetRenewal {
+    pub fn new(module_id: String, pointer: String, plan: ConfigFleetPlan) -> Self {
+        Self {
+            module_id,
+            pointer,
+            plan,
+        }
     }
 }
 

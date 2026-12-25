@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     process::Stdio,
     sync::{
@@ -20,7 +21,7 @@ use subc_transport::{
     connection_file::{
         generate_daemon_id, generate_key, write_atomic, ConnectionInfo, Endpoint, SCHEMA_VERSION,
     },
-    read_frame, write_frame,
+    read_frame, write_frame, FrameIoError,
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -38,6 +39,19 @@ enum BusCommand {
     State(u64),
     Remove,
     HubState(u64, Option<Value>),
+    AnswerPortReport(PortAnswer),
+}
+
+/// What the message bus does when it is told about a taken port.
+enum PortAnswer {
+    Refuse(&'static str),
+    Unchanged,
+    /// Rewrites `server.conf` with this text and sends the listener as the next state.
+    Move {
+        config: std::path::PathBuf,
+        text: String,
+        listener: Value,
+    },
 }
 
 struct Fixture {
@@ -51,7 +65,7 @@ struct Fixture {
 }
 
 async fn send(stream: &mut TcpStream, ty: FrameType, channel: u16, corr: u64, body: Value) {
-    let body = if ty == FrameType::Goodbye {
+    let body = if matches!(ty, FrameType::Goodbye | FrameType::Pong) {
         vec![]
     } else {
         serde_json::to_vec(&body).unwrap()
@@ -349,6 +363,8 @@ async fn fake_bus(
     let mut available = false;
     let mut catalog_corr = None;
     let mut leaf_corr = None;
+    // An older message bus answers every request it doesn't know like this.
+    let mut port_answer = PortAnswer::Refuse("ckbus_area_not_yet_landed");
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -358,6 +374,7 @@ async fn fake_bus(
                 }
                 Some(BusCommand::State(generation)) => push_state(&mut stream,leaf_corr.unwrap(),generation,hub).await,
                 Some(BusCommand::HubState(generation, listener)) => push_hub_state(&mut stream,leaf_corr.unwrap(),generation,listener).await,
+                Some(BusCommand::AnswerPortReport(answer)) => port_answer = answer,
                 Some(BusCommand::Remove) => {
                     available = false;
                     send(&mut stream,FrameType::StreamData,0,catalog_corr.unwrap(),json!({"op":"catalog.watch","generation":3})).await;
@@ -365,9 +382,13 @@ async fn fake_bus(
                 None => return,
             },
             frame = read_frame(&mut stream) => {
-                let Some(frame) = frame.unwrap() else { return };
+                // The program may leave while an answer to its ping is on the way. The
+                // system then resets the connection.
+                let left = matches!(&frame, Err(FrameIoError::Io(error)) if error.kind() == ErrorKind::ConnectionReset);
+                let Some(frame) = (if left { None } else { frame.unwrap() }) else { return };
                 if frame.header.ty == FrameType::Ping {
-                    send(&mut stream,FrameType::Pong,0,frame.header.corr,Value::Null).await;
+                    let pong = Frame::build(FrameType::Pong,Flags::new(false,Priority::Interactive,false),0,0,frame.header.corr,vec![]).unwrap();
+                    if write_frame(&mut stream,&pong).await.is_err() { return }
                     continue;
                 }
                 if frame.header.ty != FrameType::Request { continue; }
@@ -419,6 +440,20 @@ async fn fake_bus(
                                     "ZGVuaWVk" => (FrameType::Error,json!({"code":"vault_unavailable","message":"not the reason"})),
                                     "dGltZW91dA" => continue,
                                     other => panic!("unexpected TLS message: {other}"),
+                                }
+                            }
+                            "ckbus.hub_port_taken" => {
+                                assert!(hub);
+                                calls.send(body.clone()).await.unwrap();
+                                match &port_answer {
+                                    PortAnswer::Refuse(code) => (FrameType::Error,json!({"code":code,"message":"no such request"})),
+                                    PortAnswer::Unchanged => (FrameType::Response,json!({"result":{"changed":false}})),
+                                    PortAnswer::Move { config, text, listener } => {
+                                        fs::write(config, text).unwrap();
+                                        let generation = body["params"]["generation"].as_u64().unwrap() + 1;
+                                        push_hub_state(&mut stream,leaf_corr.unwrap(),generation,Some(listener.clone())).await;
+                                        (FrameType::Response,json!({"result":{"changed":true}}))
+                                    }
                                 }
                             }
                             other => panic!("unexpected bus method: {other}"),
@@ -582,6 +617,327 @@ async fn wrapper_hub_changed_certificate_or_port_restarts_with_new_listener() {
     assert_eq!(events.iter().filter(|e| e["startup"] == true).count(), 3);
     fixture.wait_health("Engine is ready.").await;
     assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+    fixture.finish().await;
+}
+
+/// A hub whose wrapper runs and waits for its listener, and real listeners of another
+/// program on the ports it is going to get.
+struct PortRig {
+    fixture: Fixture,
+    leaf: u16,
+    admin: u16,
+    held: Vec<std::net::TcpListener>,
+    began: Instant,
+}
+
+fn listening() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+fn hub_listener(port: u16) -> Value {
+    json!({"port":port,"cert_der_b64":"certificate-a"})
+}
+
+/// Whether an engine was given state `generation`.
+fn got(events: &[Value], generation: u64) -> bool {
+    events
+        .iter()
+        .any(|e| e["type"] == "state" && e["generation"] == generation)
+}
+
+impl PortRig {
+    /// Sends the listener as state 8, while `hold_leaf` and `hold_admin` say which ports
+    /// are taken.
+    async fn start(hold_leaf: bool, hold_admin: bool, answer: PortAnswer) -> Self {
+        let ((leaf_held, leaf), (admin_held, admin)) = (listening(), listening());
+        let mut fixture = Fixture::start_mode(true, true).await;
+        fixture.lifecycle_events(|events| got(events, 0)).await;
+        let rig_config = fixture.config_text(admin);
+        fs::write(fixture.root.path().join("server.conf"), rig_config).unwrap();
+        fixture.commands.send(BusCommand::Enable).await.unwrap();
+        fixture.lifecycle_events(|events| got(events, 7)).await;
+        fixture.wait_health("Not this computer's hub; idle").await;
+        let mut held = Vec::new();
+        held.extend(hold_leaf.then_some(leaf_held));
+        held.extend(hold_admin.then_some(admin_held));
+        for command in [
+            BusCommand::AnswerPortReport(answer),
+            BusCommand::HubState(8, Some(hub_listener(leaf))),
+        ] {
+            fixture.commands.send(command).await.unwrap();
+        }
+        Self {
+            fixture,
+            leaf,
+            admin,
+            held,
+            began: Instant::now(),
+        }
+    }
+
+    /// The report that must come after 15 seconds, and not before.
+    async fn reported(&mut self, port: u16) {
+        self.says_it_waits_for(port).await;
+        let call = timeout(LIMIT * 2, self.fixture.calls.recv())
+            .await
+            .expect("a taken port is reported")
+            .unwrap();
+        assert_eq!(
+            call,
+            json!({"method":"ckbus.hub_port_taken","params":{"generation":8,"port":port}})
+        );
+        assert!(self.began.elapsed() >= Duration::from_secs(14));
+    }
+
+    async fn send_state(&self, generation: u64, listener: Option<Value>) {
+        self.fixture
+            .commands
+            .send(BusCommand::HubState(generation, listener))
+            .await
+            .unwrap();
+    }
+
+    async fn says_it_waits_for(&mut self, port: u16) {
+        let expected = format!(
+            "Another program uses port {port}, which the message hub needs. The hub moves to \
+             another port."
+        );
+        timeout(LIMIT, async {
+            while self.fixture.health().await["detail"] != expected.as_str() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("health names the taken port");
+    }
+
+    /// The states the engines got, each with the `listen` line of that moment.
+    async fn started(&self, generation: u64) -> Vec<(u64, Value)> {
+        let events = self
+            .fixture
+            .lifecycle_events(|events| got(events, generation))
+            .await;
+        events
+            .iter()
+            .filter(|e| e.get("hub_listener").is_some())
+            .map(|e| (e["generation"].as_u64().unwrap(), e["config"].clone()))
+            .collect()
+    }
+}
+
+impl Fixture {
+    /// The stand-in engine's settings, after the line that names the admin port.
+    fn config_text(&self, admin: u16) -> String {
+        let events = self.root.path().join("engine.jsonl");
+        format!(
+            "{}\n{}",
+            listen_line(admin),
+            json!({"events":events,"lifecycle":true})
+        )
+    }
+}
+
+fn listen_line(admin: u16) -> String {
+    format!("listen: \"127.0.0.1:{admin}\"")
+}
+
+async fn hub_moves_off(hold_leaf: bool, hold_admin: bool) {
+    let mut rig = PortRig::start(hold_leaf, hold_admin, PortAnswer::Unchanged).await;
+    let ((_, leaf), (_, admin)) = (listening(), listening());
+    let answer = PortAnswer::Move {
+        config: rig.fixture.root.path().join("server.conf"),
+        text: rig.fixture.config_text(admin),
+        listener: hub_listener(leaf),
+    };
+    let answer = BusCommand::AnswerPortReport(answer);
+    rig.fixture.commands.send(answer).await.unwrap();
+    rig.reported(if hold_leaf { rig.leaf } else { rig.admin })
+        .await;
+    // No engine ever got the old listener, and the new one came with the new admin port.
+    assert_eq!(rig.started(9).await, [(9, json!(listen_line(admin)))]);
+    rig.fixture.wait_health("Engine is ready.").await;
+    assert!(rig.fixture.calls.try_recv().is_err(), "one report");
+    let events = rig.fixture.lifecycle_events(|_| true).await;
+    let engines = events.iter().filter(|e| e["startup"] == true).count();
+    assert_eq!(engines, 1, "the waiting engine is used");
+    rig.fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_moves_when_its_admin_port_is_taken() {
+    hub_moves_off(false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_moves_when_its_leaf_port_is_taken() {
+    hub_moves_off(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_moves_when_both_its_ports_are_taken() {
+    hub_moves_off(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_keeps_ports_that_are_free_again_after_5_seconds() {
+    let mut rig = PortRig::start(true, true, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    sleep(Duration::from_secs(5)).await;
+    assert!(!got(&rig.fixture.lifecycle_events(|_| true).await, 8));
+    rig.held.clear();
+    let started = rig.started(8).await;
+    assert_eq!(started, [(8, json!(listen_line(rig.admin)))]);
+    rig.fixture.wait_health("Engine is ready.").await;
+    assert!(rig.fixture.calls.try_recv().is_err(), "nothing to report");
+    rig.fixture.finish().await;
+}
+
+/// The answer of an older message bus, which doesn't know the request, and a refusal. The
+/// engine then starts on the taken port, as it did before anybody looked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_starts_as_before_when_the_bus_does_not_move_it() {
+    tokio::join!(
+        starts_after("ckbus_area_not_yet_landed"),
+        starts_after("not admitted")
+    );
+}
+
+async fn starts_after(code: &'static str) {
+    let mut rig = PortRig::start(false, true, PortAnswer::Refuse(code)).await;
+    rig.reported(rig.admin).await;
+    let started = rig.started(8).await;
+    assert_eq!(started, [(8, json!(listen_line(rig.admin)))]);
+    rig.fixture.wait_health("Engine is ready.").await;
+    assert!(rig.fixture.calls.try_recv().is_err(), "one report");
+    rig.fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_looks_again_when_the_bus_changed_nothing() {
+    let mut rig = PortRig::start(false, true, PortAnswer::Unchanged).await;
+    rig.reported(rig.admin).await;
+    sleep(Duration::from_secs(2)).await;
+    assert!(!got(&rig.fixture.lifecycle_events(|_| true).await, 8));
+    rig.says_it_waits_for(rig.admin).await;
+    rig.held.clear();
+    let started = rig.started(8).await;
+    assert_eq!(started, [(8, json!(listen_line(rig.admin)))]);
+    rig.fixture.finish().await;
+}
+
+/// The next engine after a changed listener waits for its ports as the first one does, and
+/// the wrapper can be stopped meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_waits_for_the_ports_of_a_changed_listener() {
+    let mut rig = PortRig::start(false, false, PortAnswer::Unchanged).await;
+    rig.fixture.wait_health("Engine is ready.").await;
+    for (generation, stop) in [(9, false), (10, true)] {
+        let (held, leaf) = listening();
+        rig.fixture
+            .commands
+            .send(BusCommand::HubState(generation, Some(hub_listener(leaf))))
+            .await
+            .unwrap();
+        rig.says_it_waits_for(leaf).await;
+        let events = rig.fixture.lifecycle_events(|_| true).await;
+        assert!(!got(&events, generation));
+        if !stop {
+            drop(held);
+            let events = rig
+                .fixture
+                .lifecycle_events(|events| got(events, generation))
+                .await;
+            assert_clean_restart(&events, generation);
+            rig.fixture.wait_health("Engine is ready.").await;
+        }
+    }
+    rig.fixture.finish().await;
+}
+
+/// A newer state that arrives during the wait is looked at from the start, with its own
+/// ports. The ports of the earlier one don't matter any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_starts_the_wait_over_with_the_ports_of_a_newer_state() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    sleep(Duration::from_secs(5)).await;
+    let (held, leaf) = listening();
+    let began = Instant::now();
+    rig.send_state(9, Some(hub_listener(leaf))).await;
+    rig.says_it_waits_for(leaf).await;
+    rig.held.clear();
+
+    // The earlier state would have been reported five seconds sooner, as state 8.
+    let call = timeout(LIMIT * 2, rig.fixture.calls.recv())
+        .await
+        .expect("a taken port is reported")
+        .unwrap();
+    assert_eq!(
+        call["params"],
+        json!({"generation":9,"port":leaf}),
+        "only the newer state is reported"
+    );
+    assert!(began.elapsed() >= Duration::from_secs(14));
+    drop(held);
+    let started = rig.started(9).await;
+    assert_eq!(started, [(9, json!(listen_line(rig.admin)))]);
+    rig.fixture.finish().await;
+}
+
+/// This computer stops being the hub while the engine waits for a port. The port becoming
+/// free must not start the hub then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_stops_waiting_when_its_listener_is_withdrawn() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    rig.send_state(9, None).await;
+    rig.fixture.lifecycle_events(|events| got(events, 9)).await;
+    rig.fixture
+        .wait_health("Not this computer's hub; idle")
+        .await;
+    rig.held.clear();
+    // Three looks of a wait that went on would have found the port free.
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(rig.started(9).await, []);
+
+    rig.send_state(10, Some(hub_listener(rig.leaf))).await;
+    let started = rig.started(10).await;
+    assert_eq!(started, [(10, json!(listen_line(rig.admin)))]);
+    assert!(rig.fixture.calls.try_recv().is_err(), "nothing to report");
+    rig.fixture.finish().await;
+}
+
+/// A restarted ck-bus on a computer whose clock was set back can send a state with a lower
+/// number. The engine has no listener yet, so it would open that one without a look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_hub_passes_over_a_state_older_than_the_one_that_waits() {
+    let mut rig = PortRig::start(true, false, PortAnswer::Unchanged).await;
+    rig.says_it_waits_for(rig.leaf).await;
+    let (free, leaf) = listening();
+    drop(free);
+    rig.send_state(7, Some(hub_listener(leaf))).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(rig.started(7).await, []);
+    rig.says_it_waits_for(rig.leaf).await;
+    rig.held.clear();
+    let started = rig.started(8).await;
+    assert_eq!(started, [(8, json!(listen_line(rig.admin)))]);
+    rig.fixture.finish().await;
+}
+
+/// Setup gives the local server its port, and nobody could move it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_of_the_local_server_does_not_look_at_its_port() {
+    let mut fixture = Fixture::start().await;
+    fixture.event("sign_failed", 1).await;
+    let (_held, port) = listening();
+    let config = fixture.config_text(port);
+    fs::write(fixture.root.path().join("server.conf"), config).unwrap();
+    let began = Instant::now();
+    fixture.enable().await;
+    assert!(began.elapsed() < Duration::from_secs(5));
     fixture.finish().await;
 }
 

@@ -12,6 +12,7 @@ use subc_protocol::operator_review::{verify_canonical_review, OperatorReviewHead
 pub(super) enum SubscriptionKind {
     Ordinary,
     ActivityRead,
+    SpawnEvents,
     ReviewWatch,
     SetupWatch(u64),
 }
@@ -28,6 +29,13 @@ impl SubscriptionKind {
 
     pub(super) fn uses_control_pushes(&self) -> bool {
         matches!(self, Self::ReviewWatch | Self::SetupWatch(_))
+    }
+
+    /// Whether the service sends nothing until an event happens. It keeps such a
+    /// subscription outside the loop that reads the connection's frames from the
+    /// start. The other kinds open with an answer.
+    pub(super) fn may_stay_silent(&self) -> bool {
+        matches!(self, Self::ActivityRead | Self::SpawnEvents)
     }
 }
 

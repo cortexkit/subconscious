@@ -84,6 +84,25 @@ impl TestDevice {
     }
 }
 
+/// A planned record with this id and a fixed time in place of the random id
+/// and the clock, so that samples and digests are the same in every run.
+pub(crate) fn with_fixed_id(mut plan: ConfigFleetPlan, id: &str) -> ConfigFleetPlan {
+    let bytes = URL_SAFE_NO_PAD.decode(&plan.record_b64url).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        plan.record
+    );
+    let Record::Setting(mut record) = Record::decode(&bytes).unwrap() else {
+        panic!("expected a setting record: {}", plan.record);
+    };
+    record.id = id.to_owned();
+    record.issued_at_ms = NOW_MS;
+    let bytes = Record::Setting(record).canonical_bytes().unwrap();
+    plan.record = serde_json::from_slice(&bytes).unwrap();
+    plan.record_b64url = URL_SAFE_NO_PAD.encode(bytes);
+    plan
+}
+
 /// A setting record and its payload bytes.
 pub(crate) fn setting(
     module: &str,

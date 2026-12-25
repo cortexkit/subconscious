@@ -1,6 +1,7 @@
 # Setup stream v1 samples
 
-These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`, and the
+These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`,
+`ck setup operator-prompt --stream`, and the
 `--bootstrap-desktop` downloader's error stream. See the
 [wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
 ordinary setup against a signed fixture index, scripted daemon responses,
@@ -56,6 +57,11 @@ as the small downloader.
 | `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
 | `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
 | `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |
+| `operator-prompt-alone-done.jsonl` | `ck setup operator-prompt --stream`: that part without the rest of a setup. The administrator's password is accepted, and settings protection, which waited for this, is turned on. |
+| `operator-prompt-alone-not-now.jsonl` | The same, but the question is left. Nobody is asked for a password, and `end` has exit code 0. |
+| `operator-prompt-alone-limited.jsonl` | The same, but the administrator's password is refused. `end` has exit code 0 here, too. |
+| `operator-prompt-alone-needs-administrator.jsonl` | The same, but this account is no administrator. The last `part` has `reason` and, in `command`, what an administrator can run. The account's number in it is replaced by 1000. |
+| `operator-prompt-alone-nothing-missing.jsonl` | The same on a computer where nothing is missing, as always on macOS and Windows. The row's action is `keep`, and no question follows. |
 | `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
 | `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
 | `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |

@@ -31,6 +31,8 @@ mod pending_settings;
 pub(super) mod policy_root;
 #[path = "runtime_project_edits.rs"]
 pub(super) mod project_edits;
+#[path = "unwritten.rs"]
+mod unwritten;
 #[path = "view_problems.rs"]
 mod view_problems;
 
@@ -97,6 +99,8 @@ pub struct RuntimeOwner {
     /// Connections with a running `config.review` delivery worker. Closing
     /// one must wake the delivery coordinator so it retires that worker.
     config_workers: Mutex<std::collections::HashSet<ConnectionId>>,
+    /// By module: the connection of its process and what that one declares.
+    running_declarations: Mutex<BTreeMap<String, (ConnectionId, Digest)>>,
     configured_modules: std::sync::RwLock<Option<admission::ConfiguredModuleSnapshot>>,
     inner: Mutex<OwnerState>,
     capturer: ConfigCapturer,
@@ -529,7 +533,6 @@ struct OwnerState {
     latest_explicit_settings_request: u64,
     pending_settings_card_reason: Option<String>,
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
-    settings_review_errors_base: Option<u64>,
     last_settings_decline: Option<(Digest, u64)>,
     expired_plans: VecDeque<Digest>,
     declarations: HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
@@ -1249,6 +1252,7 @@ impl RuntimeOwner {
             #[cfg(test)]
             owner_guards: std::sync::atomic::AtomicUsize::new(0),
             config_workers: Mutex::new(std::collections::HashSet::new()),
+            running_declarations: Mutex::new(BTreeMap::new()),
             configured_modules: std::sync::RwLock::new(None),
             inner: Mutex::new(OwnerState {
                 daemon_declaration: super::daemon_settings::declaration(&capturer),
@@ -1274,7 +1278,6 @@ impl RuntimeOwner {
                 latest_explicit_settings_request: 0,
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
-                settings_review_errors_base: None,
                 last_settings_decline: None,
                 expired_plans: VecDeque::new(),
                 declarations: HashMap::new(),
@@ -1950,6 +1953,9 @@ impl RuntimeOwner {
             matches!(kind, PlanKind::Stamp | PlanKind::Unstamp),
         )?;
         state.store.ensure_history_writable()?;
+        if kind == PlanKind::Change {
+            self.write_user_files(&mut state, &[]);
+        }
         let registry = if let Some((base, reply)) = registry {
             if state.store.status().state != StoreState::Stamped
                 || state.store.status().base_revision != base
@@ -3031,8 +3037,9 @@ impl RuntimeOwner {
             );
         let unstamp_hints = recovery::changed_file_views(self, &mut state, &current);
         // Only a service that knew before that protection was off can tell how
-        // its processes were started.
-        let running = if was_unstamped && !was_recovery {
+        // its processes were started. While it leaves a recovery, it admits no
+        // start, and so keeps no process either, whatever is found here.
+        let running = if was_unstamped {
             self.judge_running(&mut state, &current)
         } else {
             BTreeMap::new()
@@ -3133,9 +3140,7 @@ impl RuntimeOwner {
                 );
             }
             if let Some(edit_plan) = edit_plan {
-                for file in &edit_plan.files {
-                    let _ = file.write_back();
-                }
+                self.write_user_files(&mut state, &edit_plan.files);
                 // Publication already succeeded. Refresh drift after reconciliation
                 // without turning a failed diagnostic capture into a failed approval.
                 let _ = self.observe_proposal(&mut state);
@@ -3192,7 +3197,6 @@ impl RuntimeOwner {
             if unstamp {
                 state.pending_settings_card_reason = None;
                 state.settings_review_errors.clear();
-                state.settings_review_errors_base = None;
                 state.last_settings_decline = None;
                 state.stamp_channel_cutover = false;
                 state.take_over.clear();

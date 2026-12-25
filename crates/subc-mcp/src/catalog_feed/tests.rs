@@ -1,0 +1,568 @@
+//! These tests run on tokio's paused clock. Everything they talk to lives in
+//! this process, so an hour without work passes at once.
+
+use super::*;
+use rmcp::{
+    service::{MaybeSendFuture, NotificationContext as HostContext, RunningService},
+    ClientHandler, RoleClient,
+};
+use settings::{compose_gateway_config, parse_managed_config};
+use std::sync::atomic::AtomicUsize;
+use tokio::io::DuplexStream;
+
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Default)]
+struct ServiceState {
+    generation: u64,
+    modules: Vec<CatalogEntry>,
+    refuses_watch: bool,
+    /// How many `route.open` requests get no answer.
+    unanswered_opens: usize,
+    lists: Vec<time::Instant>,
+    watches: usize,
+    opens: usize,
+    cancels: usize,
+    watchers: Vec<(u64, mpsc::UnboundedSender<SubcFrame>)>,
+    next_channel: u16,
+}
+
+/// The service end of a relay connection. It keeps its catalog and its counts
+/// when a connection ends, so a test can connect again.
+#[derive(Clone, Default)]
+struct FakeService(Arc<StdMutex<ServiceState>>);
+
+impl FakeService {
+    fn with_tools(tools: &[(&str, &str)]) -> Self {
+        let service = Self::default();
+        service.state().next_channel = 10;
+        service.change(tools);
+        service
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ServiceState> {
+        self.0.lock().unwrap()
+    }
+
+    fn lists(&self) -> usize {
+        self.state().lists.len()
+    }
+
+    /// Every request about the catalog, whether for the list or the watch.
+    fn catalog_requests(&self) -> usize {
+        let state = self.state();
+        state.lists.len() + state.watches
+    }
+
+    /// Replaces the catalog with one tool per `(module, tool)`.
+    fn change(&self, tools: &[(&str, &str)]) {
+        let mut state = self.state();
+        state.generation += 1;
+        state.modules = tools
+            .iter()
+            .map(|(module_id, tool)| {
+                CatalogEntry::new(
+                    *module_id,
+                    vec![ProviderRole::ToolProvider {
+                        tools: vec![ManifestTool {
+                            name: (*tool).to_owned(),
+                            description: None,
+                            execution_mode: ExecutionMode::Pure,
+                            schema: serde_json::json!({ "type": "object" }),
+                        }],
+                        identity_scope: vec![],
+                        concurrency: subc_protocol::manifest::Concurrency::Serial,
+                        emits_push: false,
+                        sub_supervises: false,
+                    }],
+                    vec![],
+                )
+            })
+            .collect();
+        let generation = state.generation;
+        state
+            .watchers
+            .retain(|(corr, tx)| tx.send(watch_event(*corr, generation)).is_ok());
+    }
+
+    /// Serves a new connection and returns the gateway's end of it. Dropping
+    /// the returned guard closes it.
+    fn connect(&self) -> (DuplexStream, ConnectionGuard) {
+        let (gateway, service) = tokio_io::duplex(1 << 20);
+        let (mut read_half, mut write_half) = tokio_io::split(service);
+        let (tx, mut rx) = mpsc::unbounded_channel::<SubcFrame>();
+        let state = self.clone();
+        let task = tokio::spawn(async move {
+            let read = async {
+                while let Ok(Some(frame)) = read_frame(&mut read_half).await {
+                    state.answer(frame, &tx);
+                }
+            };
+            let write = async {
+                while let Some(frame) = rx.recv().await {
+                    write_frame(&mut write_half, &frame).await.unwrap();
+                    write_half.flush().await.unwrap();
+                }
+            };
+            tokio::join!(read, write);
+        });
+        (gateway, ConnectionGuard(task))
+    }
+
+    fn answer(&self, frame: SubcFrame, tx: &mpsc::UnboundedSender<SubcFrame>) {
+        let corr = frame.header.corr;
+        let mut state = self.state();
+        if frame.header.ty == FrameType::Cancel && frame.header.channel == 0 {
+            state.cancels += 1;
+            state.watchers.retain(|(watcher, _)| *watcher != corr);
+            return;
+        }
+        if frame.header.ty != FrameType::Request || frame.header.channel != 0 {
+            return;
+        }
+        let request: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+        let reply = match request["op"].as_str().unwrap() {
+            "catalog.list" => {
+                state.lists.push(time::Instant::now());
+                let body = serde_json::to_vec(&ClientControlResponse::CatalogList {
+                    generation: state.generation,
+                    modules: state.modules.clone(),
+                    subc_ops: vec![],
+                })
+                .unwrap();
+                control_frame(FrameType::Response, corr, body)
+            }
+            "catalog.watch" => {
+                state.watches += 1;
+                if state.refuses_watch {
+                    let body = serde_json::to_vec(&ErrorBody {
+                        code: "unknown_control_op".to_owned(),
+                        message: "unknown control operation".to_owned(),
+                        detail: None,
+                    })
+                    .unwrap();
+                    control_frame(FrameType::Error, corr, body)
+                } else {
+                    state.watchers.push((corr, tx.clone()));
+                    watch_event(corr, state.generation)
+                }
+            }
+            "route.open" => {
+                state.opens += 1;
+                if state.unanswered_opens > 0 {
+                    state.unanswered_opens -= 1;
+                    return;
+                }
+                state.next_channel += 1;
+                let body = serde_json::to_vec(&ClientControlResponse::RouteOpen {
+                    request_window: None,
+                    watch_window: None,
+                    route_channel: state.next_channel,
+                    route_epoch: 1,
+                })
+                .unwrap();
+                control_frame(FrameType::Response, corr, body)
+            }
+            op => panic!("unexpected control request {op}"),
+        };
+        let _ = tx.send(reply);
+    }
+}
+
+struct ConnectionGuard(JoinHandle<()>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn control_frame(ty: FrameType, corr: u64, body: Vec<u8>) -> SubcFrame {
+    build_frame(ty, control_flags(), 0, 0, corr, body).unwrap()
+}
+
+fn watch_event(corr: u64, generation: u64) -> SubcFrame {
+    let body = serde_json::to_vec(&CatalogWatchResponse::new(generation)).unwrap();
+    control_frame(FrameType::StreamData, corr, body)
+}
+
+fn start_connection(
+    stream: DuplexStream,
+    events: broadcast::Sender<SubcEvent>,
+) -> Arc<SubcConnection> {
+    let (read_half, write_half) = tokio_io::split(stream);
+    SubcConnection::start_on(read_half, write_half, false, events, None).0
+}
+
+fn connect(service: &FakeService) -> (SubcClient, ConnectionGuard) {
+    let (stream, guard) = service.connect();
+    let (events, _) = broadcast::channel(SUBC_EVENT_BUFFER);
+    let connection = start_connection(stream, events.clone());
+    (SubcClient::with_connection(connection, events), guard)
+}
+
+/// What the relay's reconnect does once the service is back.
+fn reconnect(subc: &SubcClient, service: &FakeService) -> ConnectionGuard {
+    let (stream, guard) = service.connect();
+    let connection = start_connection(stream, subc.events.clone());
+    subc.current.send_replace(connection);
+    guard
+}
+
+#[derive(Clone, Default)]
+struct Host {
+    tool_changes: Arc<AtomicUsize>,
+}
+
+impl ClientHandler for Host {
+    fn on_tool_list_changed(
+        &self,
+        _context: HostContext<RoleClient>,
+    ) -> impl Future<Output = ()> + MaybeSendFuture + '_ {
+        self.tool_changes.fetch_add(1, Ordering::SeqCst);
+        std::future::ready(())
+    }
+}
+
+/// An MCP host with its session, as `handle_shim_connection` serves it after
+/// the handshake.
+struct HostSession {
+    host: Host,
+    client: RunningService<RoleClient, Host>,
+}
+
+impl HostSession {
+    async fn open(subc: &SubcClient, config: &str) -> Self {
+        let config = parse_managed_config(config, Path::new("test.jsonc")).unwrap();
+        let (effective, _) = compose_gateway_config(Some(config), None, DEFAULT_HARNESS);
+        let identity = BindIdentity::new(
+            DEFAULT_HARNESS.to_owned(),
+            generated_id("catalog-feed").unwrap(),
+        );
+        let relay_session = Arc::new(RelaySession::new(identity.session.clone()));
+        let state = SessionState::new(
+            ConfigSnapshot {
+                project_id: None,
+                effective,
+            },
+            identity.clone(),
+            SessionInner {
+                surface_mode: SurfaceMode::Full,
+                catalog_version: None,
+                routes: HashMap::new(),
+                tools: Vec::new(),
+                bindings: HashMap::new(),
+            },
+        );
+        let routes: Arc<dyn PromptRouteClient> = Arc::new(SubcPromptRouteClient::new(
+            subc.clone(),
+            identity.clone(),
+            Arc::clone(&relay_session),
+        ));
+        let conversation = Arc::new(ConversationRouter::new(
+            subc.clone(),
+            identity,
+            Arc::clone(&relay_session),
+            None,
+            Arc::clone(&routes),
+        ));
+        let (shutdown_tx, shutdown) = watch::channel(false);
+        let handler = SubcMcpServer::new(
+            subc.clone(),
+            Arc::new(state),
+            relay_session,
+            Arc::new(AtomicBool::new(false)),
+            shutdown,
+            Arc::new(Mutex::new(())),
+            None,
+            Arc::new(RouteBackend::new(routes)),
+            conversation,
+        );
+        let (gateway_end, host_end) = tokio_io::duplex(1 << 20);
+        let (read_half, write_half) = tokio_io::split(gateway_end);
+        tokio::spawn(async move {
+            let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read_half, write_half);
+            let _ = serve_mcp_server(handler, transport).await;
+            let _ = shutdown_tx.send(true);
+        });
+        let host = Host::default();
+        let client = rmcp::serve_client(host.clone(), host_end).await.unwrap();
+        settle().await;
+        Self { host, client }
+    }
+
+    async fn tools(&self) -> Vec<String> {
+        let mut names = self
+            .client
+            .peer()
+            .list_all_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    fn tool_changes(&self) -> usize {
+        self.host.tool_changes.load(Ordering::SeqCst)
+    }
+
+    async fn close(self) {
+        self.client.cancel().await.unwrap();
+        settle().await;
+    }
+}
+
+/// Time for work that is under way, well below every interval of the feed.
+async fn settle() {
+    time::sleep(Duration::from_millis(50)).await;
+}
+
+/// The longest a host waited for a change when the catalog was polled.
+async fn former_poll_interval() {
+    time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_session_asks_for_nothing_and_still_hears_of_a_change() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+    assert_eq!(session.tools().await, ["aft_read"]);
+
+    let before = service.catalog_requests();
+    time::sleep(HOUR).await;
+    assert_eq!(service.catalog_requests(), before);
+    assert_eq!(service.state().watches, 1);
+
+    service.change(&[("aft", "read"), ("mc", "note")]);
+    settle().await;
+    assert_eq!(session.tool_changes(), 1);
+    assert_eq!(session.tools().await, ["aft_read", "mc_note"]);
+    assert_eq!(service.catalog_requests(), before + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_session_nothing_is_asked_and_the_next_one_starts_fresh() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    time::sleep(HOUR).await;
+    assert_eq!(service.catalog_requests(), 0);
+
+    let first = HostSession::open(&subc, "{}").await;
+    let second = HostSession::open(&subc, "{}").await;
+    first.close().await;
+    assert_eq!(service.state().cancels, 0, "one session still needs it");
+    service.change(&[("aft", "write")]);
+    former_poll_interval().await;
+    assert_eq!(second.tool_changes(), 1);
+
+    second.close().await;
+    assert_eq!(service.state().cancels, 1);
+    assert!(service.state().watchers.is_empty());
+    assert!(subc.catalog_feed.latest.borrow().is_none());
+    let before = service.catalog_requests();
+    service.change(&[("mc", "note")]);
+    time::sleep(HOUR).await;
+    assert_eq!(service.catalog_requests(), before);
+
+    let next = HostSession::open(&subc, "{}").await;
+    assert_eq!(next.tools().await, ["mc_note"]);
+    service.change(&[("mc", "memory")]);
+    former_poll_interval().await;
+    assert_eq!(next.tools().await, ["mc_memory"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ten_changes_in_quick_succession_lead_to_at_most_two_fetches() {
+    let names = (0..10)
+        .map(|index| format!("module{index}"))
+        .collect::<Vec<_>>();
+    for between in [Duration::ZERO, Duration::from_millis(40)] {
+        let service = FakeService::with_tools(&[("aft", "read")]);
+        let (subc, _connection) = connect(&service);
+        let session = HostSession::open(&subc, "{}").await;
+        time::sleep(HOUR).await;
+
+        let before = service.lists();
+        for count in 1..=names.len() {
+            let tools = names[..count]
+                .iter()
+                .map(|name| (name.as_str(), "run"))
+                .collect::<Vec<_>>();
+            service.change(&tools);
+            time::sleep(between).await;
+        }
+        former_poll_interval().await;
+        settle().await;
+        assert_eq!(session.tools().await.len(), 10);
+        let fetches = service.lists() - before;
+        assert!((1..=2).contains(&fetches), "{fetches} fetches");
+        time::sleep(HOUR).await;
+        assert_eq!(service.lists() - before, fetches);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_while_the_connection_is_away_is_noticed_once_it_is_back() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+
+    drop(connection);
+    settle().await;
+    let before = service.catalog_requests();
+    // A restarted service may well arrive at the generation known from before.
+    service.state().generation -= 1;
+    service.change(&[("aft", "write")]);
+    time::sleep(HOUR).await;
+    assert_eq!(service.catalog_requests(), before);
+
+    let _connection = reconnect(&subc, &service);
+    settle().await;
+    assert_eq!(session.tool_changes(), 1);
+    assert_eq!(session.tools().await, ["aft_write"]);
+    assert_eq!(
+        service.catalog_requests(),
+        before + 2,
+        "one watch, one list"
+    );
+
+    service.change(&[("aft", "edit")]);
+    former_poll_interval().await;
+    assert_eq!(session.tools().await, ["aft_edit"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_ends_is_opened_again_with_growing_pauses() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+    time::sleep(HOUR).await;
+    let end_watch = || {
+        for (corr, tx) in service.state().watchers.drain(..) {
+            tx.send(control_frame(FrameType::StreamEnd, corr, Vec::new()))
+                .unwrap();
+        }
+    };
+
+    end_watch();
+    settle().await;
+    service.change(&[("aft", "write")]);
+    former_poll_interval().await;
+    assert_eq!(session.tools().await, ["aft_write"]);
+
+    let watches = service.state().watches;
+    let lists = service.lists();
+    let started = time::Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        end_watch();
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    let reopened = service.state().watches - watches;
+    assert!((5..=11).contains(&reopened), "{reopened} watches");
+    assert_eq!(service.lists(), lists, "the catalog didn't change");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_without_the_watch_is_polled_every_two_seconds_during_a_session() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    service.state().refuses_watch = true;
+    let (subc, connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+
+    let before = service.lists();
+    time::sleep(Duration::from_secs(600)).await;
+    let polled = service.state().lists[before..].to_vec();
+    assert!((295..=300).contains(&polled.len()), "{}", polled.len());
+    for pair in polled.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(2));
+    }
+    assert!(service.state().watches <= 11);
+
+    service.change(&[("aft", "write")]);
+    time::sleep(Duration::from_secs(2)).await;
+    settle().await;
+    assert_eq!(session.tool_changes(), 1);
+    assert_eq!(session.tools().await, ["aft_write"]);
+
+    drop(connection);
+    let _connection = reconnect(&subc, &service);
+    service.change(&[("aft", "edit")]);
+    settle().await;
+    assert_eq!(session.tools().await, ["aft_edit"]);
+
+    session.close().await;
+    let before = service.catalog_requests();
+    time::sleep(HOUR).await;
+    assert_eq!(service.catalog_requests(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_with_different_rights_filter_the_same_fetched_catalog() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    let open = HostSession::open(&subc, "{}").await;
+    let restricted = HostSession::open(
+        &subc,
+        r#"{"providers": {
+            "mc": { "enabled": false },
+            "bee": { "tools": { "overrides": { "sting": { "enabled": false } } } }
+        }}"#,
+    )
+    .await;
+    time::sleep(HOUR).await;
+
+    let before = service.lists();
+    service.change(&[("aft", "read"), ("aft2", "write"), ("mc", "note")]);
+    settle().await;
+    assert_eq!(service.lists(), before + 1);
+    assert_eq!(open.tools().await, ["aft2_write", "aft_read", "mc_note"]);
+    assert_eq!(restricted.tools().await, ["aft2_write", "aft_read"]);
+    assert_eq!((open.tool_changes(), restricted.tool_changes()), (1, 1));
+
+    time::sleep(HOUR).await;
+    service.change(&[("aft", "read"), ("bee", "sting")]);
+    settle().await;
+    assert_eq!(service.lists(), before + 2);
+    assert_eq!(open.tools().await, ["aft_read", "bee_sting"]);
+    assert_eq!(restricted.tools().await, ["aft_read"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_could_not_take_a_catalog_tries_again() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+    time::sleep(HOUR).await;
+
+    let before = service.lists();
+    service.state().unanswered_opens = 1;
+    service.change(&[("aft", "read"), ("mc", "note")]);
+    time::sleep(SUBC_RESPONSE_TIMEOUT + RETRY_PAUSE_INITIAL).await;
+    settle().await;
+    assert_eq!(session.tools().await, ["aft_read", "mc_note"]);
+    assert_eq!(service.lists(), before + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_route_the_service_closed_is_opened_again_with_the_next_catalog() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+    let opens = service.state().opens;
+
+    // The relay knows that the route is gone, the session doesn't yet.
+    let routes = subc.relay();
+    let handle = subc.route_handle(service.state().next_channel, 1);
+    assert!(routes.route_session(handle).await.is_some());
+    routes.drop_route(handle).await;
+    service.change(&[("aft", "read")]);
+    former_poll_interval().await;
+    assert_eq!(service.state().opens, opens + 1);
+    let _ = subc.events.send(SubcEvent::RouteGoodbye { handle });
+    settle().await;
+    assert_eq!(session.tools().await, ["aft_read"]);
+}

@@ -1,5 +1,7 @@
 use std::{
-    path::Path,
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -19,7 +21,7 @@ use tokio::{
 
 use crate::{
     bus::{self, BusRoute},
-    state_frame,
+    ports, state_frame,
     wire::{self, EngineMessage, EngineReader},
     Snapshot,
 };
@@ -86,6 +88,37 @@ async fn windows_engine_command_creates_no_console_window() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "True");
 }
 
+/// A state with a listener that the engine doesn't have yet, and the wait for its ports.
+struct Held {
+    frame: Value,
+    ports: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl Held {
+    fn new(
+        frame: Value,
+        config: PathBuf,
+        taken_port: ports::TakenPort,
+        bus: Arc<RwLock<Option<BusRoute>>>,
+    ) -> Self {
+        let generation = frame["generation"].as_u64().unwrap();
+        let leaf = frame["hub_listener"]["port"]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .expect("a listener was read with its port");
+        let ports = Box::pin(async move {
+            ports::wait(
+                || ports::taken(leaf, &config),
+                &taken_port,
+                |port| bus::report_taken_port(bus.clone(), generation, port),
+            )
+            .await;
+            taken_port.set(None);
+        });
+        Self { frame, ports }
+    }
+}
+
 async fn stop_child(
     child: &mut Child,
     input: &mut Option<ChildStdin>,
@@ -138,7 +171,13 @@ impl Engine {
                 let Some(output) = child.stdout.take() else {
                     break Err("engine stdout unavailable".into());
                 };
-                let mut listener = initial.get("hub_listener").cloned();
+                let taken_port = snapshot.read().await.taken_port.clone();
+                let hold = |frame: Value| {
+                    Held::new(frame, config.clone(), taken_port.clone(), bus.clone())
+                };
+                // The listener the engine has. It keeps that one until it ends.
+                let mut listener = None;
+                let mut held = initial.get("hub_listener").map(|_| hold(initial.clone()));
                 let mut latest_generation = initial["generation"].as_u64().unwrap();
                 let mut applied_generation = None;
                 let (messages, mut incoming) = mpsc::channel(16);
@@ -171,9 +210,16 @@ impl Engine {
                   exit = child.wait() => Err(format!("engine exit: {exit:?}")),
                   fatal = fatal_rx => Err(fatal.unwrap_or_else(|e| format!("engine reader stopped: {e}"))),
                   result = async {
-                    wire::send(input.as_mut().unwrap(), initial.clone()).await.map_err(|e| e.to_string())?;
+                    if held.is_none() {
+                        wire::send(input.as_mut().unwrap(), initial.clone()).await.map_err(|e| e.to_string())?;
+                    }
                     loop {
                         tokio::select! {
+                            () = async { held.as_mut().unwrap().ports.as_mut().await }, if held.is_some() => {
+                                let frame = held.take().unwrap().frame;
+                                listener = frame.get("hub_listener").cloned();
+                                wire::send(input.as_mut().unwrap(), frame).await.map_err(|e| e.to_string())?;
+                            }
                             command = receive.recv() => match command {
                                 Some(frame) => {
                                     let generation = frame["generation"].as_u64().unwrap();
@@ -185,8 +231,16 @@ impl Engine {
                                             return Ok(Some(frame));
                                         }
                                         snapshot.write().await.hub_listener_requested = next_listener.is_some();
-                                        listener = next_listener;
                                         latest_generation = generation;
+                                        // The wait for an earlier state ends here, also when this one has no listener.
+                                        held = None;
+                                        if listener.is_none() && next_listener.is_some() {
+                                            held = Some(hold(frame));
+                                            continue;
+                                        }
+                                    } else if held.is_some() {
+                                        // Older than the state that waits for its ports.
+                                        continue;
                                     }
                                     wire::send(input.as_mut().unwrap(), frame).await.map_err(|e| e.to_string())?;
                                 },

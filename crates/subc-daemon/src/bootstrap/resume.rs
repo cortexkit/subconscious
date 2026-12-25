@@ -35,6 +35,8 @@ use crate::{
     },
 };
 
+#[cfg(target_os = "linux")]
+use crate::supervise::live_upgrade::reconcile_child_with_cgroup;
 #[cfg(any(target_os = "linux", feature = "test-support"))]
 use std::path::PathBuf;
 
@@ -386,7 +388,11 @@ impl Resume {
         )
     }
 
-    pub(super) fn reconcile(mut self, owner: &RunDirLock) -> Result<AdoptionPlan, BootstrapError> {
+    pub(super) fn reconcile(
+        mut self,
+        owner: &RunDirLock,
+        #[cfg(target_os = "linux")] placement: Option<&subc_cgroup::Placement>,
+    ) -> Result<AdoptionPlan, BootstrapError> {
         let path = owner.live_children_record();
         let (records, reasons) = match live_children::read_record_entries(path) {
             Ok(record) => (record.0, Some(record.1)),
@@ -397,12 +403,16 @@ impl Resume {
                 (Vec::new(), None)
             }
         };
-        // A carried process-group container is recorded in its own row under
-        // the group's first module process. That pid can also be the module
-        // process's own row, so container rows are looked up by group id.
+        // A carried container is recorded in its own row under its first
+        // module process. That pid can also be the module process's own row,
+        // so container rows are looked up by group id or by cgroup.
         let (containers, processes): (Vec<_>, Vec<_>) = records
             .iter()
-            .partition(|record| record.child.is_group_container());
+            .partition(|record| record.child.is_carried_container());
+        #[cfg(target_os = "linux")]
+        let (cgroups, containers): (Vec<_>, Vec<_>) = containers
+            .into_iter()
+            .partition(|record| record.child.is_cgroup_container());
         let by_pid: BTreeMap<_, _> = processes
             .into_iter()
             .map(|record| (record.child.pid, record))
@@ -415,6 +425,7 @@ impl Resume {
             fence_unrecorded_containers(path, &records, reasons, &self.handover.children);
         let mut adopted = Vec::new();
         let mut held = Vec::new();
+        let (mut adopted_cgroups, mut held_cgroups) = (Vec::new(), Vec::new());
         let mut children = BTreeMap::new();
         for mut child in self.handover.children {
             let streams = [&mut child.stdout, &mut child.stderr].map(|stream| {
@@ -433,10 +444,33 @@ impl Resume {
             let carried_pgid = child.carried_container.as_ref().map(|carried| carried.pgid);
             let container = carried_pgid.and_then(|pgid| containers.get(&pgid).copied());
             let process = by_pid.get(&pid).copied();
+            // The handover says only which cgroup the module runs in. The
+            // record says whether that cgroup is a container it keeps.
+            #[cfg(target_os = "linux")]
+            let cgroup = match &child.containment {
+                handover::ContainmentWitness::Cgroup { path, .. } => {
+                    cgroups.iter().copied().find(|row| {
+                        let recorded = row.child.container.as_ref();
+                        row.child.module_id == module
+                            && recorded.and_then(|facts| facts.cgroup_path.as_deref())
+                                == Some(Path::new(path))
+                    })
+                }
+                _ => None,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let cgroup: Option<&live_children::RecordedChild> = None;
             let reconciled = if unrecorded_fences.contains_key(&module) {
                 reconcile_child_with_unrecorded_fence(child, process)
             } else {
-                reconcile_child_with_container(child, process, container)
+                #[cfg(target_os = "linux")]
+                let reconciled = match cgroup {
+                    Some(row) => reconcile_child_with_cgroup(child, process, row, placement),
+                    None => reconcile_child_with_container(child, process, container),
+                };
+                #[cfg(not(target_os = "linux"))]
+                let reconciled = reconcile_child_with_container(child, process, container);
+                reconciled
             }
             .map_err(refused)?;
             match &reconciled {
@@ -456,10 +490,21 @@ impl Resume {
                     held.push(pgid);
                 }
             }
+            // A cgroup container's row is taken over or held with its module:
+            // the sweep would end everything in it, also the module.
+            if let Some(row) = cgroup {
+                let row = (row.child.module_id.clone(), row.child.pid);
+                if matches!(&reconciled, ReconciledChild::Adopt(_)) {
+                    adopted_cgroups.push(row);
+                } else {
+                    held_cgroups.push(row);
+                }
+            }
             children.insert(module, (reconciled, streams));
         }
         Ok(AdoptionPlan {
-            protected: AdoptedPids::from_classes(adopted, held),
+            protected: AdoptedPids::from_classes(adopted, held)
+                .with_cgroup_containers(adopted_cgroups, held_cgroups),
             monotonic_ns: self.handover.monotonic_ns,
             cohort: self.handover.cohort,
             children,
@@ -590,7 +635,7 @@ impl AdoptionPlan {
         &self,
         handle: &SupervisorHandle,
         registered: &RegisteredCohort,
-    ) -> Result<Preparations, BootstrapError> {
+    ) -> Preparations {
         self.children
             .iter()
             .filter_map(|(module, (child, _))| {
@@ -598,12 +643,15 @@ impl AdoptionPlan {
                     return None;
                 };
                 registered.get(module).filter(|(_, enabled)| *enabled)?;
-                Some(
-                    child
-                        .begin_preparation(handle, self.deadline.into())
-                        .map(|guard| (module.clone(), guard))
-                        .map_err(refused),
-                )
+                // Without a preparation, an early HELLO of this module is
+                // refused instead of waiting. The module then starts again.
+                child
+                    .begin_preparation(handle, self.deadline.into())
+                    .map(|guard| (module.clone(), guard))
+                    .map_err(|error| {
+                        tracing::warn!(module_id = %module, %error, "could not prepare a module's takeover");
+                    })
+                    .ok()
             })
             .collect()
     }
@@ -616,6 +664,7 @@ impl AdoptionPlan {
     ) -> Result<PlannedStarts, BootstrapError> {
         let mut planned = Vec::new();
         let mut installing = tokio::task::JoinSet::new();
+        let mut abandoned = BTreeMap::new();
         let attempt = self.attempt.0;
         let deadline = self.deadline.into();
         for module in self
@@ -640,7 +689,8 @@ impl AdoptionPlan {
                             .as_ref()
                             .filter(|(id, _)| *id == module)
                             .map(|(_, path)| path.clone());
-                        installing.spawn(async move {
+                        let unresolved = child.abandoned();
+                        let task = installing.spawn(async move {
                             let _preparation = preparation;
                             #[cfg(feature = "test-support")]
                             if let Some(path) = pause {
@@ -656,6 +706,7 @@ impl AdoptionPlan {
                                 )
                                 .await
                         });
+                        abandoned.insert(task.id(), (module, unresolved));
                     } else {
                         supervisor.stop_unconfigured_after_upgrade(*child);
                     }
@@ -673,8 +724,19 @@ impl AdoptionPlan {
                 }
             }
         }
-        while let Some(result) = installing.join_next().await {
-            result.map_err(refused)?.map_err(refused)?;
+        while let Some(result) = installing.join_next_with_id().await {
+            match result {
+                Ok((_, installed)) => installed.map_err(refused)?,
+                // One module's takeover must not end the service, and with it
+                // every other module.
+                Err(error) => {
+                    if let Some((module, unresolved)) = abandoned.remove(&error.id()) {
+                        tracing::error!(module_id = %module, %error,
+                            "a module's takeover panicked; ending the module, which stays stopped until the service starts anew");
+                        supervisor.stop_after_failed_takeover(unresolved);
+                    }
+                }
+            }
         }
         Ok(planned)
     }
@@ -691,6 +753,9 @@ pub(super) fn log_accept(sample: u64) {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod carried_cgroup_tests;
 
 #[cfg(test)]
 mod tests {

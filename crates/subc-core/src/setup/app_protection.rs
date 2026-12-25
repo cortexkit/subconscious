@@ -64,7 +64,7 @@ pub(super) fn is_there(path: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{administrator_command, root, script, SCRIPT};
+pub(super) use linux::{administrator_lines, root, script, SCRIPT};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -169,11 +169,14 @@ mod linux {
     /// The rule comes as text, not as a file to copy. Any program of this account
     /// could exchange such a file while Linux waits for the password, and its
     /// own rule would then count for the whole computer.
+    ///
+    /// `$$` is this shell's number: two scripts that run at the same time must not
+    /// write into the same file.
     pub(in crate::setup) const SCRIPT: &str = concat!(
         r#"# CortexKit Setup turns on
 set -e
 umask 022
-if [ -n "$1" ]; then printf '%s' "$1" >"$2.new"; mv -f "$2.new" "$2"; fi
+if [ -n "$1" ]; then printf '%s' "$1" >"$2.new.$$" && mv -f "$2.new.$$" "$2" || { rm -f "$2.new.$$"; exit 1; }; fi
 if [ -n "${3-}" ]; then
   mkdir -p "${3%/*}"
   printf '%s' "$5" >"$3"
@@ -192,10 +195,22 @@ fi
         ]
     }
 
-    /// The same for a person or a script to paste: one line, which `sh`, `bash`,
-    /// `zsh` and `fish` read alike.
-    pub(in crate::setup) fn administrator_command() -> String {
-        format!("printf '%s\\n' '{COMMENT}' '{LINE}' | sudo tee {FILE} && sudo sysctl -p {FILE}")
+    /// The same as lines of a command that an administrator runs themselves. A value
+    /// that is stricter than ours stays.
+    pub(in crate::setup) fn administrator_lines(root: &Path) -> String {
+        format!(
+            r#"setting="{}"
+mkdir -p "${{setting%/*}}"
+cat >"$setting" <<"END_OF_SETTING"
+{COMMENT}
+{LINE}
+END_OF_SETTING
+value="{}"
+[ "$(cat "$value")" != 0 ] || echo 1 >"$value"
+"#,
+            under(root, FILE).display(),
+            under(root, VALUE).display()
+        )
     }
 
     #[cfg(test)]
@@ -297,6 +312,28 @@ fi
             assert_eq!(read(computer.root()), Protection::Off);
         }
 
+        /// Two setups can be allowed at the same time. What the other one is still
+        /// writing isn't this one's.
+        #[test]
+        fn another_script_that_writes_the_same_rule_is_left_alone() {
+            let computer = Computer::with_value("0\n");
+            let rule = under(computer.root(), "/actions/io.cortexkit.test.policy");
+            computer.write("/actions/io.cortexkit.test.policy.new", "<pol");
+            computer.write("/actions/io.cortexkit.test.policy.new.1", "<pol");
+            let status = Command::new("/bin/sh")
+                .args(["-c", SCRIPT, "sh", "<policy/>"])
+                .arg(&rule)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(&rule).unwrap(), "<policy/>");
+            for other in ["new", "new.1"] {
+                let other = rule.with_extension(format!("policy.{other}"));
+                assert_eq!(fs::read_to_string(other).unwrap(), "<pol");
+            }
+            assert_eq!(fs::read_dir(rule.parent().unwrap()).unwrap().count(), 3);
+        }
+
         #[test]
         fn a_later_file_that_turns_it_off_again_is_named() {
             for (path, text, lasting) in [
@@ -360,18 +397,6 @@ fi
             let computer = Computer::with_value("0\n");
             computer.write(FILE, LINE);
             assert_eq!(after_change(computer.root()), Changed::StillOff);
-        }
-
-        #[test]
-        fn the_pasted_command_needs_nothing_that_fish_reads_differently() {
-            let command = administrator_command();
-            assert_eq!(command.lines().count(), 1);
-            assert!(!command.contains(['$', '"', '`', '(']));
-            // Each quoted word ends where it should.
-            assert_eq!(command.matches('\'').count(), 6);
-            assert!(
-                command.contains(" | sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p ")
-            );
         }
     }
 }

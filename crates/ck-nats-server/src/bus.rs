@@ -3,8 +3,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_client_rs::{
-    CallOptions, ConsumerOptions, ProviderRole, RouteHandle, SubcConsumer, SubscribeOptions,
-    Subscription,
+    CallError, CallOptions, ConsumerOptions, ProviderRole, RouteHandle, SubcConsumer,
+    SubscribeOptions, Subscription,
 };
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::{
@@ -12,7 +12,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{engine::Engine, wire::EngineMessage};
+use crate::{engine::Engine, ports::Report, wire::EngineMessage};
 
 #[derive(Clone)]
 pub(crate) struct BusRoute {
@@ -38,6 +38,10 @@ struct HubState {
 pub(crate) struct HubListener {
     port: u16,
     cert_der_b64: String,
+}
+#[derive(Deserialize)]
+struct PortChange {
+    changed: bool,
 }
 #[derive(Deserialize)]
 struct Signature {
@@ -118,6 +122,46 @@ pub(crate) async fn sign(bus: Arc<RwLock<Option<BusRoute>>>, request: EngineMess
                 _ => "ck-bus unavailable".into(),
             };
             json!({"type":if tls { "tls_sign_failed" } else { "sign_failed" },"id":id,"signer":"ck-bus","reason":reason})
+        }
+    }
+}
+
+/// Tells ck-bus that another program holds `port`, which the hub's listener of state
+/// `generation` needs.
+pub(crate) async fn report_taken_port(
+    bus: Arc<RwLock<Option<BusRoute>>>,
+    generation: u64,
+    port: u16,
+) -> Report {
+    let Some(route) = bus.read().await.clone() else {
+        return Report::Unavailable;
+    };
+    let body = json!({
+        "method": "ckbus.hub_port_taken",
+        "params": {"generation": generation, "port": port},
+    });
+    let opts = CallOptions {
+        // ck-bus may first finish a request to the hub, which waits for a server that
+        // can't answer.
+        timeout: Duration::from_secs(30),
+        ..Default::default()
+    };
+    match route
+        .consumer
+        .request(&route.route, serde_json::to_vec(&body).unwrap(), opts)
+        .await
+    {
+        Ok(reply) => match serde_json::from_slice::<Envelope<PortChange>>(&reply) {
+            Ok(reply) if reply.result.changed => Report::Moved,
+            Ok(_) => Report::Unchanged,
+            Err(error) => Report::Refused(format!("unreadable answer: {error}")),
+        },
+        Err(CallError::Module(refusal)) => {
+            Report::Refused(format!("{}: {}", refusal.code, refusal.message))
+        }
+        Err(error) => {
+            eprintln!("ck-nats-server: ck-bus didn't answer about port {port}: {error}");
+            Report::Unavailable
         }
     }
 }

@@ -80,6 +80,8 @@ pub enum Standing {
     Ready,
     NotStandard(Vec<String>),
     NobodyToAsk(String),
+    /// The service can't read its approved settings, so no module runs.
+    Unreadable,
     Unknown,
 }
 
@@ -200,22 +202,27 @@ fn unknown_operation(error: &RpcError) -> bool {
 }
 
 impl Client {
-    async fn protection(&mut self) -> Option<(Protection, Value)> {
-        let status = self
-            .request(ConfigControlRequest::Status {}, CONTROL_RESPONSE_TIMEOUT)
+    async fn status(&mut self) -> Option<Value> {
+        self.request(ConfigControlRequest::Status {}, CONTROL_RESPONSE_TIMEOUT)
             .await
-            .ok()?;
+            .ok()
+    }
+
+    async fn protection(&mut self) -> Option<(Protection, Value)> {
+        let status = self.status().await?;
         Some((protection(&status)?, status))
     }
 
-    async fn stamp_plan(&mut self) -> Result<Judgement, RpcError> {
+    /// Asks again for `patience` while the answer can still change by itself. Each plan
+    /// can cost the service seconds of processor time.
+    async fn stamp_plan(&mut self, patience: Duration) -> Result<Judgement, RpcError> {
         let started = Instant::now();
         loop {
             let reply = match self
                 .request(ConfigControlRequest::Stamp {}, PLAN_TIMEOUT)
                 .await
             {
-                Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
+                Err(error) if not_yet(code(&error)) && started.elapsed() < patience => {
                     time::sleep(PAUSE).await;
                     continue;
                 }
@@ -236,7 +243,7 @@ impl Client {
                 Some(_) => self.discard(&view["digest"]).await,
             }
             let rows = &view["not_standard"];
-            if !refused && only_not_checked_yet(rows) && started.elapsed() < SETTLE {
+            if !refused && only_not_checked_yet(rows) && started.elapsed() < patience {
                 time::sleep(PAUSE).await;
                 continue;
             }
@@ -538,7 +545,7 @@ impl Client {
             return TurnOn::NobodyToAsk(message);
         }
         for _ in 0..PLANS {
-            let digest = match self.stamp_plan().await {
+            let digest = match self.stamp_plan(SETTLE).await {
                 Ok(Judgement::Standard(digest)) => digest,
                 Ok(Judgement::AlreadyOn) => return TurnOn::AlreadyOn,
                 Ok(Judgement::TurnedOff) => return TurnOn::TurnedOff,
@@ -556,20 +563,30 @@ impl Client {
     }
 
     async fn standing(&mut self, nobody_to_ask: Option<String>) -> Standing {
-        match self.protection().await {
+        let Some(status) = self.status().await else {
+            return Standing::Unknown;
+        };
+        if matches!(
+            status["status"]["state"].as_str(),
+            Some("store_missing" | "store_unverified")
+        ) {
+            return Standing::Unreadable;
+        }
+        match protection(&status) {
             None => return Standing::Unknown,
-            Some((Protection::On, status)) => {
+            Some(Protection::On) => {
                 return Standing::On {
                     waiting: status["status"]["pending_proposals"].as_u64().unwrap_or(0),
                 }
             }
-            Some((Protection::TurnedOff, _)) => return Standing::TurnedOff,
-            Some((Protection::Off, _)) => {}
+            Some(Protection::TurnedOff) => return Standing::TurnedOff,
+            Some(Protection::Off) => {}
         }
         if let Some(message) = nobody_to_ask {
             return Standing::NobodyToAsk(message);
         }
-        match self.stamp_plan().await {
+        // Nothing waits for this answer, and `ck doctor` measures the service meanwhile.
+        match self.stamp_plan(Duration::ZERO).await {
             Ok(Judgement::Standard(digest)) => {
                 self.discard(&digest).await;
                 Standing::Ready
@@ -617,7 +634,7 @@ impl TurnOn {
                 Some(line)
             }
             Self::NobodyToAsk(what_helps) => Some(format!(
-                "Settings protection is off, because nobody can be asked on this computer yet. {what_helps}"
+                "Settings protection is off for now. {what_helps}"
             )),
             Self::Failed(_) => Some(format!("Settings protection is off. {WHERE}")),
             Self::AlreadyOn | Self::TurnedOff | Self::Unknown => None,

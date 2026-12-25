@@ -11,6 +11,7 @@ mod update;
 mod tests;
 
 pub use report::{Outcome, RevertResult};
+pub(super) use update::nothing_was_put_back;
 
 use std::{
     cell::RefCell,
@@ -179,7 +180,7 @@ impl Windows {
                 let dir = journal::dir(&self.root, &plan.id)?;
                 earlier = env.earlier_service(&self.root, &dir, plan, update.metadata.as_ref());
                 // An undo that was cut off finishes the simple way.
-                takes_back = plan.revert_owner.is_none()
+                takes_back = !plan.put_back_began
                     && plan.restored.is_none()
                     && earlier.as_ref().is_some_and(|it| env.takes_back(it));
             }
@@ -269,31 +270,73 @@ impl Windows {
         };
         env.checkpoint("before-revert-start")?;
         let owner = env.owner()?;
-        if let Some(native) = native.as_ref().filter(|_| current.restored.is_none()) {
-            native.forget_removed_menu()?;
-        }
         // Append rereads the count under this lock, without truncating a torn
         // tail if the prompted plan no longer matches the journal.
         let mut locked = locked;
-        append(&mut locked, Record::RevertStart { owner }, result)?;
-        result.set_outcome(Outcome::StoppedPartWay);
-        let intent = StopIntent::Restart;
+        let begun_here = !current.put_back_began
+            && current
+                .revert_owner
+                .as_ref()
+                .is_some_and(|earlier| earlier.same_process(&owner));
+        // The same process can try again after a stop that failed. Its second
+        // record would say that files are about to be put back.
+        if !begun_here {
+            let owner = owner.clone();
+            append(&mut locked, Record::RevertStart { owner }, result)?;
+        }
+        env.checkpoint("after-revert-start")?;
+        if current.put_back_began {
+            result.set_outcome(Outcome::StoppedPartWay);
+        }
 
         let restored = match &current.restored {
             Some(targets) => targets.clone(),
             None => {
-                if !person_stopped && approved.is_none() {
-                    let stopped = stack.stop(intent);
-                    let failed = stopped.exit != 0;
-                    result.read_stack(stopped, true);
-                    if failed {
-                        return Err(result.stack_message("could not stop the stack"));
+                let stops = !person_stopped && approved.is_none();
+                let mut stop_failed = false;
+                let ready = (|| {
+                    if stops {
+                        let stopped = stack.stop(StopIntent::Restart);
+                        stop_failed = stopped.exit != 0;
+                        result.read_stack(stopped, true);
+                        if stop_failed {
+                            return Err(result.stack_message(if current.put_back_began {
+                                "could not stop the stack"
+                            } else {
+                                "CortexKit didn't stop completely"
+                            }));
+                        }
                     }
+                    floors::check(&data, &dir, &current, metadata)?;
+                    if update.is_some() {
+                        floors::check_daemon_version(
+                            &self.root, &dir, &current, metadata, platform,
+                        )?;
+                    }
+                    if let Some(native) = native.as_ref() {
+                        native.forget_removed_menu()?;
+                    }
+                    if !current.put_back_began {
+                        // From here on, a start has to wait for the undo.
+                        append(&mut locked, Record::RevertStart { owner }, result)?;
+                        result.set_outcome(Outcome::StoppedPartWay);
+                    }
+                    Ok(())
+                })();
+                if let Err(reason) = ready {
+                    if current.put_back_began {
+                        return Err(reason);
+                    }
+                    placement::remove_empty_homes(&current);
+                    return Err(self.nothing_undone(
+                        &current.id,
+                        &reason,
+                        stop_failed,
+                        stops.then_some(stack.as_ref()),
+                        result,
+                    ));
                 }
-                floors::check(&data, &dir, &current, metadata)?;
-                if update.is_some() {
-                    floors::check_daemon_version(&self.root, &dir, &current, metadata, platform)?;
-                }
+                env.checkpoint("before-first-put-back")?;
                 if let Some(native) = &mut native {
                     native.restore(&mut locked, env, result)?;
                 } else {
@@ -377,6 +420,41 @@ impl Windows {
         Ok(())
     }
 
+    /// What the person reads about an undo that ended before it changed a file.
+    /// `stack` is given if the service was asked to stop; it starts again then.
+    fn nothing_undone(
+        &self,
+        id: &str,
+        reason: &str,
+        stop_failed: bool,
+        stack: Option<&dyn StackOps>,
+        result: &mut RevertResult,
+    ) -> String {
+        let mut text = format!("Nothing was undone. {}", sentence(reason));
+        let Some(stack) = stack else {
+            return text;
+        };
+        // What the stop said is in `reason`, or no longer true.
+        result.forget_stop();
+        let started = stack.start(&|| self.stack_check(Some(id)));
+        // It may run with a part that isn't well, or never have stopped.
+        let runs = started.exit == 0
+            || !started.unhealthy.is_empty() && !started.daemon_unreachable
+            || matches!(stack.daemon_live(), Ok(true));
+        if runs {
+            text.push_str("\nCortexKit runs again as it was.");
+            if stop_failed {
+                text.push_str(" To try once more, run ck upgrade --undo.");
+            }
+        } else {
+            text.push_str(&format!(
+                "\nCortexKit is stopped, because it didn't start again: {}\nTo start it, run ck stack start.",
+                sentence(&started.human(false))
+            ));
+        }
+        text
+    }
+
     /// Whether the running service has become the earlier version. `false` means
     /// that the stack has to start now, and nothing of it runs then that an
     /// undo in place left running.
@@ -448,6 +526,20 @@ impl Windows {
         };
         read_start(started, upgrade, result)
     }
+}
+
+/// `text` whose first line has a capital letter and a period. The lines after
+/// it are for a problem report.
+fn sentence(text: &str) -> String {
+    let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+    let mut letters = first.trim_end_matches('.').chars();
+    let capital = letters.next().into_iter().flat_map(char::to_uppercase);
+    let mut line: String = capital.chain(letters).chain(['.']).collect();
+    if !rest.is_empty() {
+        line.push('\n');
+        line.push_str(rest);
+    }
+    line
 }
 
 /// Take over what a start or a health check of the stack says.

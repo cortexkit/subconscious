@@ -18,7 +18,7 @@ abd2257d5907e356025bd16cf8b0e869c8bd5e91f0e67cfb6b83b1af23bf6f44  fleet-bound-j2
 0d8db678ef9a2d02b6d5bccdf33beae45a98de8e98e474072e90499e9dcc43a7  fleet-bound-j2-local-lower-existing-show-through-fleet.json
 c63cb6a35f9d4b1ae90b75aca7e1d8bdc9f157c37d7a094909b46ac146b8ad6a  fleet-bound-j2-local-lower-existing-show.json
 58ba5787c6a3e683e85cf7e14633b6123017a2158bbe182119d458f9d1b899a3  fleet-bound-j2-local-lower-existing-status.json
-45733647ae952309948e6249f6cd0b04c8389a68f0de3cb49a58023ba21aedff  fleet-bound-k-local-raise-plan.json
+711c3b516299d2c8a07ff80adc64307dd50b2390faf99ded8c63e2ec34754941  fleet-bound-k-local-raise-plan.json
 7cfd29612c3cf3a702c26405a4cb24501ec0780d12caf49a22965d73fb1f23da  fleet-bound-k-local-raise-show-through-fleet.json
 fb34a487df6d128c621e5322c78c1f75dc906e8741e05f435fb954bfa23d9d80  fleet-bound-k-local-raise-show.json
 58ba5787c6a3e683e85cf7e14633b6123017a2158bbe182119d458f9d1b899a3  fleet-bound-k-local-raise-status.json
@@ -68,6 +68,7 @@ a78ecda77c19daadd83d4e7775a2dc2a95458af893bfb81906bc61d8be06ccd2  fleet-map-k-fi
 a192762eacbf9c232fb8dc8312a18093bfc544e265b3421a3ec84a4483569f68  fleet-map-k-first-copy-same-values-show.json
 3a648d6ec7cf25491709d7361057ce4de3b5e5ecd6ecc09037d34571f3859871  fleet-map-k-first-copy-same-values-status.json
 c6ed781a4945329627557777bc75e9ffd503ec2da77cd71c890d87ea58960ce0  fleet-plan.json
+520256ea70b5deb05f70dbcc2013e54317cf4ab01d7efaef8afeb74b55112e74  fleet-renew.json
 8abb4db297a6b6f41902e5b1adc90e80a54c5030e997c0844b361be14338835d  fleet-show-through-fleet-default.json
 b54a542929450788d44b0bcbff4608e29058139c7407dc49162c112c1fb22d4d  fleet-show-through-fleet.json
 a7aa0ec5a108dc24156852b75fe9ce9ab4e2b6c2d16dea139ba2d45d3db0765a  fleet-show.json

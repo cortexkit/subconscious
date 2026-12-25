@@ -1,6 +1,4 @@
-use super::ck_external::{
-    external_domain_candidates, probe_external_domain, run_domain_probe, ExternalDomain,
-};
+use super::ck_external::{external_domain_candidates, probe_external_domains, ExternalDomain};
 use super::{
     activity, app_cli, ck_hub, config_cli, doctor_cli, policy_root_cli, safety_cli, stack_cli,
     CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP,
@@ -11,22 +9,12 @@ mod early;
 mod schema;
 pub(super) use early::dispatch_early;
 
-pub(super) fn discover_external_domains(cache: bool) -> Vec<ExternalDomain> {
-    external_domain_candidates()
-        .into_values()
-        .filter(|candidate| !is_builtin_domain(&candidate.name))
-        .filter_map(|candidate| {
-            let headline = if cache {
-                probe_external_domain(&candidate)
-            } else {
-                run_domain_probe(&candidate.path)
-            }?;
-            Some(ExternalDomain {
-                name: candidate.name,
-                headline,
-            })
-        })
-        .collect()
+pub(super) fn discover_external_domains() -> Vec<ExternalDomain> {
+    probe_external_domains(
+        external_domain_candidates()
+            .into_values()
+            .filter(|candidate| !is_builtin_domain(&candidate.name)),
+    )
 }
 
 pub(super) const BUILTIN_DOMAINS: &[&str] = &[
@@ -97,17 +85,13 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
 /// Top-level help has one domain list. External commands have to opt in so a
 /// module binary on PATH cannot accidentally become an operator command.
 pub(super) fn top_help() -> String {
-    top_help_with_tail(TOP_HELP_TAIL, true)
-}
-
-fn top_help_with_tail(tail: &str, cache: bool) -> String {
-    let external = discover_external_domains(cache);
+    let external = discover_external_domains();
     let mut out = String::from(TOP_HELP_BASE);
     for domain in &external {
         out.push_str(&format!("\n  {:<9} {}", domain.name, domain.headline));
     }
     out.push_str("\n\n");
-    out.push_str(tail);
+    out.push_str(TOP_HELP_TAIL);
     out
 }
 
@@ -119,7 +103,7 @@ pub(super) fn print_static_domains() {
         .iter()
         .map(|domain| (*domain).to_string())
         .collect::<Vec<_>>();
-    for external in discover_external_domains(true) {
+    for external in discover_external_domains() {
         if !domains.iter().any(|domain| domain == &external.name) {
             domains.push(external.name);
         }

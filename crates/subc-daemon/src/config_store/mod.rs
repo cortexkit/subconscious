@@ -82,12 +82,25 @@ pub enum StoreErrorCode {
 pub struct StoreError {
     pub code: StoreErrorCode,
     pub detail: String,
+    /// The system didn't hand over the store or its anchor, so this error says
+    /// nothing about what they hold.
+    unread: bool,
 }
 impl StoreError {
     fn new(code: StoreErrorCode, detail: impl ToString) -> Self {
         Self {
             code,
             detail: detail.to_string(),
+            unread: false,
+        }
+    }
+    fn unread(detail: impl std::fmt::Display) -> Self {
+        Self {
+            unread: true,
+            ..Self::new(
+                StoreErrorCode::Io,
+                format!("the approved settings can't be read for a check: {detail}"),
+            )
         }
     }
     fn serialization(error: impl ToString) -> Self {
@@ -103,6 +116,14 @@ impl std::error::Error for StoreError {}
 impl From<io::Error> for StoreError {
     fn from(error: io::Error) -> Self {
         Self::new(StoreErrorCode::Io, error)
+    }
+}
+impl From<disk::ReadError> for StoreError {
+    fn from(error: disk::ReadError) -> Self {
+        match error {
+            disk::ReadError::Io(error) => Self::unread(error),
+            disk::ReadError::Refused(detail) => Self::new(StoreErrorCode::StoreUnverified, detail),
+        }
     }
 }
 
@@ -331,7 +352,20 @@ fn key_access_error(error: &KeychainError) -> StoreError {
         KeychainError::Io(_) => "Io",
         _ => "Unknown",
     };
-    StoreError::new(StoreErrorCode::StoreUnverified, format!("{class}: {error}"))
+    StoreError {
+        // Of a missing or damaged item, the keychain did say what it holds.
+        unread: matches!(
+            error,
+            KeychainError::Unsupported
+                | KeychainError::Unavailable
+                | KeychainError::Denied
+                | KeychainError::NotEntitled
+                | KeychainError::InvalidRequirement
+                | KeychainError::OsStatus(_)
+                | KeychainError::Io(_)
+        ),
+        ..StoreError::new(StoreErrorCode::StoreUnverified, format!("{class}: {error}"))
+    }
 }
 
 struct UnanchoredAck {
@@ -376,6 +410,9 @@ pub struct ConfigStore {
     unanchored_ack: Option<UnanchoredAck>,
     /// The generation this daemon booted its approved configuration from.
     booted_generation: Option<u64>,
+    /// This daemon serves its booted generation, but the store doesn't say so
+    /// yet, because the write failed.
+    ready_unrecorded: bool,
     #[cfg(test)]
     byte_limit: usize,
     #[cfg(test)]
@@ -510,6 +547,7 @@ impl ConfigStore {
             deferred_failure: None,
             unanchored_ack: None,
             booted_generation: None,
+            ready_unrecorded: false,
             #[cfg(test)]
             byte_limit: STORE_BYTE_LIMIT,
             #[cfg(test)]
@@ -523,7 +561,9 @@ impl ConfigStore {
             } else {
                 StoreState::StoreUnverified
             };
-            store.tamper_activity(&error.to_string());
+            if !error.unread {
+                store.tamper_activity(&error.to_string());
+            }
             store.warnings.push(error.to_string());
         }
         store
@@ -534,8 +574,7 @@ impl ConfigStore {
             Ok(key) => key,
             Err(error) => return self.degrade_unstamped(error),
         };
-        let bytes = disk::read(&self.path())
-            .map_err(|e| StoreError::new(StoreErrorCode::StoreUnverified, e))?;
+        let bytes = disk::read(&self.path())?;
         self.expected_digest = bytes.as_deref().map(hash);
         // A cleared sealed anchor makes all file states non-authoritative. In
         // particular an old stamped store cannot re-enable the gate after unstamp.
@@ -660,8 +699,7 @@ impl ConfigStore {
     }
 
     fn degrade_unstamped(&mut self, error: StoreError) -> Result<(), StoreError> {
-        let bytes = disk::read(&self.path())
-            .map_err(|e| StoreError::new(StoreErrorCode::StoreUnverified, e))?;
+        let bytes = disk::read(&self.path())?;
         if let Some(bytes) = bytes {
             let record = serde_json::from_slice::<Envelope>(&bytes).ok();
             if !record.is_some_and(|record| {
@@ -726,6 +764,9 @@ impl ConfigStore {
         // native keychain item has no file fingerprint, so verify it at least
         // every 5 min even when all watched files stay unchanged.
         const FULL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+        if self.ready_unrecorded {
+            let _ = self.record_daemon_ready();
+        }
         let now = tokio::time::Instant::now();
         let fingerprint = self.integrity_fingerprint().ok();
         if self.degraded_key.is_none()
@@ -764,6 +805,14 @@ impl ConfigStore {
             // A restored key must not leave formerly ungated processes running
             // against a now-verified stamped record.
             let result = self.start_check();
+            if result
+                .as_ref()
+                .is_err_and(|error| error.code == StoreErrorCode::Io)
+            {
+                // Nothing was read, so the record is as unverified as before.
+                self.degraded_key = Some(previous);
+                return result;
+            }
             if self.degraded_key.as_ref() != Some(&previous) {
                 self.key_status_revision = self.key_status_revision.wrapping_add(1);
             }
@@ -780,16 +829,20 @@ impl ConfigStore {
             }
             return Ok(());
         }
+        // Something that couldn't be read refuses only this use. It can still be
+        // the approved store, and the next use checks it again.
         if let Err(error) = self.check_loaded_anchor() {
-            self.state = StoreState::StoreUnverified;
-            self.tamper_activity(
-                "Sealed anchor changed or key access was lost while daemon was running",
-            );
+            if !error.unread {
+                self.state = StoreState::StoreUnverified;
+                self.tamper_activity("Sealed anchor or its key changed while daemon was running");
+            }
             return Err(error);
         }
         if let Err(error) = self.check_loaded_bytes() {
-            self.state = StoreState::StoreUnverified;
-            self.tamper_activity("Approved store changed while daemon was running");
+            if !error.unread {
+                self.state = StoreState::StoreUnverified;
+                self.tamper_activity("Approved store changed while daemon was running");
+            }
             return Err(error);
         }
         Ok(())
@@ -813,7 +866,11 @@ impl ConfigStore {
         if self.envelope.integrity == IntegrityMode::Sealed {
             #[cfg(test)]
             self.observe_io_thread("keychain_load");
-            let valid = self.backend.load().ok().flatten().is_some_and(|key| {
+            let key = match self.backend.load() {
+                Err(error) if error.unread => return Err(StoreError::unread(error.detail)),
+                key => key.ok().flatten(),
+            };
+            let valid = key.is_some_and(|key| {
                 let current = StoreAnchor {
                     revision: self.envelope.revision,
                     sha256: self.expected_digest.unwrap_or([0; 32]),
@@ -846,8 +903,12 @@ impl ConfigStore {
         }
         #[cfg(test)]
         self.observe_io_thread("store_hash");
-        let actual = disk::read(&self.path()).map(|bytes| bytes.as_deref().map(hash));
-        if !matches!(actual, Ok(digest) if digest == self.expected_digest) {
+        let unchanged = match disk::read(&self.path()) {
+            Ok(bytes) => bytes.as_deref().map(hash) == self.expected_digest,
+            Err(disk::ReadError::Io(error)) => return Err(StoreError::unread(error)),
+            Err(disk::ReadError::Refused(_)) => false,
+        };
+        if !unchanged {
             return Err(StoreError::new(
                 StoreErrorCode::StoreTampered,
                 "approved store changed",
@@ -1109,14 +1170,12 @@ impl ConfigStore {
                 "anchor update pending",
             ));
         }
-        if !fresh {
-            self.check()?;
+        let previous_digest = if fresh {
+            disk::read(&self.path())?.as_deref().map(hash)
         } else {
-            self.expected_digest = disk::read(&self.path())
-                .map_err(|e| StoreError::new(StoreErrorCode::StoreUnverified, e))?
-                .as_deref()
-                .map(hash);
-        }
+            self.check()?;
+            self.expected_digest
+        };
         // Recovery can rebuild history, but must not clear or lower a floor already recorded.
         if let Some(floor) = &self.envelope.body.min_daemon_version {
             if body
@@ -1132,7 +1191,7 @@ impl ConfigStore {
         let mut envelope = Envelope {
             format_version: STORE_FORMAT_VERSION,
             revision,
-            previous_digest: self.expected_digest,
+            previous_digest,
             integrity: self.envelope.integrity,
             body,
             mac: None,
@@ -1189,7 +1248,10 @@ impl ConfigStore {
         }) {
             // A failure after rename may already have exposed new bytes. Do not
             // report success or pretend the old in-memory authority is durable.
-            self.state = StoreState::StoreUnverified;
+            // Before the rename, for example on a full disk, nothing changed.
+            if self.publication_sequence == next_publication {
+                self.state = StoreState::StoreUnverified;
+            }
             return Err(error.into());
         }
         self.expected_digest = Some(hash(&bytes));
@@ -1227,7 +1289,13 @@ impl ConfigStore {
         observed: Snapshot,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
-        self.commit_generation_with_project_files(entry, approved, observed, Vec::new(), now_ms)
+        self.commit_generation_with_project_files(
+            entry,
+            approved,
+            observed,
+            ApprovedFiles::default(),
+            now_ms,
+        )
     }
 
     /// `files` contains only approved edits or captures, one update per physical
@@ -1237,18 +1305,46 @@ impl ConfigStore {
         entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
-        files: Vec<ProjectFileApproval>,
+        files: impl Into<ApprovedFiles>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
-        self.commit(entry, approved, observed, files, now_ms, None)
+        self.commit(entry, approved, observed, files.into(), now_ms, None)
     }
 
     fn commit(
         &mut self,
+        entry: HistoryEntry,
+        approved: Snapshot,
+        observed: Snapshot,
+        files: ApprovedFiles,
+        now_ms: u64,
+        admitted: Option<(&str, ReleaseRecords)>,
+    ) -> Result<u64, StoreError> {
+        self.keep_mode_unless_published(|store| {
+            store.commit_in_mode(entry, approved, observed, files, now_ms, admitted)
+        })
+    }
+
+    /// A stamp chooses between a sealed and a digest-only store. Go back to the
+    /// mode of the store that is still there if the new one wasn't published.
+    fn keep_mode_unless_published<T>(
+        &mut self,
+        publish: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let (mode, published) = (self.envelope.integrity, self.publication_sequence);
+        let result = publish(self);
+        if self.publication_sequence == published {
+            self.envelope.integrity = mode;
+        }
+        result
+    }
+
+    fn commit_in_mode(
+        &mut self,
         mut entry: HistoryEntry,
         approved: Snapshot,
         observed: Snapshot,
-        files: Vec<ProjectFileApproval>,
+        files: ApprovedFiles,
         now_ms: u64,
         admitted: Option<(&str, ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
@@ -1289,7 +1385,13 @@ impl ConfigStore {
         if let Some(floor) = floor {
             body.raise_version_floor(floor);
         }
-        body.apply_project_file_approvals(files, id)?;
+        body.apply_project_file_approvals(files.projects, id)?;
+        if matches!(kind, CommitKind::Stamp | CommitKind::Unstamp) {
+            // A stamp takes the files as they are, and without approval they
+            // rule by themselves.
+            body.user_write_back.clear();
+        }
+        body.apply_user_file_approvals(files.users);
         body.last_generation = id;
         body.base_revision = self.next_revision(
             self.envelope.integrity == IntegrityMode::Sealed,
@@ -1410,6 +1512,17 @@ impl ConfigStore {
     /// loaded version floor and a readable keychain item's high-water mark.
     /// The caller supplies a newly validated snapshot and approval, as for stamp.
     pub fn recovery_exit(
+        &mut self,
+        entry: HistoryEntry,
+        snapshot: Snapshot,
+        now_ms: u64,
+    ) -> Result<u64, StoreError> {
+        self.keep_mode_unless_published(|store| {
+            store.recovery_exit_in_mode(entry, snapshot, now_ms)
+        })
+    }
+
+    fn recovery_exit_in_mode(
         &mut self,
         mut entry: HistoryEntry,
         snapshot: Snapshot,
@@ -1565,6 +1678,49 @@ impl ConfigStore {
             }
         }
         Ok(adopted)
+    }
+
+    /// The approved edits are in these files. If that can't be recorded now, this
+    /// run still knows it, and the next publication records it.
+    pub(crate) fn end_user_write_backs(
+        &mut self,
+        written: &std::collections::BTreeSet<PathBuf>,
+    ) -> Result<(), StoreError> {
+        for body in [
+            Some(&mut self.envelope.body),
+            self.deferred_failure.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.unanchored_ack.as_mut().map(|ack| &mut ack.visible))
+        {
+            body.user_write_back
+                .retain(|path, _| !written.contains(path));
+        }
+        self.publish(self.envelope.body.clone(), false, wall_time_ms())
+    }
+
+    /// The approved edits are in the file, next to changes that still wait. The
+    /// file as a whole isn't the approved one, so what was observed stays.
+    pub(crate) fn end_project_write_back(
+        &mut self,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        self.delivery_ready()?;
+        if self
+            .envelope
+            .body
+            .project_write_back
+            .get(path)
+            .is_none_or(|intent| intent.generation != generation)
+        {
+            return Ok(false);
+        }
+        let mut body = self.envelope.body.clone();
+        body.project_write_back.remove(path);
+        self.publish(body, false, wall_time_ms())?;
+        Ok(true)
     }
 
     /// ACK/NACK for a superseded generation changes nothing. A failure restores
@@ -1760,10 +1916,19 @@ impl ConfigStore {
                 true
             }
         };
-        let selected = warm_up.or_else(|| body.active_daemon_generation());
+        let active = body.active_daemon_generation();
         if changed {
-            self.publish(body, false, wall_time_ms())?;
+            match self.publish(body, false, wall_time_ms()) {
+                // A generation may warm up only once the store remembers the
+                // attempt. Boot the active one; a later start tries again.
+                Err(error) if error.code == StoreErrorCode::Io && self.usable().is_ok() => {
+                    tracing::warn!(%error, "the restart into newly approved settings waits: the approved store can't be written");
+                    warm_up = None;
+                }
+                result => result?,
+            }
         }
+        let selected = warm_up.or(active);
         let selected = selected.ok_or_else(|| {
             StoreError::new(
                 StoreErrorCode::GenerationMissing,
@@ -1786,6 +1951,7 @@ impl ConfigStore {
         };
         if self.state != StoreState::Stamped || self.envelope.body.daemon.restart != Some(attempted)
         {
+            self.ready_unrecorded = false;
             return Ok(());
         }
         let mut body = self.envelope.body.clone();
@@ -1794,7 +1960,12 @@ impl ConfigStore {
             awaiting_restart: body.first_awaiting_restart_after(booted),
             restart: None,
         };
-        self.publish(body, false, wall_time_ms())
+        // Without this record the next start takes the generation for one that
+        // never became ready, so the integrity poll repeats a failed write.
+        self.ready_unrecorded = true;
+        self.publish(body, false, wall_time_ms())?;
+        self.ready_unrecorded = false;
+        Ok(())
     }
 
     /// The operator is restarting the daemon. Name the newest approved

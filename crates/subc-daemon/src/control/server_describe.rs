@@ -13,11 +13,25 @@ pub(super) const CAP_ADMISSION_FACTS_RELAY: &str = "admission_facts_relay_v1";
 /// that tells the person to run one of those commands checks this first,
 /// because it can't ask the installed `ck` itself.
 pub(super) const CAP_HUB_COMMANDS: &str = "hub-commands/v1";
+/// Announced to clients only, for the same reason: that `ck` has
+/// `ck setup operator-prompt --stream`, which an app starts from a button.
+pub(super) const CAP_OPERATOR_PROMPT_SETUP: &str = "operator-prompt-setup/v1";
 
 impl ControlHandler {
     pub(crate) fn with_disk_status(mut self, status: crate::disk_monitor::StatusReceiver) -> Self {
         self.disk_status = Some(status);
         self
+    }
+
+    /// The operations that this service lists to its clients.
+    pub(super) fn client_ops(&self) -> Vec<String> {
+        #[cfg_attr(not(feature = "key-list"), allow(unused_mut))]
+        let mut ops = subc_ops();
+        #[cfg(feature = "key-list")]
+        if self.key_list_source.is_some() {
+            ops.push(subc_protocol::session::TRUST_KEYS_GET_OP.to_owned());
+        }
+        ops
     }
 
     pub(super) fn handle_server_describe(&self, frame: Frame) -> Result<Vec<Frame>, RouterError> {
@@ -99,7 +113,7 @@ impl ControlHandler {
         }
         let response = ClientControlResponse::ServerDescribe {
             protocol_ver: PROTOCOL_VERSION,
-            subc_ops: subc_ops(),
+            subc_ops: self.client_ops(),
             capabilities: self.describe_capabilities(),
             connected_clients: self.connected_clients.count(),
             counters: Some(counters),

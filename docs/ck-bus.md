@@ -671,6 +671,28 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
   requires an explicit flag. Both apply paths print the health URL. The operator
   restarts the supervised server to activate the listener; neither path edits the
   daemon declaration.
+- The hub moves when another program holds one of its two ports. `ck-nats-server` gives
+  its engine a listener only once both ports can be bound on `127.0.0.1`. It looks at a
+  taken port every second for 15 seconds, and then calls `ckbus.hub_port_taken`. Its
+  health names the port while it waits.
+  - `ckbus.hub_port_taken {"generation": <u64>, "port": <u16>}` answers
+    `{"changed": true}` or `{"changed": false}`. Only `reserved:nats-hub` may call it, as
+    with `ckbus.hub_server_watch`. `generation` is that of the state whose listener can't
+    start, and `port` is the taken one.
+  - `false` means that nothing changed: the generation isn't the current one, the port
+    isn't one of the hub's two or is free again, the last change is less than 60 seconds
+    ago, no other pair is free, or the files couldn't be written. `ck-nats-server` then
+    looks at the ports again.
+  - Otherwise both ports change, to the next free pair in the same list. ck-bus writes
+    `server.conf`, then `hub.json`, then sends the new listener on
+    `ckbus.hub_server_watch`. Only the ports in the two files change. If ck-bus stops
+    between the two files, its next start takes the admin port from `server.conf` into
+    `hub.json`.
+  - ck-bus logs `ckbus.federation.hub_ports_changed` with both old and both new ports. It
+    closes its connections to the old ports and opens new ones, and this computer's leaf
+    dials the new leaf port.
+  - After any error answer, such as that of a ck-bus without this op, `ck-nats-server`
+    starts the engine on the ports it has.
 - The local listener is plaintext `nats://` on `127.0.0.1`, with no certificate and no
   pin. A client authenticates with its vault-signed user JWT and its signature over the
   server's connect nonce, which ck-bus makes for it. TLS on loopback would add nothing
@@ -720,6 +742,12 @@ Ownership of acts.
   publish grant in the box account. If the system-account user cannot be issued, the
   module serves nothing and answers `sysaccount-absent`, per the foundation: revocation
   is never left silently unenforced.
+- Attempts to start: the message server often listens a moment after ck-bus is up. After
+  a failure that can clear by itself, bootstrap tries again after 250 ms, and doubles the
+  wait after each further failure up to the sentinel period (10 s). Health names each
+  failure at once. The log line `ckbus.bootstrap.down` comes for the first failure and
+  then at most once per sentinel period; `next_attempt_ms` in it says when the next
+  attempt follows, and is null when a person has to act first.
 - Sentinel probe: hosted in the module process, requester and responder in one process
   through the server, period 10 s, timeout 2 s. Three failures report down (`Message bus is down.`).
   A permissions violation on its own sentinel or inbox subjects within the period wins
@@ -1411,7 +1439,7 @@ Row contents.
     nonce before it checks revocation), so the arm also records a harness-held key as
     a previous box user and presents that one.
   - With the signer refusing (`harness-stub` control), ck-bus creates nothing, deletes
-    nothing, and retries once per sentinel period, read from its own log line. Its
+    nothing, and settles at one retry per sentinel period, read from its own log line. Its
     health half is asserted by the health row.
   - The system-account root refusing yields `sysaccount-absent` and no plane.
 - Credential delivery and attestation. A harness participant, spawned as a supervised

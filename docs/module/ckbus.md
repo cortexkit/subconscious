@@ -123,6 +123,8 @@ The Message Bus adds no commands of its own. These commands of `ck` belong to it
 
 **`ck health nats-server` says "A leaf is not connected".** "Leaf" means the connection from this computer to the hub, and it is down. Modules on this computer still exchange messages. Check that the hub computer is on, then run `ck hub status`.
 
+**`ck health nats-hub` says "Another program uses port …, which the message hub needs."** You don't have to do anything. The hub looks again for 15 seconds and then moves to two other ports by itself. Your other computers find it there. If the message stays for more than a few minutes, read `ck module logs ckbus`.
+
 **Another computer doesn't get your changes.** Run `ck hub status`. If it shows `offline` for that computer or for the hub, turn that computer on. If it shows `needs attention`, run `ck doctor` on both computers.
 
 **"This computer has no shared hub yet."** Shared rooms, Fonso locations and shared memory wait until there is a hub. With one computer, run `ck upgrade`. With paired computers, run `ck callosum hub set <computer>`.

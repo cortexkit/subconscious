@@ -1,7 +1,11 @@
 # Run under native Windows PowerShell. No daemon, network or real PATH write.
 $ErrorActionPreference = 'Stop'
-$root = Join-Path ([IO.Path]::GetTempPath()) ("ck-journal-smoke-" + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([IO.Path]::GetTempPath()) ("ck-journal-smoke-J" + [char]0xfc + 'rgen ' + [char]0x142 + ' ' + [char]0x65e5 + [char]0x672c + ' ' + [guid]::NewGuid().ToString('N'))
 $env:LOCALAPPDATA = $root
+# As in an account folder with such a name, temporary files lie there, too.
+$env:TEMP = Join-Path $root 'Temp'
+$env:TMP = $env:TEMP
+[IO.Directory]::CreateDirectory($env:TEMP) | Out-Null
 $env:PROCESSOR_ARCHITECTURE = 'AMD64'
 $env:PROCESSOR_ARCHITEW6432 = ''
 $archive = [Text.Encoding]::UTF8.GetBytes('verified test archive')
@@ -45,11 +49,15 @@ function Start-Process {
         $global:CkSmokeCalls += 'setup'
         $global:CkSmokeRawPath = (Split-Path -Parent $destination) + ';' + $global:CkSmokeRawPath
     }
-    [pscustomobject]@{ ExitCode = 0 }
+    $process = [pscustomobject]@{ ExitCode = 0; Handle = 1 }
+    $process | Add-Member ScriptMethod WaitForExit {}
+    $process
 }
 function Set-ItemProperty { throw 'installer must not write to the registry' }
 try {
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot '../install.ps1')
+    if ($global:LASTEXITCODE -ne 0) { throw 'the installer refused' }
     if (($global:CkSmokeCalls -join ',') -cne 'handover,setup') { throw "wrong handover order: $global:CkSmokeCalls" }
     if ([IO.File]::Exists((Join-Path $root 'cortexkit\installer-manifest.bootstrap.json'))) { throw 'the script wrote a sidecar' }
     'PASS: verified Windows download, private extraction, one Rust handover and installed setup; no real registry writes'

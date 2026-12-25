@@ -122,6 +122,123 @@ fn config_recovery_get_keeps_only_active_memory_and_refuses_declare() {
     assert_eq!(std::fs::read(store).unwrap(), b"tampered");
 }
 
+/// The write of the approved store fails before it replaced anything, as on a
+/// full disk.
+#[cfg(feature = "test-support")]
+#[test]
+fn config_full_disk_fails_one_operation_and_the_next_one_works() {
+    use crate::config_store::testing::PausePoint;
+    let rig = Rig::new();
+    let file = rig.path.join("cortexkit/a.jsonc");
+    std::fs::write(&file, br#"{"credential":{"vault_ref":"a"},"limit":1}"#).unwrap();
+    let owner = rig.owner("full-disk");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    std::fs::write(&file, br#"{"credential":{"vault_ref":"a"},"limit":2}"#).unwrap();
+    let full = |full: bool| {
+        let mut state = owner.lock().unwrap();
+        if full {
+            state
+                .store
+                .set_test_publication_failure(PausePoint::BeforeRename);
+        } else {
+            state.store.clear_test_publication_failure();
+        }
+    };
+    full(true);
+    let error = owner.prepare(PlanKind::Change).err().unwrap();
+    assert_eq!(error.code, "config_store_io");
+    assert!(error.detail.contains("BeforeRename"), "{error}");
+    for _ in 0..3 {
+        assert!(!owner.check_recovery().unwrap());
+        owner.poll_store_integrity().unwrap();
+        assert!(!owner.refuses_control_in_recovery() && !owner.is_recovering());
+    }
+    assert_eq!(owner.polled_status().unwrap().state, "stamped");
+    owner.check_module_hold("a").unwrap();
+    full(false);
+
+    let plan = owner
+        .finish_plan(owner.prepare(PlanKind::Change).unwrap(), daemon_review)
+        .unwrap();
+    owner
+        .desktop_view_delivered(ConnectionId::new(7), &plan)
+        .unwrap();
+    let apply = || {
+        let challenge = owner.begin_approval(&plan.digest, &Rig::facts()).unwrap();
+        owner.finish_approval(
+            challenge.attempt(),
+            &Rig::facts(),
+            ApprovalReply::Presence(crate::config_gate::PresenceDecision::InteractiveApproval),
+            2,
+        )
+    };
+    full(true);
+    assert_eq!(apply().unwrap_err().code, "config_store_io");
+    assert_eq!(
+        owner.approved_snapshot().unwrap().modules["a"].effective["limit"],
+        1
+    );
+    full(false);
+    assert_eq!(apply().unwrap(), 2);
+    assert_eq!(
+        owner.approved_snapshot().unwrap().modules["a"].effective["limit"],
+        2
+    );
+}
+
+#[test]
+fn config_unreadable_keychain_refuses_one_use_and_delays_a_start() {
+    use subc_os::config_keychain::KeychainError;
+    let rig = Rig::new();
+    std::fs::write(
+        rig.path.join("cortexkit/a.jsonc"),
+        br#"{"credential":{"vault_ref":"a"}}"#,
+    )
+    .unwrap();
+    let key = crate::config_store::TestStoreKey::default();
+    let owner = key_access::owner(&rig, &key);
+    rig.declare(&owner, 10);
+    let generation = rig.stamp(&owner);
+    owner.complete_authority_exit_for_test(generation).unwrap();
+    let spec = crate::daemon_config::load(rig.path.join("subc.jsonc"))
+        .unwrap()
+        .unwrap()
+        .modules[0]
+        .module_spec();
+    key.fail_load(Some(KeychainError::Unavailable));
+    owner.poll_store_integrity().unwrap();
+    assert_eq!(
+        owner.prepare_spawn(&spec).err().unwrap().code,
+        "config_delivery_deferred",
+        "the supervisor tries such a start again"
+    );
+    assert_eq!(
+        owner
+            .module_get(ConnectionId::new(10), "a", ConfigGetRequest::new())
+            .unwrap_err()
+            .code,
+        "config_store_io"
+    );
+    assert_eq!(
+        owner.prepare(PlanKind::Change).err().unwrap().code,
+        "config_store_io"
+    );
+    assert_eq!(
+        owner.prepare(PlanKind::Unstamp).err().unwrap().code,
+        "config_store_io",
+        "only a store in recovery can be left without a check"
+    );
+    assert!(!owner.is_recovering());
+    key.fail_load(None);
+    owner.poll_store_integrity().unwrap();
+    owner.prepare(PlanKind::Change).unwrap();
+    assert!(owner
+        .take_activities()
+        .iter()
+        .all(|activity| activity.event != "config.tamper"));
+}
+
 #[test]
 fn config_recovery_exit_rejects_invalid_or_missing_daemon_config_without_writes() {
     let rig = Rig::new();
@@ -166,6 +283,8 @@ async fn config_recovery_allowlist_precedes_probed_and_legacy_ops() {
     };
     for op in [
         "config.plan",
+        "config.fleet_status",
+        "config.fleet_renew",
         "supervisor.set_enabled",
         "supervisor.rescan",
         "supervisor.rescan_checked",
@@ -194,11 +313,25 @@ async fn config_recovery_allowlist_precedes_probed_and_legacy_ops() {
         let body: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
         assert_eq!(body["code"], "config_gated", "{op}: {body}");
         assert_eq!(
-            body["message"], "configuration store is in recovery",
+            body["message"],
+            subc_control::StoppedReason::store_unreadable().message,
             "{op}: {body}"
         );
         assert_eq!(std::fs::read(&store).unwrap(), b"tampered", "{op}");
     }
+    // `ck` and `ck doctor` look at the modules' health to say what is wrong.
+    let frame = subc_protocol::Frame::build(
+        subc_protocol::FrameType::Request,
+        subc_protocol::Flags::new(false, subc_protocol::Priority::Passive, false),
+        0,
+        0,
+        1,
+        serde_json::to_vec(&json!({"op":"supervisor.health"})).unwrap(),
+    )
+    .unwrap();
+    let reply = handler.handle_control_frame(&ctx, frame).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_ne!(body["code"], "config_gated", "{body}");
     assert_eq!(owner.status().unwrap().state, "store_unverified");
     assert_eq!(std::fs::read(store).unwrap(), b"tampered");
 }
@@ -921,7 +1054,7 @@ fn config_pending_settings_stale_review_refusals_are_not_published() {
 }
 
 #[test]
-fn config_pending_settings_status_omits_refusal_from_previous_base() {
+fn config_pending_settings_a_refusal_stays_in_the_status_until_the_file_is_looked_at_again() {
     use subc_control::config::{ConfigFileError, ConfigStatusFileError};
     let rig = Rig::new();
     let path = rig.path.join("cortexkit/a.jsonc");
@@ -930,7 +1063,7 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
         br#"{"credential":{"vault_ref":"fixture"},"limit":1}"#,
     )
     .unwrap();
-    let owner = rig.owner("refusal-base-filter");
+    let owner = rig.owner("refusal-next-look");
     rig.declare(&owner, 10);
     rig.stamp(&owner);
     owner.complete_authority_exit_for_test(1).unwrap();
@@ -941,7 +1074,11 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
         .set_settings_review_errors(before, vec![ConfigStatusFileError::new("a".into(), error)])
         .unwrap();
     assert_eq!(owner.polled_status().unwrap().file_errors.len(), 1);
-    std::fs::write(path, br#"{"credential":{"vault_ref":"fixture"},"limit":2}"#).unwrap();
+    std::fs::write(
+        &path,
+        br#"{"credential":{"vault_ref":"fixture"},"limit":2}"#,
+    )
+    .unwrap();
     let plan = owner
         .finish_plan(owner.prepare(PlanKind::Change).unwrap(), daemon_review)
         .unwrap();
@@ -960,12 +1097,26 @@ fn config_pending_settings_status_omits_refusal_from_previous_base() {
             2,
         )
         .unwrap();
-    let status = owner.polled_status().unwrap();
-    assert_ne!(status.base_revision, before);
-    assert!(status
-        .file_errors
-        .iter()
-        .all(|error| error.error.code != "module_review_refused"));
+    let refusals = || {
+        let status = owner.polled_status().unwrap();
+        assert_ne!(status.base_revision, before);
+        status
+            .file_errors
+            .iter()
+            .filter(|error| error.error.code == "module_review_refused")
+            .count()
+    };
+    assert_eq!(refusals(), 1, "nobody looked at the file since");
+    let looked_at = BTreeSet::from([path]);
+    owner
+        .clear_settings_review_success(before, &looked_at)
+        .unwrap();
+    assert_eq!(refusals(), 1, "that look was at an earlier approved state");
+    let base = owner.polled_status().unwrap().base_revision;
+    owner
+        .clear_settings_review_success(base, &looked_at)
+        .unwrap();
+    assert_eq!(refusals(), 0);
 }
 
 #[tokio::test]

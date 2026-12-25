@@ -528,7 +528,7 @@ fn judge_processes(
                     ..Found::default()
                 },
                 format!(
-                    "CortexKit hasn't confirmed yet that {} runs from its program file. Restart it if this stays.",
+                    "CortexKit hasn't confirmed yet that {} runs from its program file. If this stays, run ck module restart {module}.",
                     name(module)
                 ),
             ));

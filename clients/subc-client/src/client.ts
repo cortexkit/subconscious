@@ -340,7 +340,7 @@ export interface RequestOptions {
 }
 
 export interface ManagedCallOptions extends RequestOptions {
-  /** Scope for the cached route and its reconnect reopens. The caller must be the scope's owner or a listed carrier; use a daemon advertising scopes/v1. Each owner/ref/epoch has a separate cache entry. */
+  /** Scope for the cached route, also when a later call opens it again after a reconnect. The caller must be the scope's owner or a listed carrier; use a daemon advertising scopes/v1. Each owner/ref/epoch has a separate cache entry. */
   scope?: RouteScope;
   /** Overrides the per-client identity used for route.open before this call. */
   identity?: BindIdentity;
@@ -348,7 +348,7 @@ export interface ManagedCallOptions extends RequestOptions {
   targetKind?: ManagedRouteKind;
   /** Optional override for the consumer identity; by default the SUBC_MODULE_ID environment variable and the process's launch nonce (see `launchNonce`) are used when both are non-empty; a refused launch-nonce descriptor counts as no nonce. Set null to send route.open without consumer_identity. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** Reverse-request handlers used by the managed route and all of its reconnect reopens. */
+  /** Reverse-request handlers used by the managed route, also when a later call opens it again after a reconnect. */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -603,11 +603,15 @@ interface Pending {
   classifyFailure?: (err: Error) => Error;
   /** True for a held-open subscription (never drained — always aborted on close). */
   subscription?: boolean;
+  /** True once an interim frame has answered this request. */
+  answered?: boolean;
+  /** When a subscription's request was sent; it has no timer of its own. */
+  sentAtMs?: number;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
   onSettle?: () => void;
   /** Runs synchronously in dispatch before the response can settle its caller. */
   acceptFrame?: (frame: Frame) => boolean;
-  /** Retained only when a local route.open deadline wins. */
+  /** Set only for route.open; retained only when its local deadline wins. */
   onLateResponse?: (frame: Frame) => void;
   slot?: RequestSlot;
 }
@@ -855,8 +859,10 @@ class RouteOpenGate {
 class RouteOpenRefusals {
   best: SubcError | undefined;
   last: SubcError | undefined;
+  count = 0;
 
   record(refusal: SubcError): void {
+    this.count += 1;
     this.last = refusal;
     // At equal rank the newer refusal wins: it describes the target's latest state.
     if (!this.best || routeOpenRefusalRank(refusal) >= routeOpenRefusalRank(this.best)) {
@@ -864,6 +870,11 @@ class RouteOpenRefusals {
     }
   }
 }
+
+// Errors of openings that ended only because the deadline of the call that
+// started them ran out, with the refusals seen until then. The route may still
+// open, so a call that shared such an opening and has time left tries again.
+const expiredOpenings = new WeakMap<SubcCallError, RouteOpenRefusals>();
 
 interface CachedRoute {
   key: string;
@@ -1093,6 +1104,16 @@ export class SubcClient {
     do {
       connection = this.connectionToken;
       acceptsCloseReasons = await this.supportsCloseReasons(remaining());
+      // A timer may fire up to a millisecond early, so one left counts as none.
+      if (remaining() <= MIN_REQUEST_BUDGET_MS) {
+        // server.describe used up the caller's time. A route.open sent now could not
+        // be answered in time, so end here and leave the connection to its check,
+        // because other calls may be running on it. The check waits for
+        // setImmediate: until then the timed-out server.describe still counts as
+        // pending and would keep the check from starting.
+        setImmediate(() => this.probeLivenessAfterDeadline());
+        throw new SubcError("the time ran out while server.describe was unanswered; route.open was not sent", REQUEST_DEADLINE_MARKER);
+      }
     } while (connection !== this.connectionToken);
     const body = this.encode({
       op: "route.open",
@@ -1133,7 +1154,12 @@ export class SubcClient {
       }
     };
 
-    await this.controlRpc(body, install, closeLateRoute, remaining());
+    try {
+      await this.controlRpc(body, install, closeLateRoute, remaining());
+    } catch (error) {
+      if (error instanceof SubcError && error.code === REQUEST_DEADLINE_MARKER) this.probeLivenessAfterDeadline();
+      throw error;
+    }
     if (!installed) throw new SubcError("route.open response was not installed");
     return installed;
   }
@@ -1385,6 +1411,7 @@ export class SubcClient {
         onProgress: onEvent,
         timer: null,
         subscription: true,
+        sentAtMs: this.opts?.now?.() ?? Date.now(),
       };
       this.pending.set(key, subscriptionPending);
       // Mark held subscriptions so module drains leave them out of the quiescence wait.
@@ -1787,6 +1814,10 @@ export class SubcClient {
         // write.queued, not the error's class, to prove an attempt was unsent.
         if (error instanceof SocketWriteNotQueuedError || error instanceof SocketWriteQueuedError) error = error.cause ?? error;
         const current = this.pending.get(key);
+        // A route.open that runs out of time while its write is unfinished says
+        // nothing about the connection. Its own timer, set to the same time, ends
+        // it as a deadline and closes the route if the daemon still grants it.
+        if (current?.onLateResponse && error instanceof SocketTimeoutError) return;
         if (current) this.rejectPending(key, current, error instanceof Error ? error : new SubcError(String(error)));
       });
       // Queue REQUEST first: an already-aborted signal emits CANCEL immediately,
@@ -1981,46 +2012,68 @@ export class SubcClient {
     const reverseRequests = opts.reverseRequests ?? new ReverseRequestRegistry();
     reverseRequests.seal();
     const key = routeCacheKey(target, identity, consumerIdentity, reverseRequests.capabilities(), scope);
-    let cached = this.routes.get(key);
-    if (!cached) {
-      cached = {
-        key,
-        moduleId,
-        target,
-        identity,
-        scope,
-        consumerIdentity,
-        reverseRequests,
-        handle: null,
-        opening: null,
-      };
-      this.routes.set(key, cached);
-    }
-    if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
-    if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
     // The retries end at the retry deadline or at the call's own timeoutMs,
     // whichever comes first. Without timeoutMs the call has no overall deadline
     // here: the default request timeout bounds only the response wait.
     const startedAt = this.opts.now();
     const callDeadline = opts.timeoutMs === undefined ? undefined : startedAt + opts.timeoutMs;
-    if (!cached.opening) {
-      const retryDeadline = startedAt + this.opts.routeOpenRetryDeadlineMs;
-      const deadline = callDeadline === undefined ? retryDeadline : Math.min(retryDeadline, callDeadline);
-      cached.opening = this.openCachedRoute(cached, deadline).finally(() => {
-        cached.opening = null;
-      });
-      return cached.opening;
+    const retryDeadline = startedAt + this.opts.routeOpenRetryDeadlineMs;
+    const deadline = callDeadline === undefined ? retryDeadline : Math.min(retryDeadline, callDeadline);
+    let refusals = new RouteOpenRefusals();
+    for (;;) {
+      let cached = this.routes.get(key);
+      if (!cached) {
+        cached = {
+          key,
+          moduleId,
+          target,
+          identity,
+          scope,
+          consumerIdentity,
+          reverseRequests,
+          handle: null,
+          opening: null,
+        };
+        this.routes.set(key, cached);
+      }
+      if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
+      if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
+      if (!cached.opening) {
+        const entry = cached;
+        entry.opening = this.openCachedRoute(entry, deadline, refusals).finally(() => {
+          entry.opening = null;
+        });
+        return entry.opening;
+      }
+      // Another call is already opening this route, on its own deadline. Share its
+      // result, but never wait past this call's own timeout for it.
+      try {
+        return await (callDeadline === undefined
+          ? cached.opening
+          : this.awaitOpeningUntil(cached.opening, callDeadline, moduleId, refusals));
+      } catch (error) {
+        // The other call's time ran out, not this one's: go round again and open
+        // the route on this call's own time. Every other failure counts for both,
+        // and a closed route or an aborted call must not open anything new.
+        const seen = error instanceof SubcCallError ? expiredOpenings.get(error) : undefined;
+        if (!seen || cached.closed || opts.signal?.aborted || this.opts.now() >= deadline) throw error;
+        refusals = seen;
+      }
     }
-    // Another call is already opening this route, on its own deadline. Share its
-    // result, but never wait past this call's own timeout for it.
-    if (callDeadline === undefined) return cached.opening;
-    return this.awaitOpeningUntil(cached.opening, callDeadline);
   }
 
-  private awaitOpeningUntil(opening: Promise<RouteHandle>, deadline: number): Promise<RouteHandle> {
+  private awaitOpeningUntil(
+    opening: Promise<RouteHandle>,
+    deadline: number,
+    moduleId: string,
+    refusals: RouteOpenRefusals,
+  ): Promise<RouteHandle> {
     return new Promise<RouteHandle>((resolve, reject) => {
       const timer = setTimeout(
-        () => reject(this.notSentCallError("call deadline elapsed waiting for another call's route.open")),
+        // Refusals from an earlier opening this call shared say more than its own timeout.
+        () => reject(refusals.last
+          ? this.routeOpenRetryExhausted(moduleId, refusals)
+          : this.notSentCallError("call deadline elapsed waiting for another call's route.open")),
         Math.max(0, deadline - this.opts.now()),
       );
       opening.then(
@@ -2036,10 +2089,8 @@ export class SubcClient {
     });
   }
 
-  private async openCachedRoute(cached: CachedRoute, deadline: number): Promise<RouteHandle> {
+  private async openCachedRoute(cached: CachedRoute, deadline: number, refusals: RouteOpenRefusals): Promise<RouteHandle> {
     let routeRetryDelay = this.opts.reconnectBackoff.baseMs;
-    let routeRetryAttempt = 0;
-    const refusals = new RouteOpenRefusals();
     for (;;) {
       if (cached.closed) throw this.routeClosedDuringOpen();
       if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
@@ -2051,11 +2102,14 @@ export class SubcClient {
       if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
       // Do not start a zero-budget control call after the last retry sleep: its
       // local timeout would hide the daemon refusal that exhausted the deadline.
-      if (this.opts.now() >= deadline) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+      if (this.opts.now() >= deadline) {
+        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
+        throw this.routeOpenExpired(cached.moduleId, refusals);
+      }
 
       // Waiting for a free slot spends the same deadline as retrying refusals.
       const release = await this.routeOpenGate.acquire(Math.max(0, deadline - this.opts.now()));
-      if (!release) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+      if (!release) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
       let outcome: { handle: RouteHandle } | { error: unknown };
       try {
         outcome = {
@@ -2101,7 +2155,6 @@ export class SubcClient {
         // failed managed callers with module_reloading. A restart legitimately
         // keeps routes refused for about a minute; the backoff cap below bounds
         // retry pressure instead.
-        routeRetryAttempt += 1;
         refusals.record(error);
         const remaining = deadline - this.opts.now();
         if (remaining > 0) {
@@ -2112,7 +2165,7 @@ export class SubcClient {
           routeRetryDelay = Math.min(routeRetryDelay * 2, this.opts.reconnectBackoff.capMs);
           continue;
         }
-        throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
+        throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
       }
       // route.open's control call is bounded by the same deadline, so the last
       // attempt can time out locally with only a millisecond or two left. The
@@ -2121,11 +2174,21 @@ export class SubcClient {
       // The real control timer can expire before the injected retry clock moves;
       // its timeout alone proves that the route-open budget has elapsed.
       if (!this.closeStarted && error instanceof SubcError && error.code === REQUEST_DEADLINE_MARKER) {
-        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, routeRetryAttempt, refusals);
-        throw this.notSentCallError(`route.open for module ${cached.moduleId} got no answer before its deadline`, error);
+        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
+        throw this.routeOpenExpired(cached.moduleId, refusals, error);
       }
       throw this.terminalCallError(`route.open failed for module ${cached.moduleId}`, error);
     }
+  }
+
+  /** The not_sent error for an opening that ran out of time without any refusal. */
+  private routeOpenExpired(moduleId: string, refusals: RouteOpenRefusals, cause?: SubcError): SubcCallError {
+    const expired = this.notSentCallError(
+      `the route to module ${moduleId} was not open before the deadline`,
+      cause ?? new SubcError("the time ran out before route.open could be sent", REQUEST_DEADLINE_MARKER),
+    );
+    expiredOpenings.set(expired, refusals);
+    return expired;
   }
 
   /**
@@ -2134,20 +2197,24 @@ export class SubcClient {
    * describes the most informative refusal seen, so a module that was reloading
    * is not reported as admission pressure on the client's own connection.
    */
-  private routeOpenRetryExhausted(moduleId: string, attempts: number, refusals: RouteOpenRefusals): SubcCallError {
-    const { best, last } = refusals;
+  private routeOpenRetryExhausted(moduleId: string, refusals: RouteOpenRefusals): SubcCallError {
+    const { best, last, count } = refusals;
     if (!best || !last) {
-      return this.notSentCallError(
+      const unopened = this.notSentCallError(
         `route.open for module ${moduleId} waited until its deadline for one of ${MAX_ROUTE_OPENS_IN_FLIGHT} route.open slots on this connection`,
       );
+      expiredOpenings.set(unopened, refusals);
+      return unopened;
     }
     const recent = last === best ? "" : `; the most recent refusal was ${describeRouteOpenRefusal(last)}`;
-    return new SubcCallError(
+    const exhausted = new SubcCallError(
       "not_sent",
-      `route.open failed for module ${moduleId}: ${describeRouteOpenRefusal(best)} (retry deadline exhausted after ${attempts} attempts${recent})`,
+      `route.open failed for module ${moduleId}: ${describeRouteOpenRefusal(best)} (retry deadline exhausted after ${count} attempts${recent})`,
       last.code,
       last,
     );
+    expiredOpenings.set(exhausted, refusals);
+    return exhausted;
   }
 
   // Stamped by dispatch() on every inbound frame; read by the liveness probe.
@@ -2173,35 +2240,46 @@ export class SubcClient {
    * enough to delay the read loop delays this probe's own timer identically,
    * and when both wake the buffered Pong dispatches before the check runs.
    *
-   * A PENDING CHANNEL-0 REQUEST SUSPENDS THE PROBE (both at launch and at the
-   * conviction check). The daemon's connection loop handles frames one at a
-   * time, and some channel-0 ops legally park it for seconds — route.open
-   * awaits the module's bind ack inline for up to route_bind_relay_timeout
-   * (~12s in production) — during which OUR Ping sits unread in the daemon's
-   * socket buffer. On an otherwise-quiet connection that silence is fully
-   * explained by our own in-flight control op, and convicting on it would
-   * tear down a healthy connection mid-bind (BROCA's Athena panel flagged
-   * this exact premise; the FIFO fact is verified in subc-core server.rs
-   * connection_loop + control.rs handle_route_open). The client always knows
-   * its own channel-0 pendings, so the gate is local and exact: no probe
-   * while one is in flight, no conviction if one appeared during the window.
+   * A CHANNEL-0 REQUEST THAT CAN HOLD THE DAEMON'S LOOP KEEPS THE PROBE FROM
+   * STARTING. The daemon reads a connection in one loop and works on most
+   * channel-0 requests inside it, one after another: catalog.list,
+   * server.describe and route.poll, for example. While it does, OUR Ping sits
+   * unread behind the request, so silence says nothing about the socket. Two
+   * kinds of pending request cannot hold the loop: a route.open, because the
+   * daemon waits for the module in a task of its own, and a subscription that
+   * has had its first answer, because the loop is done with it and it stays
+   * pending only for later events. Both can be pending for as long as the
+   * connection lives, so they must not keep the probe from starting. A
+   * subscription still waiting for its first answer has no deadline either, so
+   * it counts only for as long as an ordinary request may take. After that, its
+   * missing answer is no reason to trust the socket.
    *
-   * Scope: hooked from the managed-call path only. Control-plane requests
-   * (route.open, catalog.list) are short-lived and their failures already
-   * escalate through reconnect classification; the managed path is where a
-   * plugin lives for hours and where the pin was observed in production.
+   * A control request that appears during the window changes nothing: it was
+   * written after the Ping on the same socket, so it cannot hold the Ping up. It
+   * is also the normal case on a dead connection, where the next call waits for
+   * its own route.open; sparing the socket for it would keep the dead connection
+   * for as long as calls follow each other.
+   *
+   * Runs after a managed call on an open route, and after any route.open, that
+   * got no answer in time, also when the time ran out before the route.open could
+   * be sent because server.describe was unanswered. A slow module leaves a route.open unanswered too, but
+   * the daemon still answers the Ping, so the connection stays.
    */
-  /** Any in-flight channel-0 request (pendings keyed without a route handle). */
-  private hasControlPending(): boolean {
+  private hasRequestHoldingDaemonLoop(): boolean {
+    const now = this.opts.now?.() ?? Date.now();
     for (const pending of this.pending.values()) {
-      if (pending.handle === null) return true;
+      if (pending.handle !== null) continue;
+      if (pending.onLateResponse) continue; // set only for route.open
+      if (pending.subscription && pending.answered) continue;
+      if (pending.sentAtMs !== undefined && now - pending.sentAtMs >= DEFAULT_REQUEST_TIMEOUT_MS) continue;
+      return true;
     }
     return false;
   }
 
   private probeLivenessAfterDeadline(): void {
     if (this.livenessProbe || this.closeStarted || this.closedErr) return;
-    if (this.hasControlPending()) return; // silence would be self-explained; re-armed by the next settle
+    if (this.hasRequestHoldingDaemonLoop()) return; // silence would be self-explained; the next unanswered request tries again
     const sock = this.sock;
     const generation = this.generation;
     let corr: bigint;
@@ -2227,9 +2305,6 @@ export class SubcClient {
       await this.opts.sleep(this.opts.livenessProbeWindowMs);
       if (this.sock !== sock || this.generation !== generation || this.closeStarted) return;
       if (this.lastInboundAtMs >= t0) return; // link proven — keep the socket
-      // A control op that started during the window explains the silence: the
-      // daemon's read loop may be parked in its inline handler, not dead.
-      if (this.hasControlPending()) return;
       this.fail(
         new SocketClosedError(
           `liveness probe convicted a half-open socket: no inbound frame for ${this.opts.livenessProbeWindowMs}ms after a channel-0 Ping (deadline-no-drop settles preceded this); closing so the next call reconnects`,
@@ -2282,7 +2357,6 @@ export class SubcClient {
           throw new SubcError("client closed");
         }
         this.replaceConnection(opened);
-        await this.reopenCachedRoutes();
         return;
       } catch (err) {
         if (!isConsumerReconnectTransient(err) || attempt >= this.opts.reconnectBackoff.maxAttempts) {
@@ -2324,37 +2398,6 @@ export class SubcClient {
     this.nextCorr = 1n;
     this.closeReasonSupport = undefined;
     void this.readLoop(opened.sock, this.generation);
-  }
-
-  private async reopenCachedRoutes(): Promise<void> {
-    const routeKeys = [...this.routes.keys()];
-    for (const key of routeKeys) {
-      const cached = this.routes.get(key);
-      if (cached) cached.handle = null;
-    }
-    for (const key of routeKeys) {
-      const cached = this.routes.get(key);
-      if (!cached || cached.closed || cached.endReason !== undefined) continue;
-      try {
-        const handle = await this.routeOpen(cached.target, cached.identity, {
-          scope: cached.scope,
-          consumerIdentity: cached.consumerIdentity ?? (hasClaimBinding() ? undefined : null),
-          reverseRequests: cached.reverseRequests,
-        });
-        if (cached.closed) {
-          this.liveRoutes.delete(handle.channel);
-          this.sendRouteGoodbye(handle);
-          continue;
-        }
-        cached.handle = handle;
-      } catch (error) {
-        if (isRouteOpenRefusal(error)) {
-          this.routes.delete(key);
-          continue;
-        }
-        throw error;
-      }
-    }
   }
 
   // A request timeout carries the local socket port and (channel, corr) so a
@@ -2474,6 +2517,7 @@ export class SubcClient {
         switch (frame.header.ty) {
           case FrameType.Push:
           case FrameType.StreamData:
+            pending.answered = true;
             // A THROW FROM CALLER CODE MUST NOT REACH THE READ LOOP.
             //
             // `onProgress` (and `onEvent`, which is the same slot) is supplied by
@@ -2765,10 +2809,15 @@ export class SubcClient {
     this.routeEndReasons.clear();
     this.legacyChannelReasons.clear();
     this.routeModules.clear();
-    // Connection loss invalidates active routes. Keep only scope tombstones,
-    // whose session-ending decision must survive transport replacement.
+    // Connection loss invalidates active routes. Keep scope tombstones, whose
+    // session-ending decision must survive transport replacement, and entries that
+    // a call is opening: that call goes on with its entry after the reconnect, and
+    // if the cache had dropped it, the next call would open a second route and
+    // closeManagedRoute would not find the first.
     for (const [key, cached] of this.routes) {
-      if (cached.endReason === undefined) this.routes.delete(key);
+      // The next connection may use the same channel number for another route.
+      if (cached.opening || cached.endReason !== undefined) cached.handle = null;
+      else this.routes.delete(key);
     }
     for (const [key, pending] of this.pending) {
       this.rejectPending(key, pending, pending.handle ? routeError : err);
@@ -2882,15 +2931,6 @@ export function isConsumerReconnectTransient(err: unknown): boolean {
 
   const code = errorCode(err);
   return code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE" || code === "ETIMEDOUT" || code === "ENOENT";
-}
-
-/**
- * A coded SubcError came from a complete wire Error frame, so the connection
- * survived long enough to refuse only this route. An uncoded SubcError can mean
- * the socket or protocol exchange failed mid-open and must still fail reconnect.
- */
-function isRouteOpenRefusal(err: unknown): err is SubcError & { code: string } {
-  return err instanceof SubcError && typeof err.code === "string";
 }
 
 /**

@@ -430,7 +430,7 @@ impl ActivityLedger {
 
 impl Writer {
     pub(super) fn prepare_lifecycle(
-        &self,
+        &mut self,
         append: &mut Append,
         errors: &AtomicU64,
     ) -> Result<bool, &'static str> {
@@ -457,32 +457,15 @@ impl Writer {
         };
         let evidence = serde_json::to_value(evidence).map_err(|_| ACTIVITY_UNAVAILABLE)?;
         let id = &append.request.subject.as_ref().unwrap().id;
-        // Re-scan retained generations rather than caching the last build:
-        // retention can remove the previous start during this daemon lifetime.
-        let mut latest: Option<ActivityEntry> = None;
-        for (file, len) in self.capture_read()?.files {
-            for line in BufReader::new(file.take(len)).split(b'\n') {
-                let line = line.map_err(|_| ACTIVITY_UNAVAILABLE)?;
-                let entry: ActivityEntry = match serde_json::from_slice(&line) {
-                    Ok(entry) => entry,
-                    Err(_) => {
-                        errors.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                };
-                if entry.kind == "subc.module_started"
-                    && entry.subject.as_ref().is_some_and(|subject| {
-                        subject.subject_type == "module" && &subject.id == id
-                    })
-                    && latest.as_ref().is_none_or(|old| entry.seq > old.seq)
-                {
-                    latest = Some(entry);
-                }
-            }
+        if self.sink.is_none() {
+            return Err(ACTIVITY_UNAVAILABLE);
         }
-        let old = latest
-            .as_ref()
-            .and_then(|entry| entry.details.get("new_evidence"));
+        // Retention can remove the file with the previous start while the
+        // service runs. That start then counts as none.
+        self.history
+            .refresh(&self.path, self.config.retention().keep, errors)
+            .map_err(|_| ACTIVITY_UNAVAILABLE)?;
+        let old = self.history.last_build(id);
         if old == Some(&evidence) {
             return Ok(false);
         }

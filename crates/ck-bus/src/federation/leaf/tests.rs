@@ -167,6 +167,8 @@ struct FakeLocalHub {
     issued: AtomicUsize,
     pin: Mutex<String>,
     publish: Mutex<Vec<String>>,
+    /// The port after a move; `None` means the usual one.
+    moved_to: Mutex<Option<u16>>,
 }
 
 #[async_trait]
@@ -177,13 +179,17 @@ impl LocalHub for FakeLocalHub {
         }
         Ok(LocalHubIdentity {
             spki_sha256: self.pin.lock().unwrap().clone(),
-            leaf_port: 7422,
+            leaf_port: LocalHub::leaf_port(self).unwrap(),
         })
     }
 
     async fn issue(&self, leaf_nkey: &str) -> Result<String, KeyFailure> {
         self.issued.fetch_add(1, Ordering::SeqCst);
         Ok(jwt_at(leaf_nkey, WALL_START, &self.publish.lock().unwrap()))
+    }
+
+    fn leaf_port(&self) -> Option<u16> {
+        Some(self.moved_to.lock().unwrap().unwrap_or(7422))
     }
 
     fn leaf_grant_digest(&self) -> Option<String> {
@@ -801,6 +807,43 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
         "a self hub is never asked through callosum"
     );
     assert!(fixture.callosum.bridges.lock().unwrap().is_empty());
+}
+
+/// The hub on this computer moves when another program takes its port. The leaf dials the
+/// new port on its next pass, not at the next slow re-read, and the link to the old port
+/// doesn't count as one to the hub.
+#[tokio::test]
+async fn a_self_hub_that_moved_is_dialed_at_its_new_port_at_once() {
+    let local = Arc::new(FakeLocalHub {
+        pin: Mutex::new("cd".repeat(32)),
+        ..Default::default()
+    });
+    let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
+    fixture.area.apply_hub(HubView::SelfHub {
+        fingerprint: HUB.to_string(),
+        generation: Some("8".to_owned()),
+    });
+    fixture.at(0).await;
+    *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), 7422));
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(1).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    let before = fixture.area.current().generation;
+
+    *local.moved_to.lock().unwrap() = Some(7432);
+    fixture.at(2).await;
+    assert_eq!(fixture.urls(), json!(["tls://127.0.0.1:7432"]));
+    assert!(fixture.area.current().generation > before);
+    assert_eq!(fixture.metric("fed.remote_state"), "connecting");
+    fixture.links.reconnected(7432);
+    fixture.at(3).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "connected");
+    assert_eq!(
+        local.issued.load(Ordering::SeqCst),
+        1,
+        "the credential stays"
+    );
+    assert_eq!(local.reads.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

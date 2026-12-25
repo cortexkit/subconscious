@@ -18,6 +18,7 @@ struct Manager {
 impl CommandRunner for Manager {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         self.trace.push(format!("{program} {}", args.join(" ")));
+        let asks_for_state = runtime::asks_for_windows_task_state(program, args);
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let result = |success, stdout| CommandResult {
             success,
@@ -37,16 +38,14 @@ impl CommandRunner for Manager {
             (RuntimePlatform::Macos, ["print", _]) if !self.manager_fails => {
                 Ok(result(true, "state = waiting".into()))
             }
-            (RuntimePlatform::Windows, ["/Query", "/TN", _, "/FO", "LIST"])
-                if !self.manager_fails =>
-            {
-                Ok(result(true, "Status: Ready".into()))
+            (RuntimePlatform::Windows, _) if asks_for_state && !self.manager_fails => {
+                Ok(result(true, "Ready".into()))
             }
-            (RuntimePlatform::Linux, ["--user", "is-active", _])
-            | (RuntimePlatform::Macos, ["print", _])
-            | (RuntimePlatform::Windows, ["/Query", "/TN", _, "/FO", "LIST"]) => {
+            (RuntimePlatform::Windows, _) if asks_for_state => {
                 Err("fixture manager query failed".into())
             }
+            (RuntimePlatform::Linux, ["--user", "is-active", _])
+            | (RuntimePlatform::Macos, ["print", _]) => Err("fixture manager query failed".into()),
             (RuntimePlatform::Macos, ["print-disabled", _]) => Ok(match self.login {
                 On => result(true, r#""cortexkit.subc" => enabled"#.into()),
                 Off => result(true, r#""cortexkit.subc" => disabled"#.into()),
@@ -70,9 +69,9 @@ impl CommandRunner for Manager {
                     self.definition.display()
                 ),
             )),
-            (RuntimePlatform::Windows, ["/Create", "/TN", _, "/XML", xml, "/F"]) => {
+            (RuntimePlatform::Windows, ["/Create", "/HRESULT", "/TN", _, "/XML", xml, "/F"]) => {
                 assert_ne!(Path::new(xml), self.definition);
-                self.task = Some(fs::read_to_string(xml).unwrap());
+                self.task = Some(login_start::decode_task_xml(&fs::read(xml).unwrap()));
                 Ok(result(true, String::new()))
             }
             _ => panic!("unexpected manager command: {}", self.trace.last().unwrap()),
@@ -262,10 +261,11 @@ fn unknown_windows_switch_defers_the_task_change_until_setup() {
     impl CommandRunner for TaskScheduler {
         fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
             self.calls.push(args.join(" "));
+            let asks_for_state = runtime::asks_for_windows_task_state(program, args);
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             let stdout = match (program, args.as_slice()) {
                 ("schtasks.exe", ["/Query", "/TN", _]) => String::new(),
-                ("schtasks.exe", ["/Query", "/TN", _, "/FO", "LIST"]) => "Status: Ready".into(),
+                _ if asks_for_state => "Ready".into(),
                 ("schtasks.exe", ["/Change", "/TN", _, "/ENABLE"]) => {
                     self.login = On;
                     String::new()

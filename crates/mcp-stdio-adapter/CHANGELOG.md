@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0
+
+- Several calls to one local MCP server run at the same time. They ran one after the other, so six calls of one second took six seconds.
+- Cancelling a call, or running into its time limit, no longer ends the server. The server is told that the call was cancelled, its other calls go on, and the next call doesn't wait for a restart. Only a server that then sends nothing for 5 seconds is replaced.
+- For a short time two copies of one server can run: the old one finishes its running calls while new calls go to a new one. This happens when a server is stuck or when its settings change. A change of settings no longer waits for running calls.
+- A call whose time ran out says so if the server never got it: `child_unresponsive` then carries `"sent": false`.
+- Calls that wait for the same start share its outcome. A server that can't start is no longer tried again for each of them.
+- Linux: a local MCP server with limited access can't read keys from the system's key memory any more (`cortexkit-sandbox` 0.3.10). On a computer where the vault has a password, the key of an open vault lies there.
+
 ## 0.11.8
 
 - The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.

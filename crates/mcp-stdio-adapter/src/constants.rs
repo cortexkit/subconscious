@@ -5,6 +5,7 @@ pub const SPAWN_ATTEMPT_BUDGET: u64 = 3;
 pub const SPAWN_RETRY_COOLDOWN_MS: u64 = 60_000;
 pub const CHILD_EARLY_EXIT_MS: u64 = 10_000;
 pub const EVICTION_GRACE_MS: u64 = 5_000;
+pub const PING_ANSWER_BUDGET_MS: u64 = 5_000;
 pub const DEFAULT_DEADLINE_MS: u64 = 120_000;
 pub const DEFAULT_FRAME_CEILING_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 300_000;
@@ -47,6 +48,7 @@ mod tests {
         assert_eq!(SPAWN_RETRY_COOLDOWN_MS, 60_000);
         assert_eq!(CHILD_EARLY_EXIT_MS, 10_000);
         assert_eq!(EVICTION_GRACE_MS, 5_000);
+        assert_eq!(PING_ANSWER_BUDGET_MS, 5_000);
         assert_eq!(DEFAULT_DEADLINE_MS, 120_000);
         assert_eq!(DEFAULT_FRAME_CEILING_BYTES, 4 * 1024 * 1024);
         assert_eq!(DEFAULT_IDLE_TTL_MS, 300_000);

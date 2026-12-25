@@ -210,7 +210,7 @@ impl ConfigStore {
             entry,
             approved,
             observed,
-            Vec::new(),
+            super::ApprovedFiles::default(),
             super::wall_time_ms(),
             Some((module, records)),
         )

@@ -499,7 +499,7 @@ async fn system_user_kicks_a_harness_client() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn refusing_signer_creates_nothing_and_retries_once_per_sentinel_period() {
+async fn refusing_signer_creates_nothing_and_settles_at_one_retry_per_sentinel_period() {
     let _gate = harness::acceptance_gate().await;
     harness::install_tracing();
     let Some(plane) = start(|_| ClaustrumSide::Stub).await else {
@@ -514,14 +514,20 @@ async fn refusing_signer_creates_nothing_and_retries_once_per_sentinel_period() 
         .as_u64()
         .unwrap();
     assert_eq!(period, PERIOD_MS);
-    let times: Vec<u64> = bus::events(&root, "ckbus.bootstrap.down")
+    let downs = bus::events(&root, "ckbus.bootstrap.down");
+    assert_eq!(downs[0]["attempt"], 1);
+    assert_eq!(downs[0]["next_attempt_ms"], 250, "the first retry is quick");
+    for down in &downs[1..] {
+        assert_eq!(down["next_attempt_ms"], period, "{down}");
+    }
+    let times: Vec<u64> = downs
         .iter()
         .map(|event| event["at_ms"].as_u64().unwrap())
         .collect();
     for gap in times.windows(2).map(|pair| pair[1] - pair[0]) {
         assert!(
             gap >= period * 9 / 10 && gap <= period * 4,
-            "one attempt per sentinel period ({period} ms), measured {gap} ms"
+            "one log line per sentinel period ({period} ms), measured {gap} ms"
         );
     }
     assert!(!bus::account_json(&root).exists(), "no account recorded");

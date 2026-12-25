@@ -114,6 +114,8 @@ async fn config_gate_ops_are_explicitly_unprivileged_and_inactive_dispatch_is_na
         json!({"op":"config.rollback","generation":1}),
         json!({"op":"config.program_check","modules":[]}),
         json!({"op":"config.plan_program","module_id":"sample-reader"}),
+        json!({"op":"config.fleet_status"}),
+        json!({"op":"config.fleet_renew","signer":"ab".repeat(32)}),
     ] {
         let request: ConfigControlRequest = serde_json::from_value(body.clone()).unwrap();
         assert!(privileged_operation(&request).is_none(), "{}", request.op());

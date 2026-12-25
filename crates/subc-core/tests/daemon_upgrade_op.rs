@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[cfg(target_os = "linux")]
+#[path = "daemon_upgrade_op/carried_cgroup.rs"]
+mod carried_cgroup;
 mod common;
 #[path = "daemon_upgrade_op/releases.rs"]
 mod releases;
@@ -119,6 +122,32 @@ impl Daemon {
         with_store: bool,
         module_config: Value,
     ) -> Self {
+        Self::boot_fixture_placed(
+            hook,
+            prompt,
+            approval,
+            modules,
+            real_resume,
+            with_store,
+            module_config,
+            false,
+        )
+        .await
+    }
+
+    /// With `in_cgroups`, the daemon puts each module in a cgroup below the
+    /// one this test runs in, as an installed service does.
+    #[allow(clippy::too_many_arguments)]
+    async fn boot_fixture_placed(
+        hook: Option<(&str, &str)>,
+        prompt: &str,
+        approval: &str,
+        modules: &[(&str, &str)],
+        real_resume: bool,
+        with_store: bool,
+        module_config: Value,
+        in_cgroups: bool,
+    ) -> Self {
         let root = ShortRoot::create_short_socket_root();
         let executable = root.join("ckdev-subc-upgrade-fixture");
         copy_executable(&common::ckdev_subc_under_test(), &executable);
@@ -164,6 +193,9 @@ impl Daemon {
         fs::write(&script, format!("{approval}\n").repeat(8)).unwrap();
         let log = fs::File::create(root.join("daemon.log")).unwrap();
         let mut launch = daemon_command(root.path(), &executable, &connection);
+        if in_cgroups {
+            launch.env_remove("SUBC_CGROUP_PLACEMENT");
+        }
         if with_store {
             with_isolated_store(&mut launch, &root);
         }

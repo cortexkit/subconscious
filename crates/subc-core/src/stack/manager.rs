@@ -1,6 +1,8 @@
 use super::{Budget, ManagerState};
 use crate::setup::runtime::login_start;
-use crate::setup::runtime::{self, CommandResult, CommandRunner, RuntimePaths, RuntimePlatform};
+use crate::setup::runtime::{
+    self, CommandResult, CommandRunner, RuntimePaths, RuntimePlatform, WindowsTaskState,
+};
 use crate::setup::systemd_unit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,28 +104,13 @@ pub(crate) fn observe(
                 _ => Err(failed("systemctl", &active_args, &active)),
             }
         }
-        RuntimePlatform::Windows => {
-            let args = [
-                "/Query".into(),
-                "/TN".into(),
-                unit.into(),
-                "/FO".into(),
-                "LIST".into(),
-            ];
-            let result = runner.run("schtasks.exe", &args)?;
-            if !result.success {
-                return Err(failed("schtasks.exe", &args, &result));
+        RuntimePlatform::Windows => match runtime::windows_task_state(runner)? {
+            WindowsTaskState::Running => Ok(Job::new(Running)),
+            WindowsTaskState::NotRunning => Ok(Job::new(Loaded)),
+            WindowsTaskState::Missing => {
+                Err(format!("Task Scheduler has no task {unit}; run ck setup"))
             }
-            let status = runtime::windows_task_status(&result.stdout);
-            match status.as_deref() {
-                Some("running") => Ok(Job::new(Running)),
-                Some("ready" | "disabled" | "queued" | "could not start") => Ok(Job::new(Loaded)),
-                _ => Err(format!(
-                    "schtasks.exe did not report a conclusive status: {}",
-                    result.explanation()
-                )),
-            }
-        }
+        },
     }
 }
 

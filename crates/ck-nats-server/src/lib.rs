@@ -1,5 +1,6 @@
 mod bus;
 mod engine;
+mod ports;
 mod wire;
 
 use std::{
@@ -23,6 +24,8 @@ use wire::{JetStream, Leaf, LeafState, Listener};
 struct Snapshot {
     ready: bool,
     hub_listener_requested: bool,
+    /// A port of the hub that another program holds, so the engine isn't started on it.
+    taken_port: ports::TakenPort,
     status: Option<(JetStream, Vec<Leaf>, Option<Listener>)>,
     apply_failure: Option<(u64, String)>,
 }
@@ -41,9 +44,16 @@ impl Snapshot {
                 summary: None,
             };
         }
+        let waiting = match self.taken_port.get() {
+            Some(port) => format!(
+                "Another program uses port {port}, which the message hub needs. \
+                 The hub moves to another port."
+            ),
+            None => "Waiting for engine ready and status.".into(),
+        };
         let mut report = HealthReport {
             status: HealthStatus::Failing,
-            detail: Some("Waiting for engine ready and status.".into()),
+            detail: Some(waiting),
             metrics: None,
             summary: None,
         };
@@ -286,6 +296,7 @@ mod tests {
         Snapshot {
             ready: true,
             hub_listener_requested: true,
+            taken_port: Default::default(),
             status: Some((
                 JetStream {
                     enabled: true,
@@ -375,6 +386,16 @@ mod tests {
         );
         snapshot.hub_listener_requested = true;
         assert_eq!(snapshot.health(true).status, HealthStatus::Failing);
+        snapshot.taken_port.set(Some(17852));
+        let report = snapshot.health(true);
+        assert_eq!(report.status, HealthStatus::Failing);
+        assert_eq!(
+            report.detail.as_deref(),
+            Some(
+                "Another program uses port 17852, which the message hub needs. The hub moves \
+                 to another port."
+            )
+        );
     }
 
     #[test]

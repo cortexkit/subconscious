@@ -819,6 +819,14 @@ async fn carried_registration_release_failure_terminates_holder() {
 #[tokio::test]
 async fn carried_reload_registration_timeout_terminates_holder() {
     let fixture = Fixture::new("carried-reload-timeout", 3, Duration::from_millis(5)).await;
+    // Only a module that speaks the wire protocol is expected to register.
+    let mut spec = fixture.spec.clone();
+    spec.protocol = ModuleProtocol::Subc;
+    fixture
+        .module
+        .update_configuration(spec, HealthConfig::default(), None)
+        .await
+        .unwrap();
     let error = fixture
         .module
         .reload()

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.25.39
+
+- When setup updates an older CortexKit and you say that this is your first computer, it offers to make a recovery key. It told you to bring the key from your other computer.
+- CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.3). A computer on which nothing started any more because of this starts again after the update.
+- Windows: CortexKit can be installed and updated on a Windows in any language. Where Windows isn't in English, setup didn't see that the service ran, waited three minutes and put everything back. Updates that restart the service, `ck stack` and `ck setup --uninstall` had the same problem.
+- Windows: setup works when the name of your account folder has a letter such as ü or ł, or letters of another alphabet. Windows was told a damaged path, and the service never started.
+- Windows: when the install command fails, the PowerShell window stays open with the reason. It closed at once.
+- Linux: `ck stack` and `ck setup --uninstall` understand systemd in every language.
+- When CortexKit can't read its approved settings and so starts no modules, `ck` and `ck doctor` say that and what to do. `ck` said that the service was stopped, and `ck doctor` that it couldn't check the modules' health.
+- Linux: an app can set up "Verify it's you" with a button, also on a computer that was set up over SSH. The app asks the same question as Setup does at its end, and Linux asks for the administrator's password in its own window. What else is missing there is on the same page: the setting for saved keys and Alfonso, and bubblewrap. If settings protection waited for this, it goes on right after it. Until now, the app could only name a command for the terminal. For apps, the command is `ck setup operator-prompt --stream`, and `docs/ck-json.md` describes its lines.
+- When Settings protection can't go on yet, the end of Setup and `ck doctor` say why once and not twice.
+- Linux: if your account is no administrator of the computer, `ck setup operator-prompt` and Setup say so when the password isn't accepted: "Only an administrator of this computer can allow this. Ask one to run this command:", with one command that an administrator copies and runs under their own account. Before, they told you to do it later with the command that had just failed. The app gets the command, too (`command` in the setup stream).
+- Linux: without a terminal, `ck setup operator-prompt` prints that same single command, and nothing else on its standard output. What it is for stands on standard error. Before, it printed several commands with comments, and some shells couldn't take them as one block.
+- Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
+- Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.3). Shipped builds don't have the feature.
+- With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.3).
+- Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.12.0).
+- `ck doctor` also checks the databases of parts that aren't running, for example after a crash (`cortexkit-doctor` 0.7.4). A part does so once it's built with that version, too.
+- Shared settings go on after your approval key was replaced: the service prepares them, and the Alfonso app has them signed with the new key. Without that, a computer that joined later could miss a shared limit (`subc-daemon` 0.73.3).
+- An update of the service leaves no module switched off that should run (`subc-daemon` 0.73.3): not after an update that failed, not when a module has to start again while the service is busy, and not a module that had failed before the update.
+- `ck module rescan` applies every change that it can, and names all modules that failed.
+- `ck upgrade --undo` starts CortexKit again when a part of it doesn't end. It says that nothing was undone, and which part it was. CortexKit stayed off before, and `ck stack start` refused to start it. `ck stack start` and `ck upgrade` now also work after an undo that was cut off before it changed anything.
+- `ck stack restart` ends with a running CortexKit also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the restart goes on.
+- When you told setup to add this computer to your other computers and haven't paired it yet, an update or a later setup no longer makes it a message hub of its own. `ck setup` still asks, and offers that answer first.
+- macOS: `ck upgrade --undo` takes an update back in which Agent Coordination, Agents and Projects, Automations, Backup and Restore, Chat Views, Magic Context or Remote Builds became an app. It stopped before any change with "could not start ck-menu", because their app has the same file name as the one of CortexKit's menu.
+- Several calls to one local MCP server run at the same time, and a cancelled call no longer ends the server (`mcp-stdio-adapter` 0.12.0). The calls ran one after the other.
+- Every `ck` command that asks the service answers about 40 ms sooner. On Linux, `ck health` took 51 ms and now takes 9.
+- A command such as `ck auth` works again once its program answers. When the first start of the program took longer than two seconds, `ck` remembered that as a no and refused the command until the program's next update.
+- `ck --help` appears at once. It started every CortexKit program each time, one after another. Now it remembers their answers, asks only new and updated programs, all at the same time, and waits two seconds at most. A program that answers later is missing from that page only.
+- `ck` without a command uses less power while nobody types (`ck-ui` 0.9.55).
+- An update needs less space in the temporary folder: it deletes each download as soon as its program is unpacked. An update of every part takes about 650 MB there instead of 850 MB.
+- An update that was cut off, for example by a power cut, no longer leaves its files in the temporary folder for good. The next update deletes them. An update that fails deletes them itself.
+- Setup and updates unpack a program while the next one downloads, so they are done a little sooner.
+- An update reads each program less often to see that nobody changed it in between, which helps most on older processors.
+- Linux: an update no longer cuts what your agents are doing. Until now the updated service could stop right after its start, and every part of CortexKit started anew with it; commands that were running were lost. If one part can't be kept running at an update, only that part starts again (`subc-daemon` 0.73.2).
+- `ck doctor` no longer keeps the service busy while it measures it. With Settings protection off, it asked for the same plan of all settings again and again, which took up to 13 seconds of processor time on Linux, and then it could warn that the service uses too much.
+
 ## 0.25.38
 
 - With Settings protection on, an update keeps running chats and tools running, too: the service hands its modules over instead of starting each one again. The first update from an older version still starts them again once.

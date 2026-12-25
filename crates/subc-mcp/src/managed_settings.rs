@@ -13,7 +13,6 @@ use subc_client_rs::{
     HandlerOutcome, ModuleHandler, RequestCtx,
 };
 use subc_control::config::CONFIG_SETTINGS_PROJECTS_CAPABILITY;
-use tokio::sync::Notify;
 
 const SETTINGS_UNSUPPORTED: &str =
     "MCP gateway settings need a daemon with project settings (config.settings.projects/v1)";
@@ -31,7 +30,7 @@ pub(super) fn config_dir() -> Result<PathBuf> {
 #[derive(Default)]
 pub(super) struct GatewaySettings {
     state: StdMutex<SettingsState>,
-    changed: Notify,
+    changed: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -134,14 +133,19 @@ impl GatewaySettings {
     }
 
     async fn wait_for_view(&self, project_id: Option<&str>, harness: &str) -> ConfigSnapshot {
+        let mut changed = self.changed.subscribe();
         loop {
-            let mut changed = std::pin::pin!(self.changed.notified());
-            changed.as_mut().enable();
             if let Some(snapshot) = self.snapshot(project_id, harness) {
                 return snapshot;
             }
-            changed.await;
+            // The sender lives in `self`, so this only ends with a change.
+            let _ = changed.changed().await;
         }
+    }
+
+    /// Reports every later change of the settings.
+    pub(super) fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     fn health(&self) -> serde_json::Value {
@@ -239,7 +243,7 @@ impl ModuleHandler for GatewayModule {
             .lock()
             .views
             .insert(view.project_id, settings);
-        self.subc.settings.changed.notify_waiters();
+        self.subc.settings.changed.send_replace(());
         Ok(())
     }
 

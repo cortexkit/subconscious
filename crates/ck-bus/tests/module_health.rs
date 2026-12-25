@@ -290,10 +290,16 @@ async fn up_carries_no_class_and_a_failed_census_read_is_down_unavailable() {
         "census-read-failed seen {:?} after the delete; bound {bound:?}",
         seen - deleted
     );
-    let down = bus::events(plane.root(), "ckbus.sentinel.verdict")
-        .into_iter()
-        .find(|verdict| verdict["cause"] == sentinel::cause::CENSUS_READ_FAILED)
-        .expect("the census-read-failed verdict is logged");
+    let census =
+        |verdict: &&serde_json::Value| verdict["cause"] == sentinel::cause::CENSUS_READ_FAILED;
+    let verdicts = bus::wait_events(
+        plane.root(),
+        "ckbus.sentinel.verdict",
+        Duration::from_secs(5),
+        |verdicts| verdicts.iter().any(|verdict| census(&verdict)),
+    )
+    .await;
+    let down = verdicts.iter().find(census).unwrap();
     let took = Duration::from_millis(down["at_ms"].as_u64().unwrap().saturating_sub(deleted_ms));
     assert!(
         took <= bound + MEASUREMENT_SLACK,

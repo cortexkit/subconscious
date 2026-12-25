@@ -506,7 +506,8 @@ mod tests {
                                 false,
                                 PromptNames {
                                     requester: None,
-                                    opener_display_name: None
+                                    opener_display_name: None,
+                                    opened_by_alfonso: false,
                                 },
                                 &self.forwarding,
                                 // No paired presence module: the fixture tests the Desktop leg only.

@@ -106,6 +106,7 @@ so over a second, client connection. Test:
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
+| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that serves it. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -122,10 +123,10 @@ so over a second, client connection. Test:
 | `supervisor.spawn_subscribe` | Replay spawn events after `since`, then stream new ones. | Refusals: `spawn_cursor_incarnation_mismatch`, `spawn_cursor_too_old`, `spawn_subscriber_lagged`. Tests: `spawn_snapshot_then_subscribe_has_no_overlap_or_gap` (`crates/subc-core/tests/supervision.rs`), `spawn_subscribe_refuses_stale_and_foreign_cursors_with_typed_details` (`crates/subc-core/tests/supervision.rs`), `lagged_spawn_subscriber_receives_a_terminal_lagged_error_after_its_queued_frames` (`crates/subc-daemon/src/supervise/spawn_subscriber_lag_tests.rs`). |
 | `supervisor.restart` | Drain and restart a module. Optional `drain_timeout_ms` overrides the configured drain limit for this restart; `0` tears down without waiting. With no limit set anywhere, the restart waits up to 30 seconds, or up to 10 minutes for a module that declares `accepting-drain/v1` and has registered. `supervisor.list` reports the limit in force as `drain_timeout_ms`. A rescan updates the configured limit for the next drain. | Privileged. |
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
-| `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. | Privileged. Refused for a disabled module. |
+| `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
 | `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module exactly as `supervisor.set_enabled` with `enabled: false` does, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
-| `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
+| `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. A module that can't be changed or started doesn't stop the others: every other change is applied, and `rescan_failed` then names each module that failed and why. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
 | `supervisor.release_reserved` | Forget the retained reserved id of a retired module, so another process may register it. | Privileged. While stamped, membership comes from the approved generation, not a proposed file re-add. |
@@ -290,6 +291,55 @@ unknown subscription gets `unknown_subscription`. Malformed requests get
 See the recorded [update vectors](../vectors/updates-v1/README.md) for reply
 and watch-frame samples.
 
+### Signing key list
+
+`trust.keys_get` returns CortexKit's signed list of signing keys. The daemon only
+delivers it: the caller verifies the signature itself before it uses a key. It
+serves clients and [modules](#5-module-requests-to-the-daemon) with the same
+request and the same reply:
+
+```json
+{"op":"trust.keys_get"}
+{"op":"trust.keys_get","envelope":"<signed list>","source":"local"}
+{"op":"trust.keys_get","refresh":true}
+{"op":"trust.keys_get","envelope":"<signed list>","refresh":"advanced"}
+```
+
+`envelope` holds the exact text of the signed list, or `null` if none is stored.
+A reply without a refresh has `source: "local"`. A reply to a refresh has the
+outcome in `refresh`:
+
+| `refresh` | Meaning |
+| --- | --- |
+| `advanced` | The daemon got a newer list and stored it. |
+| `unchanged` | The stored list is the newest, or the daemon asked less than a minute ago. |
+| `failed` | The daemon couldn't get or verify a list. `envelope` can still hold the older one. Don't approve anything new with it. |
+
+Who may do what:
+
+| Caller | Stored list | Refresh |
+| --- | --- | --- |
+| Any client that the daemon has authenticated, also a connection that a module opened with a `self`, `helper` or `relay` claim | yes | no: `operator_carrier_required` |
+| The desktop app, on a connection with a current `operator_app` mark for `alfonso-desktop` | yes | yes |
+| A registered module, unless it runs under another module's ID prefix | yes | yes |
+
+Refreshes that run at the same time share one request to the internet, whoever
+asked. After it ends, the daemon doesn't ask again for 60 seconds. A refresh in
+that time returns the stored list with `unchanged`, or `failed` if the last
+request failed. A refresh can take 30 seconds and doesn't hold up other requests.
+
+`busy` means that another program holds the store at the moment; try again.
+`local_state_damaged` means that the stored list can't be verified.
+
+Only a daemon that is built with the `key-list` feature and has a source for the
+list serves the operation and names it in `subc_ops`. Released daemons have
+neither. Every other daemon answers a client with `unknown_control_op`, as for any
+operation that it doesn't know. Samples are in
+[`trust-keys-get-v1`](../vectors/trust-keys-get-v1/README.md). Tests:
+`key_list_refresh_is_only_for_the_desktop_app` (`crates/subc-daemon/src/control/key_list_tests.rs`),
+`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`) and
+`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`).
+
 ### Module-control approval
 
 When `confirm_module_control` is `true`, `supervisor.restart`,
@@ -398,7 +448,10 @@ A module that is not running shows its last accepted manifest, retained across
 daemon restarts. The private `catalog-manifests.json` file in the daemon's data
 directory has a 4 MiB limit per record and a 16 MiB limit for the file. At the
 file limit, the daemon discards older probe records first and then older
-registrations, keeping the newest record. For an installed module that has
+registrations, keeping the newest record. The daemon writes the file about a
+second after a declaration changed, so that several changes share one write, and
+before it stops or hands over to a new version. A module that registers again
+with the same declaration causes no write. For an installed module that has
 never registered, the daemon uses the program's `--manifest` probe. While no
 declaration is available, or if
 the probe fails, the entry contains the configured `module_id`, `state`,
@@ -1481,6 +1534,12 @@ never get such a card.
   never more than one.
 - **A "no" puts the approved bytes back** for the files on the card. A change made
   after the card was filed stays and gets its own turn.
+- **Another approval, or another version of a module,** makes the service look at
+  every file again, except those on the card and those that a person said no to. A
+  value that the running version of a module refused then gets its card if the new
+  version takes it. If not, it's refused again without a card, and the error stays
+  in `status.file_errors` all the time. A file that says what is approved now
+  settles without a word.
 - **No answer is no "no".** The files stay as they are and the change goes on
   waiting. How long a card stays, and when the service asks again, is under
   [Approval cards on a paired device](#approval-cards-on-a-paired-device).
@@ -1532,11 +1591,16 @@ describes what is in the files, so it is only dropped. The reply is a success:
 It has no `generation`, so a client that doesn't know it can't take the change for
 applied. The files then get the card that is described above.
 
+One card holds at most 64 settings. A plan whose edits change more is refused with
+`approval_plan_too_large` before anything is written, and the message says how
+many settings the plan changes. Make a plan for fewer settings at a time.
+
 Where no card would come for all of the plan, the service never answers this way
-and asks as it asks everybody: for a project's own file, a policy root,
-`subc.jsonc`, the settings of Connected Devices, more than 64 changes, and on a
-computer without Connected Devices or with approval on paired devices switched
-off.
+and asks at this computer, as it asks everybody, and the question names the
+program: for a project's own file, a policy root, `subc.jsonc`, the settings of
+Connected Devices, and on a computer without Connected Devices or with approval
+on paired devices switched off. That holds with `settings_changes: "no_prompt"`,
+too, which lets only a person's own changes apply without a question.
 
 **`person_only`** refuses `config.unstamp` and `config.rollback` from such a caller,
 the recovery unstamp included, before anything is shown to a person. An apply of a
@@ -1676,9 +1740,24 @@ refuse the apply with `config_changed_since_review`; unrelated registry changes
 do not. `config.show` returns the same module-wide `base_generation` token with
 or without `project_id`; approval of any tuple advances that token at commit,
 not at ACK. On stamped installs, approval commits to the store before file
-write-back. Dirty targets or timed-out writes can report `write_back_behind`.
-Reconciliation adopts a late write only if the current bytes match the newest
-intent. Unstamped edits apply directly and can touch only one physical file.
+write-back. Reconciliation adopts a late write only if the current bytes match
+the newest intent. Unstamped edits apply directly and can touch only one physical
+file.
+
+**An approved edit always reaches its file.** The user's file or a workspace's or
+project's file may hold other changes that nobody approved yet. The approved
+values are written next to them, with comments and layout kept. The other changes
+stay as they are, still wait, and the next card lists only them. If such a change
+is about the same setting, the newest approval counts and the file gets the
+approved value. A setting that somebody changed in the file after the edit was
+planned keeps that value and waits for its own approval. Only a safety-level plan
+still refuses a file with other changes (`file_has_unapplied_edits`).
+
+If the write fails, for example on a full disk, or the daemon ends before it, the
+row reports `write_back_behind`. The daemon repeats the write by itself, also
+after later approvals and without an open settings page, and makes no card from
+that user or workspace file before it succeeded. A project's own file, which gets
+no card, isn't written later.
 
 **What an edit plan shows.** A client that reviews an edit plan can rely on
 these members of `plan.changeset`. They are inside the digest. The samples in
@@ -2028,6 +2107,56 @@ The list covers every subject this computer holds, including those of modules
 that aren't installed or haven't declared their settings here (state
 `waiting`, reason `guard_unavailable`); `module_id` narrows it to one module,
 installed or not.
+
+**After a new approval key.** A value stays in force on a computer after the
+device that signed its record was removed. A computer that is added later
+refuses that record (`signer_removed`), so the shared value would be missing
+there without a word. When a person's device gets a new approval key, the app
+therefore signs the same values once more. `config.fleet_renew` prepares these
+records:
+
+```json
+{"op":"config.fleet_renew","signer":"<fingerprint of the old key>","after":"<subject_key>"}
+```
+
+```json
+{"op":"config.fleet_renew","renewals":[{"module_id":"a","pointer":"/limit","record":{"kind":"fleet-setting/v1","id":"…"},"record_b64url":"…","payload_b64url":"…","subject_key":"…"}],"next":"<subject_key>"}
+```
+
+It is admitted like `config.fleet_status` and changes nothing here. `signer` is
+the fingerprint as in the key book: 64 lowercase hex digits. A subject is
+listed when all of this holds:
+
+- the record this computer holds for it was signed by that key, however long
+  ago the key was removed;
+- the record sets a value (`{"set": …}`), so a clear isn't renewed;
+- the value applies here (state `applied` or `applied_overridden`);
+- no newer record is pending for it. The value that applies here isn't the
+  person's newest one then.
+
+`record`, `record_b64url`, `payload_b64url` and `subject_key` are as in the
+reply to a fleet edit: an unsigned record with a new id, chained to the newest
+record this computer knows for the subject. The payload has the bytes of the
+held one, so the value can't change on the way. The app shows the person the
+settings with their values and signs only what the person confirms: a lost
+device may have signed something that the person never wanted.
+
+The `id` of a renewal starts with eight zero digits, and its other 96 bits are
+random. Of two records with the same generation the one with the higher `id`
+counts, so that a newer edit made at the same time wins over a renewal. A reader
+must not treat such an `id` as special.
+
+Renewals come in the order of `subject_key`. A reply holds at most 64 of them
+and at most 2 MiB. `next` is there when more follow; send it as `after`. Each
+call makes new record ids, so sign what one round of calls returned. Refusals:
+`invalid_params` (`signer` isn't 64 lowercase hex digits, or `after` isn't 32),
+`fleet_unavailable` (no fleet records have been delivered yet) and
+`config_unavailable`. A daemon before 0.73.3 answers `unknown_control_op`.
+
+The state is the one that `config.fleet_status` shows, so a value that applied
+stays listed when its module was removed later or isn't connected. A record that
+arrived while its module was missing here (`waiting`) isn't listed. A computer
+that has the module lists it.
 
 ### Fonso policy trust root
 
@@ -3409,7 +3538,7 @@ They do not count other replies or timeouts as failures.
  | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
-| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. Served and listed only by a daemon built with the `key-list` feature and given a key-list source; released daemons have neither. |
+| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
@@ -4113,6 +4242,7 @@ only in `server.describe`.
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
+| `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow. An app checks it before it shows a button for that. |
 
 A client checks for a capability before sending a field or op that depends on
 it. Modules supporting older daemons must check `server.describe` when

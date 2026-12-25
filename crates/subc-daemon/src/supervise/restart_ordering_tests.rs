@@ -778,6 +778,7 @@ mod accepting_drain {
                     &mut None,
                     DrainLimit::NotSet,
                     true,
+                    &FailureContext::operator(),
                 )
                 .await
             }

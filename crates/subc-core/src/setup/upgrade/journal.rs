@@ -196,7 +196,8 @@ impl SystemUpgradeBackend {
             activation::installed_daemon_build(candidate)?
         } else {
             Build::Image {
-                sha256: files::digest(candidate)?.ok_or("upgrade candidate is missing")?,
+                sha256: files::remembered_digest(candidate)?
+                    .ok_or("upgrade candidate is missing")?,
             }
         };
         let mut recovery = SystemRecovery {
@@ -460,7 +461,7 @@ impl SystemUpgradeBackend {
             .ok_or("no verified module candidate")?
             .candidate;
         let build = Build::Image {
-            sha256: files::digest(candidate)?.ok_or("upgrade candidate is missing")?,
+            sha256: files::remembered_digest(candidate)?.ok_or("upgrade candidate is missing")?,
         };
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
@@ -1151,8 +1152,9 @@ mod prompt_tests {
 
         struct Liveness(Arc<AtomicBool>);
         impl CommandRunner for Liveness {
-            fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+            fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
                 let live = self.0.load(Ordering::Relaxed);
+                let task = crate::setup::runtime::asks_for_windows_task_state(program, args);
                 Ok(CommandResult {
                     success: live || !args.iter().any(|arg| arg == "is-active"),
                     exit_code: Some(if live || !args.iter().any(|arg| arg == "is-active") {
@@ -1160,8 +1162,10 @@ mod prompt_tests {
                     } else {
                         1
                     }),
-                    stdout: if live {
-                        "state = running\nStatus: Running".into()
+                    stdout: if task {
+                        if live { "Running" } else { "Ready" }.into()
+                    } else if live {
+                        "state = running".into()
                     } else {
                         String::new()
                     },

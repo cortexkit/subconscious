@@ -257,6 +257,7 @@ impl PendingPlan {
 
     fn allows_settings_skip(&self, facts: &ApprovalFacts) -> bool {
         !facts.caller.is_daemon_settings()
+            && !facts.caller.is_a_modules()
             && match facts.desktop_channel() {
                 Some(subc_config::ApprovalChannel::AttestedDesktop) => true,
                 None => !self.desktop_only(),

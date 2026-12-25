@@ -1,14 +1,10 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    env,
-    ffi::OsString,
-    future::{poll_fn, Future},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
     },
-    task::Poll,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,32 +22,33 @@ use subc_protocol::{
     session::{HealthReport, HealthStatus},
     BindIdentity, ModuleHelloAckBody, Principal, RouteTarget,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, RwLock as AsyncRwLock, Semaphore},
-    time::{sleep_until, timeout, Instant as TokioInstant},
-};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    access::{self, StartPreparation, StartRefusal},
-    confinement::{self, AccessChoice, Confinement, Refusal, SandboxHost},
+    confinement::{AccessChoice, Confinement, Refusal, SandboxHost},
     constants::{
-        BASE_ENV_KEYS, CHILD_EARLY_EXIT_MS, DEFAULT_MAX_CHILDREN, EVICTION_GRACE_MS,
-        SPAWN_ATTEMPT_BUDGET, SPAWN_INITIALIZE_BUDGET_MS, SPAWN_RETRY_COOLDOWN_MS,
+        DEFAULT_MAX_CHILDREN, EVICTION_GRACE_MS, PING_ANSWER_BUDGET_MS, SPAWN_ATTEMPT_BUDGET,
+        SPAWN_INITIALIZE_BUDGET_MS, SPAWN_RETRY_COOLDOWN_MS,
     },
-    registry::{EnvironmentValue, ServerConfig, ServerRegistry},
+    registry::ServerRegistry,
     settings::{self, UserSettings},
 };
 
 mod connectors;
+mod conversation;
+mod pool;
+mod process;
+mod room;
 mod server_entry;
 mod server_status;
 
 pub use connectors::{ConnectorsWatch, CONNECTORS_LIST, CONNECTORS_WATCH};
+use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
+#[cfg(unix)]
+pub(crate) use process::ProcessTree;
 pub(crate) use server_status::Changes;
-use server_status::{ServerStatus, ServerStatuses};
+use server_status::ServerStatus;
 
 const BAD_REQUEST: &str = "bad_request";
 const SETTINGS_WARMING: &str = "MCP adapter is waiting for its initial settings";
@@ -204,6 +201,8 @@ pub struct LifecycleSettings {
     pub spawn_attempt_budget: u64,
     pub spawn_retry_cooldown: Duration,
     pub eviction_grace: Duration,
+    /// How long a child may stay silent after the ping that follows a cancelled call.
+    pub ping_answer_budget: Duration,
     pub idle_ttl_override: Option<Duration>,
 }
 
@@ -214,6 +213,7 @@ impl Default for LifecycleSettings {
             spawn_attempt_budget: SPAWN_ATTEMPT_BUDGET,
             spawn_retry_cooldown: Duration::from_millis(SPAWN_RETRY_COOLDOWN_MS),
             eviction_grace: Duration::from_millis(EVICTION_GRACE_MS),
+            ping_answer_budget: Duration::from_millis(PING_ANSWER_BUDGET_MS),
             idle_ttl_override: None,
         }
     }
@@ -221,7 +221,7 @@ impl Default for LifecycleSettings {
 
 pub struct AdapterHandler {
     metrics: Arc<HealthMetrics>,
-    registry: RwLock<BTreeMap<String, Arc<ConfiguredServer>>>,
+    registry: Servers,
     registry_ready: AtomicBool,
     server_entry_routes: Mutex<HashSet<RouteHandle>>,
     connector_routes: Mutex<HashSet<RouteHandle>>,
@@ -231,20 +231,6 @@ pub struct AdapterHandler {
     lifecycle: Arc<ChildLifecycle>,
     user_settings: Option<UserSettings>,
     config_state: Mutex<Option<&'static str>>,
-}
-
-struct ConfiguredServer {
-    config: ServerConfig,
-    accepting: Arc<AsyncRwLock<bool>>,
-}
-
-impl ConfiguredServer {
-    fn new(config: ServerConfig) -> Arc<Self> {
-        Arc::new(Self {
-            config,
-            accepting: Arc::new(AsyncRwLock::new(true)),
-        })
-    }
 }
 
 impl AdapterHandler {
@@ -276,15 +262,15 @@ impl AdapterHandler {
     ) -> Self {
         let metrics = Arc::new(HealthMetrics::default());
         let changes = Changes::new();
+        let servers = registry
+            .servers()
+            .iter()
+            .map(|(name, config)| (name.clone(), ConfiguredServer::new(name, config.clone())))
+            .collect();
+        let registry: Servers = Arc::new(RwLock::new(servers));
         Self {
             metrics: Arc::clone(&metrics),
-            registry: RwLock::new(
-                registry
-                    .servers()
-                    .iter()
-                    .map(|(name, config)| (name.clone(), ConfiguredServer::new(config.clone())))
-                    .collect(),
-            ),
+            registry: Arc::clone(&registry),
             registry_ready: AtomicBool::new(true),
             server_entry_routes: Mutex::new(HashSet::new()),
             connector_routes: Mutex::new(HashSet::new()),
@@ -292,7 +278,7 @@ impl AdapterHandler {
             changes: changes.clone(),
             updating: AsyncMutex::new(()),
             lifecycle: Arc::new(ChildLifecycle::new(
-                metrics, resolver, settings, data_dir, changes,
+                metrics, resolver, settings, data_dir, changes, registry,
             )),
             user_settings: None,
             config_state: Mutex::new(None),
@@ -345,51 +331,36 @@ impl AdapterHandler {
 
     async fn apply_registry(&self, next: ServerRegistry) {
         let _update = self.updating.lock().await;
-        let before = self.registry.read().expect("server registry lock").clone();
-        let changed: Vec<_> = before
-            .iter()
-            .filter(|(name, old)| next.servers().get(*name) != Some(&old.config))
-            .collect();
-        let mut old_admissions = Vec::with_capacity(changed.len());
-        for (_, server) in &changed {
-            old_admissions.push(server.accepting.write().await);
-        }
-
-        // Keep routes to unchanged servers independent of restarting children.
-        // Routes waiting on a retired entry retry admission against the new map.
-        let mut restarts = tokio::task::JoinSet::new();
-        for (name, _) in changed {
-            let lifecycle = Arc::clone(&self.lifecycle);
-            let name = name.clone();
-            let config = next
-                .servers()
-                .get(&name)
-                .filter(|config| !config.disabled)
-                .cloned();
-            restarts.spawn(async move { lifecycle.reconfigure(&name, config).await });
-        }
-        while let Some(result) = restarts.join_next().await {
-            if let Err(error) = result {
-                tracing::error!(%error, "MCP child reconfiguration task failed");
-            }
-        }
-        let map = next
-            .servers()
-            .iter()
-            .map(|(name, config)| {
+        let mut replacements = tokio::task::JoinSet::new();
+        {
+            // No call may see the new entries before the old ones are out of use:
+            // a call that was sent back looks here for the entry to use instead.
+            let mut servers = self.registry.write().expect("server registry lock");
+            let before = std::mem::take(&mut *servers);
+            for (name, config) in next.servers() {
                 let server = before
                     .get(name)
                     .filter(|server| &server.config == config)
                     .cloned()
-                    .unwrap_or_else(|| ConfiguredServer::new(config.clone()));
-                (name.clone(), server)
-            })
-            .collect();
-        *self.registry.write().expect("server registry lock") = map;
-        for mut admission in old_admissions {
-            *admission = false;
+                    .unwrap_or_else(|| ConfiguredServer::new(name, config.clone()));
+                servers.insert(name.clone(), server);
+            }
+            for (name, old) in &before {
+                let new = servers.get(name);
+                if new.is_some_and(|new| Arc::ptr_eq(new, old)) {
+                    continue;
+                }
+                let new = new.filter(|new| !new.config.disabled);
+                replacements.spawn(self.lifecycle.replace(old, new).finish());
+            }
         }
         self.registry_ready.store(true, Ordering::Release);
+        // Servers without a change keep serving while the changed ones restart.
+        while let Some(result) = replacements.join_next().await {
+            if let Err(error) = result {
+                tracing::error!(%error, "MCP child reconfiguration task failed");
+            }
+        }
         self.changes.note();
     }
 
@@ -442,16 +413,16 @@ impl AdapterHandler {
             Ok(request) => request,
             Err(error) => return error.into_handler_outcome(),
         };
-        let server;
-        let _admission;
+        let asked_at = Instant::now();
+        let mut flight = None;
         loop {
-            let next = self
+            let server = self
                 .registry
                 .read()
                 .expect("server registry lock")
                 .get(&request.server)
                 .cloned();
-            let Some(next) = next else {
+            let Some(server) = server else {
                 return AdapterRefusal::with_detail(
                     "server_unknown",
                     "MCP server is not configured",
@@ -459,100 +430,82 @@ impl AdapterHandler {
                 )
                 .into_handler_outcome();
             };
-            let admission = tokio::select! {
-                guard = Arc::clone(&next.accepting).read_owned() => guard,
-                () = cancel.cancelled() => return LifecycleError::ChildUnresponsive.into_handler_outcome(),
-            };
-            if *admission {
-                // Use this entry through the cache read/write and every child attempt.
-                server = next;
-                _admission = admission;
-                break;
+            // The entry checked here is the entry the call runs under: a child
+            // belongs to one entry, and changed settings bring a new entry. A call
+            // that such a change overtakes before it is sent is checked again.
+            if let Some(expected) = &request.expect_digest {
+                if server_entry::server_digest(&server.config) != *expected {
+                    return AdapterRefusal::with_detail(
+                        "server_changed",
+                        "MCP server entry changed since it was reviewed",
+                        json!({ "server": request.server }),
+                    )
+                    .into_handler_outcome();
+                }
             }
-        }
-        // Compare against the admitted entry while still holding its admission guard.
-        // A settings change must take that guard's write side before it can stop,
-        // restart or replace this server's child, and the guard is held until the
-        // reply. So the entry checked here is the entry this request runs under, and
-        // any live child it reaches was started from that same entry.
-        if let Some(expected) = &request.expect_digest {
-            if server_entry::server_digest(&server.config) != *expected {
+            let config = &server.config;
+            if config.disabled {
                 return AdapterRefusal::with_detail(
-                    "server_changed",
-                    "MCP server entry changed since it was reviewed",
-                    json!({ "server": request.server }),
+                    "server_disabled",
+                    "MCP server is disabled",
+                    json!({}),
                 )
                 .into_handler_outcome();
             }
-        }
-        let config = &server.config;
-        if config.disabled {
-            return AdapterRefusal::with_detail(
-                "server_disabled",
-                "MCP server is disabled",
-                json!({}),
-            )
-            .into_handler_outcome();
-        }
 
-        // Pagination cursors select different results. Keep their captures separate
-        // so following nextCursor cannot return an earlier page indefinitely.
-        let cache_key = (
-            request.server.clone(),
-            request
+            // Pagination cursors select different results. Keep their captures separate
+            // so following nextCursor cannot return an earlier page indefinitely.
+            let cursor = request
                 .payload
                 .pointer("/params/cursor")
-                .map(Value::to_string),
-        );
-        if request.op == Operation::ToolsList && config.cache_tools_list {
-            if let Some(cached) = self.lifecycle.cached_tools(&cache_key) {
-                self.metrics
-                    .cache_served_total
-                    .fetch_add(1, Ordering::Relaxed);
-                return success_outcome(
-                    "cache",
-                    cached.observed_at_ms,
-                    cached.kind,
-                    cached.payload,
-                    None,
-                );
-            }
-        }
-
-        let _flight = FlightGuard::new(Arc::clone(&self.metrics));
-        match self
-            .lifecycle
-            .forward(
-                &request.server,
-                config.clone(),
-                request.op,
-                request.payload,
-                &cancel,
-            )
-            .await
-        {
-            Ok(forwarded) => {
-                // Only a JSON-RPC result is cached. A server's error answer is served
-                // once and never replayed, so the next request asks the server again.
-                if request.op == Operation::ToolsList && forwarded.kind == PayloadKind::Result {
-                    self.lifecycle.cache_tools(
-                        cache_key,
-                        CachedTools {
-                            kind: forwarded.kind,
-                            payload: forwarded.payload.clone(),
-                            observed_at_ms: forwarded.observed_at_ms,
-                        },
+                .map(Value::to_string);
+            if request.op == Operation::ToolsList && config.cache_tools_list {
+                if let Some(cached) = server.tools().get(&cursor).cloned() {
+                    self.metrics
+                        .cache_served_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    return success_outcome(
+                        "cache",
+                        cached.observed_at_ms,
+                        cached.kind,
+                        cached.payload,
+                        None,
                     );
                 }
-                success_outcome(
-                    "live",
-                    forwarded.observed_at_ms,
-                    forwarded.kind,
-                    forwarded.payload,
-                    forwarded.spawn_elapsed_ms,
-                )
             }
-            Err(error) => error.into_handler_outcome(),
+
+            flight.get_or_insert_with(|| FlightGuard::new(Arc::clone(&self.metrics)));
+            let deadline = asked_at + Duration::from_millis(config.deadline_ms);
+            let forwarded = self
+                .lifecycle
+                .forward(&server, request.op, &request.payload, &cancel, deadline)
+                .await;
+            let forwarded = match forwarded {
+                Ok(forwarded) => forwarded,
+                Err(NotForwarded::Replaced) => continue,
+                Err(NotForwarded::Refused(error)) => return error.into_handler_outcome(),
+            };
+            // Only a JSON-RPC result is cached. A server's error answer is served
+            // once and never replayed, so the next request asks the server again.
+            if request.op == Operation::ToolsList && forwarded.kind == PayloadKind::Result {
+                server.tools().insert(
+                    cursor,
+                    CachedTools {
+                        kind: forwarded.kind,
+                        payload: forwarded.payload.clone(),
+                        observed_at_ms: forwarded.observed_at_ms,
+                    },
+                );
+                // A server's row counts the tools its cached list describes.
+                self.changes.note();
+            }
+            return success_outcome(
+                "live",
+                forwarded.observed_at_ms,
+                forwarded.kind,
+                forwarded.payload,
+                forwarded.spawn_elapsed_ms,
+            );
         }
     }
 }
@@ -686,968 +639,6 @@ impl ModuleHandler for AdapterHandler {
     }
 }
 
-struct ChildLifecycle {
-    metrics: Arc<HealthMetrics>,
-    resolver: Arc<dyn CredentialResolver>,
-    settings: LifecycleSettings,
-    data_dir: PathBuf,
-    confinement: Arc<Confinement>,
-    changes: Changes,
-    statuses: ServerStatuses,
-    slots: Mutex<BTreeMap<String, Arc<ServerSlot>>>,
-    cached_tools: Mutex<BTreeMap<(String, Option<String>), CachedTools>>,
-    capacity: Arc<Semaphore>,
-    capacity_gate: AsyncMutex<()>,
-}
-
-impl ChildLifecycle {
-    fn new(
-        metrics: Arc<HealthMetrics>,
-        resolver: Arc<dyn CredentialResolver>,
-        settings: LifecycleSettings,
-        data_dir: PathBuf,
-        changes: Changes,
-    ) -> Self {
-        Self {
-            metrics,
-            resolver,
-            settings,
-            data_dir,
-            confinement: Arc::new(Confinement::new(SandboxHost::current(), changes.clone())),
-            changes: changes.clone(),
-            statuses: ServerStatuses::new(changes),
-            slots: Mutex::new(BTreeMap::new()),
-            cached_tools: Mutex::new(BTreeMap::new()),
-            capacity: Arc::new(Semaphore::new(DEFAULT_MAX_CHILDREN as usize)),
-            capacity_gate: AsyncMutex::new(()),
-        }
-    }
-
-    fn slot(&self, server: &str) -> Arc<ServerSlot> {
-        let mut slots = self
-            .slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(
-            slots
-                .entry(server.to_string())
-                .or_insert_with(|| Arc::new(ServerSlot::new(server))),
-        )
-    }
-
-    fn cached_tools(&self, key: &(String, Option<String>)) -> Option<CachedTools> {
-        self.cached_tools
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .cloned()
-    }
-
-    fn cache_tools(&self, key: (String, Option<String>), cached: CachedTools) {
-        self.cached_tools
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, cached);
-        // A server's row counts the tools its cached list describes.
-        self.changes.note();
-    }
-
-    async fn reconfigure(self: &Arc<Self>, server: &str, replacement: Option<ServerConfig>) {
-        self.cached_tools
-            .lock()
-            .expect("tools cache lock")
-            .retain(|(name, _), _| name != server);
-        let slot = self.slots.lock().expect("server slots lock").remove(server);
-        // How an earlier start went says nothing about the new entry.
-        self.statuses.set(server, ServerStatus::Idle);
-        let Some(slot) = slot else { return };
-        let mut state = slot.state.lock().await;
-        if let Some(timer) = state.eviction_timer.take() {
-            timer.abort();
-        }
-        let ended = state.session.take();
-        self.statuses.set(server, ServerStatus::Idle);
-        let Some(mut session) = ended else {
-            return;
-        };
-        let was_live =
-            session.initialized_at.is_some() && matches!(session.child.try_wait(), Ok(None));
-        let reserved = self.terminate_session(session).await;
-        drop(state);
-        let Some((config, permit)) = replacement.zip(reserved).filter(|_| was_live) else {
-            return;
-        };
-
-        // Keep the old child's permit for its replacement; updating a live
-        // server must not evict a different server to make room.
-        let slot = self.slot(server);
-        let mut state = slot.state.lock().await;
-        let deadline = Instant::now() + Duration::from_millis(config.deadline_ms);
-        if self
-            .ensure_child(server, &config, &mut state, deadline, Some(permit))
-            .await
-            .is_ok()
-        {
-            let ttl = self
-                .settings
-                .idle_ttl_override
-                .unwrap_or_else(|| Duration::from_millis(config.idle_ttl_ms));
-            state
-                .session
-                .as_mut()
-                .expect("initialized session")
-                .last_idle = Instant::now();
-            self.schedule_idle_eviction(Arc::clone(&slot), &mut state, ttl);
-        } else {
-            tracing::warn!(
-                server,
-                "MCP child could not restart with the applied settings"
-            );
-        }
-    }
-
-    async fn forward(
-        self: &Arc<Self>,
-        server: &str,
-        config: ServerConfig,
-        operation: Operation,
-        payload: Value,
-        cancel: &CancellationToken,
-    ) -> Result<ForwardedResponse, LifecycleError> {
-        let deadline = Instant::now() + Duration::from_millis(config.deadline_ms);
-        let attempts = if operation == Operation::ToolsList {
-            2
-        } else {
-            1
-        };
-        for attempt in 0..attempts {
-            match self
-                .forward_once(server, &config, payload.clone(), cancel, deadline)
-                .await
-            {
-                // A cancelled caller is gone for good: respawning a child for a
-                // retry nobody waits on would only churn processes.
-                Err(LifecycleError::CallOutcomeUnknown)
-                    if attempt + 1 < attempts && !cancel.is_cancelled() =>
-                {
-                    continue
-                }
-                Err(LifecycleError::CallOutcomeUnknown) if operation == Operation::ToolsList => {
-                    return Err(LifecycleError::ChildUnresponsive);
-                }
-                result => return result,
-            }
-        }
-        unreachable!("the retry loop always returns its final attempt")
-    }
-
-    async fn forward_once(
-        self: &Arc<Self>,
-        server: &str,
-        config: &ServerConfig,
-        payload: Value,
-        cancel: &CancellationToken,
-        deadline: Instant,
-    ) -> Result<ForwardedResponse, LifecycleError> {
-        let slot = self.slot(server);
-        let mut state = tokio::select! {
-            state = tokio::time::timeout_at(TokioInstant::from_std(deadline), slot.state.lock()) =>
-                state.map_err(|_| LifecycleError::ChildUnresponsive)?,
-            () = cancel.cancelled() => return Err(LifecycleError::ChildUnresponsive),
-        };
-        let spawned_at = self
-            .ensure_child(server, config, &mut state, deadline, None)
-            .await?;
-        // Capture the handshake cost before writing the tool request. Vendor
-        // execution latency must not be attributed to the adapter's cold start.
-        let spawn_elapsed_ms = spawned_at.map(elapsed_since);
-        if Instant::now() >= deadline || cancel.is_cancelled() {
-            self.remove_session(&mut state).await;
-            return Err(LifecycleError::ChildUnresponsive);
-        }
-        let session = state
-            .session
-            .as_mut()
-            .expect("successful ensure_child installs a session");
-        let child_id = session.next_id;
-        session.next_id = session.next_id.saturating_add(1);
-        let request = child_request(payload, child_id);
-        if write_json_line(session.stdin.as_mut(), &request)
-            .await
-            .is_err()
-        {
-            self.record_child_exit(&mut state);
-            self.remove_session(&mut state).await;
-            return Err(LifecycleError::CallOutcomeUnknown);
-        }
-
-        // The per-server lane is held for the whole wait, so the read must be
-        // bounded: a child that accepts the request and never replies would
-        // otherwise block every later call to this server. Discovery's one
-        // crash retry shares this deadline; a timeout never buys a new budget.
-        // Cancellation and deadline expiry both abandon and tear down the child,
-        // so a late reply cannot be consumed by a subsequent call.
-        let read = tokio::time::timeout_at(
-            TokioInstant::from_std(deadline),
-            read_response(session, child_id, config.frame_ceiling_bytes),
-        );
-        let response = match tokio::select! {
-            result = read => result.unwrap_or(Err(FrameReadError::TimedOut)),
-            () = cancel.cancelled() => Err(FrameReadError::TimedOut),
-        } {
-            Ok(response) => response,
-            Err(FrameReadError::Framing { observed_bytes }) => {
-                self.remove_session(&mut state).await;
-                return Err(LifecycleError::ChildFraming {
-                    observed_bytes,
-                    ceiling_bytes: config.frame_ceiling_bytes,
-                });
-            }
-            Err(FrameReadError::TimedOut) => {
-                self.remove_session(&mut state).await;
-                return Err(LifecycleError::ChildUnresponsive);
-            }
-            Err(FrameReadError::Closed | FrameReadError::Io) => {
-                self.record_child_exit(&mut state);
-                self.remove_session(&mut state).await;
-                return Err(LifecycleError::CallOutcomeUnknown);
-            }
-        };
-        let Some((kind, payload)) = child_payload(response) else {
-            self.remove_session(&mut state).await;
-            return Err(LifecycleError::ChildFraming {
-                observed_bytes: 0,
-                ceiling_bytes: config.frame_ceiling_bytes,
-            });
-        };
-        session.last_idle = Instant::now();
-        let ttl = self
-            .settings
-            .idle_ttl_override
-            .unwrap_or_else(|| Duration::from_millis(config.idle_ttl_ms));
-        self.schedule_idle_eviction(Arc::clone(&slot), &mut state, ttl);
-
-        Ok(ForwardedResponse {
-            kind,
-            payload,
-            observed_at_ms: epoch_millis(),
-            spawn_elapsed_ms,
-        })
-    }
-
-    async fn ensure_child(
-        self: &Arc<Self>,
-        server: &str,
-        config: &ServerConfig,
-        state: &mut SlotState,
-        deadline: Instant,
-        reserved: Option<OwnedSemaphorePermit>,
-    ) -> Result<Option<Instant>, LifecycleError> {
-        if let Some(initialized_at) = state.idle_exit.take() {
-            self.record_exit(state, initialized_at);
-        }
-        if let Some(session) = state.session.as_mut() {
-            match session.child.try_wait() {
-                Ok(Some(_)) | Err(_) => {
-                    self.record_child_exit(state);
-                    self.remove_session(state).await;
-                }
-                Ok(None) if session.initialized_at.is_some() => {
-                    if session.initialized_at.unwrap().elapsed()
-                        >= Duration::from_millis(CHILD_EARLY_EXIT_MS)
-                    {
-                        state.consecutive_failures = 0;
-                        state.last_failure_cause = None;
-                    }
-                    return Ok(None);
-                }
-                // An aborted initialization retains its child and capacity slot
-                // until a subsequent call can tear it down and reap it.
-                Ok(None) => self.remove_session(state).await,
-            }
-        }
-
-        let now = Instant::now();
-        if let Some(until) = state.cooldown_until {
-            if until > now {
-                return Err(LifecycleError::SpawnFailed {
-                    cause: state.last_failure_cause.unwrap_or(SpawnFailureCause::Exec),
-                    code: state.last_failure_code,
-                    retry_after_ms: remaining_ms(until),
-                    env_var: None,
-                });
-            }
-            state.cooldown_until = None;
-        }
-
-        let start = self.statuses.begin_start(server);
-        let started = self
-            .start_child(server, config, state, deadline, reserved)
-            .await;
-        match &started {
-            Ok(_) => start.end(ServerStatus::Running),
-            // No start was tried, so what was known still holds.
-            Err(LifecycleError::ChildCapacity) => drop(start),
-            Err(_) => start.end(
-                state
-                    .last_failure_cause
-                    .map_or(ServerStatus::Idle, ServerStatus::Failed),
-            ),
-        }
-        started.map(Some)
-    }
-
-    async fn start_child(
-        self: &Arc<Self>,
-        server: &str,
-        config: &ServerConfig,
-        state: &mut SlotState,
-        deadline: Instant,
-        reserved: Option<OwnedSemaphorePermit>,
-    ) -> Result<Instant, LifecycleError> {
-        let preparation = match access::prepare(server, config, &self.data_dir) {
-            Ok(preparation) => preparation,
-            Err(refusal) => {
-                let (cause, code) = match refusal {
-                    StartRefusal::CwdOutsideFolders => (SpawnFailureCause::CwdOutsideFolders, None),
-                    StartRefusal::AccessUnavailable => (
-                        SpawnFailureCause::AccessUnavailable,
-                        Some("windows_runs_as_you"),
-                    ),
-                    StartRefusal::SandboxFailed => (
-                        SpawnFailureCause::SandboxFailed,
-                        Some("temporary_folder_unusable"),
-                    ),
-                };
-                return Err(self.refuse_start(server, state, cause, code));
-            }
-        };
-        let StartPreparation {
-            working_folder,
-            confined,
-        } = preparation;
-        let confined = match confined {
-            None => None,
-            // Limited Access has no other way to start: without the launcher
-            // the program must not run at all.
-            Some(folders) => match self.confinement.launcher() {
-                Some(launcher) => Some((folders, launcher)),
-                None => {
-                    return Err(self.refuse_start(
-                        server,
-                        state,
-                        SpawnFailureCause::LauncherMissing,
-                        None,
-                    ))
-                }
-            },
-        };
-
-        let capacity = match reserved {
-            Some(permit) => permit,
-            None => self.reserve_capacity().await?,
-        };
-        #[cfg_attr(windows, allow(unused_mut))]
-        let mut child_env = match tokio::time::timeout_at(
-            TokioInstant::from_std(deadline),
-            self.construct_environment(config),
-        )
-        .await
-        {
-            Ok(Ok(environment)) => environment,
-            result => {
-                let variable = result.ok().and_then(Result::err);
-                let retry_after_ms =
-                    self.record_failed_attempt(state, SpawnFailureCause::CredentialResolution);
-                return Err(LifecycleError::SpawnFailed {
-                    cause: SpawnFailureCause::CredentialResolution,
-                    code: None,
-                    retry_after_ms,
-                    env_var: variable,
-                });
-            }
-        };
-        let spawn_started = Instant::now();
-        let started = match &confined {
-            None => {
-                let mut command = Command::new(&config.command);
-                command.args(&config.args);
-                set_child_surroundings(&mut command, child_env, working_folder.as_deref());
-                spawn_contained(&mut command)
-                    .await
-                    .map_err(|_| Refusal::ProgramFailed)
-            }
-            #[cfg(unix)]
-            Some((folders, launcher)) => {
-                let started = self
-                    .start_confined(
-                        config,
-                        folders,
-                        launcher,
-                        &mut child_env,
-                        working_folder.as_deref(),
-                        deadline,
-                    )
-                    .await;
-                self.confinement.note_start(
-                    config.access,
-                    started.as_ref().map(drop).map_err(|why| *why),
-                );
-                started
-            }
-            // Preparation already refused limited Access here.
-            #[cfg(windows)]
-            Some(_) => Err(Refusal::AccessUnavailable("windows_runs_as_you")),
-        };
-        let (mut child, tree) = match started {
-            Ok(child) => child,
-            Err(refusal) => {
-                let (cause, code) = SpawnFailureCause::for_refusal(refusal);
-                return Err(self.refuse_start(server, state, cause, code));
-            }
-        };
-        self.metrics.spawns_total.fetch_add(1, Ordering::Relaxed);
-        self.metrics.children_live.fetch_add(1, Ordering::Relaxed);
-        let stdin = child.stdin.take().expect("piped stdin is present");
-        let stdout = child.stdout.take().expect("piped stdout is present");
-        state.session = Some(ChildSession {
-            child,
-            tree,
-            _capacity: capacity,
-            stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
-            next_id: 1,
-            last_idle: Instant::now(),
-            initialized_at: None,
-        });
-
-        if let Err(error) = initialize_child(
-            state.session.as_mut().expect("spawn installed the child"),
-            config.frame_ceiling_bytes,
-            self.settings
-                .spawn_initialize_budget
-                .min(deadline.saturating_duration_since(Instant::now())),
-        )
-        .await
-        {
-            // A launcher that dies without naming a reason looks like a server
-            // that ended at once, except for the exit code it reserves.
-            let launcher_gave_up = confined.is_some()
-                && matches!(error, FrameReadError::Closed | FrameReadError::Io)
-                && ended_with(
-                    &mut state.session.as_mut().expect("child is installed").child,
-                    confinement::LAUNCHER_FAILED_EXIT_CODE,
-                )
-                .await;
-            self.remove_session(state).await;
-            if launcher_gave_up {
-                return Err(self.refuse_start(
-                    server,
-                    state,
-                    SpawnFailureCause::SandboxFailed,
-                    Some("launcher_gave_no_reason"),
-                ));
-            }
-            let _ = self.record_failed_attempt(state, SpawnFailureCause::InitializeTimeout);
-            return Err(LifecycleError::InitializeFailed);
-        }
-
-        // An initialize-then-exit loop must not reset its own failure streak.
-        // Reset that streak only after the child survives the early-exit window.
-        if !matches!(state.last_failure_cause, Some(SpawnFailureCause::EarlyExit)) {
-            state.consecutive_failures = 0;
-            state.last_failure_cause = None;
-        }
-        state.cooldown_until = None;
-        state.session.as_mut().unwrap().initialized_at = Some(Instant::now());
-        Ok(spawn_started)
-    }
-
-    /// Start a server with limited Access through the launcher. There is no
-    /// other path: every failure here means that nothing runs.
-    #[cfg(unix)]
-    async fn start_confined(
-        &self,
-        config: &ServerConfig,
-        folders: &access::ConfinedFolders,
-        launcher: &Path,
-        environment: &mut BTreeMap<OsString, OsString>,
-        working_folder: Option<&Path>,
-        deadline: Instant,
-    ) -> Result<(Child, ProcessTree), Refusal> {
-        confinement::prepare_environment(environment)?;
-        environment.insert("TMPDIR".into(), folders.temporary.clone().into());
-        let profile = self.confinement.profile(&confinement::ServerPlaces {
-            folders: &folders.selected,
-            temporary: &folders.temporary,
-            adapter_data: &self.data_dir,
-            network_off: config.access == crate::registry::Access::FoldersOffline,
-        })?;
-        let environment = std::mem::take(environment);
-        self.confinement
-            .start(
-                launcher,
-                &config.command,
-                &config.args,
-                profile,
-                deadline.saturating_duration_since(Instant::now()),
-                |command| set_child_surroundings(command, environment, working_folder),
-            )
-            .await
-    }
-
-    /// Record a start that didn't happen. The log names only fixed codes: a
-    /// profile, command line or environment can hold private paths or secrets.
-    fn refuse_start(
-        &self,
-        server: &str,
-        state: &mut SlotState,
-        cause: SpawnFailureCause,
-        code: Option<&'static str>,
-    ) -> LifecycleError {
-        let retry_after_ms = self.record_failed_attempt(state, cause);
-        state.last_failure_code = code;
-        if cause.is_start_refusal() {
-            tracing::warn!(
-                server,
-                cause = cause.as_str(),
-                code,
-                "MCP server was not started"
-            );
-        }
-        LifecycleError::SpawnFailed {
-            cause,
-            code,
-            retry_after_ms,
-            env_var: None,
-        }
-    }
-
-    async fn construct_environment(
-        &self,
-        config: &ServerConfig,
-    ) -> Result<BTreeMap<OsString, OsString>, String> {
-        let mut environment = BTreeMap::new();
-        for key in BASE_ENV_KEYS {
-            if let Some(value) = env::var_os(key) {
-                environment.insert(OsString::from(key), value);
-            }
-        }
-        for (variable, value) in &config.env {
-            let value = match value {
-                EnvironmentValue::Literal(value) => OsString::from(value),
-                EnvironmentValue::CredentialRef(handle) => self
-                    .resolver
-                    .resolve(handle)
-                    .await
-                    .map(OsString::from)
-                    .map_err(|_| variable.clone())?,
-            };
-            // Windows environment keys are case-insensitive: a declared
-            // override must REPLACE a base entry whose key differs only by
-            // case (registry "PATH" vs base allowlist "Path"), or the child
-            // receives two case-variant spellings of one logical variable and
-            // the OS collapses them unpredictably -- measured on CI, the base
-            // value won and the declared override silently lost. Unix keys
-            // are case-sensitive; no folding there.
-            #[cfg(windows)]
-            {
-                let case_collisions: Vec<OsString> = environment
-                    .keys()
-                    .filter(|key| key.eq_ignore_ascii_case(variable))
-                    .cloned()
-                    .collect();
-                for key in case_collisions {
-                    environment.remove(&key);
-                }
-            }
-            environment.insert(OsString::from(variable), value);
-        }
-        Ok(environment)
-    }
-
-    fn record_failed_attempt(&self, state: &mut SlotState, cause: SpawnFailureCause) -> u64 {
-        self.metrics
-            .spawn_failures_total
-            .fetch_add(1, Ordering::Relaxed);
-        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-        state.last_failure_cause = Some(cause);
-        state.last_failure_code = None;
-        if state.consecutive_failures >= self.settings.spawn_attempt_budget {
-            let until = Instant::now() + self.settings.spawn_retry_cooldown;
-            state.cooldown_until = Some(until);
-            remaining_ms(until)
-        } else {
-            0
-        }
-    }
-
-    fn record_child_exit(&self, state: &mut SlotState) {
-        let Some(initialized_at) = state
-            .session
-            .as_ref()
-            .and_then(|session| session.initialized_at)
-        else {
-            return;
-        };
-        self.record_exit(state, initialized_at);
-    }
-
-    fn record_exit(&self, state: &mut SlotState, initialized_at: Instant) {
-        if ended_early(initialized_at) {
-            self.record_failed_attempt(state, SpawnFailureCause::EarlyExit);
-            self.statuses.set(
-                &state.server,
-                ServerStatus::Failed(SpawnFailureCause::EarlyExit),
-            );
-        } else {
-            // An exit observed after the healthy window establishes recovery,
-            // even if no later call observed the replacement while it was alive.
-            state.consecutive_failures = 0;
-            state.last_failure_cause = None;
-            state.cooldown_until = None;
-        }
-    }
-
-    /// The child ended by itself while no call used it. The next start decides
-    /// whether this counts against the attempt budget, as it does for an exit
-    /// that nothing noticed until then.
-    async fn note_idle_exit(&self, state: &mut SlotState) {
-        let Some(session) = state.session.take() else {
-            return;
-        };
-        state.idle_exit = session.initialized_at;
-        self.statuses.set(
-            &state.server,
-            if session.initialized_at.is_some_and(ended_early) {
-                ServerStatus::Failed(SpawnFailureCause::EarlyExit)
-            } else {
-                ServerStatus::Idle
-            },
-        );
-        let _ = self.terminate_session(session).await;
-    }
-
-    async fn reserve_capacity(&self) -> Result<OwnedSemaphorePermit, LifecycleError> {
-        // Serialize eviction with claiming its replacement slot. Never wait for
-        // another server's state lock here: a locked lane is busy or initializing.
-        let _reservation = self.capacity_gate.lock().await;
-        if let Ok(permit) = Arc::clone(&self.capacity).try_acquire_owned() {
-            return Ok(permit);
-        }
-        let slots: Vec<_> = self
-            .slots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        let mut idle = Vec::new();
-        for slot in slots {
-            let last_idle = slot
-                .state
-                .try_lock()
-                .ok()
-                .and_then(|state| state.session.as_ref().map(|session| session.last_idle));
-            if let Some(last_idle) = last_idle {
-                idle.push((last_idle, slot));
-            }
-        }
-        idle.sort_by_key(|(last_idle, _)| *last_idle);
-        for (_, slot) in idle {
-            if let Ok(mut state) = slot.state.try_lock() {
-                if state.session.is_some() {
-                    self.remove_session(&mut state).await;
-                    self.metrics
-                        .idle_evictions_total
-                        .fetch_add(1, Ordering::Relaxed);
-                    break;
-                }
-            }
-        }
-        Arc::clone(&self.capacity)
-            .try_acquire_owned()
-            .map_err(|_| LifecycleError::ChildCapacity)
-    }
-
-    async fn remove_session(&self, state: &mut SlotState) {
-        if let Some(session) = state.session.take() {
-            self.statuses.child_ended(&state.server);
-            let _ = self.terminate_session(session).await;
-        }
-    }
-
-    async fn terminate_session(&self, mut session: ChildSession) -> Option<OwnedSemaphorePermit> {
-        let metrics = Arc::clone(&self.metrics);
-        let grace = self.settings.eviction_grace;
-        // Teardown owns the capacity permit through reaping even if its caller
-        // disappears during grace. Cancelling the join does not cancel cleanup.
-        let cleanup = tokio::spawn(async move {
-            session.stdin.take();
-            let waited = timeout(grace, session.child.wait()).await;
-            // A normally exiting parent can still leave helpers behind.
-            session.tree.terminate();
-            if !matches!(waited, Ok(Ok(_))) {
-                let _ = session.child.start_kill();
-                let _ = session.child.wait().await;
-            }
-            metrics.children_live.fetch_sub(1, Ordering::Relaxed);
-            session._capacity
-        });
-        cleanup.await.ok()
-    }
-
-    /// Re-arms the slot's single eviction timer after a successful call. The
-    /// timer task is spawned on first use and then kept: one sleeping task per
-    /// server no matter how many calls complete, instead of one extra sleeper
-    /// per call for the full TTL.
-    fn schedule_idle_eviction(
-        self: &Arc<Self>,
-        slot: Arc<ServerSlot>,
-        state: &mut SlotState,
-        ttl: Duration,
-    ) {
-        state.eviction_ttl = ttl;
-        if state.eviction_timer.is_none() {
-            self.metrics
-                .eviction_timers_live
-                .fetch_add(1, Ordering::Relaxed);
-            let guard = EvictionTimerGuard::new(Arc::clone(&self.metrics));
-            let lifecycle = Arc::clone(self);
-            let slot = Arc::clone(&slot);
-            let task = tokio::spawn(async move {
-                let _live = guard;
-                run_idle_eviction_timer(lifecycle, slot).await;
-            });
-            state.eviction_timer = Some(task.abort_handle());
-        }
-        slot.eviction_wakeup.notify_one();
-    }
-}
-
-/// The slot's long-lived eviction timer. Each iteration parks until either the
-/// current session's idle deadline passes or a completed call re-arms the
-/// deadline, so the task count stays at one per slot instead of growing with
-/// call rate.
-async fn run_idle_eviction_timer(lifecycle: Arc<ChildLifecycle>, slot: Arc<ServerSlot>) {
-    loop {
-        let wake_at = {
-            let mut state = slot.state.lock().await;
-            let exited = match state.session.as_mut() {
-                Some(session) => exited_or_wake_on_exit(&mut session.child).await,
-                None => false,
-            };
-            if exited {
-                lifecycle.note_idle_exit(&mut state).await;
-            }
-            state
-                .session
-                .as_ref()
-                .map(|session| session.last_idle + state.eviction_ttl)
-        };
-        let Some(wake_at) = wake_at else {
-            // No live session: park until the next completed call re-arms.
-            slot.eviction_wakeup.notified().await;
-            continue;
-        };
-        tokio::select! {
-            () = sleep_until(TokioInstant::from_std(wake_at)) => {
-                let mut state = slot.state.lock().await;
-                // Re-checking last_idle under the lock covers a call that
-                // finished between the deadline passing and this wakeup.
-                let eligible = state.session.as_ref().is_some_and(|session| {
-                    session.last_idle.elapsed() >= state.eviction_ttl
-                });
-                if eligible {
-                    lifecycle.remove_session(&mut state).await;
-                    lifecycle
-                        .metrics
-                        .idle_evictions_total
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            // A call completed: recompute the deadline from the fresh last_idle.
-            () = slot.eviction_wakeup.notified() => {}
-            // The child may have ended.
-            () = next_wake() => {}
-        }
-    }
-}
-
-/// Whether `child` ended. If it didn't, its end wakes the calling task.
-///
-/// The wait is polled once and dropped, so the child can stay behind its lock
-/// while the task sleeps. The child itself remembers which task to wake. If that
-/// ever stopped being true, an exit would go unnoticed until the idle deadline.
-async fn exited_or_wake_on_exit(child: &mut Child) -> bool {
-    let mut wait = std::pin::pin!(child.wait());
-    poll_fn(|context| Poll::Ready(wait.as_mut().poll(context).is_ready())).await
-}
-
-/// Completes when the calling task is polled again, whatever woke it.
-async fn next_wake() {
-    let mut waited = false;
-    poll_fn(|_| {
-        if std::mem::replace(&mut waited, true) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
-}
-
-fn ended_early(initialized_at: Instant) -> bool {
-    initialized_at.elapsed() < Duration::from_millis(CHILD_EARLY_EXIT_MS)
-}
-
-/// Keeps the live-timer metric honest if the timer task is ever aborted (for
-/// example by runtime shutdown).
-struct EvictionTimerGuard {
-    metrics: Arc<HealthMetrics>,
-}
-
-impl EvictionTimerGuard {
-    fn new(metrics: Arc<HealthMetrics>) -> Self {
-        Self { metrics }
-    }
-}
-
-impl Drop for EvictionTimerGuard {
-    fn drop(&mut self) {
-        self.metrics
-            .eviction_timers_live
-            .fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-struct ServerSlot {
-    state: AsyncMutex<SlotState>,
-    eviction_wakeup: Notify,
-}
-
-impl ServerSlot {
-    fn new(server: &str) -> Self {
-        Self {
-            state: AsyncMutex::new(SlotState {
-                server: server.to_string(),
-                ..SlotState::default()
-            }),
-            eviction_wakeup: Notify::new(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct SlotState {
-    server: String,
-    /// When the last child was initialized, if it ended by itself between calls.
-    idle_exit: Option<Instant>,
-    session: Option<ChildSession>,
-    consecutive_failures: u64,
-    cooldown_until: Option<Instant>,
-    last_failure_cause: Option<SpawnFailureCause>,
-    last_failure_code: Option<&'static str>,
-    eviction_ttl: Duration,
-    eviction_timer: Option<tokio::task::AbortHandle>,
-}
-
-struct ChildSession {
-    child: Child,
-    tree: ProcessTree,
-    _capacity: OwnedSemaphorePermit,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
-    last_idle: Instant,
-    initialized_at: Option<Instant>,
-}
-
-pub(crate) struct ProcessTree {
-    #[cfg(unix)]
-    group: rustix::process::Pid,
-    #[cfg(windows)]
-    job: subc_jobobject::JobObject,
-}
-
-impl ProcessTree {
-    /// The process group a child was started to lead.
-    #[cfg(unix)]
-    pub(crate) fn led_by(child: &Child) -> Self {
-        Self {
-            group: rustix::process::Pid::from_raw(child.id().expect("new child has a pid") as i32)
-                .expect("child pid is positive"),
-        }
-    }
-
-    pub(crate) fn terminate(&self) {
-        #[cfg(unix)]
-        let _ = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
-        #[cfg(windows)]
-        let _ = self.job.terminate();
-    }
-}
-
-impl Drop for ProcessTree {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
-
-/// What every server gets, however it is started.
-fn set_child_surroundings(
-    command: &mut Command,
-    environment: BTreeMap<OsString, OsString>,
-    working_folder: Option<&Path>,
-) {
-    command
-        .env_clear()
-        .envs(environment)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    if let Some(folder) = working_folder {
-        command.current_dir(folder);
-    }
-}
-
-#[cfg(unix)]
-async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    command.process_group(0);
-    // Takes the lock that confined starts hold while their descriptors can be
-    // inherited, so this child never receives them.
-    let child = subc_os::child_spawn::tokio_spawn(command)?;
-    let tree = ProcessTree::led_by(&child);
-    Ok((child, tree))
-}
-
-#[cfg(windows)]
-async fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    let job = subc_jobobject::JobObject::new()?;
-    subc_jobobject::suspend_on_create_async(command);
-    let mut child = command.spawn()?;
-    let contained = job.assign(&child).and_then(|()| {
-        subc_jobobject::resume_main_thread(child.id().expect("new child has a pid"))
-    });
-    if let Err(error) = contained {
-        let _ = job.terminate();
-        let _ = child.start_kill();
-        let _ = child.wait().await;
-        return Err(error);
-    }
-    Ok((child, ProcessTree { job }))
-}
-
-/// Whether a child that closed its output also exited with `code`. The two
-/// happen together, so the wait only covers the gap between them.
-async fn ended_with(child: &mut Child, code: i32) -> bool {
-    matches!(
-        timeout(Duration::from_millis(500), child.wait()).await,
-        Ok(Ok(status)) if status.code() == Some(code)
-    )
-}
-
 /// Which member of the server's JSON-RPC response the forwarded `payload` came from.
 /// The success envelope names it as `payload_kind`, so a client never has to guess
 /// from the payload's shape whether the server answered with a result or an error.
@@ -1681,7 +672,7 @@ struct ForwardedResponse {
     spawn_elapsed_ms: Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum LifecycleError {
     SpawnFailed {
         cause: SpawnFailureCause,
@@ -1696,7 +687,10 @@ enum LifecycleError {
         ceiling_bytes: u64,
     },
     CallOutcomeUnknown,
-    ChildUnresponsive,
+    ChildUnresponsive {
+        /// False if the server never got one byte of the request.
+        sent: bool,
+    },
     ChildCapacity,
 }
 
@@ -1749,10 +743,14 @@ impl LifecycleError {
                 json!({}),
             )
             .into_handler_outcome(),
-            Self::ChildUnresponsive => AdapterRefusal::with_detail(
+            Self::ChildUnresponsive { sent } => AdapterRefusal::with_detail(
                 "child_unresponsive",
                 "MCP child did not complete before the call was abandoned",
-                json!({}),
+                if sent {
+                    json!({})
+                } else {
+                    json!({ "sent": false })
+                },
             )
             .into_handler_outcome(),
             Self::ChildCapacity => AdapterRefusal::with_detail(
@@ -1810,119 +808,6 @@ impl SpawnFailureCause {
     }
 }
 
-#[derive(Debug)]
-enum FrameReadError {
-    Framing { observed_bytes: u64 },
-    Closed,
-    TimedOut,
-    Io,
-}
-
-async fn initialize_child(
-    session: &mut ChildSession,
-    ceiling_bytes: u64,
-    budget: Duration,
-) -> Result<(), FrameReadError> {
-    let initialize = json!({
-        "jsonrpc": "2.0",
-        "id": 0,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": { "name": "ck-mcp-stdio-adapter", "version": env!("CARGO_PKG_VERSION") },
-        },
-    });
-    write_json_line(session.stdin.as_mut(), &initialize)
-        .await
-        .map_err(|_| FrameReadError::Io)?;
-    let response = timeout(budget, read_response(session, 0, ceiling_bytes))
-        .await
-        .map_err(|_| FrameReadError::TimedOut)??;
-    if !response.get("result").is_some_and(Value::is_object) || response.get("error").is_some() {
-        return Err(FrameReadError::Framing { observed_bytes: 0 });
-    }
-    write_json_line(
-        session.stdin.as_mut(),
-        &json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
-    )
-    .await
-    .map_err(|_| FrameReadError::Io)
-}
-
-async fn write_json_line(stdin: Option<&mut ChildStdin>, value: &Value) -> std::io::Result<()> {
-    let stdin = stdin
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "child stdin closed"))?;
-    let mut bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
-    bytes.push(b'\n');
-    stdin.write_all(&bytes).await?;
-    stdin.flush().await
-}
-
-async fn read_response(
-    session: &mut ChildSession,
-    expected_id: u64,
-    ceiling_bytes: u64,
-) -> Result<Value, FrameReadError> {
-    loop {
-        let frame = read_frame(&mut session.stdout, ceiling_bytes).await?;
-        let parsed: Value =
-            serde_json::from_slice(&frame).map_err(|_| FrameReadError::Framing {
-                observed_bytes: frame.len() as u64,
-            })?;
-        // JSON-RPC requests and responses have independent id spaces. A server's
-        // ping can reuse our call id without becoming the call's terminal reply.
-        if let Some(method) = parsed.get("method") {
-            if let Some(id) = parsed.get("id") {
-                let reply = if method.as_str() == Some("ping") {
-                    json!({"jsonrpc":"2.0", "id":id, "result":{}})
-                } else {
-                    json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"client method not supported"}})
-                };
-                write_json_line(session.stdin.as_mut(), &reply)
-                    .await
-                    .map_err(|_| FrameReadError::Io)?;
-            }
-            continue;
-        }
-        if parsed.get("id").and_then(Value::as_u64) == Some(expected_id) {
-            return Ok(parsed);
-        }
-    }
-}
-
-async fn read_frame(
-    stdout: &mut BufReader<ChildStdout>,
-    ceiling_bytes: u64,
-) -> Result<Vec<u8>, FrameReadError> {
-    let mut frame = Vec::new();
-    let mut byte = [0_u8; 1];
-    loop {
-        match stdout.read(&mut byte).await {
-            Ok(0) => return Err(FrameReadError::Closed),
-            Ok(_) if byte[0] == b'\n' => return Ok(frame),
-            Ok(_) => {
-                frame.push(byte[0]);
-                if frame.len() as u64 > ceiling_bytes {
-                    return Err(FrameReadError::Framing {
-                        observed_bytes: frame.len() as u64,
-                    });
-                }
-            }
-            Err(_) => return Err(FrameReadError::Io),
-        }
-    }
-}
-
-fn child_request(mut payload: Value, id: u64) -> Value {
-    let object = payload
-        .as_object_mut()
-        .expect("validated route payload is an object");
-    object.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
-    object.insert("id".to_string(), Value::from(id));
-    payload
-}
-
 /// A response carrying `result` is a result, even if it also carries `error`.
 fn child_payload(response: Value) -> Option<(PayloadKind, Value)> {
     response
@@ -1974,7 +859,7 @@ enum Operation {
 struct RouteRequest {
     server: String,
     op: Operation,
-    payload: Value,
+    payload: Arc<Value>,
     /// The `server_digest` the caller reviewed. When present, the request runs only
     /// against an installed entry with exactly this digest.
     expect_digest: Option<String>,
@@ -2105,7 +990,7 @@ fn parse_envelope(value: &Value) -> Result<RouteRequest, EnvelopeError> {
     Ok(RouteRequest {
         server,
         op,
-        payload,
+        payload: Arc::new(payload),
         expect_digest,
     })
 }

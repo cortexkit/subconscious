@@ -159,6 +159,11 @@ impl SetupRun {
             if let Some(log) = values[0]["log_path"].as_str() {
                 recorded = recorded.replace(log, "/example/state/cortexkit/setup/setup.log");
             }
+            // A command for an administrator names the account.
+            let uid = rustix::process::getuid().as_raw();
+            recorded = recorded
+                .replace(&format!(".elevate.u{uid}"), ".elevate.u1000")
+                .replace(&format!("unix-user:{uid}<"), "unix-user:1000<");
             for value in &values {
                 if let Some(settings) = value["settings_path"].as_str() {
                     recorded = recorded.replace(settings, "/example/config/cortexkit/subc.jsonc");
@@ -373,7 +378,16 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
         (None, vec!["setup", "aft", "--stream", "--convert"]),
         (None, vec!["setup", "join", "--stream"]),
         (None, vec!["setup", "share-keys", "--stream"]),
-        (None, vec!["setup", "operator-prompt", "--stream"]),
+        (None, vec!["setup", "operator-prompt", "--stream", "--yes"]),
+        (
+            None,
+            vec!["setup", "operator-prompt", "--stream", "--dry-run"],
+        ),
+        (
+            None,
+            vec!["setup", "operator-prompt", "--stream", "--uninstall"],
+        ),
+        (None, vec!["setup", "operator-prompt", "aft", "--stream"]),
         (None, vec!["setup", "--stream", "--parent-window", "-1"]),
         (None, vec!["setup", "--stream", "--with"]),
         (None, vec!["setup", "--stream", "--uninstall", "aft"]),
@@ -389,10 +403,12 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
     for args in [
         &["setup", "--stream"][..],
         &["setup", "--choose", "--stream"][..],
+        &["setup", "operator-prompt", "--stream"][..],
     ] {
         let mut command = Command::new(&ckni);
         isolate_ck_command(&mut command);
         let events = SetupRun::new(command.args(args)).finish(2, None);
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[1]["code"], "ckni");
         assert_eq!(
             events[1]["sentence"],

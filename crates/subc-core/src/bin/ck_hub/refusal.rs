@@ -466,7 +466,11 @@ pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> St
         .detail
         .as_ref()
         .and_then(|detail| detail["count"].as_u64());
-    let shown = count.map_or_else(String::new, |count| format!("{count} "));
+    let shown = match count {
+        Some(1) => "1 change".to_owned(),
+        Some(count) => format!("{count} changes"),
+        None => "changes".to_owned(),
+    };
     let switch_back = match previous {
         Some(previous) => format!(
             "Switch back to it with `ck callosum hub set {}`",
@@ -475,7 +479,7 @@ pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> St
         None => "Switch back to the computer that was its hub before with `ck callosum hub set`"
             .to_owned(),
     };
-    let terminal = message(format!("This computer has {shown}changes its previous hub hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."));
+    let terminal = message(format!("This computer has {shown} its previous hub hasn't confirmed yet. {switch_back}, wait a moment, then run `ck hub join` again."));
 
     let changes = match count {
         Some(1) => "1 change that isn't".to_owned(),

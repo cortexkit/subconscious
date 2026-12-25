@@ -179,7 +179,17 @@ Describe 'native ck installer' {
 
     It 'refuses a non-string PATH before invoking the helper' {
         $registryKey.PathKind = [Microsoft.Win32.RegistryValueKind]::DWord
-        & $installerPath 2>&1 | Out-Null
+        $originalError = [Console]::Error
+        $capturedError = [IO.StringWriter]::new()
+        try {
+            [Console]::SetError($capturedError)
+            & $installerPath | Out-Null
+        }
+        finally {
+            [Console]::SetError($originalError)
+        }
+        $LASTEXITCODE | Should -Be 1
+        $capturedError.ToString().Trim() | Should -BeExactly 'refusal: path-update-failed: HKCU Environment Path has an unsupported registry value type'
         Should -Invoke Start-Process -Times 0
     }
 
@@ -257,6 +267,63 @@ Describe 'waiting for ck' {
         }
         finally {
             if ($started) { Stop-Process -Id $started.Id -Force }
+        }
+    }
+}
+
+Describe 'a refused install in <_>' -ForEach @('powershell.exe', 'pwsh.exe') {
+    BeforeAll {
+        $shell = $_
+        # An account folder with letters that no single old code page has together.
+        $account = Join-Path $TestDrive ('J' + [char]0xfc + 'rgen ' + [char]0x142 + ' ' + [char]0x65e5 + [char]0x672c)
+        New-Item -ItemType Directory -Path $account -Force | Out-Null
+        $documented = "Get-Content -Raw -LiteralPath '$installerPath' | Invoke-Expression"
+
+        # The result of a new shell that gets $Typed like a person's keyboard.
+        function Invoke-Shell {
+            param([string]$Arguments, [string[]]$Typed = @())
+            $start = [Diagnostics.ProcessStartInfo]::new($shell, $Arguments)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $start.EnvironmentVariables['LOCALAPPDATA'] = $account
+            $start.EnvironmentVariables['NO_COLOR'] = '1'
+            # Nothing listens there, so the first download fails.
+            $start.EnvironmentVariables['CK_RELEASE_INDEX_URL'] = 'http://127.0.0.1:9/index.json'
+            $process = [Diagnostics.Process]::Start($start)
+            $errors = $process.StandardError.ReadToEndAsync()
+            foreach ($line in $Typed) { $process.StandardInput.WriteLine($line) }
+            $process.StandardInput.Close()
+            $output = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            @{ Code = $process.ExitCode; Output = $output; Errors = $errors.Result.Trim() }
+        }
+        # One sentence, and no lines of the script behind it.
+        $reason = '^refusal: release-incomplete: release index unavailable: http://127\.0\.0\.1:9/index\.json \([^\r\n]*\)$'
+    }
+
+    It 'leaves the window open with the reason, and the session as it was' {
+        $result = Invoke-Shell '-NoLogo -NoProfile -NoExit' @(
+            $documented
+            "'still ' + 'here ' + `$ErrorActionPreference + (Test-Path function:Refuse)"
+            'exit 7'
+        )
+        $result.Code | Should -Be 7
+        $result.Output | Should -Match 'still here ContinueFalse'
+        $result.Output | Should -Not -Match 'CortexKitRefused'
+        $result.Errors | Should -Match $reason
+    }
+
+    It 'ends with exit code 1 as a file and as the one command of a shell' {
+        foreach ($arguments in @(
+                "-NoProfile -ExecutionPolicy Bypass -File `"$installerPath`""
+                "-NoProfile -Command `"$documented`""
+            )) {
+            $result = Invoke-Shell $arguments
+            $result.Code | Should -Be 1 -Because $arguments
+            $result.Output | Should -Not -Match 'CortexKitRefused'
+            $result.Errors | Should -Match $reason
         }
     }
 }

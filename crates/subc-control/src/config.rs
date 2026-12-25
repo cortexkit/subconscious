@@ -176,6 +176,16 @@ pub enum ConfigControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         module_id: Option<String>,
     },
+    /// Prepare the fleet values whose records one device key signed for
+    /// signing with another key. This changes nothing here.
+    #[serde(rename = "config.fleet_renew")]
+    FleetRenew {
+        /// The fingerprint of the key that signed: 64 lowercase hex digits.
+        signer: String,
+        /// `next` of the reply before, or absent for the first one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
 }
 
 impl ConfigControlRequest {
@@ -203,6 +213,7 @@ impl ConfigControlRequest {
             Self::ProgramCheck { .. } => "config.program_check",
             Self::PlanProgram { .. } => "config.plan_program",
             Self::FleetStatus { .. } => "config.fleet_status",
+            Self::FleetRenew { .. } => "config.fleet_renew",
         }
     }
 }
@@ -922,6 +933,13 @@ pub enum ConfigControlResponse {
     FleetPlan(ConfigFleetPlan),
     #[serde(rename = "config.fleet_status")]
     FleetStatus { subjects: Vec<ConfigFleetSubject> },
+    /// In the order of `subject_key`. `next` is there when more follow.
+    #[serde(rename = "config.fleet_renew")]
+    FleetRenew {
+        renewals: Vec<ConfigFleetRenewal>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
     /// A [`Self::Show`] with notes. It shares that op, so this enum only
     /// encodes it; decode the body as [`ConfigShowReply`].
     #[serde(untagged, skip_deserializing)]
@@ -1171,6 +1189,15 @@ mod tests {
         );
         assert_wire_bytes::<ConfigControlResponse>(
             r#"{"op":"config.fleet_status","subjects":[{"module_id":"demo","pointer":"/limit","subject_key":"00","record_id":"11","generation":2,"state":"applied_overridden","overridden":["/limit"],"pending":{"record_id":"44","generation":3,"state":"refused","reason":"value_invalid"}},{"module_id":"demo","pointer":"/other","subject_key":"22","record_id":"33","generation":1,"state":"waiting","reason":"guard_unavailable","overridden":[]}]}"#,
+        );
+
+        assert_wire_bytes::<ConfigControlRequest>(r#"{"op":"config.fleet_renew","signer":"aa"}"#);
+        assert_wire_bytes::<ConfigControlRequest>(
+            r#"{"op":"config.fleet_renew","signer":"aa","after":"00"}"#,
+        );
+        assert_wire_bytes::<ConfigControlResponse>(r#"{"op":"config.fleet_renew","renewals":[]}"#);
+        assert_wire_bytes::<ConfigControlResponse>(
+            r#"{"op":"config.fleet_renew","renewals":[{"module_id":"demo","pointer":"/limit","record":{"kind":"fleet-setting/v1"},"record_b64url":"e30","payload_b64url":"e30","subject_key":"00"}],"next":"00"}"#,
         );
 
         // The fleet plan reply shares the `config.plan` op with a plan view.

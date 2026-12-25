@@ -26,7 +26,9 @@ mkdir -p "$BUILD/module"
 cp "$MODULE/"*.go "$MODULE/go.mod" "$MODULE/go.sum" "$BUILD/module/"
 cp -R "$UPSTREAM" "$BUILD/module/upstream"
 chmod -R u+w "$BUILD/module/upstream"
-patch --batch --fuzz=0 -d "$BUILD/module/upstream" -p1 < "$MODULE/reload-signaturecb.patch"
+for name in reload-signaturecb consumer-flush; do
+    patch --batch --fuzz=0 -d "$BUILD/module/upstream" -p1 < "$MODULE/$name.patch"
+done
 cd "$BUILD/module"
 # A relative replacement keeps random build paths out of embedded Go build metadata.
 go mod edit -replace 'github.com/nats-io/nats-server/v2=./upstream'

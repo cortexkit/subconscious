@@ -3710,6 +3710,34 @@ async fn config_delivery_approved_restart_preserves_the_crash_ring_and_its_warmu
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_failed_start_after_an_approved_configuration_restart_is_tried_again_later() {
+    let handle = crate::supervise::SupervisorHandle::new();
+    let (rig, owner, supervisor, handler) =
+        supervised_fixture_with_handle(true, false, "sleep", handle);
+    let run = rig.path.join("run");
+    std::fs::create_dir(&run).unwrap();
+    let supervisor = supervisor.with_live_children_record(run.join("live-children.json"));
+    let module = supervisor.spawn(supervised_spec(&rig, "a")).unwrap();
+    wait_for_supervised_stage(&module, "running", || {
+        module.status().unwrap().pid.is_some()
+    })
+    .await;
+    let _worker = WorkerGuard(handler.spawn_config_delivery_worker().unwrap());
+    // No process may start without its entry in the record of running modules,
+    // which can't be written any more.
+    std::fs::remove_dir_all(&run).unwrap();
+    std::fs::write(&run, "").unwrap();
+    approve_kinds(&rig, &owner, &[subc_config::ApplyKind::ModuleRestart]);
+    owner.notify_delivery_changed();
+    wait_for_supervised_stage(&module, "failed start", || {
+        module.state().unwrap() == crate::supervise::ModuleState::Failed
+    })
+    .await;
+    assert!(module.next_retry_at_ms().unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn config_delivery_swap_superseded_by_approval_keeps_the_incumbent_then_starts_one_current_command(
 ) {
     use crate::supervise::{

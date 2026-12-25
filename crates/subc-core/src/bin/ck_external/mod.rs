@@ -13,7 +13,9 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process, thread,
+    process,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -47,7 +49,14 @@ struct DomainProbeCacheEntry {
     modified_secs: u64,
     modified_nanos: u32,
     headline: Option<String>,
+    /// The program ended by itself. Older versions of `ck` don't write this. They
+    /// also stored "no" for a program that was only too slow.
+    #[serde(default)]
+    ended: bool,
 }
+
+/// The program didn't start, was too slow or was killed. It may answer next time.
+struct NoAnswer;
 
 /// Why the managed bin folder could not explain a missing `ck-<domain>`.
 /// Only the data-home bin folder is reported here: a PATH directory that does not exist is normal, but the managed folder should always be listable.
@@ -239,34 +248,59 @@ fn is_candidate_executable(metadata: &fs::Metadata) -> bool {
     metadata.is_file()
 }
 
+/// The headline of one command, or `None` if the program isn't one or didn't
+/// answer.
 pub(super) fn probe_external_domain(candidate: &ExternalDomainCandidate) -> Option<String> {
-    let Some(cache_path) = domain_probe_cache_path() else {
-        return run_domain_probe(&candidate.path);
-    };
-    let mut cache = read_domain_probe_cache(&cache_path);
-    let stamp = domain_probe_stamp(&candidate.path)?;
-    let key = candidate.path.to_string_lossy().into_owned();
-    if let Some(entry) = cache.entries.get(&key) {
-        if entry.size == stamp.size
-            && entry.modified_secs == stamp.modified_secs
-            && entry.modified_nanos == stamp.modified_nanos
-        {
-            return entry.headline.clone();
-        }
+    let stamp = domain_probe_stamp(&candidate.path);
+    let stored = DomainProbeCache::read();
+    if let Some(headline) = stored.answer(&candidate.path, stamp.as_ref()) {
+        return headline;
     }
-
-    let headline = run_domain_probe(&candidate.path);
-    cache.entries.insert(
-        key,
-        DomainProbeCacheEntry {
-            size: stamp.size,
-            modified_secs: stamp.modified_secs,
-            modified_nanos: stamp.modified_nanos,
-            headline: headline.clone(),
-        },
-    );
-    let _ = write_domain_probe_cache(&cache_path, &cache);
+    let headline = run_domain_probe(&candidate.path, None).ok()?;
+    store_answers([(candidate.path.clone(), stamp, headline.clone())]);
     headline
+}
+
+/// The commands among `candidates`. Programs without a stored answer are asked
+/// all at once, within one time limit. One that doesn't answer in time is only
+/// missing from this result.
+pub(super) fn probe_external_domains(
+    candidates: impl IntoIterator<Item = ExternalDomainCandidate>,
+) -> Vec<ExternalDomain> {
+    let deadline = Instant::now() + response_budget::domain_probe();
+    let stored = DomainProbeCache::read();
+    let mut found = BTreeMap::new();
+    let (sender, answers) = mpsc::channel();
+    for candidate in candidates {
+        let stamp = domain_probe_stamp(&candidate.path);
+        if let Some(headline) = stored.answer(&candidate.path, stamp.as_ref()) {
+            found.insert(candidate.name, headline);
+            continue;
+        }
+        let sender = sender.clone();
+        // Without a thread the program counts as one that didn't answer.
+        let _ = thread::Builder::new().spawn(move || {
+            if let Ok(headline) = run_domain_probe(&candidate.path, Some(deadline)) {
+                let _ = sender.send((candidate, stamp, headline));
+            }
+        });
+    }
+    drop(sender);
+    let mut learned = Vec::new();
+    // The extra time lets the threads stop the slow programs. It ends the wait
+    // for a program whose start itself hangs.
+    let give_up = deadline + Duration::from_millis(250);
+    while let Ok((candidate, stamp, headline)) =
+        answers.recv_timeout(give_up.saturating_duration_since(Instant::now()))
+    {
+        found.insert(candidate.name, headline.clone());
+        learned.push((candidate.path, stamp, headline));
+    }
+    store_answers(learned);
+    found
+        .into_iter()
+        .filter_map(|(name, headline)| headline.map(|headline| ExternalDomain { name, headline }))
+        .collect()
 }
 
 fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
@@ -277,10 +311,13 @@ fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
         modified_secs: modified.as_secs(),
         modified_nanos: modified.subsec_nanos(),
         headline: None,
+        ended: true,
     })
 }
 
-pub(super) fn run_domain_probe(path: &Path) -> Option<String> {
+/// Asks a program for its headline. `None` means that it isn't a command. Without
+/// a `deadline` the program has its two seconds from its start.
+fn run_domain_probe(path: &Path, deadline: Option<Instant>) -> Result<Option<String>, NoAnswer> {
     #[cfg(feature = "test-support")]
     record_test_probe(path);
     let mut child = process::Command::new(path)
@@ -288,37 +325,46 @@ pub(super) fn run_domain_probe(path: &Path) -> Option<String> {
         .stdout(process::Stdio::piped())
         .stderr(process::Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
+        .map_err(|_| NoAnswer)?;
+    let mut stdout = child.stdout.take().ok_or(NoAnswer)?;
+    let (sender, output) = mpsc::channel();
+    thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout), &mut bytes);
-        bytes
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
+        let _ = sender.send(bytes);
     });
-    let deadline = Instant::now() + response_budget::domain_probe();
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + response_budget::domain_probe());
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
+                return Err(NoAnswer);
             }
         }
     };
-    let output = reader.join().ok()?;
-    let status = status?;
-    if !status.success() {
-        return None;
+    // Only a program that a signal killed has no code.
+    if status.code().is_none() {
+        return Err(NoAnswer);
     }
+    if !status.success() {
+        return Ok(None);
+    }
+    // A process that the program left behind can keep the pipe open.
+    let output = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| NoAnswer)?;
+    Ok(headline_of(output))
+}
+
+/// The headline is the only line of the output.
+fn headline_of(output: Vec<u8>) -> Option<String> {
     let output = String::from_utf8(output).ok()?;
     let mut lines = output.lines();
     let headline = lines.next()?.trim();
-    if headline.is_empty() || lines.next().is_some() {
-        return None;
-    }
-    Some(headline.to_string())
+    (!headline.is_empty() && lines.next().is_none()).then(|| headline.to_string())
 }
 
 /// Beside the update cache, so a test or operator that relocates one
@@ -335,11 +381,45 @@ fn domain_probe_cache_path() -> Option<PathBuf> {
     setup::cache_directory().map(|directory| directory.join(DOMAIN_PROBE_CACHE_FILE))
 }
 
-fn read_domain_probe_cache(path: &Path) -> DomainProbeCache {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+impl DomainProbeCache {
+    fn read() -> Self {
+        domain_probe_cache_path()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// What the program at `path` answered, if the file is still the same.
+    fn answer(&self, path: &Path, stamp: Option<&DomainProbeCacheEntry>) -> Option<Option<String>> {
+        let (entry, stamp) = (self.entries.get(&*path.to_string_lossy())?, stamp?);
+        let same_file = entry.size == stamp.size
+            && entry.modified_secs == stamp.modified_secs
+            && entry.modified_nanos == stamp.modified_nanos;
+        (same_file && (entry.ended || entry.headline.is_some())).then(|| entry.headline.clone())
+    }
+}
+
+type Answer = (PathBuf, Option<DomainProbeCacheEntry>, Option<String>);
+
+fn store_answers(answers: impl IntoIterator<Item = Answer>) {
+    let mut answers = answers.into_iter().peekable();
+    if answers.peek().is_none() {
+        return;
+    }
+    let Some(path) = domain_probe_cache_path() else {
+        return;
+    };
+    // Another `ck` can have stored answers while this one was waiting.
+    let mut cache = DomainProbeCache::read();
+    for (program, stamp, headline) in answers {
+        if let Some(stamp) = stamp {
+            cache.entries.insert(
+                program.to_string_lossy().into_owned(),
+                DomainProbeCacheEntry { headline, ..stamp },
+            );
+        }
+    }
+    let _ = write_domain_probe_cache(&path, &cache);
 }
 
 fn write_domain_probe_cache(path: &Path, cache: &DomainProbeCache) -> Result<(), String> {
@@ -370,7 +450,8 @@ fn record_test_probe(path: &Path) {
     if let Some(log) = env::var_os("CK_TEST_INVOCATION_LOG").filter(|value| !value.is_empty()) {
         if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log) {
             use std::io::Write as _;
-            let _ = writeln!(file, "probe {}", path.display());
+            // One write, because several probes start at once.
+            let _ = file.write_all(format!("probe {}\n", path.display()).as_bytes());
         }
     }
 }
@@ -495,7 +576,7 @@ pub(super) fn dispatch_external(
     let accepted = if cache {
         probe_external_domain(&candidate).is_some()
     } else {
-        run_domain_probe(&candidate.path).is_some()
+        matches!(run_domain_probe(&candidate.path, None), Ok(Some(_)))
     };
     if accepted {
         return run_external_domain(&candidate.path, tail);

@@ -1,0 +1,323 @@
+//! The temporary folders in which an update unpacks its downloads.
+//!
+//! All of them lie in one folder of this process, `ck-upgrade-<pid>-<time>`,
+//! which goes with the last of them. This process holds a lock in it as long as
+//! it runs. An update that was cut off can't delete its folder, so the next one
+//! does: the system has released the lock then, however the process ended and
+//! whoever has its number now.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use super::{components, file_modes};
+
+const PREFIX: &str = "ck-upgrade-";
+const LOCK: &str = "lock";
+
+struct Run {
+    folder: PathBuf,
+    /// None where the file system has no locks.
+    lock: Option<File>,
+    open: BTreeSet<PathBuf>,
+    next: u64,
+}
+
+static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+fn run() -> MutexGuard<'static, Option<Run>> {
+    RUN.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// A new private folder. Give it back with [`remove`].
+pub(super) fn create(label: &str) -> Result<PathBuf, String> {
+    let mut run = run();
+    // A program that tidies the temporary folder may have taken it away.
+    if run.as_ref().is_some_and(|run| !run.folder.is_dir()) {
+        *run = None;
+    }
+    if run.is_none() {
+        *run = Some(Run::start(&std::env::temp_dir())?);
+    }
+    let run = run.as_mut().expect("started above");
+    let folder = run.folder.join(format!("{label}-{}", run.next));
+    file_modes::create_private_directory(&folder)?;
+    run.next += 1;
+    run.open.insert(folder.clone());
+    Ok(folder)
+}
+
+/// Delete a folder of [`create`] with everything in it.
+pub(super) fn remove(folder: &Path) {
+    let _ = fs::remove_dir_all(folder);
+    let mut run = run();
+    let last = run
+        .as_mut()
+        .is_some_and(|run| run.open.remove(folder) && run.open.is_empty());
+    if last {
+        run.take().expect("checked above").end();
+    }
+}
+
+/// The folders of [`create`] that belong to one of these programs.
+#[cfg(all(test, unix))]
+pub(super) fn open_for(labels: &[&str]) -> Vec<PathBuf> {
+    let run = run();
+    let folders = run.iter().flat_map(|run| &run.open);
+    let of_program = |folder: &&PathBuf| {
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let label = name.rsplit_once('-').unwrap().0;
+        labels.contains(&label)
+    };
+    folders.filter(of_program).cloned().collect()
+}
+
+impl Run {
+    fn start(temp: &Path) -> Result<Self, String> {
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("clock before Unix epoch: {error}"))?
+            .as_nanos();
+        let folder = temp.join(format!("{PREFIX}{}-{time}", std::process::id()));
+        file_modes::create_private_directory(&folder)?;
+        Ok(Self {
+            lock: hold(&folder),
+            folder,
+            open: BTreeSet::new(),
+            next: 0,
+        })
+    }
+
+    fn end(self) {
+        // Windows deletes no folder with an open file in it.
+        drop(self.lock);
+        let _ = fs::remove_dir_all(self.folder);
+    }
+}
+
+/// The lock file gets its name when it is locked already, so that nobody finds
+/// it free while this process lives.
+fn hold(folder: &Path) -> Option<File> {
+    let unnamed = folder.join("lock.new");
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&unnamed).ok()?;
+    file.try_lock().ok()?;
+    fs::rename(&unnamed, folder.join(LOCK)).ok()?;
+    Some(file)
+}
+
+/// Delete what updates that were cut off have left in the temporary folder.
+/// Whatever can't be deleted stays: that is no reason to stop this update.
+pub(super) fn clear_left_over() {
+    clear_left_over_in(&std::env::temp_dir(), is_own);
+}
+
+fn clear_left_over_in(temp: &Path, is_own: impl Fn(&Path) -> bool) {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let folder = entry.path();
+        let Some(pid) = entry.file_name().to_str().and_then(maker) else {
+            continue;
+        };
+        if is_own(&folder) && has_ended(&folder, pid) {
+            if let Err(error) = fs::remove_dir_all(&folder) {
+                super::presentation::log(format!(
+                    "could not delete {}, which an earlier update left: {error}",
+                    folder.display()
+                ));
+            }
+        }
+    }
+}
+
+/// The number of the process that made the folder `name`, or None for a name
+/// that `ck` doesn't write. Before 0.25.39, an update had a folder for its
+/// downloads, `ck-upgrade-files-<pid>-<time>`, and one for each program,
+/// `ck-upgrade-<program>-<pid>-<time>-<count>`, at first without the count.
+fn maker(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PREFIX)?;
+    let number = |text: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| text.parse::<u128>().ok()).flatten()
+    };
+    let start = |rest: &str| {
+        let (pid, time) = rest.split_once('-')?;
+        number(time)?;
+        u32::try_from(number(pid)?).ok()
+    };
+    if let Some(pid) = start(rest) {
+        return Some(pid);
+    }
+    if let Some(rest) = rest.strip_prefix("files-") {
+        return start(rest);
+    }
+    components::upgrade_labels().into_iter().find_map(|label| {
+        let rest = rest.strip_prefix(label)?.strip_prefix('-')?;
+        start(rest).or_else(|| {
+            let (rest, count) = rest.rsplit_once('-')?;
+            number(count)?;
+            start(rest)
+        })
+    })
+}
+
+/// Whether this user owns the folder and nobody else can write to it.
+#[cfg(unix)]
+fn is_own(folder: &Path) -> bool {
+    is_private_to(folder, subc_os::effective_uid())
+}
+
+#[cfg(unix)]
+fn is_private_to(folder: &Path, user: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::symlink_metadata(folder)
+        .is_ok_and(|info| info.is_dir() && info.uid() == user && info.mode() & 0o7777 == 0o700)
+}
+
+#[cfg(windows)]
+fn is_own(folder: &Path) -> bool {
+    fs::symlink_metadata(folder)
+        .is_ok_and(|info| info.is_dir() && !super::install_journal::is_reparse_point(&info))
+        && subc_os::windows_acl::verify_private_dir(folder).is_ok()
+}
+
+fn has_ended(folder: &Path, pid: u32) -> bool {
+    match subc_os::open_regular_nofollow(&folder.join(LOCK)) {
+        // Closing the file again releases it before the folder goes.
+        Ok(lock) => lock.try_lock().is_ok(),
+        // An older version made it, or the process is about to lock it.
+        Err(subc_os::OpenRegularError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            nobody_has(pid)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether no process has this number. Not knowing it isn't enough.
+fn nobody_has(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use subc_os::process_identity::{liveness, Liveness};
+        liveness(pid, None) == Liveness::Dead
+    }
+    #[cfg(windows)]
+    {
+        matches!(subc_os::listed_start_time(pid), Ok(None))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    use super::*;
+    use cortexkit_test_support::ScratchDir;
+
+    fn folder(at: &Path, name: &str) -> PathBuf {
+        let folder = at.join(name);
+        file_modes::create_private_directory(&folder).unwrap();
+        fs::write(folder.join("ck-aft"), "a program").unwrap();
+        folder
+    }
+
+    /// The number of a process that has ended.
+    fn ended() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    #[test]
+    fn folders_of_a_dead_process_go_and_everything_else_stays() {
+        let temp = ScratchDir::new("upgrade-left-over");
+        let dead = ended();
+        let alive = std::process::id();
+
+        // A free lock counts, also if another process has the number by now.
+        let unlocked = folder(temp.path(), &format!("ck-upgrade-{alive}-17"));
+        drop(hold(&unlocked).unwrap());
+        let gone = [
+            unlocked,
+            folder(temp.path(), &format!("ck-upgrade-{dead}-17")),
+            folder(temp.path(), &format!("ck-upgrade-files-{dead}-17")),
+            folder(temp.path(), &format!("ck-upgrade-ck-aft-{dead}-17-3")),
+            folder(temp.path(), &format!("ck-upgrade-ck-subc-mcp-{dead}-17")),
+        ];
+
+        let running = Run::start(temp.path()).unwrap();
+        // The lock counts more than the number, which another computer or
+        // container can use the same folder with.
+        let locked = folder(temp.path(), &format!("ck-upgrade-{dead}-18"));
+        let _lock = hold(&locked).unwrap();
+        let open = folder(temp.path(), &format!("ck-upgrade-{dead}-19"));
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        let elsewhere = folder(temp.path(), "elsewhere");
+        let link = temp.join(format!("ck-upgrade-{dead}-20"));
+        symlink(&elsewhere, &link).unwrap();
+        let file = temp.join(format!("ck-upgrade-{dead}-21"));
+        fs::write(&file, "no folder").unwrap();
+        let mut stays = vec![running.folder.clone(), locked, open, elsewhere, link, file];
+        for name in [
+            format!("ck-upgrade-files-{alive}-17"),
+            format!("ck-upgrade-mine-{dead}-17"),
+            format!("ck-upgrade-ck-aft-{dead}"),
+            format!("ck-upgrade-{dead}-17-old"),
+            format!("ck-upgrade-{dead}-+17"),
+            format!("ck-upgrade-ck-aft-{dead}-17-3-4"),
+            format!("ck-setup-ck-aft-{dead}-17-3"),
+            "ck-upgrade-".into(),
+        ] {
+            stays.push(folder(temp.path(), &name));
+        }
+
+        // To another user, every one of these folders is a stranger's.
+        let user = subc_os::effective_uid();
+        clear_left_over_in(temp.path(), |path| is_private_to(path, user + 1));
+        assert!(gone.iter().all(|path| path.exists()));
+
+        clear_left_over_in(temp.path(), is_own);
+        for path in gone {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in stays {
+            assert!(fs::symlink_metadata(&path).is_ok(), "{}", path.display());
+        }
+        assert!(temp.join("elsewhere/ck-aft").exists());
+        running.end();
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_deleted_is_no_failure() {
+        let temp = ScratchDir::new("upgrade-left-over-stuck");
+        let stuck = folder(temp.path(), &format!("ck-upgrade-{}-17", ended()));
+        let inner = folder(&stuck, "ck-aft-0");
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+        clear_left_over_in(temp.path(), is_own);
+        if inner.exists() {
+            fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        clear_left_over_in(&temp.join("missing"), is_own);
+    }
+
+    #[test]
+    fn the_folder_of_a_run_goes_with_its_last_workspace() {
+        let temp = ScratchDir::new("upgrade-workspace");
+        let run = Run::start(temp.path()).unwrap();
+        let folder = run.folder.clone();
+        assert!(!has_ended(&folder, ended()));
+        run.end();
+        assert!(!folder.exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+}

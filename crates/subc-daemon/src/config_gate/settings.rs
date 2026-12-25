@@ -185,6 +185,15 @@ impl RuntimeOwner {
         }
         let mut state = self.lock()?;
         state.check_authority_for_read()?;
+        if !state
+            .store
+            .loaded_admission_state()
+            .1
+            .user_write_back
+            .is_empty()
+        {
+            self.write_user_files(&mut state, &[]);
+        }
         let (_, body) = state.store.loaded_admission_state();
         let approved = GateSnapshot::from_store(&body.approved)?;
         let snapshot = self.settings_snapshot(&state, &approved, known)?;

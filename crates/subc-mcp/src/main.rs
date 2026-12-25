@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod catalog_feed;
 mod connection_publish;
 mod doctor;
 mod held_call;
@@ -13,6 +14,7 @@ mod session_scope;
 mod settings;
 mod tasks;
 
+use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
 use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
@@ -80,7 +82,7 @@ use subc_transport::{
 };
 use tokio::{
     io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
-    net::{tcp::OwnedWriteHalf, TcpListener, TcpStream},
+    net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, watch, Mutex},
     task::JoinHandle,
     time,
@@ -122,7 +124,6 @@ const RELAY_DISCONNECTED_REASON: &str = "relay_disconnected";
 const SUBC_RECONNECT_BACKOFF_INITIAL: Duration = Duration::from_millis(50);
 const SUBC_RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(2);
 const SUBC_EVENT_BUFFER: usize = 64;
-const CATALOG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const REVERSE_RELAY_PENDING_PER_SESSION: usize = 8;
 const DEFAULT_REVERSE_RELAY_TTL: Duration = Duration::from_secs(10 * 60);
 const REVERSE_RELAY_TTL_MS_ENV: &str = "SUBC_MCP_REVERSE_RELAY_TTL_MS";
@@ -246,15 +247,7 @@ struct RouteHandle {
 
 #[derive(Debug, Clone)]
 enum SubcEvent {
-    RouteGoodbye {
-        handle: RouteHandle,
-    },
-    CatalogChanged {
-        generation: u64,
-    },
-    /// The relay connection was replaced; every route handle minted on an
-    /// earlier connection is dead.
-    Reconnected,
+    RouteGoodbye { handle: RouteHandle },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1509,7 +1502,7 @@ struct AttachedSession {
 
 #[derive(Debug, Clone)]
 struct CatalogSnapshot {
-    generation: u64,
+    version: CatalogVersion,
     modules: Vec<CatalogEntry>,
 }
 
@@ -1536,7 +1529,8 @@ struct SessionState {
 #[derive(Debug, Clone)]
 struct SessionInner {
     surface_mode: SurfaceMode,
-    catalog_generation: u64,
+    /// The catalog this state was made from, `None` before the first one.
+    catalog_version: Option<CatalogVersion>,
     routes: HashMap<String, RouteHandle>,
     tools: Vec<ExposedTool>,
     bindings: HashMap<String, ToolBinding>,
@@ -1613,6 +1607,26 @@ impl SubcConnection {
         predecessor: Option<&ReverseRelay>,
     ) -> (Arc<Self>, JoinHandle<()>) {
         let (read_half, write_half) = stream.into_split();
+        Self::start_on(
+            read_half,
+            write_half,
+            daemon_origin_trusted,
+            events,
+            predecessor,
+        )
+    }
+
+    fn start_on<R, W>(
+        read_half: R,
+        write_half: W,
+        daemon_origin_trusted: bool,
+        events: broadcast::Sender<SubcEvent>,
+        predecessor: Option<&ReverseRelay>,
+    ) -> (Arc<Self>, JoinHandle<()>)
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
         let (tx, rx) = mpsc::channel(128);
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
@@ -1741,7 +1755,7 @@ struct SubcClient {
     outage: Arc<std::sync::Mutex<RelayOutage>>,
     events: broadcast::Sender<SubcEvent>,
     last_corr: Arc<AtomicU64>,
-    catalog_poller_started: Arc<AtomicBool>,
+    catalog_feed: Arc<CatalogFeed>,
     scope_owner: Arc<OnceLock<ScopeOwner>>,
     settings_handle: Arc<OnceLock<subc_client_rs::ModuleHandle>>,
     settings: Arc<managed_settings::GatewaySettings>,
@@ -1787,7 +1801,7 @@ impl SubcClient {
             outage: Arc::new(std::sync::Mutex::new(RelayOutage::default())),
             events,
             last_corr: Arc::new(AtomicU64::new(0)),
-            catalog_poller_started: Arc::new(AtomicBool::new(false)),
+            catalog_feed: Arc::default(),
             scope_owner: Arc::new(OnceLock::new()),
             settings_handle: Arc::new(OnceLock::new()),
             settings: Arc::default(),
@@ -1937,38 +1951,6 @@ impl SubcClient {
         Arc::clone(&self.connection().relay)
     }
 
-    fn ensure_catalog_poller(&self) {
-        if self
-            .catalog_poller_started
-            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-        {
-            return;
-        }
-
-        let subc = self.clone();
-        tokio::spawn(async move {
-            let mut last_generation = None;
-            let mut interval = time::interval(CATALOG_POLL_INTERVAL);
-            loop {
-                interval.tick().await;
-                match catalog_list(&subc).await {
-                    Ok(snapshot) => {
-                        if last_generation != Some(snapshot.generation) {
-                            last_generation = Some(snapshot.generation);
-                            let _ = subc.events.send(SubcEvent::CatalogChanged {
-                                generation: snapshot.generation,
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: "catalog", "catalog poll failed: {error}");
-                    }
-                }
-            }
-        });
-    }
-
     /// Sends a request on `handle`'s route, which must belong to the current
     /// connection.
     async fn request_route_frames(
@@ -2069,8 +2051,8 @@ async fn await_terminal(
 /// Keeps the module's relay connected for the life of the process. Each time
 /// the current connection's reader ends, the dead connection's writer is
 /// stopped, a new connection is authenticated with capped exponential
-/// backoff, and sessions are told through [`SubcEvent::Reconnected`] so they
-/// reopen their provider routes.
+/// backoff. The catalog feed then fetches the catalog on the new connection,
+/// and with it the sessions reopen their provider routes.
 async fn maintain_subc_connection(
     client: SubcClient,
     connection_file_path: PathBuf,
@@ -2112,7 +2094,6 @@ async fn maintain_subc_connection(
         client.current.send_replace(connection);
         *client.outage() = RelayOutage::default();
         tracing::info!("subc relay connection re-established");
-        let _ = client.events.send(SubcEvent::Reconnected);
         reader = next_reader;
     }
 }
@@ -2369,6 +2350,7 @@ async fn handle_shim_connection(
     key: Vec<u8>,
     daemon_id: [u8; subc_transport::DAEMON_ID_LEN],
 ) -> Result<()> {
+    let _ = stream.set_nodelay(true); // Progress and answers are small messages in a row.
     authenticate_server(
         &mut stream,
         &key,
@@ -2495,7 +2477,7 @@ async fn attach_session(
         // Roots are a post-initialize client request. Open provider routes after
         // deciding attribution, including the unscoped fallback when it fails.
         let inner = SessionInner {
-            catalog_generation: 0,
+            catalog_version: None,
             routes: HashMap::new(),
             tools: Vec::new(),
             bindings: HashMap::new(),
@@ -2552,7 +2534,7 @@ async fn attach_session(
     let opened_routes = routes.values().copied().collect::<Vec<_>>();
     let inner = match session_inner_from_desired(
         subc,
-        catalog.generation,
+        catalog.version,
         desired,
         routes,
         config.effective.surface_mode,
@@ -2571,11 +2553,19 @@ async fn attach_session(
 }
 
 async fn catalog_list(subc: &SubcClient) -> Result<CatalogSnapshot> {
+    let connection = subc.live_connection().await?;
+    catalog_list_on(subc, &connection).await
+}
+
+async fn catalog_list_on(
+    subc: &SubcClient,
+    connection: &SubcConnection,
+) -> Result<CatalogSnapshot> {
     let request = ClientControlRequest::CatalogList { module_id: None };
     let body = serde_json::to_vec(&request)?;
     let corr = subc.next_corr()?;
     let frame = build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)?;
-    let response = subc.request(frame, SUBC_RESPONSE_TIMEOUT).await?;
+    let response = await_terminal(connection, frame, SUBC_RESPONSE_TIMEOUT, None).await?;
 
     match response.header.ty {
         FrameType::Response if response.header.channel == 0 => {
@@ -2585,7 +2575,10 @@ async fn catalog_list(subc: &SubcClient) -> Result<CatalogSnapshot> {
                     modules,
                     ..
                 } => Ok(CatalogSnapshot {
-                    generation,
+                    version: CatalogVersion {
+                        connection_token: connection.connection_token,
+                        generation,
+                    },
                     modules,
                 }),
                 other => Err(other_error(format!(
@@ -2927,7 +2920,7 @@ fn declares_conversation_binding(entry: &CatalogEntry) -> bool {
 
 fn session_inner_from_desired(
     subc: &SubcClient,
-    catalog_generation: u64,
+    catalog_version: CatalogVersion,
     desired: DesiredSession,
     routes: HashMap<String, RouteHandle>,
     surface_mode: SurfaceMode,
@@ -2963,7 +2956,7 @@ fn session_inner_from_desired(
     tools.sort_by(|left, right| left.manifest.name.cmp(&right.manifest.name));
     Ok(SessionInner {
         surface_mode,
-        catalog_generation,
+        catalog_version: Some(catalog_version),
         routes,
         tools,
         bindings,
@@ -3081,8 +3074,8 @@ impl SessionState {
         handles
     }
 
-    fn catalog_generation(&self) -> u64 {
-        self.read_inner().catalog_generation
+    fn catalog_version(&self) -> Option<CatalogVersion> {
+        self.read_inner().catalog_version
     }
 
     fn route_snapshot(&self) -> HashMap<String, RouteHandle> {
@@ -3159,7 +3152,7 @@ async fn reconcile_session_from_catalog(
     subc: &SubcClient,
     state: &SessionState,
     relay_session: &Arc<RelaySession>,
-    catalog: CatalogSnapshot,
+    catalog: &CatalogSnapshot,
     config: &GatewayConfig,
 ) -> Result<bool> {
     reconcile_session_reporting_refusals(subc, state, relay_session, catalog, config)
@@ -3174,7 +3167,7 @@ async fn reconcile_session_reporting_refusals(
     subc: &SubcClient,
     state: &SessionState,
     relay_session: &Arc<RelaySession>,
-    catalog: CatalogSnapshot,
+    catalog: &CatalogSnapshot,
     config: &GatewayConfig,
 ) -> Result<(bool, HashMap<String, OutageRefusal>)> {
     let desired = desired_session_from_catalog(config, &catalog.modules)?;
@@ -3184,11 +3177,15 @@ async fn reconcile_session_reporting_refusals(
     // as absent: its provider gets a fresh route, and no GOODBYE is sent for
     // it on a connection that never knew it.
     let live_token = subc.connection_token();
-    let existing_routes = state
-        .route_snapshot()
-        .into_iter()
-        .filter(|(_, handle)| handle.connection_token == live_token)
-        .collect::<HashMap<_, _>>();
+    let relay = subc.relay();
+    let mut existing_routes = HashMap::new();
+    for (module_id, handle) in state.route_snapshot() {
+        // The relay forgets a route when the daemon closes it, which this
+        // session may hear only after the catalog of the module's next run.
+        if handle.connection_token == live_token && relay.route_session(handle).await.is_some() {
+            existing_routes.insert(module_id, handle);
+        }
+    }
     let desired_modules = desired
         .providers
         .iter()
@@ -3215,7 +3212,7 @@ async fn reconcile_session_reporting_refusals(
             subc,
             &provider.module_id,
             &state.identity,
-            if state.catalog_generation() == 0 {
+            if state.catalog_version().is_none() {
                 None
             } else {
                 relay_session.consumer_capabilities()
@@ -3254,7 +3251,7 @@ async fn reconcile_session_reporting_refusals(
 
     let inner = match session_inner_from_desired(
         subc,
-        catalog.generation,
+        catalog.version,
         desired,
         routes,
         config.surface_mode,
@@ -3296,7 +3293,7 @@ async fn reopen_stale_routes(
     }
     let catalog = catalog_list(subc).await?;
     let config = state.config_snapshot();
-    reconcile_session_from_catalog(subc, state, relay_session, catalog, &config.effective).await
+    reconcile_session_from_catalog(subc, state, relay_session, &catalog, &config.effective).await
 }
 
 async fn refresh_policy_if_changed(
@@ -3328,9 +3325,14 @@ async fn refresh_policy_if_changed(
     let prompts_changed =
         snapshot.effective.visible_prompt_names() != next_config.effective.visible_prompt_names();
     let catalog = catalog_list(subc).await?;
-    let tools_changed =
-        reconcile_session_from_catalog(subc, state, relay_session, catalog, &next_config.effective)
-            .await?;
+    let tools_changed = reconcile_session_from_catalog(
+        subc,
+        state,
+        relay_session,
+        &catalog,
+        &next_config.effective,
+    )
+    .await?;
     state.replace_config(next_config);
 
     Ok(Some(PolicyRefreshChanges {
@@ -3353,42 +3355,97 @@ async fn notify_policy_refresh(
     true
 }
 
+/// Brings the session up to a catalog from the shared feed, unless the session
+/// already has that one or a newer one. Returns whether its tools changed.
+async fn adopt_catalog(
+    subc: &SubcClient,
+    state: &SessionState,
+    relay_session: &Arc<RelaySession>,
+    reconcile_gate: &Mutex<()>,
+    shutdown: &watch::Receiver<bool>,
+    catalog: &CatalogSnapshot,
+) -> Result<bool> {
+    let _reconcile_guard = reconcile_gate.lock().await;
+    let connection = subc.connection();
+    let unwanted = *shutdown.borrow()
+        || state.catalog_version() >= Some(catalog.version)
+        // The feed sends another one as soon as the connection is replaced.
+        || connection.is_closed()
+        || connection.connection_token != catalog.version.connection_token;
+    if unwanted {
+        return Ok(false);
+    }
+    let config = state.config_snapshot();
+    reconcile_session_from_catalog(subc, state, relay_session, catalog, &config.effective).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn session_lifecycle(
     subc: SubcClient,
     state: Arc<SessionState>,
     relay_session: Arc<RelaySession>,
     mut events: broadcast::Receiver<SubcEvent>,
+    mut catalogs: CatalogSubscription,
     peer: Peer<RoleServer>,
     mut shutdown: watch::Receiver<bool>,
     reconcile_gate: Arc<Mutex<()>>,
     conversation: Arc<ConversationRouter>,
 ) {
-    let mut config_poll = time::interval(CATALOG_POLL_INTERVAL);
-    config_poll.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut settings = subc.settings.subscribe();
+    // The settings may have changed since the session read them.
+    let mut settings_due = true;
+    let mut catalog_due: Option<Arc<CatalogSnapshot>> = None;
+    let mut retry = RetryPause::new();
     loop {
-        tokio::select! {
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    break;
-                }
-            }
-            _ = config_poll.tick() => {
-                match refresh_policy_if_changed(
-                    &subc,
-                    &state,
-                    &relay_session,
-                    &reconcile_gate,
-                ).await {
-                    Ok(Some(changes)) => {
+        if settings_due {
+            match refresh_policy_if_changed(&subc, &state, &relay_session, &reconcile_gate).await {
+                Ok(changes) => {
+                    settings_due = false;
+                    if let Some(changes) = changes {
                         if !notify_policy_refresh(&peer, &relay_session, changes).await {
                             break;
                         }
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::error!(target: "catalog", "keeping previous MCP policy after proactive config refresh failed: {error}");
+                }
+                Err(error) => {
+                    tracing::error!(target: "catalog", "keeping previous MCP policy after proactive config refresh failed: {error}");
+                }
+            }
+        }
+        if let Some(catalog) = &catalog_due {
+            match adopt_catalog(
+                &subc,
+                &state,
+                &relay_session,
+                &reconcile_gate,
+                &shutdown,
+                catalog,
+            )
+            .await
+            {
+                Ok(changed) => {
+                    catalog_due = None;
+                    if changed && !notify_tool_list_changed(&peer, &relay_session).await {
+                        break;
                     }
+                }
+                Err(error) => {
+                    tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after catalog reconciliation failed: {error}");
+                }
+            }
+        }
+        let retry_at = if settings_due || catalog_due.is_some() {
+            Some(time::Instant::now() + retry.next())
+        } else {
+            retry.reset();
+            None
+        };
+
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    break;
                 }
             }
             event = events.recv() => {
@@ -3399,113 +3456,32 @@ async fn session_lifecycle(
                             break;
                         }
                     }
-                    Ok(SubcEvent::Reconnected) => {
-                        let reopened = {
+                    // Closed routes may be among the lost events.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let reconciliation = {
                             let _reconcile_guard = reconcile_gate.lock().await;
                             if *shutdown.borrow() {
                                 break;
                             }
-                            reopen_stale_routes(&subc, &state, &relay_session).await
+                            reconcile_session_now(&subc, &state, &relay_session).await
                         };
-                        match reopened {
-                            Ok(true) => {
-                                if !notify_tool_list_changed(&peer, &relay_session).await {
+                        match reconciliation {
+                            Ok((changed, _refusals)) => {
+                                if changed && !notify_tool_list_changed(&peer, &relay_session).await {
                                     break;
                                 }
                             }
-                            Ok(false) => {}
-                            // The next tool call retries the reopen.
                             Err(error) => {
-                                tracing::error!(target: "catalog", "failed to reopen provider routes after the subc connection was replaced: {error}");
-                            }
-                        }
-                    }
-                    Ok(SubcEvent::CatalogChanged { generation }) => {
-                        if generation == state.catalog_generation() {
-                            continue;
-                        }
-                        match catalog_list(&subc).await {
-                            Ok(catalog) => {
-                                if *shutdown.borrow() {
-                                    break;
-                                }
-                                let reconciliation = {
-                                    let _reconcile_guard = reconcile_gate.lock().await;
-                                    if *shutdown.borrow() {
-                                        break;
-                                    }
-                                    {
-                                        let config = state.config_snapshot();
-                                        reconcile_session_from_catalog(
-                                            &subc,
-                                            &state,
-                                            &relay_session,
-                                            catalog,
-                                            &config.effective,
-                                        )
-                                        .await
-                                    }
-                                };
-                                match reconciliation {
-                                    Ok(true) => {
-                                        if !notify_tool_list_changed(&peer, &relay_session).await {
-                                            break;
-                                        }
-                                    }
-                                    Ok(false) => {}
-                                    Err(error) => {
-                                        tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after catalog reconciliation failed: {error}");
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                tracing::error!(target: "catalog", "failed to refresh catalog after generation {generation}: {error}");
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        match catalog_list(&subc).await {
-                            Ok(catalog) => {
-                                if *shutdown.borrow() {
-                                    break;
-                                }
-                                let reconciliation = {
-                                    let _reconcile_guard = reconcile_gate.lock().await;
-                                    if *shutdown.borrow() {
-                                        break;
-                                    }
-                                    {
-                                        let config = state.config_snapshot();
-                                        reconcile_session_from_catalog(
-                                            &subc,
-                                            &state,
-                                            &relay_session,
-                                            catalog,
-                                            &config.effective,
-                                        )
-                                        .await
-                                    }
-                                };
-                                match reconciliation {
-                                    Ok(true) => {
-                                        if !notify_tool_list_changed(&peer, &relay_session).await {
-                                            break;
-                                        }
-                                    }
-                                    Ok(false) => {}
-                                    Err(error) => {
-                                        tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after lagged catalog reconciliation failed: {error}");
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                tracing::error!(target: "catalog", "failed to refresh catalog after lagged events: {error}");
+                                tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after lagged catalog reconciliation failed: {error}");
                             }
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
+            _ = settings.changed() => settings_due = true,
+            catalog = catalogs.changed() => catalog_due = Some(catalog),
+            () = time::sleep_until(retry_at.unwrap_or_else(time::Instant::now)), if retry_at.is_some() => {}
         }
     }
 }
@@ -4741,7 +4717,6 @@ impl ServerHandler for SubcMcpServer {
             tracing::error!("failed to open initial MCP provider routes: {error}");
         }
 
-        self.subc.ensure_catalog_poller();
         let peer = context.peer.clone();
         self.relay_session.record_peer(peer.clone());
         self.spawn_session_lifecycle(peer);
@@ -4751,7 +4726,7 @@ impl ServerHandler for SubcMcpServer {
 impl SubcMcpServer {
     /// Session start-up for a host that sends no `initialize`, as MCP
     /// 2026-07-28 hosts do: the first request does what `on_initialized` does
-    /// for older hosts (session scope, provider routes, catalog poller and
+    /// for older hosts (session scope, provider routes, catalog feed and
     /// session lifecycle). It runs once per session however many requests
     /// arrive, concurrently or not; requests after the first go on at once,
     /// and the scope and route steps they repeat in `refresh_policy_if_needed`
@@ -4783,7 +4758,6 @@ impl SubcMcpServer {
         if let Err(error) = self.initialize_session_routes().await {
             tracing::error!("failed to open initial MCP provider routes: {error}");
         }
-        self.subc.ensure_catalog_poller();
         self.spawn_session_lifecycle(context.peer.clone());
     }
 
@@ -4792,6 +4766,7 @@ impl SubcMcpServer {
         let state = Arc::clone(&self.state);
         let relay_session = Arc::clone(&self.relay_session);
         let events = self.subc.subscribe_events();
+        let catalogs = self.subc.subscribe_catalog();
         let shutdown = self.shutdown.clone();
         let reconcile_gate = Arc::clone(&self.reconcile_gate);
         let conversation = Arc::clone(&self.conversation);
@@ -4800,6 +4775,7 @@ impl SubcMcpServer {
             state,
             relay_session,
             events,
+            catalogs,
             peer,
             shutdown,
             reconcile_gate,
@@ -4867,14 +4843,14 @@ impl SubcMcpServer {
 
     async fn initialize_session_routes(&self) -> std::result::Result<(), ErrorData> {
         let _guard = self.reconcile_gate.lock().await;
-        if self.state.catalog_generation() == 0 {
+        if self.state.catalog_version().is_none() {
             let catalog = catalog_list(&self.subc).await.map_err(mcp_internal_error)?;
             let config = self.state.config_snapshot();
             reconcile_session_from_catalog(
                 &self.subc,
                 &self.state,
                 &self.relay_session,
-                catalog,
+                &catalog,
                 &config.effective,
             )
             .await
@@ -5867,7 +5843,7 @@ async fn reconcile_session_now(
 ) -> Result<(bool, HashMap<String, OutageRefusal>)> {
     let catalog = catalog_list(subc).await?;
     let config = state.config_snapshot();
-    reconcile_session_reporting_refusals(subc, state, relay_session, catalog, &config.effective)
+    reconcile_session_reporting_refusals(subc, state, relay_session, &catalog, &config.effective)
         .await
 }
 
@@ -6238,11 +6214,13 @@ fn is_terminal_frame_type(frame_type: FrameType) -> bool {
     )
 }
 
-async fn subc_writer_loop(
-    mut write_half: OwnedWriteHalf,
+async fn subc_writer_loop<W>(
+    mut write_half: W,
     mut rx: mpsc::Receiver<SubcFrame>,
     mut shutdown: watch::Receiver<bool>,
-) {
+) where
+    W: AsyncWrite + Unpin,
+{
     let mut writer = BufWriter::new(&mut write_half);
     loop {
         let frame = tokio::select! {
@@ -6339,11 +6317,8 @@ async fn connect_authenticated(
     connection_file_path: &Path,
     service: ConnectionService,
 ) -> Result<TcpStream> {
-    Ok(
-        connect_authenticated_with_origin(connection_file_path, service)
-            .await?
-            .0,
-    )
+    let (stream, _) = connect_authenticated_with_origin(connection_file_path, service).await?;
+    Ok(stream)
 }
 
 async fn connect_authenticated_with_origin(
@@ -6394,6 +6369,8 @@ async fn connect_authenticated_with_origin(
                 connection_file_path.display()
             ))
         })?;
+    // Otherwise the system can hold back the request after the handshake.
+    let _ = stream.set_nodelay(true);
     authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
         .await
         .map_err(|source| {
@@ -7468,7 +7445,7 @@ mod tests {
     ) -> SessionInner {
         SessionInner {
             surface_mode: SurfaceMode::Full,
-            catalog_generation: 0,
+            catalog_version: None,
             routes: HashMap::new(),
             tools: tool_names
                 .iter()
@@ -8043,8 +8020,12 @@ mod tests {
         let routes = HashMap::from([("test-provider".to_owned(), route)]);
         let (client_stream, _server_stream) = connected_tcp_stream_pair().await;
         let subc = SubcClient::start(client_stream);
+        let version = CatalogVersion {
+            connection_token: 9,
+            generation: 1,
+        };
         let inner =
-            session_inner_from_desired(&subc, 0, desired(&names), routes, SurfaceMode::Full)
+            session_inner_from_desired(&subc, version, desired(&names), routes, SurfaceMode::Full)
                 .expect("the desired session should compose");
         let state = test_session_state(inner);
         for tool in state.exposed_tools() {
@@ -8061,7 +8042,7 @@ mod tests {
         // still has to hold; here it is checked against the dispatcher's own arms.
         let search_inner = session_inner_from_desired(
             &subc,
-            0,
+            version,
             desired(&names),
             HashMap::new(),
             SurfaceMode::Search,
@@ -8073,7 +8054,7 @@ mod tests {
             // this half tests the advertised set rather than the composer.
             Err(_) => SessionInner {
                 surface_mode: SurfaceMode::Search,
-                catalog_generation: 0,
+                catalog_version: None,
                 routes: HashMap::new(),
                 tools: Vec::new(),
                 bindings: HashMap::new(),
@@ -8658,6 +8639,43 @@ mod tests {
             (cancel.header.ty, cancel.header.channel, cancel.header.corr),
             (FrameType::Cancel, stalled_route.channel, stalled_corr)
         );
+    }
+
+    #[tokio::test]
+    async fn requests_to_the_service_are_sent_without_delay() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let info = ConnectionInfo {
+            schema: SCHEMA_VERSION,
+            wire_version: None,
+            endpoints: vec![Endpoint {
+                host: "127.0.0.1".to_owned(),
+                port: listener.local_addr().unwrap().port(),
+            }],
+            key: vec![0x42; subc_transport::KEY_LEN],
+            daemon_id: generate_daemon_id().unwrap(),
+            pid: process::id(),
+            daemon_ver: "test".to_owned(),
+        };
+        let path = env::temp_dir().join(format!("subc-mcp-nodelay-{}.json", hex(&info.daemon_id)));
+        connection_file::write_atomic(&path, &info).unwrap();
+        let service = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            authenticate_server(
+                &mut stream,
+                &info.key,
+                &info.daemon_id,
+                &info.daemon_ver,
+                AUTH_DEADLINE,
+            )
+            .await
+            .unwrap();
+        };
+        let (stream, ()) = tokio::join!(
+            connect_authenticated(&path, ConnectionService::Gateway),
+            service
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(stream.unwrap().nodelay().unwrap());
     }
 
     #[tokio::test]

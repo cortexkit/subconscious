@@ -173,7 +173,8 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
         if module.is_none() {
             daemon_build(&observation.facts)
         } else {
-            let digest = crate::setup::install_journal::files::program_digest(self.module_image)?;
+            let digest =
+                crate::setup::install_journal::files::remembered_program_digest(self.module_image)?;
             module_build(
                 self.expected_declaration,
                 &observation.facts,
@@ -670,7 +671,11 @@ mod tests {
                     return Ok(runtime::CommandResult {
                         success: true,
                         exit_code: Some(0),
-                        stdout: "state = running\nStatus: Running".into(),
+                        stdout: if runtime::asks_for_windows_task_state(program, args) {
+                            "Running".into()
+                        } else {
+                            "state = running".into()
+                        },
                         ..Default::default()
                     });
                 }

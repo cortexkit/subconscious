@@ -8,7 +8,8 @@ hub = "--hub" in sys.argv
 args = [arg for arg in sys.argv[1:] if arg != "--hub"]
 assert args[0] == "-c"
 with open(args[1], encoding="utf-8") as config_file:
-    config = json.load(config_file)
+    # Its settings are the last line. A `listen` line before them is what the wrapper reads.
+    config = json.loads(config_file.read().splitlines()[-1])
 
 
 def send(kind, **members):
@@ -18,6 +19,10 @@ def send(kind, **members):
 def record(frame):
     if config.get("lifecycle"):
         frame["process_id"] = os.getpid()
+        if "hub_listener" in frame:
+            # NATS reads its configuration when the listener arrives.
+            with open(args[1], encoding="utf-8") as config_file:
+                frame["config"] = config_file.read().splitlines()[0]
     with open(config["events"], "a", encoding="utf-8") as events:
         events.write(json.dumps(frame) + "\n")
 

@@ -3,7 +3,7 @@
 //! synced copy of the previous file.
 
 use super::{is_reparse_point, sync_parent, Action, CleanupRefusal, FileStep, Journal, Step};
-use crate::setup::bootstrap_error::BootstrapError;
+use crate::setup::{bootstrap_error::BootstrapError, known_digests};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -18,6 +18,9 @@ pub(in crate::setup) enum Kind {
     File,
     Inventory,
 }
+
+/// How a step looks at a file: with [`digest`] or [`remembered_digest`].
+type Look = fn(&Path) -> Result<Option<String>, String>;
 
 pub(in crate::setup) enum Content<'a> {
     Bytes(&'a [u8], u32),
@@ -43,7 +46,7 @@ pub(in crate::setup) fn place_local(
     target: &Path,
     content: Content<'_>,
 ) -> Result<(), String> {
-    let file = describe(journal, target, &content)?;
+    let file = describe(journal, target, &content, remembered_digest)?;
     let index = journal.prepare_local(Step {
         target: target.to_owned(),
         action: Action::File(file),
@@ -67,7 +70,7 @@ fn act_bootstrap(
 ) -> Result<(), BootstrapError> {
     let step = journal.step(index);
     let file = step.action.file().expect("placement prepared a file step");
-    perform(journal.id(), &step.target, file, content)
+    perform(journal.id(), &step.target, file, content, digest)
 }
 
 pub(super) fn create_only(
@@ -232,7 +235,7 @@ pub(super) fn prepare(
     kind: Kind,
     content: &Content<'_>,
 ) -> Result<usize, String> {
-    let file = describe(journal, target, content)?;
+    let file = describe(journal, target, content, remembered_digest)?;
     journal.prepare(Step {
         target: target.to_owned(),
         action: match kind {
@@ -261,12 +264,13 @@ fn describe(
     journal: &Journal,
     target: &Path,
     content: &Content<'_>,
+    look: Look,
 ) -> Result<FileStep, BootstrapError> {
-    let before = digest(target).map_err(BootstrapError::local)?;
+    let before = look(target).map_err(BootstrapError::local)?;
     let after = match content {
         Content::Bytes(bytes, _) => Some(format!("{:x}", Sha256::digest(bytes))),
         Content::File(path) => Some(
-            digest(path)
+            look(path)
                 .map_err(BootstrapError::local)?
                 .ok_or_else(|| refusal(path, "candidate is missing"))?,
         ),
@@ -292,13 +296,14 @@ fn describe(
 pub(super) fn act(journal: &Journal, index: usize, content: Content<'_>) -> Result<(), String> {
     let step = journal.step(index);
     let file = step.action.file().expect("placement prepared a file step");
-    perform(journal.id(), &step.target, file, content).map_err(String::from)
+    let look = remembered_digest;
+    perform(journal.id(), &step.target, file, content, look).map_err(String::from)
 }
 
 pub(super) fn retain_previous(journal: &Journal, index: usize) -> Result<(), String> {
     let step = journal.step(index);
     let file = step.action.file().expect("placement prepared a file step");
-    verify_digest(&step.target, &file.before)?;
+    verify_with(&step.target, &file.before, remembered_digest)?;
     if !owned_stage(journal.id(), &file.staging_directory)? {
         create_stage(journal.id(), &file.staging_directory)?;
     }
@@ -314,7 +319,7 @@ pub(in crate::setup) fn bootstrap(
     first_install_sha256: Option<&str>,
 ) -> Result<(), BootstrapError> {
     let content = Content::File(source);
-    let file = describe(journal, target, &content)?;
+    let file = describe(journal, target, &content, digest)?;
     if let Some(expected) = first_install_sha256 {
         if file.before.is_some() {
             return Err(BootstrapError::new(
@@ -354,8 +359,9 @@ fn perform(
     target: &Path,
     file: &FileStep,
     content: Content<'_>,
+    look: Look,
 ) -> Result<(), BootstrapError> {
-    let actual = digest(target).map_err(BootstrapError::local)?;
+    let actual = look(target).map_err(BootstrapError::local)?;
     let gap = replacement_gap(id, target, file, &actual).map_err(BootstrapError::local)?;
     if actual != file.before && !gap {
         return Err(refusal(target, "file changed after write-ahead"));
@@ -376,13 +382,15 @@ fn perform(
             }
         }
         verify_digest(staged, &file.after)?;
+        #[cfg(test)]
+        remembered_tests::before_replacing(target);
         if moves_mapped_image(target) && file.before.is_some() {
             let previous = file
                 .previous
                 .as_deref()
                 .ok_or_else(|| refusal(target, "missing previous image location"))?;
             if !gap {
-                verify_digest(target, &file.before)?;
+                verify_with(target, &file.before, look)?;
                 move_out(target, previous, Some(&file.before))?;
             }
             #[cfg(feature = "test-support")]
@@ -399,12 +407,12 @@ fn perform(
             }
             return Ok(());
         }
-        verify_digest(target, &file.before)?;
+        verify_with(target, &file.before, look)?;
         #[cfg(test)]
         super::bootstrap::desktop::tests::fail_publication(target)?;
         replace(staged, target, Some(&file.before))?;
     } else if let Some(previous) = &file.previous {
-        verify_digest(target, &file.before)?;
+        verify_with(target, &file.before, look)?;
         move_out(target, previous, Some(&file.before))?;
     }
     Ok(())
@@ -499,7 +507,7 @@ pub(in crate::setup) fn verify(step: &Step) -> Result<bool, String> {
         // inspect or try to replay that writer's destination at commit.
         return Ok(true);
     }
-    if digest(&step.target)? != file.after {
+    if remembered_digest(&step.target)? != file.after {
         return Ok(false);
     }
     if moves_mapped_image(&step.target) && file.after.is_some() {
@@ -531,7 +539,7 @@ pub(in crate::setup) fn replay(id: &str, step: &Step) -> Result<(), String> {
         Action::Inventory { contents, mode, .. } => Content::Bytes(contents.as_bytes(), *mode),
         _ => Content::Absent,
     };
-    perform(id, &step.target, file, content).map_err(String::from)
+    perform(id, &step.target, file, content, digest).map_err(String::from)
 }
 
 pub(in crate::setup) fn restore(id: &str, step: &Step) -> Result<(), String> {
@@ -915,7 +923,28 @@ pub(in crate::setup) fn program_digest(path: &Path) -> Result<Option<String>, St
     digest(&crate::setup::app_bundle::program_file(path))
 }
 
+/// [`program_digest`], but of an unchanged file that was read before.
+pub(in crate::setup) fn remembered_program_digest(path: &Path) -> Result<Option<String>, String> {
+    remembered_digest(&crate::setup::app_bundle::program_file(path))
+}
+
+/// The digest of the bytes in the file now.
 pub(in crate::setup) fn digest(path: &Path) -> Result<Option<String>, String> {
+    digest_by(path, known_digests::read)
+}
+
+/// The digest of the file, without reading it if this process has read it
+/// before and nobody has changed it since. This is for a look whether a file
+/// changed between two steps. What was just copied or published, and what an
+/// undo brings back, needs [`digest`].
+pub(in crate::setup) fn remembered_digest(path: &Path) -> Result<Option<String>, String> {
+    digest_by(path, known_digests::recall)
+}
+
+fn digest_by(
+    path: &Path,
+    hash: fn(&Path, &mut fs::File) -> io::Result<String>,
+) -> Result<Option<String>, String> {
     let Some(mut fd) = file_op(
         path,
         "open for digest",
@@ -932,13 +961,17 @@ pub(in crate::setup) fn digest(path: &Path) -> Result<Option<String>, String> {
     else {
         return Ok(None);
     };
-    let mut hash = Sha256::new();
-    io::copy(&mut fd, &mut hash).map_err(|error| refusal(path, error))?;
-    Ok(Some(format!("{:x}", hash.finalize())))
+    hash(path, &mut fd)
+        .map(Some)
+        .map_err(|error| refusal(path, error).to_string())
 }
 
 fn verify_digest(path: &Path, expected: &Option<String>) -> Result<(), BootstrapError> {
-    if digest(path).map_err(BootstrapError::local)? != *expected {
+    verify_with(path, expected, digest)
+}
+
+fn verify_with(path: &Path, expected: &Option<String>, look: Look) -> Result<(), BootstrapError> {
+    if look(path).map_err(BootstrapError::local)? != *expected {
         return Err(refusal(
             path,
             "file does not have the digest recorded in the journal",
@@ -1226,6 +1259,9 @@ mod retry_tests {
         assert!(!moved.exists());
     }
 }
+
+#[cfg(test)]
+mod remembered_tests;
 
 #[cfg(test)]
 mod create_only_tests {

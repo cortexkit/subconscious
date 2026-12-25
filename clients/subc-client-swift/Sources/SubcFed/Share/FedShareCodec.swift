@@ -57,6 +57,7 @@ public enum FedShareCodec {
                                                      ledgerEpoch: ledgerEpoch, connectionAttemptID: nil)
         var fields = ordinary.header.dictionary
         fields["session_kind"] = .string("share")
+        fields["app_version"] = nil
         if requestV2 {
             fields["features"] = .array(Array(Set(policy.features + [feature, v2Feature])).sorted().map(FedJSONValue.string))
         }

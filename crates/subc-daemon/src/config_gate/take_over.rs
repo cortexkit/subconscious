@@ -31,7 +31,8 @@ pub(super) struct RunningStart {
     connection: Option<ConnectionId>,
     /// The digest of the settings that were compared.
     given: Option<[u8; 32]>,
-    /// The process proven to run the approved program, and that program.
+    /// The process proven at its launch to run a release, and that program.
+    /// `runs_approved_file` compares it with the approved file.
     release: Option<(Weak<SpawnAuthorityRecord>, CapturedProgram)>,
 }
 
@@ -94,15 +95,15 @@ impl RuntimeOwner {
                     given: connection
                         .and_then(|connection| state.delivery.first_view(connection))
                         .and_then(settings_digest),
-                    release: approved_release(&records, module, &inputs),
+                    release: proven_release(&records, module, &inputs),
                 };
                 (module.to_owned(), start)
             })
             .collect()
     }
 
-    /// Whether the approval found that `process` runs what is approved, with
-    /// settings that need no start.
+    /// Whether the approval found a proof of what `process` runs, and settings
+    /// that need no start.
     pub(crate) fn judged_running(&self, process: &RunningProcess) -> Result<bool> {
         let state = self.lock()?;
         Ok(state
@@ -178,23 +179,22 @@ impl RunningStart {
     }
 }
 
-/// The running process of `module` that was proven to run the approved program.
-fn approved_release(
+/// The running process of `module` that was proven to run a release, if the
+/// approval names no other file than the program.
+fn proven_release(
     records: &[(Arc<SpawnAuthorityRecord>, delivery::MarkAdmission)],
     module: &str,
     inputs: &[&CapturedInput],
 ) -> Option<(Weak<SpawnAuthorityRecord>, CapturedProgram)> {
     // A process may have read its other program files before they were
     // replaced. Nobody can say that afterwards.
-    let [program] = inputs else {
+    if inputs.len() != 1 {
         return None;
-    };
-    let approved_sha256 = program.program_member("raw")?.strip_prefix("sha256:")?;
+    }
     records
         .iter()
         .filter(|(record, _)| record.module_id() == module)
         .find_map(|(record, _)| Some((Arc::downgrade(record), record.proven_release()?)))
-        .filter(|(_, program)| program.hex_digest() == approved_sha256)
 }
 
 /// Whether everything that `module` reads only at its start is as approved. A

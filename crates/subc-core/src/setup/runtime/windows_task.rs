@@ -1,4 +1,4 @@
-//! The name of the Task Scheduler task that starts CortexKit for this account.
+//! The Task Scheduler task that starts CortexKit for this account: its name and its state.
 //!
 //! Task names belong to the whole computer. The first account to set CortexKit up gets
 //! the usual name; every other account gets one that ends with its own SID (Windows security identifier).
@@ -15,8 +15,77 @@ const FILE_NOT_FOUND: u32 = 0x8007_0002;
 const PATH_NOT_FOUND: u32 = 0x8007_0003;
 const ACCESS_DENIED: u32 = 0x8007_0005;
 
+fn failed_with(result: &CommandResult, codes: &[u32]) -> bool {
+    result
+        .exit_code
+        .is_some_and(|code| codes.contains(&code.cast_unsigned()))
+}
+
+/// Whether a failed `schtasks /HRESULT` says that the task isn't there. It says "path not
+/// found" when only another account still has a task in the folder.
+pub(super) fn is_missing(result: &CommandResult) -> bool {
+    failed_with(result, &[FILE_NOT_FOUND, PATH_NOT_FOUND])
+}
+
+pub(super) fn is_access_denied(result: &CommandResult) -> bool {
+    failed_with(result, &[ACCESS_DENIED])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    Missing,
+    NotRunning,
+    Running,
+}
+
+/// Whether the task runs. `schtasks` prints that in the language of Windows, so this asks
+/// PowerShell, which names the states the same everywhere. Each call starts it, and that
+/// takes half a second or more.
+///
+/// Where a company's policy keeps PowerShell from answering, this is an error and never a
+/// guess. Setup couldn't download anything there either.
+pub(crate) fn state(runner: &mut (impl CommandRunner + ?Sized)) -> Result<State, String> {
+    let (folder, name) = path_and_name();
+    state_at(folder, name, runner)
+}
+
+pub(super) fn state_at(
+    folder: &str,
+    name: &str,
+    runner: &mut (impl CommandRunner + ?Sized),
+) -> Result<State, String> {
+    let could_not = |why: &str| {
+        format!("Windows PowerShell couldn't read the state of the CortexKit task: {why}")
+    };
+    // A missing command is an "object not found", too, so the error is known by its id.
+    let script = format!(
+        "$ErrorActionPreference='Stop'; try {{ [string](Get-ScheduledTask -TaskPath '{folder}' -TaskName '{name}').State }} catch {{ if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') {{ 'Missing' }} else {{ throw }} }}"
+    );
+    let args = [
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        script,
+    ];
+    let result = runner
+        .run("powershell.exe", &args)
+        .map_err(|error| could_not(&error))?;
+    if !result.success {
+        return Err(could_not(&result.explanation()));
+    }
+    match result.stdout.trim() {
+        "Running" => Ok(State::Running),
+        "Ready" | "Disabled" | "Queued" => Ok(State::NotRunning),
+        "Missing" => Ok(State::Missing),
+        _ => Err(could_not(&format!(
+            "it answered {:?}",
+            result.explanation()
+        ))),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
-enum Owner {
+pub(super) enum Owner {
     ThisAccount,
     /// Windows refuses to show another account's task, or even its folder, to a normal
     /// user. An administrator can read it, so its principal is compared as well.
@@ -69,7 +138,7 @@ fn choose_name(runner: &mut impl CommandRunner, sid: &str, user: &str) -> String
     }
 }
 
-fn owner(runner: &mut impl CommandRunner, name: &str, sid: &str, user: &str) -> Owner {
+pub(super) fn owner(runner: &mut impl CommandRunner, name: &str, sid: &str, user: &str) -> Owner {
     // SystemCommandRunner decodes the XML by the last argument.
     let args = ["/Query", "/HRESULT", "/TN", name, "/XML"].map(str::to_owned);
     let Ok(result) = runner.run("schtasks.exe", &args) else {
@@ -97,7 +166,6 @@ fn refusal(result: &CommandResult) -> Owner {
     match result.exit_code.map(i32::cast_unsigned) {
         Some(FILE_NOT_FOUND) => Owner::Nobody,
         Some(PATH_NOT_FOUND | ACCESS_DENIED) => Owner::AnotherAccount,
-        _ if super::is_access_denied(&result.explanation()) => Owner::AnotherAccount,
         _ => Owner::Unknown,
     }
 }
@@ -112,6 +180,16 @@ fn principal(xml: &str) -> Option<String> {
         .children()
         .find(|node| node.tag_name().name() == "UserId")?;
     Some(user.text()?.trim().to_owned())
+}
+
+/// For the stand-ins of Windows in tests: whether this command asks for the state.
+#[cfg(test)]
+pub(crate) fn asks_for_state(program: &str, args: &[impl AsRef<str>]) -> bool {
+    program == "powershell.exe"
+        && args.last().is_some_and(|script| {
+            let script = script.as_ref();
+            script.contains("Get-ScheduledTask ") && script.contains(").State }")
+        })
 }
 
 #[cfg(test)]
@@ -203,7 +281,8 @@ mod tests {
                 ABSENT,
                 OWN,
             ),
-            (Refused(1, "ERROR: Access is denied."), ABSENT, OWN),
+            // The words never count: without a code there is no answer.
+            (Refused(1, "ERROR: Access is denied."), ABSENT, USUAL_NAME),
             // The other account has removed CortexKit; this one keeps its name.
             (ABSENT, Task(SID), OWN),
             // No answer: use the usual name, and let the next command report the reason.
@@ -224,5 +303,58 @@ mod tests {
     #[test]
     fn the_name_splits_into_the_folder_and_the_task_in_it() {
         assert_eq!(path_and_name(), ("\\CortexKit\\", "subc-daemon"));
+    }
+
+    #[test]
+    fn the_state_comes_from_its_name_and_never_from_translated_text() {
+        struct PowerShell(bool, &'static str);
+        impl CommandRunner for PowerShell {
+            fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+                assert_eq!(program, "powershell.exe");
+                let script = args.last().unwrap();
+                assert!(
+                    script.contains(
+                        "Get-ScheduledTask -TaskPath '\\CortexKit\\' -TaskName 'subc-daemon'"
+                    ),
+                    "{script}"
+                );
+                let text = self.1.to_owned();
+                let (stdout, stderr) = if self.0 {
+                    (text, String::new())
+                } else {
+                    (String::new(), text)
+                };
+                Ok(CommandResult {
+                    success: self.0,
+                    exit_code: Some(i32::from(!self.0)),
+                    stdout,
+                    stderr,
+                })
+            }
+        }
+        for (answer, expected) in [
+            ("Running\r\n", State::Running),
+            ("Ready\r\n", State::NotRunning),
+            ("Disabled\r\n", State::NotRunning),
+            ("Queued\r\n", State::NotRunning),
+            ("Missing\r\n", State::Missing),
+        ] {
+            assert_eq!(state(&mut PowerShell(true, answer)), Ok(expected));
+        }
+        for (success, answer) in [
+            // What `schtasks` prints on a German and a French Windows.
+            (true, "Status:        Wird ausgef\u{fc}hrt\r\n"),
+            (true, "Statut:        En cours d'ex\u{e9}cution\r\n"),
+            (true, "Unknown\r\n"),
+            (true, ""),
+            // Not a missing task: a policy took the command away.
+            (
+                false,
+                "Get-ScheduledTask : Die Benennung wurde nicht erkannt.",
+            ),
+        ] {
+            let error = state(&mut PowerShell(success, answer)).unwrap_err();
+            assert!(error.contains("PowerShell couldn't read"), "{error}");
+        }
     }
 }

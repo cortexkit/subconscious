@@ -610,25 +610,19 @@ impl FrozenReview {
                 name.to_owned(),
             )
         } else {
-            let name = binding
-                .operator_app
-                .as_ref()
-                .filter(|stamp| stamp.app.app == "alfonso-desktop")
-                .map_or_else(
-                    || match &binding.principal {
-                        Principal::Direct => program_on(&review_computer_name(
-                            #[cfg(test)]
-                            fixture.as_ref(),
-                        )),
-                        Principal::Reserved { module_id } => {
-                            module_prompt_name(module_id, names.opener_display_name)
-                                .unwrap_or(GENERIC_MODULE_PROMPT_NAME)
-                                .to_owned()
-                        }
-                        Principal::Unverified => unreachable!("permission checked"),
-                    },
-                    |_| "Alfonso Desktop".to_owned(),
-                );
+            let name = match &binding.principal {
+                Principal::Direct if names.is_alfonso(binding) => "Alfonso Desktop".to_owned(),
+                Principal::Direct => program_on(&review_computer_name(
+                    #[cfg(test)]
+                    fixture.as_ref(),
+                )),
+                Principal::Reserved { module_id } => {
+                    module_prompt_name(module_id, names.opener_display_name)
+                        .unwrap_or(GENERIC_MODULE_PROMPT_NAME)
+                        .to_owned()
+                }
+                Principal::Unverified => unreachable!("permission checked"),
+            };
             (ReviewTarget::Local, name)
         };
         Self::freeze(

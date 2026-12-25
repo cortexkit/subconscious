@@ -12,12 +12,13 @@ use crate::config_store::{
 
 use super::{edits, PreparedPlan, RuntimeOwner};
 use crate::config_gate::{
+    approved_edits,
     capture::{parse_layer, CONFIG_FILE_LIMIT},
     capture_plan::{self, CaptureAuthority, CapturePlan},
     program,
     project_layers::ProjectLayerSchema,
     project_registry::{
-        layer_path, RegistryProject, RegistryRevision, RegistryRoot, RegistryScope,
+        layer_path, FileWritten, RegistryProject, RegistryRevision, RegistryRoot, RegistryScope,
     },
     reviewed_build, GateError, GateSnapshot, InputKey, Result,
 };
@@ -454,6 +455,17 @@ fn plan_module<'a>(
                 root_identity,
                 relative_path: PathBuf::from(".cortexkit").join(format!("{module}.jsonc")),
             };
+            // Without settings approval the plan writes only over the file that
+            // it was made from.
+            let planned = if unstamped {
+                Vec::new()
+            } else {
+                approved_edits::planned(
+                    location.file.as_ref().map(|file| file.bytes.as_slice()),
+                    baseline,
+                    edits_for_file,
+                )?
+            };
             Ok((
                 target,
                 expected,
@@ -461,10 +473,11 @@ fn plan_module<'a>(
                 baseline.is_some()
                     && matches!(on_disk, ExpectedProjectFile::Absent)
                     && prior.is_none(),
+                planned,
             ))
         })();
         match staged {
-            Ok((target, expected, bytes, missing_approved)) => {
+            Ok((target, expected, bytes, missing_approved, edits)) => {
                 proposed.insert(path.clone(), bytes.clone());
                 plan.witnesses.inputs.insert(
                     capture_plan::file_key(module, path),
@@ -475,6 +488,7 @@ fn plan_module<'a>(
                     expected,
                     bytes,
                     missing_approved,
+                    edits,
                 });
             }
             Err(error) if error.code == "config_unavailable" => return Err(error),
@@ -767,7 +781,7 @@ impl RuntimeOwner {
         intent: crate::config_store::ProjectWriteBackIntent,
         settings: Option<crate::control::upgrade_in_place::SettingsPermit>,
         fleet: Option<crate::config_gate::fleet::binding::HoldRequest>,
-    ) -> Result<crate::config_gate::root_io::RootIoJob<Result<()>>> {
+    ) -> Result<crate::config_gate::root_io::RootIoJob<Result<FileWritten>>> {
         let pool = self.capturer.projects.root_io().ok_or_else(|| {
             GateError::new("config_unavailable", "registry root I/O is unavailable")
         })?;
@@ -831,10 +845,8 @@ impl RuntimeOwner {
                 })
                 .await;
             if let Ok(Some(job)) = job {
-                if matches!(job.wait().await, Ok(Ok(()))) {
-                    let _ = self
-                        .record_project_write_adoptions(BTreeMap::from([(path, generation)]))
-                        .await;
+                if let Ok(Ok(written)) = job.wait().await {
+                    let _ = self.record_project_write(path, generation, written).await;
                 }
             }
         }
@@ -842,6 +854,30 @@ impl RuntimeOwner {
         if let Some(waiter) = self.project_write_waiter_done.lock().unwrap().take() {
             let _ = waiter.send(());
         }
+    }
+
+    pub(super) async fn record_project_write(
+        self: &Arc<Self>,
+        path: PathBuf,
+        generation: u64,
+        written: FileWritten,
+    ) -> Result<()> {
+        if written == FileWritten::Approved {
+            return self
+                .record_project_write_adoptions(BTreeMap::from([(path, generation)]))
+                .await;
+        }
+        self.on_blocking(move |owner| {
+            if owner
+                .lock()?
+                .store
+                .end_project_write_back(&path, generation)?
+            {
+                owner.notify_delivery_changed();
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub(in crate::config_gate) async fn record_project_write_adoptions(

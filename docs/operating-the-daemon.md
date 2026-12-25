@@ -725,6 +725,22 @@ approved re-stamp through the desktop app, or an OS-approved unstamp, which asks
 to turn off Settings protection. Restore denied key access before
 either exit can write a sealed store.
 
+A full disk doesn't lead to recovery. While the approved store can't be written, whatever
+would change it fails with `config_store_io` and the reason of the system, for
+example "No space left on device", and nothing of it is approved. The approved
+settings stay in force, modules keep running, and new sessions work. A module
+whose start has to record something waits and shows as restarting. Free some
+space and repeat the step; the daemon needs no restart. An approval that was
+stored before the disk was full, but whose settings file couldn't be written,
+is written into the file later without another question.
+
+The same code says that the store or its keychain item couldn't be read for a
+check, for example because the daemon had no free file handle or the keychain was
+locked. That refuses only the one request, and the next one checks again. A
+store that was read and isn't what the daemon wrote, or a keychain item that is gone or
+doesn't match, still means recovery. A read that fails while the daemon starts
+does so too, until its next start.
+
 The keys and their limits are in [`daemon-config.md`](daemon-config.md).
 
 

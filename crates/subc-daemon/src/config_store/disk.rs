@@ -76,16 +76,43 @@ pub(super) fn fingerprint(path: &Path) -> io::Result<Option<Fingerprint>> {
     }))
 }
 
-pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    /// The system didn't hand over the file. Nothing is known about it.
+    Io(io::Error),
+    /// This isn't a file that the store wrote.
+    Refused(String),
+}
+impl ReadError {
+    fn refused(detail: impl ToString) -> Self {
+        Self::Refused(detail.to_string())
+    }
+}
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Refused(detail) => f.write_str(detail),
+        }
+    }
+}
+impl From<io::Error> for ReadError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
     let mut file = match subc_os::open_regular_nofollow(path) {
         Ok(file) => file,
         Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(None)
         }
-        Err(error) => return Err(io::Error::other(error)),
+        Err(subc_os::OpenRegularError::Io(error)) => return Err(ReadError::Io(error)),
+        Err(error) => return Err(ReadError::refused(error)),
     };
     if file.metadata()?.len() > STORE_BYTE_LIMIT as u64 {
-        return Err(io::Error::other(
+        return Err(ReadError::refused(
             "store exceeds the 64 MiB STORE_BYTE_LIMIT",
         ));
     }
@@ -94,21 +121,26 @@ pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
         use std::os::unix::fs::MetadataExt;
         let meta = file.metadata()?;
         if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "store must be owner-only",
-            ));
+            return Err(ReadError::refused("store must be owner-only"));
         }
     }
     #[cfg(windows)]
-    subc_os::windows_acl::verify_owner_only(&file)?;
+    subc_os::windows_acl::verify_owner_only(&file).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            ReadError::refused(error)
+        } else {
+            ReadError::Io(error)
+        }
+    })?;
     let mut bytes = Vec::new();
     (&mut file)
         .take(STORE_BYTE_LIMIT as u64)
         .read_to_end(&mut bytes)?;
     let length = file.metadata()?.len();
     if length > STORE_BYTE_LIMIT as u64 || length != bytes.len() as u64 {
-        return Err(io::Error::other("store changed or exceeded its read limit"));
+        return Err(ReadError::refused(
+            "store changed or exceeded its read limit",
+        ));
     }
     Ok(Some(bytes))
 }

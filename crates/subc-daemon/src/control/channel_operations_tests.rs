@@ -687,10 +687,12 @@ async fn channel_operations_refuse_consumer_claims_and_exited_spawns() {
     // both kinds of connection with its own code.
     for op in registration_operations() {
         for net in &mut consumers {
-            let expected = if op == "claim.mint" {
-                error_codes::CLAIM_MINT_NOT_ALLOWED
-            } else {
-                CLAIM_OPERATION_NOT_ALLOWED
+            let expected = match op {
+                "claim.mint" => error_codes::CLAIM_MINT_NOT_ALLOWED,
+                // These connections may ask as any client may. This service
+                // has no signing key list, so it answers them like a client.
+                "trust.keys_get" => "unknown_control_op",
+                _ => CLAIM_OPERATION_NOT_ALLOWED,
             };
             assert_eq!(code(&ask(net, operation_body(op)).await), expected, "{op}");
         }

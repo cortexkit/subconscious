@@ -82,6 +82,7 @@ fn test_settings() -> LifecycleSettings {
         spawn_attempt_budget: 3,
         spawn_retry_cooldown: Duration::from_secs(60),
         eviction_grace: Duration::ZERO,
+        ping_answer_budget: Duration::from_millis(200),
         idle_ttl_override: Some(Duration::ZERO),
     }
 }
@@ -161,6 +162,34 @@ async fn evict_after_test_ttl(handler: &AdapterHandler, expected_evictions: u64)
     panic!("idle eviction count did not reach {expected_evictions}");
 }
 
+async fn remove_all_servers(handler: &AdapterHandler) {
+    use subc_client_rs::{
+        config::{ConfigStatus, ConfigView},
+        ModuleHandler,
+    };
+    let view = ConfigView::new(
+        1,
+        json!({"servers": {}}),
+        BTreeMap::new(),
+        vec![],
+        ConfigStatus::Active,
+    );
+    handler.config_apply(view).await.unwrap();
+}
+
+/// Waits until no child is left. A child ends in the background, after its last
+/// caller got its reply.
+async fn wait_for_no_children(handler: &AdapterHandler) {
+    let gone = async {
+        while handler.metrics().snapshot()["children_live"] != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), gone)
+        .await
+        .expect("every child must be ended");
+}
+
 #[tokio::test]
 async fn real_stdio_child_is_lazily_spawned_isolated_and_resolved_again_after_idle_shed() {
     let resolver = Arc::new(RotatingResolver::new("first-secret"));
@@ -201,6 +230,7 @@ async fn real_stdio_child_is_lazily_spawned_isolated_and_resolved_again_after_id
     assert!(!child_environment.contains_key("SUBC_LAUNCH_NONCE"));
 
     evict_after_test_ttl(&handler, 1).await;
+    assert_eq!(handler.metrics().snapshot()["idle_evictions_total"], 1);
 
     resolver.rotate("second-secret");
     let second = call(
@@ -214,7 +244,6 @@ async fn real_stdio_child_is_lazily_spawned_isolated_and_resolved_again_after_id
     assert_eq!(second["payload"]["environment"]["TAGGED"], "second-secret");
     assert_ne!(first["payload"]["pid"], second["payload"]["pid"]);
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 2);
-    assert_eq!(handler.metrics().snapshot()["idle_evictions_total"], 1);
     assert_eq!(resolver.calls(), 2);
 
     evict_after_test_ttl(&handler, 2).await;
@@ -289,9 +318,8 @@ async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behin
         }
     }
 
-    // The first call wedges inside the child; the second starts while the
-    // first is still waiting, so it can only complete if the wedged wait ends
-    // and releases the per-server lane.
+    // The first call wedges inside the child, and the second begins while the
+    // first is still waiting. Each must end at its own deadline.
     let (first, second) = tokio::join!(
         tokio::time::timeout(
             Duration::from_secs(60),
@@ -309,19 +337,14 @@ async fn wedged_child_call_ends_at_deadline_and_later_calls_are_not_queued_behin
 
     let (code, _detail) = first.expect("first call must end at the configured deadline, not hang");
     assert_eq!(code, "child_unresponsive");
-    // Its own time ends 100 ms after the first call's, and it gets a new child for
-    // that rest. On a busy computer the rest ends while the child still starts.
-    let (code, _detail) = second.expect("second call must not queue behind the wedged session");
-    assert!(
-        ["child_unresponsive", "initialize_failed"].contains(&code.as_str()),
-        "{code}"
-    );
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    let (code, _detail) = second.expect("second call must not queue behind the wedged one");
+    assert_eq!(code, "child_unresponsive");
+    wait_for_no_children(&handler).await;
 }
 
 #[tokio::test]
 async fn cancelled_call_stops_waiting_on_a_wedged_child() {
-    let handler = AdapterHandler::with_resolver(
+    let handler = Arc::new(AdapterHandler::with_resolver(
         registry(json!({"wedged": {
             "command": fixture_path(),
             "deadline_ms": 60000,
@@ -329,12 +352,12 @@ async fn cancelled_call_stops_waiting_on_a_wedged_child() {
         }})),
         Arc::new(MissingResolver),
         test_settings(),
-    );
-    let metrics = Arc::clone(handler.metrics());
+    ));
+    let caller = Arc::clone(&handler);
     let token = CancellationToken::new();
     let cancel = token.clone();
     let call = tokio::spawn(async move {
-        handler
+        caller
             .route_outcome_with_cancellation(
                 &serde_json::to_vec(&json!({
                     "server": "wedged",
@@ -357,7 +380,7 @@ async fn cancelled_call_stops_waiting_on_a_wedged_child() {
         panic!("cancelled call must end as a refusal: {outcome:?}");
     };
     assert_eq!(code, "child_unresponsive");
-    assert_eq!(metrics.snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
 }
 
 #[tokio::test]
@@ -405,7 +428,7 @@ async fn framing_kill_refusal_fence_names_the_ceiling_and_other_server_remains_l
     assert_eq!(code, "child_framing_error");
     assert_eq!(detail["ceiling_bytes"], 64);
     assert!(detail["observed_bytes"].as_u64().unwrap() > 64);
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
     let normal = call(&handler, "normal", "tools/list", json!({})).await;
     assert_eq!(normal["payload"]["tools"][0]["name"], "fixture");
 
@@ -434,7 +457,7 @@ async fn initialize_error_is_refused_before_tool_dispatch() {
     );
     let (code, _) = refusal(&handler, "fixture", "tools/call").await;
     assert_eq!(code, "initialize_failed");
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
     let frames: Vec<Value> = std::fs::read_to_string(events)
         .unwrap()
         .lines()
@@ -579,7 +602,7 @@ async fn child_exit_after_healthy_window_resets_earlier_failure_streak() {
     assert!(detail["retry_after_ms"].as_u64().unwrap() > 0);
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 6);
     assert_eq!(handler.metrics().snapshot()["spawn_failures_total"], 5);
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
 }
 
 #[tokio::test]
@@ -695,8 +718,10 @@ async fn busy_children_refuse_at_global_capacity() {
         panic!("capacity must refuse: {outcome:?}");
     };
     assert_eq!(code, "child_capacity");
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 8);
+    // A child whose call was cancelled before it was sent stays, idle.
+    remove_all_servers(&handler).await;
+    wait_for_no_children(&handler).await;
 }
 
 #[tokio::test]

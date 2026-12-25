@@ -46,10 +46,23 @@ fn needs_a_person(plan: &PendingPlan) -> bool {
     )
 }
 
+/// Edits that a card would cover if they weren't too many for one.
+fn too_many_for_a_card(plan: &PendingPlan) -> Option<usize> {
+    let changes = plan.view.plan.changeset.fields.len();
+    (changes > CARD_MAX_CHANGES && plan.edits.is_some() && covered_but_for_its_size(plan).is_some())
+        .then_some(changes)
+}
+
 /// What a plan changes, if a card for changed settings files would cover all of
 /// it. A card never covers `subc.jsonc`, a project's own file, or what only the
 /// computer itself may approve.
 fn covered_by_a_card(plan: &PendingPlan) -> Option<Proposal> {
+    (plan.view.plan.changeset.fields.len() <= CARD_MAX_CHANGES)
+        .then(|| covered_but_for_its_size(plan))
+        .flatten()
+}
+
+fn covered_but_for_its_size(plan: &PendingPlan) -> Option<Proposal> {
     let changes = &plan.view.plan.changeset;
     if plan.kind != PlanKind::Change
         || plan.recovery
@@ -58,7 +71,6 @@ fn covered_by_a_card(plan: &PendingPlan) -> Option<Proposal> {
         || plan.desktop_only()
         || !changes.policy_changes.is_empty()
         || !changes.launch_manifests.is_empty()
-        || changes.fields.len() > CARD_MAX_CHANGES
         || plan.changed.is_empty()
         || !plan.changed.iter().all(|key| {
             matches!(
@@ -107,6 +119,18 @@ impl RuntimeOwner {
             .plans
             .get(digest)
             .is_some_and(needs_a_person))
+    }
+
+    /// Refuse a module's plan with more edits than one card can hold.
+    pub(crate) fn check_fits_a_card(&self, digest: &Digest) -> Result<()> {
+        let state = self.lock()?;
+        match current_plan(&state, digest).and_then(too_many_for_a_card) {
+            Some(changes) => Err(GateError::new(
+                subc_protocol::error_codes::APPROVAL_PLAN_TOO_LARGE,
+                format!("This plan changes {changes} settings. A person approves an agent's change on a card, and one card holds at most {CARD_MAX_CHANGES} settings. Nothing was changed. Make a plan for fewer settings at a time."),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The plan's changes, if approval is on and a card would come for all of
@@ -216,6 +240,7 @@ impl RuntimeOwner {
                 bytes,
                 plan_time_digest: None,
                 skipped: false,
+                edits: Vec::new(),
             });
         }
         for write in writes {
@@ -316,6 +341,7 @@ impl RuntimeOwner {
                 parse_layer(&intent.bytes)?;
                 intent.expected = location.expected_file();
                 intent.missing_approved = false;
+                intent.edits.clear();
                 Ok((revisions.clone(), intent))
             })
             .collect()

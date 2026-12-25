@@ -1,0 +1,78 @@
+{
+  "version": 2,
+  "children": [
+    {
+      "module_id": "harness",
+      "pid": 84925,
+      "protocol": "subc",
+      "start_time": 553459,
+      "executable": null,
+      "cgroup_name": "harness_208611740523998120447163958206114873305",
+      "container": {
+        "pgid": null,
+        "created_start_time": 553459,
+        "boot_id": "3f0e9a52-7c55-4a0a-9a0b-2d6a5f1c9e10",
+        "session_id": 77244,
+        "cgroup_path": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/cortexkit-subc.service/daemon/subc-modules/m-harness_5f208611740523998120447163958206114873305"
+      }
+    },
+    {
+      "module_id": "harness",
+      "pid": 84925,
+      "protocol": "subc",
+      "start_time": 553459,
+      "executable": {
+        "device": 2049,
+        "inode": 771001
+      },
+      "cgroup_name": "harness_208611740523998120447163958206114873305",
+      "resume_token_sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+    },
+    {
+      "module_id": "plain",
+      "pid": 84931,
+      "protocol": "subc",
+      "start_time": 553461,
+      "executable": {
+        "device": 2049,
+        "inode": 771001
+      },
+      "cgroup_name": "plain_91740086235517390462851937700412956683",
+      "container": {
+        "pgid": null,
+        "created_start_time": null,
+        "boot_id": "3f0e9a52-7c55-4a0a-9a0b-2d6a5f1c9e10",
+        "session_id": 77244,
+        "cgroup_path": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/cortexkit-subc.service/daemon/subc-modules/m-plain_5f91740086235517390462851937700412956683"
+      },
+      "resume_token_sha256": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+    },
+    {
+      "module_id": "restarted",
+      "pid": 98654,
+      "protocol": "subc",
+      "start_time": 604755,
+      "executable": null,
+      "cgroup_name": "restarted_17750293846610938472650183746529103847",
+      "container": {
+        "pgid": null,
+        "created_start_time": 604755,
+        "boot_id": "3f0e9a52-7c55-4a0a-9a0b-2d6a5f1c9e10",
+        "session_id": 77244,
+        "cgroup_path": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/cortexkit-subc.service/daemon/subc-modules/m-restarted_5f17750293846610938472650183746529103847"
+      }
+    },
+    {
+      "module_id": "restarted",
+      "pid": 102603,
+      "protocol": "subc",
+      "start_time": 611102,
+      "executable": {
+        "device": 2049,
+        "inode": 771001
+      },
+      "cgroup_name": "restarted_17750293846610938472650183746529103847",
+      "resume_token_sha256": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+    }
+  ]
+}

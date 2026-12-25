@@ -1,5 +1,6 @@
 //! Fleet settings on the control plane: `config.fleet_deliver` from the
-//! fleet's key registry module, and the client-side fleet plan and status.
+//! fleet's key registry module, and the client-side fleet plan, status and
+//! renewal.
 
 use super::*;
 use subc_control::config::ConfigEdit;
@@ -101,6 +102,20 @@ impl ControlHandler {
             owner
                 .fleet_status(module_id)
                 .map(|subjects| ConfigControlResponse::FleetStatus { subjects })
+        })
+        .await
+    }
+
+    pub(super) async fn execute_fleet_renew(
+        &self,
+        runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
+        signer: String,
+        after: Option<String>,
+    ) -> std::result::Result<ConfigControlResponse, GateError> {
+        config_work(runtime, ConfigWake::None, move |owner| {
+            owner
+                .fleet_renew(&signer, after.as_deref())
+                .map(|(renewals, next)| ConfigControlResponse::FleetRenew { renewals, next })
         })
         .await
     }
@@ -210,5 +225,46 @@ mod tests {
         }
         // Nothing was recorded: the fleet is still unknown to a planner.
         assert!(runtime.fleet_status(None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fleet_renew_admits_exactly_the_callers_of_fleet_status() {
+        use crate::config_gate::fleet::test_support::{request, MACHINE};
+        let root = cortexkit_test_support::ScratchDir::new("fleet-renew-callers");
+        let runtime = runtime(&root);
+        runtime
+            .fleet_deliver(Some(MACHINE), request(vec![], vec![]))
+            .unwrap();
+        let ops = [
+            json!({"op":"config.fleet_status"}),
+            json!({"op":"config.fleet_renew","signer":"ab".repeat(32)}),
+        ];
+        let answer = |handler: ControlHandler, ctx: RouteCtx, body: serde_json::Value| async move {
+            let body = serde_json::to_vec(&body).unwrap();
+            let request = Frame::build(FrameType::Request, control_flags(), 0, 0, 1, body).unwrap();
+            let replies = handler
+                .handle_control_frame_ingress(&ctx, request, None, false)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&replies[0].body).unwrap()
+        };
+        for module in [None, Some("sample-module")] {
+            let handler = ControlHandler::new(Arc::new(Registry::default()))
+                .with_config_runtime(runtime.clone());
+            let (ctx, _recv) = context(&handler, module);
+            for body in &ops {
+                let reply = answer(handler.clone(), ctx.clone(), body.clone()).await;
+                assert_eq!(reply["op"], body["op"], "{module:?}: {reply}");
+            }
+            let wrong = json!({"op":"config.fleet_renew","signer":"ab"});
+            let reply = answer(handler.clone(), ctx.clone(), wrong).await;
+            assert_eq!(reply["code"], "invalid_params");
+            // Another account on this computer gets neither.
+            handler.observed_peers.lock().unwrap().clear();
+            for body in &ops {
+                let reply = answer(handler.clone(), ctx.clone(), body.clone()).await;
+                assert_eq!(reply["code"], "owner_required", "{module:?}: {reply}");
+            }
+        }
     }
 }

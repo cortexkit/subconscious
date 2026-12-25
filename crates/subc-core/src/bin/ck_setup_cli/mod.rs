@@ -41,6 +41,7 @@ usage:
   ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
   ck setup --uninstall --stream [--dry-run]
   ck setup operator-prompt [--uninstall]
+  ck setup operator-prompt --stream
   ck setup share-keys --with <paired-computer>
   ck setup join
 
@@ -605,10 +606,13 @@ async fn run_setup(
         drop(backend);
         let mut well = true;
         if !request.dry_run {
+            if let Some(answer) = request.computer {
+                setup::remember_computer(answer);
+            }
             let joining = request.computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
                 let recovery_done =
-                    !has_vault || recovery.at_vault_boundary(vault_installed, joining)?;
+                    !has_vault || recovery.at_vault_boundary(vault_installed, request.computer)?;
                 if joining {
                     if may_join && stream.is_none() {
                         // Pairing needs it: a person confirms it on this computer.
@@ -730,7 +734,7 @@ async fn run_setup(
     let replaced = backend.vault_replaced();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
         let existing = vault_installed && !replaced.load(Ordering::Relaxed);
-        recovered_before_join = recovery.at_vault_boundary(existing, joining)?;
+        recovered_before_join = recovery.at_vault_boundary(existing, computer)?;
         Ok(())
     }) {
         presentation::log(format!("setup stopped: {error}"));
@@ -766,6 +770,9 @@ async fn run_setup(
             if !has_vault {
                 computer = computer.or_else(|| ask_computer(session, may_ask));
             }
+        }
+        if let Some(answer) = computer {
+            setup::remember_computer(answer);
         }
         match computer {
             Some(setup::SetupComputer::Additional) => {
@@ -1170,11 +1177,12 @@ fn ask_computer(
         return None;
     }
     session.freeze();
-    let question = ck_ui::setup::Question::new(
+    let mut question = ck_ui::setup::Question::new(
         "Your computers",
         &[ck_hub_setup::HUB_QUESTION],
         &ck_hub_setup::HUB_CHOICES,
     );
+    question.selected = ck_hub_setup::hub_answer_before();
     if let Some(stream) = session.stream() {
         return stream
             .ask(
@@ -1271,7 +1279,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
                 [flag] if flag == "--uninstall" => true,
                 _ => {
                     return Err(CkError::Usage(
-                        "usage: ck setup operator-prompt [--uninstall]".into(),
+                        "usage: ck setup operator-prompt [--uninstall | --stream]".into(),
                     ))
                 }
             };

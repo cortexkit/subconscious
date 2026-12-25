@@ -377,6 +377,20 @@ timestamps from the same session to get the elapsed time in milliseconds:
 catalog body in each direction, including bytes sent in multiple transport
 pieces. They exclude frame headers and transport overhead.
 
+## Telling a computer the app's version
+
+`FedHelloPolicy.appVersion` puts the app's version and build number into the
+hello of ordinary sessions, so that a person can see on their computer which
+build a device runs. Set it from the bundle:
+
+```swift
+var policy = try FedHelloPolicy()
+policy.appVersion = FedAppVersion(version: "1.1", build: "553")
+```
+
+It's only what the app says about itself, and a computer decides nothing by it.
+A computer that doesn't know it ignores it, and share sessions never send it.
+
 ## The hellos and the quantum-safe exchange
 
 A session starts with a hello from each side. The computer sends its hello right

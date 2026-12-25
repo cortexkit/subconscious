@@ -283,6 +283,7 @@ pub fn uninstall<R: CommandRunner>(
 
     remove_desktop_launchers(inventory, &mut report)?;
     super::apply::app_offer::forget_all(inventory);
+    super::apply::joining::forget(inventory);
 
     Ok(report)
 }

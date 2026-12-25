@@ -12,7 +12,7 @@ impl ControlHandler {
     /// Whether the caller belongs to one of the supervised modules, or can't be
     /// placed. The Alfonso app never does, whoever started it, and neither does a
     /// program that it started for the person.
-    async fn caller_is_a_modules(&self, connection: ConnectionId) -> bool {
+    pub(super) async fn caller_is_a_modules(&self, connection: ConnectionId) -> bool {
         if self
             .forwarding
             .module_endpoint_for_connection(connection)
@@ -138,15 +138,19 @@ impl ControlHandler {
     }
 
     /// Leave a module's change in the settings files, unapproved, where it gets
-    /// on the person's next card. None if the plan needs an approval of its own:
-    /// the caller is a person's program, or no card would come for the change.
+    /// on the person's next card. None if no card would come for the change, so
+    /// that the plan needs an approval of its own.
     pub(super) async fn propose_for_a_module(
         &self,
-        connection: ConnectionId,
         runtime: &Arc<RuntimeOwner>,
         digest: &subc_config::Digest,
         settings: Option<super::super::upgrade_in_place::SettingsPermit>,
     ) -> std::result::Result<Option<ConfigControlResponse>, GateError> {
+        let checked = digest.clone();
+        config_work(runtime.clone(), ConfigWake::None, move |owner| {
+            owner.check_fits_a_card(&checked)
+        })
+        .await?;
         let cards_come = self.rescan.is_some()
             && self.operator_app_policy.phone_enabled
             && self.supervisor.is_configured("callosum");
@@ -156,9 +160,6 @@ impl ControlHandler {
         let Some(proposal) = runtime.proposal(digest).await? else {
             return Ok(None);
         };
-        if !self.caller_is_a_modules(connection).await {
-            return Ok(None);
-        }
         runtime.propose(digest.clone(), proposal, settings).await?;
         Ok(Some(ConfigControlResponse::ApplyWaiting(
             subc_control::config::ConfigApplyWaiting::new(),

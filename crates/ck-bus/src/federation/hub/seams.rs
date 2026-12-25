@@ -76,6 +76,9 @@ pub trait HubServer: Send + Sync {
     ) -> Result<Box<dyn ReleaseConnection>, KeyFailure>;
     /// The leaf connections bound to the hub account.
     async fn leaf_count(&self, record: &HubRecord) -> Result<usize, KeyFailure>;
+    /// Lets go of every connection kept for reuse. The hub has moved to other ports, and
+    /// what answers at the old one may be another program.
+    async fn disconnect(&self);
 }
 
 /// A connection that answers release requests while this value lives.

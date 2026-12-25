@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -21,6 +22,7 @@ use tokio::sync::mpsc;
 use super::super::{
     control_flags, parse_client_control_request, ControlHandler, ControlRequestBodyError,
 };
+use super::ModuleEntries;
 use crate::{
     registry::{ConnectionId, Registry},
     router::{FrameSink, OutboundFrame, RouteCtx},
@@ -1034,6 +1036,96 @@ async fn disabling_the_only_provider_of_a_required_capability_reports_a_warning(
             "disabling provider leaves consumer requires:{CAPABILITY} unprovided"
         )]
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn modules_that_cannot_start_do_not_keep_the_other_changes_from_being_applied() {
+    let dir = ScratchDir::new("rescan-checked-failures");
+    let rig = Rig::new(&dir.join("subc.jsonc"), "rescan-checked-failures");
+    let sleeps = |enabled: bool| json!({"program": "/bin/sleep", "args": ["60"], "protocol": "none", "enabled": enabled});
+    rig.write(&doc(json!({
+        "a-broken": entry(false), "b-good": sleeps(false), "c-off": sleeps(true),
+        "d-broken": entry(false), "e-removed": sleeps(true),
+    })));
+    rig.apply_file().await;
+    let logged = rig.config_change_count().await;
+
+    let next = doc(json!({
+        "a-broken": entry(true), "b-good": sleeps(true), "c-off": sleeps(false),
+        "d-broken": entry(true), "f-new": sleeps(true),
+    }));
+    let expect = rig.preview(&next).await.unwrap().expect.unwrap();
+    rig.write(&next);
+    let reply = rig
+        .send(ClientControlRequest::SupervisorRescanChecked {
+            preview: false,
+            candidate: None,
+            expect: Some(expect),
+        })
+        .await;
+    assert_eq!(reply.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body["code"], "rescan_failed");
+    // The message names each module that failed, with its reason, and no other.
+    let message = body["message"].as_str().unwrap();
+    let failures = message.split("; ").collect::<Vec<_>>();
+    assert_eq!(failures.len(), 2, "{message}");
+    for (failure, module) in failures.iter().zip(["a-broken", "d-broken"]) {
+        assert!(
+            failure.contains(&format!(
+                "failed to apply module_id '{module}' enabled=true"
+            )) && failure.contains("subc-rescan-checked-test-missing-program"),
+            "{message}"
+        );
+    }
+
+    assert_eq!(
+        rig.supervised(),
+        ["a-broken", "b-good", "c-off", "d-broken", "f-new"]
+    );
+    assert!(rig.enabled("b-good") && rig.enabled("f-new") && !rig.enabled("c-off"));
+    // The rest of a rescan happens as well: here, its entry in the activity log.
+    assert_eq!(rig.config_change_count().await, logged + 1);
+    // Nothing is left over for a second rescan.
+    let again = rig.apply_file().await;
+    assert_eq!((again.unchanged, again.enabled_changes.len()), (5, 0));
+}
+
+/// The next rescan compares with these entries. One that failed must still differ then, or
+/// nobody tries it again.
+#[test]
+fn an_entry_that_failed_to_apply_stays_as_it_was_for_the_next_rescan() {
+    let dir = ScratchDir::new("rescan-checked-entries");
+    let config = dir.join("subc.jsonc");
+    let read = |modules: Value| {
+        std::fs::write(&config, doc(modules)).unwrap();
+        let config = crate::daemon_config::load(&config).unwrap().unwrap();
+        config
+            .modules
+            .into_iter()
+            .map(|module| (module.module_id.clone(), module))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let starts = |timeout: u64| {
+        let mut module = entry(true);
+        module["register_timeout_s"] = timeout.into();
+        module
+    };
+    let before = read(json!({"applied": starts(10), "failed": starts(10), "stays": starts(10)}));
+    let after = read(json!({"applied": starts(20), "failed": starts(20), "new": starts(20)}));
+
+    let mut entries = ModuleEntries::default();
+    entries.seed(&before.values().cloned().collect::<Vec<_>>());
+    let not_applied = ["failed", "new", "stays"].map(str::to_owned).into();
+    entries.record(&after, &[], &[], &not_applied);
+
+    let timeouts = entries
+        .configured
+        .iter()
+        .map(|(id, module)| (id.as_str(), module.register_timeout.as_secs()))
+        .collect::<Vec<_>>();
+    assert_eq!(timeouts, [("applied", 20), ("failed", 10), ("stays", 10)]);
 }
 
 #[tokio::test]

@@ -202,6 +202,17 @@ impl Service {
         }
     }
 
+    /// Let the process that replaced the first one register, too.
+    async fn register_again(&mut self, id: &'static str) {
+        let module = self.running[id].module.clone();
+        let running = self.register(id, module).await;
+        assert_ne!(running.pid, self.running[id].pid);
+        self.running.insert(id, running);
+        if id == AFT_ID {
+            self.take_settings();
+        }
+    }
+
     async fn register(&self, id: &str, module: SupervisedModule) -> Running {
         let pid = pid_of(&module).await;
         let spawn = self.handle.registration_for_test(id).unwrap();
@@ -286,6 +297,13 @@ impl Service {
     /// allowed, and otherwise with the approval of a person in the desktop app.
     /// `before` runs right before the approval is applied.
     async fn apply(&self, kind: PlanKind, before: impl FnOnce()) -> bool {
+        let (standard, generation) = self.approve(kind, before).await;
+        self.reconcile(generation).await;
+        standard
+    }
+
+    /// The first half of [`Self::apply`]: the running modules don't know yet.
+    async fn approve(&self, kind: PlanKind, before: impl FnOnce()) -> (bool, u64) {
         let prepared = self.owner.prepare_capture(kind).await.unwrap();
         let prepared = if kind == PlanKind::Stamp {
             self.owner.judge_installation(prepared).await.unwrap()
@@ -321,12 +339,26 @@ impl Service {
             .owner
             .finish_approval_with_commit_window(attempt, &facts, reply, 5, None, request, None)
             .unwrap();
+        (standard, generation)
+    }
+
+    async fn reconcile(&self, generation: u64) {
         self.handler
             .reconcile_cutover_for_test(self.owner.clone(), generation)
             .await
             .unwrap();
         assert!(!self.owner.stamp_channel_cutover_pending());
-        standard
+    }
+
+    /// The service refuses an upgrade while it still works on a registration.
+    async fn begin_upgrade(&self) -> crate::supervise::live_upgrade::UpgradeAttempt {
+        let mut upgrade = None;
+        until(|| {
+            upgrade = self.handle.begin_upgrade().ok();
+            upgrade.is_some()
+        })
+        .await;
+        upgrade.unwrap()
     }
 
     async fn turn_on(&self) -> bool {
@@ -690,6 +722,183 @@ async fn a_program_that_is_replaced_right_after_the_approval_is_not_kept() {
     service.stop().await;
 }
 
+/// The process that was proven at its start becomes another program without a
+/// new process number. Everything on the disk stays right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_became_another_program_is_replaced() {
+    let service = service!(a_process_that_became_another_program_is_replaced);
+    let go = service.computer.root.join("go");
+    aft_entry(&service, "args", json!(["wait-exec", go]));
+    let service = service.start_all().await;
+    let pid = service.running[AFT_ID].pid;
+    let runs = || {
+        let process = subc_os::Process::open(pid).unwrap().unwrap();
+        process.observe().and_then(|seen| seen.executable)
+    };
+    let before = runs();
+    assert!(before.is_some());
+    std::fs::write(&go, []).unwrap();
+    until(|| runs().is_some_and(|now| Some(now) != before)).await;
+    // The next start waits again, and so runs the approved program.
+    std::fs::remove_file(go).unwrap();
+
+    service.turn_on().await;
+    service.assert_replaced(&[AFT_ID]);
+    service.stop().await;
+}
+
+/// Linux doesn't show the program of a process that hides its memory, as the
+/// credential vault does. Its proven start is compared with the approved file,
+/// and nothing else can tell the two apart.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_process_is_kept_only_for_the_file_that_it_was_started_from() {
+    let service = service!(a_hidden_process_is_kept_only_for_the_file_that_it_was_started_from);
+    let path = |name: &str| service.computer.root.join(name);
+    let go = path("go");
+    let modules = [AFT_ID, CHAT];
+    service.computer.edit(|document| {
+        for id in modules {
+            let args = json!(["hide-sleep", go, path(id)]);
+            document["modules"][id]["args"] = args;
+        }
+    });
+    let service = service.start_all().await;
+    std::fs::write(&go, []).unwrap();
+    until(|| {
+        modules
+            .iter()
+            .all(|id| service.computer.root.join(id).is_file())
+    })
+    .await;
+    for id in modules {
+        let pid = service.running[id].pid;
+        // Depending on the system, reading it is refused or it isn't listed.
+        assert!(
+            std::fs::File::open(format!("/proc/{pid}/exe")).is_err(),
+            "{id} must be hidden"
+        );
+    }
+    // The next start waits before it hides, so the service can look at it.
+    std::fs::remove_file(service.computer.root.join("go")).unwrap();
+    let genuine = program(&service.computer, AFT_ID);
+    put(&genuine, &another_program());
+
+    service.turn_on().await;
+    for (id, kept) in [(AFT_ID, false), (CHAT, true)] {
+        let running = &service.running[id];
+        let status = running.module.status().unwrap();
+        assert_eq!(status.pid == Some(running.pid), kept, "{id}");
+    }
+    service.stop().await;
+}
+
+/// The first approval also named another file of the program. The process was
+/// checked against that approval, and the next one is a different one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_from_another_approval_is_replaced() {
+    let service = service!(a_process_from_another_approval_is_replaced);
+    let extra = service.computer.root.join("extra");
+    std::fs::write(&extra, "more code").unwrap();
+    aft_entry(&service, "program_files", json!([extra]));
+    let mut service = service.start_all().await;
+    service.turn_on().await;
+    service.assert_replaced(&[AFT_ID]);
+    service.register_again(AFT_ID).await;
+
+    service.apply(PlanKind::Unstamp, || {}).await;
+    service.computer.edit(|document| {
+        let entry = document["modules"][AFT_ID].as_object_mut().unwrap();
+        entry.remove("program_files").unwrap();
+    });
+    service.turn_on().await;
+    service.assert_replaced(&[AFT_ID]);
+    service.stop().await;
+}
+
+/// The store was damaged while the modules ran, and protection goes off and on
+/// again before the service has finished leaving that state. It admits no start
+/// then, and so keeps no process, as with an approval that ends the recovery
+/// directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_is_kept_while_the_store_recovers() {
+    let service = service!(no_process_is_kept_while_the_store_recovers)
+        .start_all()
+        .await;
+    service.turn_on().await;
+    service.assert_replaced(&[]);
+    let store = service.computer.root.join("store");
+    std::fs::write(store.join(crate::config_store::STORE_FILE), b"damaged").unwrap();
+    assert!(service.owner.check_recovery().unwrap());
+
+    service.approve(PlanKind::Unstamp, || {}).await;
+    {
+        let state = service.owner.lock().unwrap();
+        assert_eq!(state.store.loaded_status().state, StoreState::Unstamped);
+        assert!(state.recovery_exit_hold);
+    }
+    let (_, generation) = service.approve(PlanKind::Stamp, || {}).await;
+    service.reconcile(generation).await;
+    service.assert_replaced(&RUNNING);
+    service.stop().await;
+}
+
+/// What an approval found out about the running processes ends with it, also
+/// when protection goes off before the modules were looked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_it_off_ends_what_the_approval_found_out() {
+    let service = service!(turning_it_off_ends_what_the_approval_found_out)
+        .start_all()
+        .await;
+    let vouched = || {
+        RUNNING.map(|id| {
+            let connection = service.running[id].connection;
+            let spawn = service.handle.registration_spawn(connection).unwrap();
+            let process = crate::config_gate::runtime::take_over::RunningProcess {
+                module: id.to_owned(),
+                connection,
+                authority: spawn.authority.clone(),
+                checked_before: false,
+                handed_over: None,
+            };
+            service.owner.judged_running(&process).unwrap()
+        })
+    };
+    service.approve(PlanKind::Stamp, || {}).await;
+    assert_eq!(vouched(), [true; 3]);
+    let (_, generation) = service.approve(PlanKind::Unstamp, || {}).await;
+    assert_eq!(vouched(), [false; 3]);
+    service.reconcile(generation).await;
+    for running in service.running.values() {
+        assert_eq!(running.module.status().unwrap().pid, Some(running.pid));
+    }
+    service.stop().await;
+}
+
+/// A nonce that an earlier service handed over names its module only until
+/// protection goes on. A process that is kept doesn't keep it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_process_loses_the_nonce_from_an_earlier_service() {
+    let service = service!(a_kept_process_loses_the_nonce_from_an_earlier_service)
+        .start_all()
+        .await;
+    let names = |id: &str| {
+        let answer = service.handle.attest_spawned_consumer(id, id);
+        matches!(answer, crate::supervise::NonceAttestation::Spawn(_))
+    };
+    for id in [AFT_ID, CHAT] {
+        let spawn = service.handle.registration_for_test(id).unwrap();
+        // Each module's own id serves as its nonce here.
+        spawn.hand_over_nonce_for_test(id);
+    }
+    assert!(names(CHAT), "the nonce counts while protection is off");
+
+    service.turn_on().await;
+    service.assert_replaced(&[CHAT]);
+    assert!(!names(AFT_ID));
+    service.stop().await;
+}
+
 /// A difference in a setting that a running module can take is delivered to
 /// it, like any change while the protection is on.
 #[tokio::test(flavor = "multi_thread")]
@@ -787,7 +996,7 @@ async fn an_upgrade_carries_the_process_under_its_approval() {
         .start_all()
         .await;
     service.turn_on().await;
-    let upgrade = service.handle.begin_upgrade().unwrap();
+    let upgrade = service.begin_upgrade().await;
     let selected = upgrade.select().await.unwrap();
     for id in RUNNING {
         let carried = &selected.carried[id];
@@ -797,6 +1006,28 @@ async fn an_upgrade_carries_the_process_under_its_approval() {
         // Only this module has settings.
         assert_eq!(carried.first_settings_digest.is_some(), id == AFT_ID);
         assert_eq!(carried.launch_nonce_sha256, None);
+    }
+    drop(upgrade);
+    service.stop().await;
+}
+
+/// The next service can't know that the module uses its nonce, so it isn't told
+/// how the process was started, and replaces it when protection goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_does_not_vouch_for_a_module_that_uses_its_nonce() {
+    let service = service!(an_upgrade_does_not_vouch_for_a_module_that_uses_its_nonce)
+        .start_all()
+        .await;
+    let nonce = service.handle.spawn_launch_nonce_for(AFT_ID).unwrap();
+    assert!(matches!(
+        service.handle.attest_spawned_consumer(AFT_ID, &nonce),
+        crate::supervise::NonceAttestation::Spawn(_)
+    ));
+    let upgrade = service.begin_upgrade().await;
+    let selected = upgrade.select().await.unwrap();
+    for id in RUNNING {
+        let start = selected.carried[id].start_digest;
+        assert_eq!(start.is_some(), id != AFT_ID, "{id}");
     }
     drop(upgrade);
     service.stop().await;

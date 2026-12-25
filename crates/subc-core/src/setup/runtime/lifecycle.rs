@@ -34,6 +34,8 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                 let mut stream = tokio::net::TcpStream::connect(address)
                     .await
                     .map_err(|error| error.to_string())?;
+                // Otherwise the system can hold back the request after the handshake.
+                let _ = stream.set_nodelay(true);
                 authenticate_client(&mut stream, &discovered.info, Duration::from_secs(2))
                     .await
                     .map_err(|error| error.to_string())?;
@@ -288,6 +290,13 @@ fn service_observation<R: CommandRunner>(
     })
 }
 
+/// How long to wait between two looks at a service that is starting. On Windows, a look
+/// starts PowerShell and can take a second or more of processor time. Looking no more than
+/// half of the time leaves the computer to the service.
+pub(in crate::setup) fn pause_after_look(look: Duration, shortest: Duration) -> Duration {
+    look.clamp(shortest, Duration::from_secs(2))
+}
+
 /// Wait until the service that was started after `started_after` is ready. An
 /// error names the service's own reason when it wrote one.
 pub(crate) fn wait_for_service_ready<R: CommandRunner>(
@@ -313,6 +322,7 @@ fn poll_service_ready<R: CommandRunner>(
     let deadline = Instant::now() + timeout;
     let mut retried = false;
     loop {
+        let began = Instant::now();
         if ready()? {
             return Ok(());
         }
@@ -351,7 +361,10 @@ fn poll_service_ready<R: CommandRunner>(
                 timeout.as_secs()
             ));
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(pause_after_look(
+            began.elapsed(),
+            Duration::from_millis(250),
+        ));
     }
 }
 

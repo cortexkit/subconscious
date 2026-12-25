@@ -105,10 +105,10 @@ one component away from the cause.
 
 ## 5. Reconnects preserve identity and treat auth failure as transient
 
-The two SDKs differ in WHEN routes come back, and both shapes are valid:
-
-- Rust clears cached routes on reconnect and re-opens LAZILY on the next call.
-- TS proactively re-opens cached routes after reconnecting.
+Both SDKs drop their cached routes when the connection ends and re-open each one
+LAZILY, on the next managed call that needs it. A reconnect alone brings back
+neither routes nor subscriptions. A client that re-opens its routes right after
+reconnecting is valid too.
 
 What must hold in either shape: the re-open carries the ORIGINAL
 `consumer_identity` (a route re-opened without it downgrades the module's view

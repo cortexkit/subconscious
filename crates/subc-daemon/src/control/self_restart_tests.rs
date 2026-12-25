@@ -321,6 +321,41 @@ async fn an_operators_restart_fulfils_a_waiting_request() {
     fixture.still(3).await;
 }
 
+/// Let the next start of the module fail: its program is missing.
+async fn lose_the_program(fixture: &Fixture) {
+    let (mut spec, health) = fixture.module.configuration().unwrap();
+    spec.program = "/missing/asks-itself".into();
+    fixture
+        .module
+        .update_configuration(spec, health, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_start_after_the_modules_own_request_is_tried_again_later() {
+    let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    lose_the_program(&fixture).await;
+    fixture.ask("declaration_changed").await;
+    until("the failed start", || {
+        fixture.module.state().unwrap() == ModuleState::Failed
+    })
+    .await;
+    assert!(fixture.module.next_retry_at_ms().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_failed_start_after_a_persons_restart_waits_for_that_person() {
+    let fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    lose_the_program(&fixture).await;
+    fixture.module.restart(Some(0)).await.unwrap();
+    until("the failed start", || {
+        fixture.module.state().unwrap() == ModuleState::Failed
+    })
+    .await;
+    assert_eq!(fixture.module.next_retry_at_ms().unwrap(), None);
+}
+
 #[tokio::test]
 async fn a_module_that_allows_two_instances_is_swapped() {
     let mut fixture = Fixture::new(ModuleOverlap::Safe).await;
@@ -378,6 +413,111 @@ async fn a_malformed_request_changes_nothing() {
     assert!(!fixture.waiting());
     fixture.ask(&"x".repeat(64)).await;
     fixture.restarted(2).await;
+}
+
+#[tokio::test]
+async fn a_reload_gives_the_new_process_the_modules_own_time_to_register() {
+    let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    let module = fixture.module.clone();
+    let reload = tokio::spawn(async move { module.reload().await });
+    until("the new process", || fixture.started() == 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pass(MINUTE).await;
+    fixture.still(2).await;
+    assert!(!reload.is_finished());
+    fixture.register(true).await;
+    reload.await.unwrap().unwrap();
+    let status = fixture.module.status().unwrap();
+    assert_eq!((status.spawn_generation, status.restart_count), (2, 0));
+}
+
+#[tokio::test]
+async fn a_reload_does_not_wait_for_a_program_that_never_registers() {
+    let supervisor = Supervisor::new_for_test(Arc::default(), RestartPolicy::default())
+        .with_forwarding(Arc::default());
+    let module = supervisor
+        .spawn_async(ModuleSpec {
+            script: None,
+            module_id: "plain".into(),
+            program: crate::config_gate::program::native_fixture_for_test(),
+            args: vec!["300".into()],
+            env: Vec::new(),
+            reserved: false,
+            reserved_prefixes: Vec::new(),
+            protocol: ModuleProtocol::None,
+            overlap: ModuleOverlap::Exclusive,
+            carry_containment: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), module.reload())
+        .await
+        .expect("the reload waits for a registration that never comes")
+        .unwrap();
+    let status = module.status().unwrap();
+    assert_eq!((status.spawn_generation, status.restart_count), (2, 0));
+    module.set_enabled(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn another_module_can_be_started_while_a_reload_waits() {
+    let fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    let other = Supervisor::new_for_test(Arc::default(), RestartPolicy::default())
+        .with_handle(fixture.handler.supervisor.clone())
+        .supervise_configured(
+            ModuleSpec {
+                script: None,
+                module_id: "other".into(),
+                program: crate::config_gate::program::native_fixture_for_test(),
+                args: vec!["300".into()],
+                env: Vec::new(),
+                reserved: false,
+                reserved_prefixes: Vec::new(),
+                protocol: ModuleProtocol::None,
+                overlap: ModuleOverlap::Exclusive,
+                carry_containment: false,
+            },
+            false,
+        )
+        .unwrap();
+    let handler = fixture.handler.clone();
+    let reload = tokio::spawn(async move {
+        let frame = request(json!({"op": "supervisor.reload", "module_id": ID}));
+        handler
+            .handle_supervisor_reload(frame, ID.into(), Principal::Direct)
+            .await
+    });
+    // The new process never says HELLO.
+    until("the new process", || fixture.started() == 2).await;
+    let start =
+        request(json!({"op": "supervisor.set_enabled", "module_id": "other", "enabled": true}));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.handler.handle_supervisor_set_enabled(
+            start,
+            "other".into(),
+            true,
+            Principal::Direct,
+        ),
+    )
+    .await
+    .expect("the reload keeps other modules from being started")
+    .unwrap();
+    assert!(other.status().unwrap().process_alive);
+    assert!(!reload.is_finished());
+
+    pass(3 * MINUTE).await;
+    let reply = reload.await.unwrap().unwrap().remove(0);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body["code"], "reload_failed");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not register within 120s"),
+        "{body}"
+    );
+    other.set_enabled(false).await.unwrap();
 }
 
 #[test]

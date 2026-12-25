@@ -25,6 +25,7 @@ mod write_back;
 use layers::{open_root, OpenedRoot};
 pub use layers::{LayerFile, LayerLocation};
 pub use rpc::EntorhinalProjectRegistry;
+pub(in crate::config_gate) use write_back::FileWritten;
 
 pub const ENUMERATE_OP: &str = "projects.enumerate";
 

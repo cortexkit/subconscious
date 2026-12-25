@@ -7,7 +7,10 @@ use cortexkit_project_identity::EnumerateReply;
 use serde::{Deserialize, Serialize};
 use subc_config::Digest;
 
-use crate::config_gate::{capture::FileObjectId, project_registry::RegistryFileId, GateError};
+use crate::config_gate::{
+    approved_edits::ApprovedEdit, capture::FileObjectId, project_registry::RegistryFileId,
+    GateError,
+};
 use crate::config_store::{StoreBody, StoreError, StoreErrorCode};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +123,7 @@ pub struct ProjectWriteBackStatus {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProjectWriteBackIntent {
     pub target: ProjectFileTarget,
     pub expected: ExpectedProjectFile,
@@ -129,6 +133,10 @@ pub struct ProjectWriteBackIntent {
     pub missing_approved: bool,
     #[serde(with = "encoded_bytes")]
     pub bytes: Vec<u8>,
+    /// What was approved in this file, for one that has other changes. An
+    /// intent without them is written only over the expected file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<ApprovedEdit>,
 }
 
 impl std::fmt::Debug for ProjectWriteBackIntent {
@@ -138,6 +146,30 @@ impl std::fmt::Debug for ProjectWriteBackIntent {
             .field("expected", &self.expected)
             .field("generation", &self.generation)
             .finish_non_exhaustive()
+    }
+}
+
+/// Approved edits of a user's settings file that aren't in it yet. Their values
+/// are those of the approved copy, so a later approval needs no other record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserWriteBackIntent {
+    pub module: String,
+    pub edits: Vec<ApprovedEdit>,
+}
+
+/// What an approval writes into settings files.
+#[derive(Default)]
+pub(crate) struct ApprovedFiles {
+    pub projects: Vec<ProjectFileApproval>,
+    pub users: Vec<(PathBuf, UserWriteBackIntent)>,
+}
+
+impl From<Vec<ProjectFileApproval>> for ApprovedFiles {
+    fn from(projects: Vec<ProjectFileApproval>) -> Self {
+        Self {
+            projects,
+            users: Vec::new(),
+        }
     }
 }
 
@@ -151,6 +183,7 @@ pub enum ProjectFileApproval {
         expected: ExpectedProjectFile,
         bytes: Vec<u8>,
         missing_approved: bool,
+        edits: Vec<ApprovedEdit>,
     },
     Adopt {
         target: ProjectFileTarget,
@@ -172,6 +205,7 @@ impl ProjectFileApproval {
                 expected,
                 bytes,
                 missing_approved,
+                edits: _,
             } => serde_json::json!({
                 "operation": "write", "target": target, "expected": expected,
                 "candidate_digest": subc_config::raw_digest(bytes),
@@ -193,12 +227,14 @@ impl ProjectFileApproval {
                 expected,
                 bytes,
                 missing_approved,
+                edits,
             } => Some(ProjectWriteBackIntent {
                 target,
                 expected,
                 generation,
                 bytes,
                 missing_approved,
+                edits,
             }),
             Self::Adopt { .. } => None,
         }
@@ -267,7 +303,10 @@ impl StoreBody {
                     "project write-back target occurs more than once",
                 ));
             }
-            if let Some(intent) = file.into_intent(generation) {
+            if let Some(mut intent) = file.into_intent(generation) {
+                if let Some(unwritten) = self.project_write_back.remove(&path) {
+                    intent.edits = with_unwritten(unwritten.edits, intent.edits);
+                }
                 self.project_write_back.insert(path, intent);
             } else {
                 self.project_write_back.remove(&path);
@@ -275,6 +314,28 @@ impl StoreBody {
         }
         Ok(())
     }
+}
+
+impl StoreBody {
+    pub(in crate::config_store) fn apply_user_file_approvals(
+        &mut self,
+        files: Vec<(PathBuf, UserWriteBackIntent)>,
+    ) {
+        for (path, mut intent) in files {
+            if let Some(unwritten) = self.user_write_back.remove(&path) {
+                intent.edits = with_unwritten(unwritten.edits, intent.edits);
+            }
+            self.user_write_back.insert(path, intent);
+        }
+    }
+}
+
+/// Edits of earlier approvals that never reached the file, then the new ones.
+fn with_unwritten(earlier: Vec<ApprovedEdit>, new: Vec<ApprovedEdit>) -> Vec<ApprovedEdit> {
+    let mut edits = earlier;
+    edits.retain(|edit| new.iter().all(|next| next.path != edit.path));
+    edits.extend(new);
+    edits
 }
 
 mod encoded_bytes {

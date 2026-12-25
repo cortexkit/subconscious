@@ -117,12 +117,14 @@ pub enum CgroupPlacementConfig {
     Root(PathBuf),
 }
 
-/// Supplies the exact UTF-8 envelope for registered modules to verify themselves.
+/// Supplies the exact UTF-8 envelope for modules and clients to verify themselves.
 /// The daemon calls this source on blocking workers, not its async I/O threads.
 #[cfg(feature = "key-list")]
 pub trait KeyListSource: std::fmt::Debug + Send + Sync + 'static {
     /// `Ok(None)` means no list has been stored, not that it could not be read.
     fn local(&self) -> Result<Option<String>, KeyListReadError>;
+    /// Several callers can ask at once. The source makes one request for all of
+    /// them and limits how often it asks; the daemon passes every call on.
     fn refresh(&self) -> (Option<String>, subc_protocol::session::TrustKeysRefresh);
 }
 
@@ -1547,7 +1549,11 @@ async fn serve_bound_daemon(
                     "resume requires a local listener",
                 )));
             }
-            resume.reconcile(run_dir_lock.as_ref().expect("resume holds the run lock"))
+            resume.reconcile(
+                run_dir_lock.as_ref().expect("resume holds the run lock"),
+                #[cfg(target_os = "linux")]
+                cgroup_placement.as_ref(),
+            )
         })
         .transpose()?;
     let no_protected = crate::live_children::AdoptedPids::none();
@@ -1786,6 +1792,8 @@ async fn serve_bound_daemon(
         Some(owner) => supervisor.with_owned_live_children_record(owner, protected),
         None => supervisor,
     };
+    #[cfg(target_os = "linux")]
+    let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
     // The hold settles its rows through the roster seeded just above, so the
     // module actors see each release as their previous instance going away.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1795,8 +1803,6 @@ async fn serve_bound_daemon(
             crate::live_children::SweepBounds::default(),
         )))
     });
-    #[cfg(target_os = "linux")]
-    let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
     #[cfg(target_os = "linux")]
     // Discover probe fences under the trusted placement before publishing
     // a listener or registering any configured module with the supervisor.
@@ -2016,7 +2022,6 @@ async fn serve_bound_daemon(
     let preparations = adoption
         .as_ref()
         .map(|plan| plan.stage_preparations(&supervisor_handle, &registered_cohort))
-        .transpose()?
         .unwrap_or_default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (resumed_listener, local_ready) = adoption
@@ -2200,6 +2205,7 @@ async fn serve_bound_daemon(
                     checks.shutdown().await;
                 }
                 supervisor.finish_catalog_probes().await;
+                let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
                 return result.map_err(BootstrapError::ServeJoin)?.map_err(BootstrapError::Serve);
             }
             _ = terminate.recv() => {}

@@ -131,6 +131,7 @@ impl ModuleEntries {
         configured: &BTreeMap<String, ConfiguredModule>,
         added: &[String],
         removed: &[String],
+        not_applied: &BTreeSet<String>,
     ) {
         for id in removed {
             self.registration_channels.remove(id);
@@ -139,7 +140,13 @@ impl ModuleEntries {
             self.registration_channels
                 .insert(id.clone(), configured[id].registration_channel);
         }
-        self.configured = configured.clone();
+        let previous = std::mem::replace(&mut self.configured, configured.clone());
+        for id in not_applied {
+            match previous.get(id) {
+                Some(entry) => self.configured.insert(id.clone(), entry.clone()),
+                None => self.configured.remove(id),
+            };
+        }
     }
 }
 
@@ -445,13 +452,15 @@ impl ControlHandler {
     /// The capabilities `server.describe` lists. `supervisor.rescan_checked`
     /// is announced only by a daemon that has a config file to rescan; any
     /// other daemon refuses the op as `rescan_unavailable`. `hub-commands/v1`
-    /// describes the `ck` shipped with this daemon, so modules never see it.
+    /// and `operator-prompt-setup/v1` describe the `ck` shipped with this daemon, so
+    /// modules never see them.
     pub(super) fn describe_capabilities(&self) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
         if self.rescan.is_some() {
             capabilities.push(RESCAN_CANDIDATE_PREVIEW_CAPABILITY.to_string());
         }
         capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
+        capabilities.push(super::server_describe::CAP_OPERATOR_PROMPT_SETUP.to_string());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self
             .upgrade
@@ -1164,19 +1173,18 @@ impl ControlHandler {
             Vec::new()
         };
         let reconciled = match (&mode, approved_preview.as_ref()) {
-            (RescanMode::Preview, Some(approved)) => Ok((
+            (RescanMode::Preview, Some(approved)) => Ok(Reconciled::nothing_applied(
                 config_gate::preview_approved_daemon(
                     approved,
                     &modules,
                     context.supervisor.default_drain_limit(),
                 ),
-                Vec::new(),
             )),
             (RescanMode::Candidate(candidate), _) => self
                 .preview_candidate(&context, modules, candidate)
-                .map(|result| (result, Vec::new())),
+                .map(Reconciled::nothing_applied),
             _ => {
-                self.reconcile_supervised_modules(
+                self.apply_supervised_modules(
                     &context.supervisor,
                     modules,
                     preview,
@@ -1185,8 +1193,12 @@ impl ControlHandler {
                 .await
             }
         };
-        let (result, changed) = match reconciled {
-            Ok(result) => result,
+        let Reconciled {
+            result,
+            changed,
+            failures,
+        } = match reconciled {
+            Ok(reconciled) => reconciled,
             Err(message) => {
                 return Ok(vec![control_error_frame(&frame, "rescan_failed", message)?])
             }
@@ -1208,6 +1220,13 @@ impl ControlHandler {
             self.capability_evaluator.wake_deadline_loop();
             self.refresh_capability_requirements();
         }
+        if !failures.is_empty() {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "rescan_failed",
+                failures.join("; "),
+            )?]);
+        }
         let mut result = result;
         result.restart_required = restart_required;
         result.capability_warnings = preview_capability_warnings;
@@ -1217,6 +1236,25 @@ impl ControlHandler {
             &response,
             "ClientControlResponse::SupervisorRescan",
         )?])
+    }
+}
+
+/// What a rescan did.
+struct Reconciled {
+    /// Names only what was applied.
+    result: SupervisorRescanResult,
+    changed: Vec<String>,
+    /// One sentence for each module whose change failed, naming the module.
+    failures: Vec<String>,
+}
+
+impl Reconciled {
+    fn nothing_applied(result: SupervisorRescanResult) -> Self {
+        Self {
+            result,
+            changed: Vec::new(),
+            failures: Vec::new(),
+        }
     }
 }
 
@@ -1393,6 +1431,25 @@ impl ControlHandler {
         })
     }
 
+    /// Apply the configured module set, or say which modules failed. A failure
+    /// doesn't keep the other changes from being applied.
+    pub(super) async fn reconcile_supervised_modules(
+        &self,
+        supervisor: &Supervisor,
+        configured_modules: Vec<crate::daemon_config::ConfiguredModule>,
+        preview: bool,
+        requester: Principal,
+    ) -> Result<(SupervisorRescanResult, Vec<String>), String> {
+        let reconciled = self
+            .apply_supervised_modules(supervisor, configured_modules, preview, requester)
+            .await?;
+        if reconciled.failures.is_empty() {
+            Ok((reconciled.result, reconciled.changed))
+        } else {
+            Err(reconciled.failures.join("; "))
+        }
+    }
+
     /// Reconcile the running module set against the configured one.
     ///
     /// With `preview` set, the diff is computed and returned WITHOUT applying any
@@ -1401,13 +1458,13 @@ impl ControlHandler {
     /// computing the same diff somewhere else -- two implementations of one
     /// decision agree until they do not, and the whole value of a preview is that
     /// it describes the operation that will actually run.
-    pub(super) async fn reconcile_supervised_modules(
+    async fn apply_supervised_modules(
         &self,
         supervisor: &Supervisor,
         configured_modules: Vec<crate::daemon_config::ConfiguredModule>,
         preview: bool,
         requester: Principal,
-    ) -> Result<(SupervisorRescanResult, Vec<String>), String> {
+    ) -> Result<Reconciled, String> {
         let default_drain_limit = supervisor.default_drain_limit();
         let plan = self.plan_rescan(configured_modules, default_drain_limit)?;
 
@@ -1417,9 +1474,9 @@ impl ControlHandler {
         // site, where one missed guard would apply part of a change the caller was
         // told would not happen.
         if preview {
-            return Ok((plan.preview_result(), Vec::new()));
+            return Ok(Reconciled::nothing_applied(plan.preview_result()));
         }
-        let changed = plan
+        let mut changed = plan
             .configuration_changes
             .union(&plan.enabled_changes)
             .cloned()
@@ -1427,8 +1484,8 @@ impl ControlHandler {
         let RescanPlan {
             current,
             configured,
-            added,
-            removed,
+            mut added,
+            mut removed,
             changed_pending_reload,
             mut changed_pending,
             changed_live,
@@ -1458,17 +1515,22 @@ impl ControlHandler {
                 .values()
                 .map(|module| (module.module_id.clone(), module.protocol, module.enabled)),
         );
+        let mut failures = Vec::new();
+        // Modules whose new entry isn't in force: the next rescan finds the same
+        // change again.
+        let mut not_applied = BTreeSet::new();
         for module_id in &removed {
             let module = &current
                 .get(module_id)
                 .expect("removed module came from current supervisor state")
                 .module;
-            module
-                .retire_requested(Some(requester.clone()))
-                .await
-                .map_err(|err| {
-                    format!("failed to retire module_id '{module_id}' during rescan: {err}")
-                })?;
+            if let Err(err) = module.retire_requested(Some(requester.clone())).await {
+                failures.push(format!(
+                    "failed to retire module_id '{module_id}' during rescan: {err}"
+                ));
+                not_applied.insert(module_id.clone());
+                continue;
+            }
             // TOMBSTONE BEFORE RETIRE, and the order is the whole fix.
             //
             // `handle_route_open` resolves an absent module in three steps:
@@ -1516,19 +1578,24 @@ impl ControlHandler {
                 .get(module_id)
                 .expect("configured module id came from configured map");
             if configuration_changes.contains(module_id) {
-                module
+                let updated = module
                     .update_configuration(
                         configured_module.module_spec(),
                         configured_module.health.clone(),
                         configured_module.drain_timeout_ms,
                     )
                     .await
-                    .map_err(|err| {
-                        format!(
+                    .and_then(|()| module.drain_limit());
+                let effective = match updated {
+                    Ok(effective) => effective,
+                    Err(err) => {
+                        failures.push(format!(
                             "failed to update module_id '{module_id}' configuration during rescan: {err}"
-                        )
-                    })?;
-                let effective = module.drain_limit().map_err(|err| err.to_string())?;
+                        ));
+                        not_applied.insert(module_id.clone());
+                        continue;
+                    }
+                };
                 let configured = configured_drain_limit(configured_module, default_drain_limit);
                 // The value is not reported here, so which default it would
                 // show does not matter.
@@ -1553,16 +1620,17 @@ impl ControlHandler {
                 // A rescan that starts or stops a module applies an operator's
                 // edit to the config, so the resulting outage was asked for.
                 self.route_outages.mark_operator_action(module_id);
-                module
+                if let Err(err) = module
                     .set_enabled_requested(configured_module.enabled, Some(requester.clone()))
                     .await
-                    .map_err(|err| {
-                        self.route_outages.operator_action_ended_unrefused(module_id);
-                        format!(
-                            "failed to apply module_id '{module_id}' enabled={} during rescan: {err}",
-                            configured_module.enabled
-                        )
-                    })?;
+                {
+                    self.route_outages
+                        .operator_action_ended_unrefused(module_id);
+                    failures.push(format!(
+                        "failed to apply module_id '{module_id}' enabled={} during rescan: {err}",
+                        configured_module.enabled
+                    ));
+                }
             }
         }
         changed_pending.sort_by(|a, b| a.module_id.cmp(&b.module_id));
@@ -1571,7 +1639,7 @@ impl ControlHandler {
             let configured_module = configured
                 .get(module_id)
                 .expect("added module id came from configured map");
-            supervisor
+            if let Err(err) = supervisor
                 .supervise_configured_requested_async(
                     configured_module.module_spec(),
                     configured_module.enabled,
@@ -1582,9 +1650,15 @@ impl ControlHandler {
                     Some(requester.clone()),
                 )
                 .await
-                .map_err(|err| {
-                    format!("failed to add module_id '{module_id}' during rescan: {err}")
-                })?;
+            {
+                failures.push(format!(
+                    "failed to add module_id '{module_id}' during rescan: {err}"
+                ));
+                not_applied.insert(module_id.clone());
+            }
+        }
+        for applied in [&mut added, &mut removed, &mut changed] {
+            applied.retain(|module_id| !not_applied.contains(module_id));
         }
 
         if let Some(context) = &self.rescan {
@@ -1592,11 +1666,11 @@ impl ControlHandler {
                 .module_entries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            entries.record(&configured, &added, &removed);
+            entries.record(&configured, &added, &removed, &not_applied);
         }
 
-        Ok((
-            SupervisorRescanResult {
+        Ok(Reconciled {
+            result: SupervisorRescanResult {
                 added,
                 removed,
                 changed_pending_reload,
@@ -1614,6 +1688,7 @@ impl ControlHandler {
                 expect: None,
             },
             changed,
-        ))
+            failures,
+        })
     }
 }

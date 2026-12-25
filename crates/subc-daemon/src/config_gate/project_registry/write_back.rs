@@ -9,6 +9,7 @@ use super::{
     RegistryFileId, RegistryRevision,
 };
 use crate::config_gate::{
+    approved_edits,
     capture::file_object_id,
     root_io::{RootIoJob, RootIoPool},
     GateError, Result,
@@ -16,6 +17,15 @@ use crate::config_gate::{
 use crate::config_store::{
     ExpectedProjectFile, ProjectFileLayer, ProjectFileTarget, ProjectWriteBackIntent,
 };
+
+/// What a settings file holds after its approved edits were written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::config_gate) enum FileWritten {
+    /// The approved bytes.
+    Approved,
+    /// The approved edits, and changes that still wait.
+    BesideOtherChanges,
+}
 
 impl LayerLocation {
     pub(in crate::config_gate) fn expected_file(&self) -> ExpectedProjectFile {
@@ -126,6 +136,28 @@ impl RegistryRevision {
         )
     }
 
+    /// The workspace file of `target` as the registry knows it now, if it is
+    /// still the same workspace in the same folder. Only its projects may have
+    /// changed since the approval.
+    pub(in crate::config_gate) fn same_workspace(
+        &self,
+        target: &ProjectFileTarget,
+    ) -> Option<ProjectFileTarget> {
+        let ProjectFileLayer::Workspace { workspace_id } = &target.layer else {
+            return None;
+        };
+        let reader = self.projects.iter().find(|project| {
+            project.workspace_id.as_ref() == Some(workspace_id)
+                && project.workspace_root.as_ref().is_some_and(|root| {
+                    root.path == target.root && root.file_id.as_ref() == Some(&target.root_identity)
+                })
+        })?;
+        Some(ProjectFileTarget {
+            registry_revision: self.digest_for_project(&reader.project_id).ok()?,
+            ..target.clone()
+        })
+    }
+
     pub(in crate::config_gate) fn write_authority(
         &self,
         target: &ProjectFileTarget,
@@ -169,7 +201,7 @@ impl RegistryRevision {
         settings: Option<crate::control::upgrade_in_place::SettingsPermit>,
         fleet: Option<crate::config_gate::fleet::binding::HoldRequest>,
         #[cfg(test)] hook: Option<super::super::runtime::ProjectWriteHook>,
-    ) -> Result<RootIoJob<Result<()>>> {
+    ) -> Result<RootIoJob<Result<FileWritten>>> {
         let revision = self.clone();
         // Held from before the job is queued until it is dropped with the job.
         let fleet = fleet.map(|hold| {
@@ -195,11 +227,8 @@ impl RegistryRevision {
         &self,
         intent: &ProjectWriteBackIntent,
         #[cfg(test)] hook: Option<super::super::runtime::ProjectWriteHook>,
-    ) -> Result<()> {
+    ) -> Result<FileWritten> {
         let target = &intent.target;
-        if intent.missing_approved {
-            return Err(changed());
-        }
         let reader = self.write_authority(target)?;
         let (root, saved) = self.layer_location(reader, &target.root)?;
         let leaf = target.relative_path.file_name().ok_or_else(changed)?;
@@ -214,9 +243,31 @@ impl RegistryRevision {
         };
         verify_root()?;
         let initial = read_layer(root, leaf).map_err(target_changed)?;
-        if !saved.same_identity(&initial) || initial.expected_file() != intent.expected {
+        if !saved.same_identity(&initial) {
             return Err(changed());
         }
+        let found = initial.expected_file();
+        let on_disk = initial.file.as_ref().map(|file| file.bytes.as_slice());
+        let bytes = if on_disk == Some(intent.bytes.as_slice()) {
+            return Ok(FileWritten::Approved);
+        } else if found == intent.expected && !intent.missing_approved {
+            intent.bytes.clone()
+        } else {
+            // The file has changes that aren't approved. Without edits to put
+            // beside them, it stays as it is.
+            if intent.edits.is_empty() {
+                return Err(changed());
+            }
+            let merged = approved_edits::merge(on_disk, Some(&intent.bytes), &intent.edits)?;
+            if on_disk.unwrap_or(b"{}\n") == merged.bytes {
+                return if merged.changed_since == 0 {
+                    Ok(FileWritten::BesideOtherChanges)
+                } else {
+                    Err(changed())
+                };
+            }
+            merged.bytes
+        };
         let directory = match initial.directory {
             Some(directory) => directory,
             None => subc_os::create_directory_nofollow_at(root, dir_name).map_err(|error| {
@@ -234,7 +285,7 @@ impl RegistryRevision {
             verify_root()?;
             let observed = read_layer(root, leaf).map_err(target_changed)?;
             if observed.directory_id.as_ref() != Some(&directory_id)
-                || observed.expected_file() != intent.expected
+                || observed.expected_file() != found
             {
                 return Err(changed());
             }
@@ -246,9 +297,7 @@ impl RegistryRevision {
             subc_os::RetainedTempFile::create_for_publish(&directory)
         }
         .map_err(before_write)?;
-        temp.file_mut()
-            .write_all(&intent.bytes)
-            .map_err(before_write)?;
+        temp.file_mut().write_all(&bytes).map_err(before_write)?;
         #[cfg(test)]
         if let Some(hook) = &hook {
             hook(false)?;
@@ -285,13 +334,17 @@ impl RegistryRevision {
         let confirmed = read_layer(root, leaf)
             .map_err(|_| layer_unavailable("configuration publication could not be confirmed"))?;
         if confirmed.directory_id.as_ref() != Some(&directory_id)
-            || confirmed.file.is_none_or(|file| file.bytes != intent.bytes)
+            || confirmed.file.is_none_or(|file| file.bytes != bytes)
         {
             return Err(layer_unavailable(
                 "configuration publication could not be confirmed",
             ));
         }
-        Ok(())
+        Ok(if bytes == intent.bytes {
+            FileWritten::Approved
+        } else {
+            FileWritten::BesideOtherChanges
+        })
     }
 }
 

@@ -116,6 +116,10 @@ jobs:
             throw "Pester reported $($result.FailedCount) failing installer tests."
           }
 
+      - name: Install in Windows PowerShell, in a folder with other letters
+        shell: powershell
+        run: ./scripts/install/tests/install-journal-smoke.ps1
+
   alpha-contract:
     name: Setup, runtime, MC, and upgrade (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
@@ -172,6 +176,33 @@ jobs:
       # like product bugs. The log line names the cfg set actually used.
       - name: Prove CLI update-check contract
         run: bash scripts/gate.sh test alpha-cli
+
+      # The tests put their homes into the folder for temporary files. Here its name has
+      # letters that no single old Windows code page knows together. The skipped test
+      # compiles C# there itself, which Windows PowerShell can't do. The folder lies in
+      # the account's own one, because setup refuses a home that other accounts can open.
+      # Started from Git's shell, like the step before, new files belong to the account
+      # and not to all administrators.
+      - name: Set up and undo an update in a folder with other letters
+        if: ${{ matrix.platform == 'windows' }}
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:LOCALAPPDATA "Temp\J`u{fc}rgen `u{142} `u{65e5}`u{672c}"
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $env:TEMP = $folder
+          $env:TMP = $folder
+          $log = Join-Path $env:RUNNER_TEMP 'letters.log'
+          foreach ($tests in @(
+            @('--lib', '--', 'setup::', '--skip', 'has_no_console_window'),
+            @('--test', 'ck_cli', '--', 'upgrade_undo')
+          )) {
+            & "$env:ProgramFiles\Git\bin\bash.exe" -c 'cargo test -p subc-core --locked "$@"' bash @tests 2>&1 |
+              Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Select-String -Path $log -Pattern 'test result: ok\. [1-9][0-9]* passed;')) {
+              throw "These tests did not run: $tests"
+            }
+          }
 
       # macOS treats a program in an app differently, so the menu runs from one here.
       - name: The CortexKit menu on macOS

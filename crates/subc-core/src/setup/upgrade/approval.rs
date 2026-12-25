@@ -6,8 +6,9 @@ use super::super::{
     index_publication,
     needs_approval::{approved_store, groups, refusal, resolved, Group, NeedsApproval, When},
     owner_control::{self, ProgramCheckError},
-    upgrade_assets::{prepare_upgrade_asset, UpgradeAssetError, UpgradeAssetFetcher},
-    upgrade_prefetch, UpgradePlan,
+    upgrade_assets::prepare_upgrade_asset,
+    upgrade_prefetch::{self, Prefetched},
+    UpgradePlan,
 };
 use super::*;
 use subc_control::{
@@ -25,6 +26,8 @@ type Ask = dyn Fn(
 pub(super) struct Approval {
     groups: Vec<Asked>,
     pub(super) own_lines: settings_lines::OwnLines,
+    /// Programs that were unpacked for the question and have their turn later.
+    waiting: Vec<Prefetched>,
     /// Replaced in tests that have no service.
     pub(super) ask: Box<Ask>,
 }
@@ -41,33 +44,9 @@ impl Default for Approval {
         Self {
             groups: Vec::new(),
             own_lines: Default::default(),
+            waiting: Vec::new(),
             ask: Box::new(owner_control::program_check),
         }
-    }
-}
-
-/// Downloads a program for the check alone. The step that installs it finds
-/// the file that was downloaded before still there.
-struct Copies<'a>(&'a mut ReleaseUpgradeAssetFetcher);
-
-impl UpgradeAssetFetcher for Copies<'_> {
-    fn fetch_archive(
-        &mut self,
-        target: UpgradeTarget,
-        platform: AlphaTarget,
-        destination: &Path,
-    ) -> Result<String, UpgradeAssetError> {
-        let (component, binary) = super::super::update_check::upgrade_target_index_path(target);
-        let asset = self
-            .0
-            .signed_index()
-            .components
-            .get(component)
-            .and_then(|entry| entry.assets.get(platform.label())?.get(binary));
-        if let Some(asset) = asset.filter(|asset| upgrade_prefetch::copy(&asset.url, destination)) {
-            return Ok(asset.sha256.to_ascii_lowercase());
-        }
-        self.0.fetch_archive(target, platform, destination)
     }
 }
 
@@ -207,14 +186,12 @@ impl SystemUpgradeBackend {
             .map_err(|error| (first, error))?;
         let mut checks = Vec::new();
         let mut files = Vec::new();
-        let mut copies = Vec::new();
+        self.unpack_ahead(&open);
         for &at in &open {
             let group = self.approval.groups[at].group.clone();
             let mut programs = Vec::new();
             for target in group.programs() {
-                let file = self
-                    .new_file(target, &mut copies)
-                    .map_err(|error| (target, error))?;
+                let file = self.new_file(target).map_err(|error| (target, error))?;
                 let path = self
                     .target(target)
                     .map_err(|error| (target, error))?
@@ -247,9 +224,6 @@ impl SystemUpgradeBackend {
                     .map(|(_, file)| file.clone())
             })),
         };
-        for copy in copies {
-            copy.cleanup();
-        }
         let refused = refused?;
         for at in open {
             let asked = &mut self.approval.groups[at];
@@ -269,21 +243,54 @@ impl SystemUpgradeBackend {
         Ok(approved_store(install)?.map(|body| (body, install.join("release-index"))))
     }
 
-    /// The downloaded and verified file of `target`.
-    fn new_file(
-        &mut self,
-        target: UpgradeTarget,
-        copies: &mut Vec<PreparedUpgradeAsset>,
-    ) -> Result<PathBuf, String> {
-        if target.is_local_mcp() {
-            // The step for local MCP servers downloads its programs itself.
-            let copy = prepare_upgrade_asset(&mut Copies(&mut self.assets), target, self.platform)
-                .map_err(|error| error.to_string())?;
-            let file = copy.candidate.clone();
-            copies.push(copy);
-            return Ok(file);
+    /// Unpack the programs that the service is asked about and that weren't
+    /// downloaded before. `new_file` then finds them, or why one is missing.
+    fn unpack_ahead(&mut self, open: &[usize]) {
+        let mut assets = Vec::new();
+        for target in open
+            .iter()
+            .flat_map(|at| self.approval.groups[*at].group.programs())
+            .filter(|target| !target.is_local_mcp())
+            .filter(|target| !self.prepared.contains_key(target.label()))
+        {
+            // The step itself says that the release lacks a file.
+            let Some(asset) = self.assets.asset(target, self.platform) else {
+                break;
+            };
+            assets.push(upgrade_prefetch::Asset {
+                target,
+                part: 0,
+                name: format!("{}-{}.zip", target.label(), self.platform.label()),
+                url: asset.url.clone(),
+                sha256: asset.sha256.clone(),
+                bytes: asset.bytes,
+                required: true,
+            });
         }
-        self.download_and_verify(target)?;
-        Ok(self.prepared[target.label()].candidate.clone())
+        self.approval
+            .waiting
+            .push(upgrade_prefetch::prepare(&assets));
+    }
+
+    /// The downloaded and verified file of `target`.
+    fn new_file(&mut self, target: UpgradeTarget) -> Result<PathBuf, String> {
+        if !target.is_local_mcp() {
+            self.download_and_verify(target)?;
+            return Ok(self.prepared[target.label()].candidate.clone());
+        }
+        // The step for local MCP servers takes its programs itself.
+        let asset = self.assets.asset(target, self.platform).cloned();
+        if let Some(file) = asset.as_ref().and_then(upgrade_prefetch::unpacked) {
+            return file.map_err(|error| error.to_string());
+        }
+        let program = prepare_upgrade_asset(&mut self.assets, target, self.platform)
+            .map_err(|error| error.to_string())?;
+        let file = program.candidate.clone();
+        if let Some(asset) = asset {
+            self.approval
+                .waiting
+                .push(upgrade_prefetch::keep(&asset, program));
+        }
+        Ok(file)
     }
 }

@@ -2266,9 +2266,7 @@ async fn a_standard_installation_ends_with_protection_on() {
     let (exit, text, _) = rig.asked(&["setup"]);
     assert_eq!(exit, 0, "{text}");
     assert!(
-        text.contains(
-            "Settings protection is off, because nobody can be asked on this computer yet."
-        ),
+        text.contains("Settings protection is off for now. "),
         "{text}"
     );
     assert_eq!(rig.protection(), false);

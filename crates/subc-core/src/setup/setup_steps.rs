@@ -20,6 +20,7 @@ use super::app_protection::Protection;
 /// it better is installed.
 const BUBBLEWRAP: &str = "/usr/bin/bwrap";
 const RULES: &str = "/etc/apparmor.d";
+#[cfg(target_os = "linux")]
 const RULES_TO_COPY: &str = "/usr/share/apparmor/extra-profiles";
 /// Which module is asked. No other module's finding has a step here.
 const MODULE: &str = "aft";
@@ -152,23 +153,43 @@ impl Step {
         .into()
     }
 
-    /// The same for a person or a script to paste, one command per line. `-n`
-    /// leaves a rule that an administrator wrote.
-    pub fn administrator_commands(&self) -> Vec<String> {
-        let packages = self.packages.join(" ");
-        let install = match self.manager {
-            PackageManager::Apt => format!("sudo apt-get install -y {packages}"),
-            PackageManager::Dnf => format!("sudo dnf install -y {packages}"),
+    /// The same as lines of a command that an administrator runs themselves. They print
+    /// nothing unless something fails. A rule that an administrator wrote stays.
+    #[cfg(target_os = "linux")]
+    pub(super) fn administrator_lines(&self, root: &Path) -> String {
+        let at = |path: &str| {
+            root.join(path.trim_start_matches('/'))
+                .display()
+                .to_string()
         };
-        let rule = self.rule.map(|rule| {
-            [
-                format!("sudo cp -n {RULES_TO_COPY}/{rule} {RULES}/"),
-                format!("sudo apparmor_parser -r {RULES}/{rule}"),
-            ]
-        });
-        std::iter::once(install)
-            .chain(rule.into_iter().flatten())
-            .collect()
+        let packages = self.packages.join(" ");
+        let mut lines = match self.manager {
+            // A new computer often has no list of the packages yet, or an old one.
+            PackageManager::Apt => format!(
+                r#"export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+apt="{}"
+install_them() {{ "$apt" install -y --no-remove {packages} </dev/null >/dev/null; }}
+install_them 2>/dev/null || {{ "$apt" update </dev/null >/dev/null && install_them; }}
+"#,
+                at("/usr/bin/apt-get")
+            ),
+            PackageManager::Dnf => format!(
+                "\"{}\" install -y {packages} </dev/null >/dev/null\n",
+                at("/usr/bin/dnf")
+            ),
+        };
+        if let Some(rule) = self.rule {
+            lines.push_str(&format!(
+                r#"limits="{}"
+[ -e "$limits" ] || cp "{}" "$limits"
+"{}" -r "$limits"
+"#,
+                at(&format!("{RULES}/{rule}")),
+                at(&format!("{RULES_TO_COPY}/{rule}")),
+                at("/usr/sbin/apparmor_parser")
+            ));
+        }
+        lines
     }
 }
 

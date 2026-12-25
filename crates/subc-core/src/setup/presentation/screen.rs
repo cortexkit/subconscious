@@ -21,8 +21,9 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupScreen, Se
 use super::{
     listen, part_name,
     render::{
-        any_failed, ask_checklist, details_line, header_line, plain_part_line, rough_size,
-        settings_line, summary_done_line, unicode_supported, working_text, NOTHING_CHANGED,
+        any_failed, ask_checklist, command_block, details_line, header_line, plain_part_line,
+        rough_size, settings_line, summary_done_line, unicode_supported, working_text,
+        NOTHING_CHANGED,
     },
     summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
     TerminalSession, MODEL_DOWNLOAD_CONTINUES,
@@ -32,6 +33,8 @@ use crate::setup::{
     vault_password::{PasswordPrompt, QuestionPrompt},
     SetupChecklist, SetupChoiceError,
 };
+
+const COMMAND_FOLLOWS: &str = "It stands in the terminal when you close this page.";
 
 /// Whether `ck setup` shows the full screen: only when a person can both
 /// see it and answer it (stdin and stdout are terminals), nobody asked for
@@ -168,6 +171,8 @@ pub struct ScreenRenderer {
     /// Notices and important lines, also printed after the screen closes.
     messages: Vec<String>,
     summary_notes: Vec<String>,
+    /// See [`SetupEvent::SummaryCommand`].
+    summary_command: Option<(String, String)>,
     unfinished: bool,
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
@@ -195,6 +200,7 @@ impl ScreenRenderer {
             total_download_bytes: 0,
             messages: Vec::new(),
             summary_notes: Vec::new(),
+            summary_command: None,
             unfinished: false,
             screen_only: Vec::new(),
             prompt: None,
@@ -292,6 +298,11 @@ impl ScreenRenderer {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::SummaryCommand { line, command } => {
+                self.log.line(&line)?;
+                self.summary_command = Some((line, command));
                 Ok(())
             }
             SetupEvent::Unfinished => {
@@ -436,6 +447,11 @@ impl ScreenRenderer {
                         .iter()
                         .map(|line| (line.clone(), Tone::Plain)),
                 );
+                if let Some((line, _)) = &self.summary_command {
+                    // The page's frame would be copied with it.
+                    let line = line.trim_end_matches(':');
+                    lines.push((format!("{line}. {COMMAND_FOLLOWS}"), Tone::Warn));
+                }
                 if !self.removing {
                     lines.push((settings_line(settings_path), Tone::Quiet));
                 }
@@ -477,6 +493,9 @@ impl ScreenRenderer {
                     }
                 }
                 summary.extend(self.summary_notes.iter().cloned());
+                if let Some((line, command)) = &self.summary_command {
+                    summary.push(command_block(line, command));
+                }
                 if !self.removing {
                     summary.push(settings_line(settings_path));
                 }

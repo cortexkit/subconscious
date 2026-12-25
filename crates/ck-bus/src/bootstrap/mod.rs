@@ -39,9 +39,10 @@
 //! revoking them would mean re-signing the root-signed system account.
 //!
 //! Every failure answers health down with class `Unavailable` and a cause naming it.
-//! A failure that can clear by itself (the vault, the broker) is retried once per
-//! sentinel period; one that needs the operator (a damaged `account.json`, a changed
-//! machine id, a missing input) is not. The module never exits for either.
+//! A failure that can clear by itself (the vault, the broker) is retried, first quickly
+//! and then once per sentinel period (`start_retry`); one that needs the operator (a
+//! damaged `account.json`, a changed machine id, a missing input) is not. The module
+//! never exits for either.
 
 pub mod account_jwt;
 pub mod census;
@@ -52,6 +53,7 @@ pub(crate) mod grant_changes;
 pub mod module_durables;
 pub mod plane;
 pub mod replace_file;
+mod start_retry;
 pub mod store;
 pub mod upgrade_window;
 
@@ -126,7 +128,7 @@ pub mod cause {
 pub struct Failure {
     pub cause: &'static str,
     pub message: String,
-    /// Whether the attempt is repeated on the next sentinel period.
+    /// Whether the attempt is repeated.
     pub retry: bool,
 }
 
@@ -890,7 +892,8 @@ impl SentinelHealth for BootstrapHealth {
 /// The bootstrap area as wired at start.
 pub struct Bootstrap {
     deps: BootDeps,
-    period: Duration,
+    /// The longest wait between two attempts.
+    longest_wait: Duration,
     health: BootstrapHealth,
     /// The finished bootstrap, published once so later areas (issuance) can use ck-bus's
     /// box-account connection and account record. `None` until bootstrap succeeds.
@@ -898,10 +901,10 @@ pub struct Bootstrap {
 }
 
 impl Bootstrap {
-    pub fn new(deps: BootDeps, period: Duration) -> Self {
+    pub fn new(deps: BootDeps, longest_wait: Duration) -> Self {
         Self {
             deps,
-            period,
+            longest_wait,
             health: BootstrapHealth::default(),
             ready: tokio::sync::watch::Sender::new(None),
         }
@@ -948,62 +951,45 @@ impl Bootstrap {
             broker_url.unwrap_or_default(),
             self.deps.credentials.clone(),
         );
-        let mut attempt = 0u64;
-        loop {
-            attempt += 1;
-            let outcome = boot(
-                machine_id.as_ref(),
-                BrokerInputs {
-                    config: &config,
-                    broker: &broker,
-                },
-                &self.deps,
-            )
-            .await;
-            match outcome {
-                Ok(ready) => {
-                    let ready = Arc::new(ready);
-                    log_event(
-                        "ckbus.bootstrap.ready",
-                        json!({
-                            "attempt": attempt,
-                            "acct": ready.account.acct,
-                            "account_public": ready.account.account_public,
-                            "machine_id": ready.account.machine_id,
-                            "system_user": ready.system_user,
-                            "box_user": ready.box_user,
-                            "incarnation": self.deps.incarnation,
-                        }),
-                    );
-                    self.health.set(BootState::Ready {
-                        acct: ready.account.acct.clone(),
-                        account_public: ready.account.account_public.clone(),
-                    });
-                    // Keep the readiness channel and broker connections open for as long as this
-                    // task runs; the module's serve loop ends it at shutdown.
-                    self.ready.send_replace(Some(ready));
-                    std::future::pending::<()>().await;
-                    return;
-                }
-                Err(failure) => {
-                    log_event(
-                        "ckbus.bootstrap.down",
-                        json!({
-                            "attempt": attempt,
-                            "cause": failure.cause,
-                            "message": failure.message,
-                            "retry": failure.retry,
-                            "period_ms": self.period.as_millis() as u64,
-                        }),
-                    );
-                    let retry = failure.retry;
-                    self.health.record_failure(failure);
-                    if !retry {
-                        return;
-                    }
-                    tokio::time::sleep(self.period).await;
-                }
-            }
-        }
+        let booted = start_retry::until_ready(
+            self.longest_wait,
+            &self.health,
+            || {
+                boot(
+                    machine_id.as_ref(),
+                    BrokerInputs {
+                        config: &config,
+                        broker: &broker,
+                    },
+                    &self.deps,
+                )
+            },
+            |fields| log_event("ckbus.bootstrap.down", fields),
+        )
+        .await;
+        let Some((attempt, ready)) = booted else {
+            return;
+        };
+        let ready = Arc::new(ready);
+        log_event(
+            "ckbus.bootstrap.ready",
+            json!({
+                "attempt": attempt,
+                "acct": ready.account.acct,
+                "account_public": ready.account.account_public,
+                "machine_id": ready.account.machine_id,
+                "system_user": ready.system_user,
+                "box_user": ready.box_user,
+                "incarnation": self.deps.incarnation,
+            }),
+        );
+        self.health.set(BootState::Ready {
+            acct: ready.account.acct.clone(),
+            account_public: ready.account.account_public.clone(),
+        });
+        // Keep the readiness channel and broker connections open for as long as this
+        // task runs; the module's serve loop ends it at shutdown.
+        self.ready.send_replace(Some(ready));
+        std::future::pending::<()>().await;
     }
 }

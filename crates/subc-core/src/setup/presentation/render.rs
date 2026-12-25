@@ -236,6 +236,11 @@ impl<W: Write> TerminalRenderer<W> {
                 self.summary_notes.push(line);
                 Ok(())
             }
+            SetupEvent::SummaryCommand { line, command } => {
+                self.log.line(&line)?;
+                self.summary_notes.push(command_block(&line, &command));
+                Ok(())
+            }
             SetupEvent::Unfinished => {
                 self.unfinished = true;
                 Ok(())
@@ -788,6 +793,13 @@ pub(super) fn any_failed<'a>(states: impl IntoIterator<Item = &'a PartState>) ->
     states
         .into_iter()
         .any(|state| matches!(state, PartState::Failed { .. }))
+}
+
+/// A sentence and the command that it announces, with a blank line around each, so
+/// that the command can be copied whole.
+#[doc(hidden)]
+pub fn command_block(line: &str, command: &str) -> String {
+    format!("\n{line}\n\n{command}\n")
 }
 
 pub(super) fn settings_line(settings_path: &Path) -> String {

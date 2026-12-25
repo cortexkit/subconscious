@@ -380,7 +380,8 @@ fn nvidia_part_comes_with_a_new_engine_on_a_computer_with_the_driver() {
         let mut rig = Rig::new(false, &[ENGINE, cuda_bundle::WORKER]);
         assert_eq!(rig.placed(), [ENGINE, cuda_bundle::WORKER]);
         let needed = rig.backup().needed_bytes() - rig.backup().bytes;
-        assert_eq!(needed, 1000 + 2 * cuda_bundle::UNPACKED_BYTES);
+        // The placed copies come when the download has gone.
+        assert_eq!(needed, 2 * cuda_bundle::UNPACKED_BYTES);
         rig.update();
         let bin = rig.root.join("bin");
         assert_eq!(fs::read(bin.join(LIBRARY)).unwrap(), b"new library");

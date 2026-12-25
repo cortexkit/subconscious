@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.55
+
+- The app uses less power while nobody types: a second after the last key it asks for input ten times a second instead of sixty. The first key after a pause can take up to a tenth of a second.
+
 ## 0.9.54
 
 - A question for a password can have a note below its text, for example what helps after a wrong one (`PasswordForm::with_note`).

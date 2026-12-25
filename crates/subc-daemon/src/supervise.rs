@@ -776,6 +776,19 @@ impl SupervisorSnapshot {
         Self::new(ModuleState::Disabled, false)
     }
 
+    /// Whether the module has no process now but would start without a person's
+    /// command: when its retry after a failure is due, or when its program or
+    /// settings are approved. A module that a person stopped is neither.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn waits_to_start_later(&self) -> bool {
+        self.enabled
+            && match self.state {
+                ModuleState::Failed => self.failed_retry.pending.is_some(),
+                ModuleState::Stopped => self.config_hold_parked,
+                _ => false,
+            }
+    }
+
     /// Give the module its full budget back, as an operator restart, reload, or
     /// re-enable does. `lifetime_restarts` deliberately does not move: it is the
     /// ledger of what actually happened, and an operator action does not unmake
@@ -2334,6 +2347,8 @@ mod jitter_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "supervise/cgroup_placement_tests.rs"]
 mod cgroup_placement_tests;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fake_cgroups;
 
 #[cfg(test)]
 #[path = "supervise/spawn_subscriber_lag_tests.rs"]

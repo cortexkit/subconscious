@@ -303,11 +303,21 @@ directory (`activity.jsonl`), written through the shared line sink (`cortexkit-l
 - **Torn lines.** A torn final line from a crash is skipped on read and the line
   boundary repaired on reopen, as the terminal journal does today. Readers count and
   skip any unparseable line; the count is `activity_unparseable_lines` in
-  `server.describe`.
+  `server.describe`. It rises each time such a line is read: once for each when the
+  daemon starts, and again for each query that reads the part of the history with the
+  line. It is a sign of damaged lines, not their number.
 
-Queries scan the retained generations. At the expected volume (consequential events,
-a few thousand a day) that stays well under a second. An index waits until
-measurements say otherwise.
+The daemon reads the whole history once, when it starts. It then remembers the range
+of `seq` in each file and the last `subc.module_started` entry of each module, so a
+module start doesn't read the history again. When retention removes the file with that
+entry, the module counts as never started.
+
+A query reads the files newest first and stops when the page is full. It leaves out
+files that lie wholly at or above the cursor, and keeps no more than the page in
+memory. A filter with few matches still reads every file below the cursor. If the
+`seq` values don't rise throughout the history, a query reads and sorts all of it, so
+that the reply is still exact. That can happen after an older daemon version ran for a
+while: it can't read the last entries of a newer one and gives out their numbers again.
 
 ### Failure handling
 

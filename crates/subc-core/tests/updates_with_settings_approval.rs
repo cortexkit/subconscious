@@ -43,6 +43,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
@@ -223,11 +224,6 @@ struct Extra {
 
 impl Rig {
     fn new(extra: &Extra) -> Self {
-        // The service's socket path must stay short.
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .subsec_nanos();
         let tmp = if cfg!(target_os = "macos") {
             // `/tmp` is a link there, and the service names files by their
             // real place.
@@ -235,7 +231,20 @@ impl Rig {
         } else {
             "/tmp"
         };
-        let root = PathBuf::from(format!("{tmp}/upd-{:x}-{unique:x}", std::process::id()));
+        // The service's socket path must stay short. The name comes from a counter and not
+        // from the clock: macOS's clock counts in microseconds, and two tests that start
+        // together would get one folder and one service.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = PathBuf::from(format!("{tmp}/upd-{:x}-{number:x}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => break root,
+                // Left behind by an earlier process with the same number.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", root.display()),
+            }
+        };
         for folder in [
             "home",
             "run",

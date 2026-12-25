@@ -1163,6 +1163,16 @@ impl ControlHandler {
             self.check_person_only(ctx.connection_id, &runtime, &request)
                 .await?;
         }
+        let _memory = matches!(
+            request,
+            ConfigControlRequest::Plan { .. }
+                | ConfigControlRequest::PlanLevel { .. }
+                | ConfigControlRequest::Stamp {}
+                | ConfigControlRequest::Unstamp {}
+                | ConfigControlRequest::Rollback { .. }
+                | ConfigControlRequest::Apply { .. }
+        )
+        .then_some(crate::memory_peak::Peak);
         // The service's own card takes the permit once a person has answered. It
         // can wait for days, and an upgrade of the service must not wait with it.
         let settings = if matches!(

@@ -570,8 +570,9 @@ impl UndoReport {
                     .map(|()| None);
             }
         }
-        let (Some(windows), Some(newest)) = (windows, candidates.first()) else {
+        let (Some(windows), Some(newest)) = (&windows, candidates.first()) else {
             let deleted = windows
+                .as_ref()
                 .filter(|_| matches!(self.action, UndoAction::Undo))
                 .and_then(Windows::copies_deleted);
             self.refuse(

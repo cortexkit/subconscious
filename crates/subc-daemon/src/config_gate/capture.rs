@@ -1300,6 +1300,8 @@ impl ProgramReads {
     }
 
     /// The SHA-256 of an open file, if an earlier try has read this version.
+    // Windows starts a program without comparing its image once more.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn sha256(&self, file: &File) -> Option<[u8; 32]> {
         let version = FileVersion::from_handle(file).ok()?;
         self.earlier(&version).map(|bytes| bytes.raw)

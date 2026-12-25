@@ -1168,7 +1168,9 @@ verb=$1; shift
 alive() {
   [ -f "$state/pid" ] || return 1
   pid=$(cat "$state/pid")
-  [ -d "/proc/$pid" ] && ! grep -q '^State:.Z' "/proc/$pid/status" 2>/dev/null
+  # One read only: a process that goes away between two looks isn't a running one.
+  state_now=$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "/proc/$pid/status" 2>/dev/null)
+  [ -n "$state_now" ] && [ "$state_now" != Z ]
 }
 start() {
   alive && return 0

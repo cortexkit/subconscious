@@ -247,6 +247,8 @@ struct Daemon {
     fail_after: Option<usize>,
     skip: Option<&'static str>,
     stuck: Option<Stuck>,
+    /// This one didn't run before the update either.
+    may_stay_down: Option<&'static str>,
     status_error: Option<&'static str>,
     busy: Vec<u16>,
 }
@@ -318,6 +320,10 @@ impl BusControl for Control<'_> {
             live: module.pid.is_some(),
             healthy: module.healthy,
         }))
+    }
+
+    fn stays_down(&mut self, id: &str) -> bool {
+        self.daemon.may_stay_down == Some(id)
     }
 
     fn provenance(&mut self, id: &str) -> Result<Option<u32>, String> {
@@ -900,6 +906,24 @@ fn unhealthy_stopped_and_unregistered_modules_remain_pending_on_timeout() {
         assert_eq!(fixture.daemon.rescans(), expected_rescans);
         assert_eq!(fixture.daemon.restarts(), expected_restarts);
         assert!(fixture.files.pending());
+    }
+}
+
+#[test]
+fn a_part_that_did_not_run_before_an_update_holds_up_only_itself() {
+    // Of the two, the one that ran before still has to come back.
+    for (down, result) in [(BUS, Ok(true)), (NATS, Err(timeout_message(BUS)))] {
+        let mut fixture = Fixture::ready();
+        fixture.daemon.modules.get_mut(BUS).unwrap().pid = None;
+        fixture.daemon.stuck = Some(Stuck::Down);
+        fixture.daemon.may_stay_down = Some(down);
+        let configured = fixture.run().map(|outcome| match outcome {
+            BusOutcome::Configured(changed) => changed,
+            BusOutcome::HandMade(message) => panic!("{message}"),
+        });
+        assert_eq!(configured, result);
+        assert_eq!(fixture.daemon.restarts(), [BUS]);
+        assert_eq!(fixture.files.pending(), result.is_err());
     }
 }
 

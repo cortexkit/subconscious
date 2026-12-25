@@ -317,6 +317,9 @@ impl UpdateRun {
             "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
         });
         name_waiting(&mut upgrade, &outcome.needs_approval);
+        if !outcome.not_running.is_empty() {
+            upgrade["not_running"] = json!(outcome.not_running);
+        }
         if self.state().protected {
             upgrade["settings_protection"] = json!({"state": "on"});
         }

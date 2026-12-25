@@ -9,6 +9,7 @@ use subc_control::UpdateRunResult;
 
 use super::{unchanged_reason, Phase, UpdateRun};
 use crate::setup::{
+    comeback::StillDown,
     model::{Component, UpgradeOperation},
     needs_approval::{NeedsApproval, NEEDS_APPROVAL},
     proxy,
@@ -45,6 +46,8 @@ pub struct Outcome {
     /// Modules that kept their old version, because the service wouldn't start
     /// the new one.
     pub needs_approval: Vec<NeedsApproval>,
+    /// Modules that don't run after the update, as before it.
+    pub not_running: Vec<StillDown>,
 }
 
 impl Outcome {
@@ -55,6 +58,7 @@ impl Outcome {
             app: None,
             undo: None,
             needs_approval: Vec::new(),
+            not_running: Vec::new(),
         }
     }
 
@@ -117,6 +121,8 @@ struct Row {
     /// Some of its programs work already.
     proved: bool,
     progress: Progress,
+    /// Its module doesn't run, as before the update, in the words for that.
+    still_down: Option<&'static str>,
     /// Another try wouldn't update it either.
     left_out: bool,
     download_bytes: u64,
@@ -141,6 +147,7 @@ pub struct Recorder {
     app_held: bool,
     /// Modules that the engine passed over.
     pub(super) left_out: Vec<NeedsApproval>,
+    pub(super) not_running: Vec<StillDown>,
 }
 
 impl Recorder {
@@ -168,6 +175,7 @@ impl Recorder {
                     .collect(),
                 proved: false,
                 progress: Progress::Waiting,
+                still_down: None,
                 left_out: false,
                 download_bytes: part.download_bytes,
                 downloaded: 0,
@@ -184,6 +192,7 @@ impl Recorder {
             app_refused: None,
             app_held: false,
             left_out: Vec::new(),
+            not_running: Vec::new(),
         }
     }
 
@@ -228,7 +237,7 @@ impl Recorder {
                     self.run.working(&row.component, line, None);
                 }
             }
-            StageStatus::Ok(_) => self.finished(stage, &event.target, part),
+            StageStatus::Ok(detail) => self.finished(stage, &event.target, part, detail),
             StageStatus::Failed(_) => {}
         }
     }
@@ -268,7 +277,7 @@ impl Recorder {
         }
     }
 
-    fn finished(&mut self, stage: &str, target: &str, part: Option<usize>) {
+    fn finished(&mut self, stage: &str, target: &str, part: Option<usize>, detail: &str) {
         let Some(part) = part else { return };
         let row = &mut self.rows[part];
         match stage {
@@ -280,6 +289,7 @@ impl Recorder {
             "post-verification" => {
                 row.unproved.remove(target);
                 row.proved = true;
+                row.still_down = row.still_down.or(StillDown::words_in(detail));
                 if row.unproved.is_empty() {
                     self.done(part);
                 }
@@ -301,12 +311,12 @@ impl Recorder {
             .find(|component| component.label() == row.component)
             .and_then(Component::module_id)
             .is_some_and(|module| self.stay_off.contains(module));
-        let text = if off {
-            "updated; it stays off"
-        } else {
-            "updated"
+        let text = match row.still_down {
+            Some(words) => format!("updated; it {words}"),
+            None if off => "updated; it stays off".into(),
+            None => "updated".into(),
         };
-        self.run.part(&row.component, "done", text);
+        self.run.part(&row.component, "done", &text);
     }
 
     /// Write the last lines of a run in which the engine did its work.
@@ -323,6 +333,7 @@ impl Recorder {
         let report = result.as_ref().unwrap_or_else(|failure| &failure.report);
         self.app_refused = report.app_needs_newer_system().map(str::to_owned);
         self.left_out = report.needs_approval().to_vec();
+        self.not_running = report.still_down().to_vec();
         let result = match result {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
                 self.unchanged()
@@ -340,6 +351,7 @@ impl Recorder {
         let mut outcome = Outcome::new(code, result).with_undo(update_id, finished_ms);
         outcome.app = app;
         outcome.needs_approval = std::mem::take(&mut self.left_out);
+        outcome.not_running = std::mem::take(&mut self.not_running);
         self.run.end(&outcome);
         code
     }
@@ -359,6 +371,7 @@ impl Recorder {
     pub(super) fn unchanged(&mut self) -> UpdateRunResult {
         self.leave_app();
         self.leave_out();
+        self.name_not_running();
         self.run.nothing_changed(if self.left_out.is_empty() {
             unchanged_reason(self.app_refused.is_some() || self.app_held)
         } else {
@@ -402,6 +415,13 @@ impl Recorder {
         }
     }
 
+    /// Name the modules that don't run, with what the person can do.
+    fn name_not_running(&self) {
+        for down in &self.not_running {
+            self.run.notice(&down.sentence);
+        }
+    }
+
     /// The engine has done everything. `app` is what became of the app's own new
     /// version, and `app_failure` is why it couldn't be downloaded.
     pub(super) fn succeeded(
@@ -442,6 +462,7 @@ impl Recorder {
             row.progress = progress;
             self.run.part(&row.component, state, text);
         }
+        self.name_not_running();
         if app_failed.is_some() {
             self.unfinished(None, None)
         } else {
@@ -477,6 +498,7 @@ impl Recorder {
                 self.run.part(&row.component, "skipped", "not updated");
             }
         }
+        self.name_not_running();
         let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. }));
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
             let advice = proxy::explained(detail)

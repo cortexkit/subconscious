@@ -17,6 +17,7 @@ use serde_json::Value;
 use subc_daemon::config_gate::standard;
 
 use super::{
+    comeback::{Comeback, Verdict},
     components::{self, ArtifactSource, ReleaseArtifactSource, OWNED_BINARY_KINDS},
     config,
     install_journal::{
@@ -333,13 +334,25 @@ pub(super) fn apply<R: CommandRunner>(
     inventory: &mut Inventory,
     recovery: &mut SystemRecovery<'_, R>,
 ) -> Result<bool, String> {
+    apply_or_stays_down(install, inventory, recovery, None).map(|(installed, _)| installed)
+}
+
+/// The same for an adapter that may not have run before: `comeback` follows it
+/// then. Also returns how its start ended if it doesn't run properly. Its new
+/// files stay all the same.
+pub(super) fn apply_or_stays_down<R: CommandRunner>(
+    install: &Install<'_>,
+    inventory: &mut Inventory,
+    recovery: &mut SystemRecovery<'_, R>,
+    comeback: Option<Comeback>,
+) -> Result<(bool, Option<Verdict>), String> {
     if inventory.transaction_is_open() {
         return Err("local MCP servers need their own install transaction".into());
     }
     let adapter = adapter_path(install.binary_home);
     let entry = entry(install.config_path, &adapter)?;
     if matches!(entry, Entry::Other) {
-        return Ok(false);
+        return Ok((false, None));
     }
     // Both archives are verified before anything stops.
     let Fetched { mut source, build } = fetch(install, inventory)?;
@@ -353,11 +366,12 @@ pub(super) fn apply<R: CommandRunner>(
         inventory,
         recovery,
         &mut rescanned,
+        comeback,
     );
     match applied {
-        Ok(()) => {
+        Ok(trouble) => {
             inventory.commit_transaction(recovery)?;
-            Ok(true)
+            Ok((true, trouble))
         }
         Err(error) => {
             inventory
@@ -468,7 +482,8 @@ fn replace<R: CommandRunner>(
     inventory: &mut Inventory,
     recovery: &mut SystemRecovery<'_, R>,
     rescanned: &mut bool,
-) -> Result<(), String> {
+    comeback: Option<Comeback>,
+) -> Result<Option<Verdict>, String> {
     let adapter = adapter_path(install.binary_home);
     let running = if controls_daemon(recovery) {
         stop(&adapter, &build, inventory, recovery)?
@@ -482,7 +497,7 @@ fn replace<R: CommandRunner>(
         config::apply_recorded(&change, inventory)?;
     }
     let step = match running {
-        Running::LeftStopped => return Ok(()),
+        Running::LeftStopped => return Ok(None),
         Running::Stopped(step) => {
             recovery.control(&adapter, None).start(Some(MODULE))?;
             step
@@ -506,12 +521,42 @@ fn replace<R: CommandRunner>(
     let mut control = recovery.control(&adapter, None);
     if control.intent(Some(MODULE))? == Some(Intent::Module { enabled: false }) {
         // The person's own entry says `enabled: false`.
-        return journal.done(step);
+        return journal.done(step).map(|()| None);
     }
+    let trouble = comeback.and_then(|comeback| wait_for_trouble(recovery, comeback));
+    if trouble.is_some() {
+        // No process is there that could prove which program it runs.
+        return journal.done(step).map(|()| trouble);
+    }
+    let mut control = recovery.control(&adapter, None);
     activation::wait_verified(journal.step(step), &mut control)?;
     let reported = control.reported_module_build(MODULE);
     wait_healthy(recovery, install.health_deadline)?;
-    journal.done_with_build(step, reported)
+    journal.done_with_build(step, reported)?;
+    Ok(None)
+}
+
+/// Follows an adapter that didn't run before, until it is healthy or its old
+/// trouble is back. `None` also when the service can't tell.
+fn wait_for_trouble<R: CommandRunner>(
+    recovery: &mut SystemRecovery<'_, R>,
+    mut comeback: Comeback,
+) -> Option<Verdict> {
+    let deadline = Instant::now() + RESTART_COMPLETION_TIMEOUT;
+    let verdict = loop {
+        let status = ck(recovery, &["--json", "module", "status", MODULE])
+            .ok()
+            .and_then(|reply| serde_json::from_str::<Value>(&reply).ok());
+        let now = Instant::now();
+        if let Some(verdict) = comeback.look(status.as_ref(), now) {
+            break verdict;
+        }
+        if now >= deadline {
+            break comeback.at_deadline()?;
+        }
+        std::thread::sleep(HEALTH_PAUSE);
+    };
+    (verdict != Verdict::Healthy).then_some(verdict)
 }
 
 fn journal(inventory: &mut Inventory) -> Result<&mut super::install_journal::Journal, String> {

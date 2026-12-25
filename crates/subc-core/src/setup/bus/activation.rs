@@ -240,7 +240,7 @@ fn restart_and_wait(
                     }
                     None => true,
                 };
-            if !ready || control.now() >= deadline {
+            if (!ready && !control.stays_down(id)) || control.now() >= deadline {
                 waiting.get_or_insert(id);
             }
         }

@@ -8,7 +8,7 @@ use crate::setup::{
 };
 use serde_json::{json, Map};
 
-const OLD: &[u8] = b"#!/bin/sh\necho 'fixture 0.1.0'\n";
+pub(super) const OLD: &[u8] = b"#!/bin/sh\necho 'fixture 0.1.0'\n";
 const NEW: &[u8] = b"#!/bin/sh\necho 'fixture 0.2.0'\n";
 
 struct Runner(PathBuf);
@@ -21,10 +21,14 @@ impl CommandRunner for Runner {
             let state = state.trim();
             json!({
                 "module_id": id,
-                "state": if state == "late" || state == "reject" || state == "new" { "running" } else { state },
+                "state": match state {
+                    "late" | "reject" | "new" => "running",
+                    "broken" | "repairable" => "failed",
+                    other => other,
+                },
                 "enabled": !matches!(state, "stopped" | "disabled"),
                 "configured_enabled": state != "disabled",
-                "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting"),
+                "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting" | "broken" | "repairable"),
             })
         };
         let stdout = match args.as_slice() {
@@ -146,6 +150,7 @@ case "$(cat "$4")" in
   late) echo stopped > "$4"; code=module_disabled ;;
   stopped|disabled) code=module_disabled ;;
   failed|reject) code=another_error ;;
+  broken) echo '{"applied":true}'; exit 0 ;;
   *) echo new > "$4"; echo '{"applied":true}'; exit 0 ;;
 esac
 printf '{"schema":"ck.error/v1","code":"%s","message":"unrelated"}\n' "$code"

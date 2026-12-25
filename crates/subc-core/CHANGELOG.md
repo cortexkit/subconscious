@@ -15,6 +15,7 @@
 - Windows: when a saved file is still open, the others are deleted all the same, and this one the next time.
 - New argument for the service: `ck upgrade --clean-up`.
 - Linux: approvals in Alfonso that ask "Verify it's you" work again, and ordinary settings changes in Alfonso ask no more often than on a Mac (`subc-daemon` 0.74.2).
+- `ck upgrade` no longer fails because of a part that didn't run before the update, such as the Local AI Engine on a computer whose graphics card it can't use. It installs the new version and starts it, because that may be the repair. If the part still doesn't run after 20 seconds, the update says so, goes on with the next part and ends as finished. Until now it waited three minutes, failed, and left all later parts at their old version. With `--json`, the new optional member `not_running` names such parts, also at the end of `ck upgrade --stream`. A part that ran before the update still has to become healthy.
 
 ## 0.25.39
 

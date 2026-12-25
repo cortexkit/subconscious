@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use super::{
+    comeback::StillDown,
     model::{UpgradeOperation, UpgradeTarget},
     needs_approval::{replaced_target, NeedsApproval},
     planner::UpgradePlan,
@@ -55,6 +56,7 @@ pub struct UpgradeExecutionReport {
 struct LeftAlone {
     stopped: BTreeSet<&'static str>,
     needs_approval: Vec<NeedsApproval>,
+    still_down: Vec<StillDown>,
 }
 
 impl UpgradeExecutionReport {
@@ -94,6 +96,20 @@ impl UpgradeExecutionReport {
             .map_or(&[], |modules| &modules.needs_approval)
     }
 
+    /// The modules that don't run after the update, as before it. Their new
+    /// versions are installed, and that is no failure.
+    pub fn still_down(&self) -> &[StillDown] {
+        self.left_alone
+            .as_ref()
+            .map_or(&[], |modules| &modules.still_down)
+    }
+
+    fn note_still_down(&mut self, still_down: Vec<StillDown>) {
+        if self.still_down() != still_down {
+            self.left_alone.get_or_insert_with(Box::default).still_down = still_down;
+        }
+    }
+
     fn leave_out(&mut self, target: UpgradeTarget, left: NeedsApproval) {
         let known = &mut self
             .left_alone
@@ -120,6 +136,11 @@ pub enum RollbackDecision {
 pub trait UpgradeExecutionBackend {
     fn module_left_stopped(&self, _target: UpgradeTarget) -> bool {
         false
+    }
+
+    /// The modules that didn't run before the update and don't after it.
+    fn still_down(&self) -> Vec<StillDown> {
+        Vec::new()
     }
 
     fn module_control_stopped(&self) -> bool {
@@ -460,6 +481,7 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
                 (*target, "post-verification", result)
             }
         };
+        report.note_still_down(backend.still_down());
         match result {
             Ok(detail) => {
                 if stage == "destination-replacement" {

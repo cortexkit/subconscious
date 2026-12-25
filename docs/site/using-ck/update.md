@@ -20,7 +20,7 @@ Then update:
 ck upgrade
 ```
 
-`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
+`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. A module that wasn't running before the update gets its new version and a start; if it still doesn't run, the update says so and goes on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
 
 `ck module stop` lasts until a rescan or service restart, including a service restart during an upgrade. Set `"enabled": false` in `subc.jsonc` to keep a module stopped through both.
 

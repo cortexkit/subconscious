@@ -213,6 +213,7 @@ struct Report {
     updates: Vec<CheckUpdate>,
     left_stopped: BTreeSet<String>,
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
+    not_running: Vec<setup::StillDown>,
     /// The review of a dry run: its `plan`, or its `error`.
     review: Option<Result<Value, Value>>,
     /// Why this Mac can't have any update.
@@ -312,6 +313,9 @@ pub(super) async fn upgrade_command(
         );
         if options.check {
             output["updates"] = serde_json::json!(report.updates);
+        }
+        if !report.not_running.is_empty() {
+            output["not_running"] = serde_json::json!(report.not_running);
         }
         if let Some(old) = &report.unsupported {
             output["error"] = old.update_error();
@@ -1157,6 +1161,7 @@ async fn apply_command(
             if !person_stopped && app_failure.is_none() {
                 protect(subc, summary, run, out);
             }
+            name_not_running(report, summary, out);
             let undo_refused = undo_refusal().is_some();
             if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
@@ -1185,6 +1190,7 @@ async fn apply_command(
                 }
                 None => setup::render_execution_report(&failure.report, json),
             }
+            name_not_running(&failure.report, summary, out);
             let undo_refused = undo_refusal().is_some();
             let error = failure.to_string();
             drop(install_hold);
@@ -1209,6 +1215,15 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
         if let Some(run) = run {
             run.turned_protection_on();
         }
+    }
+}
+
+/// Name the parts that don't run after the update, as before it, once more at
+/// the end.
+fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report, out: Out) {
+    summary.not_running = report.still_down().to_vec();
+    for down in &summary.not_running {
+        out.line(&down.sentence);
     }
 }
 

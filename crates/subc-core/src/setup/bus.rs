@@ -144,6 +144,15 @@ pub(super) trait BusControl {
     fn port_is_free(&mut self, port: u16) -> bool;
     /// `None` is a not-supervised answer, not a failed status call.
     fn status(&mut self, module: &str) -> Result<Option<BusStatus>, String>;
+    /// The whole answer of `ck module status`, if there is one.
+    fn full_status(&mut self, _module: &str) -> Option<Value> {
+        None
+    }
+    /// Whether the wait for `module` can end although it isn't healthy, because
+    /// it wasn't before either.
+    fn stays_down(&mut self, _module: &str) -> bool {
+        false
+    }
     /// PID of the live process, or `None` when there is no live process.
     fn provenance(&mut self, module: &str) -> Result<Option<u32>, String>;
     fn rescan(&mut self) -> Result<BusRescan, String>;

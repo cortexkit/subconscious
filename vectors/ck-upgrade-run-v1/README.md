@@ -21,6 +21,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `updated-app-needs-newer-system.jsonl` | Everything but the app is updated. Its new version can't run on this computer, because its Linux is too old, and the installed one stays. |
 | `updated-protection-on.jsonl` | Everything is updated. This was a standard installation whose settings protection had never been on, so the run turned it on: `end.upgrade.settings_protection` is `{"state": "on"}`. Every other run leaves that member out. |
 | `updated-one-protected.jsonl` | Everything but one module is updated. Settings protection is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |
+| `updated-one-not-running.jsonl` | Everything is updated. One module didn't run before the update and doesn't after it. Its part is `done`, a `notice` says what the person can do, and `end.upgrade.not_running` names it. This is no error. |
 | `protected-module.jsonl` | The same module is the only thing to update. The plan names it already, and nothing changes. |
 | `updated-one-needs-approval.jsonl`, `needs-approval.jsonl` | The same two from a `ck` that called it "settings approval". They are kept as released and aren't written again. |
 | `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |

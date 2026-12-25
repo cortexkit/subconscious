@@ -1,0 +1,374 @@
+//! Updating a module that didn't run before.
+
+use super::*;
+use crate::setup::{
+    bus::{BusControl, BusRescan, BusStatus},
+    execute_upgrade,
+    install_journal::Journal,
+    runtime::{CommandResult, CommandRunner},
+};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+const SETTLE: Duration = Duration::from_millis(300);
+const BUDGET: Duration = Duration::from_millis(1500);
+const LINE: &str = "Agent Foundational Toolkit is updated. It isn't running, as before the update.";
+
+fn fixture(aft: &str) -> switched_off_tests::Fixture {
+    let mut fixture = switched_off_tests::Fixture::new(aft);
+    fixture.backend.health_before.settle = SETTLE;
+    fixture
+}
+
+#[test]
+fn an_update_goes_on_past_a_module_that_did_not_run_before_it() {
+    let mut fixture = fixture("broken");
+    let started = Instant::now();
+    let report = execute_upgrade(&fixture.plan(), &mut fixture.backend).unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(60));
+    // The new program had its start and stays.
+    assert!(fixture.root.join("restart-aft").exists());
+    assert_ne!(fixture.bytes(fixture.aft), switched_off_tests::OLD);
+    // The next part had its turn.
+    assert_eq!(fixture.bytes(fixture.mc), fixture.bytes(fixture.aft));
+    assert!(fixture.root.join("restart-magic-context").exists());
+    assert!(!Journal::exists(fixture.backend.inventory.manifest()).unwrap());
+
+    let down = report.still_down();
+    assert_eq!(down.len(), 1, "{down:?}");
+    assert_eq!(down[0].module_id, "aft");
+    assert_eq!(
+        down[0].sentence,
+        "Agent Foundational Toolkit still isn't running. Run ck doctor to see why and what you can do."
+    );
+    assert_eq!(report.left_stopped().count(), 0);
+    let printed = &fixture.backend.lines.printed;
+    assert!(printed.iter().any(|line| line == LINE), "{printed:?}");
+    assert!(
+        printed
+            .iter()
+            .any(|line| line.starts_with("upgraded ck-mc") && line.ends_with(", restarted")),
+        "{printed:?}"
+    );
+}
+
+#[test]
+fn a_new_version_that_repairs_the_module_is_an_ordinary_update() {
+    let mut fixture = fixture("repairable");
+    let report = execute_upgrade(&fixture.plan(), &mut fixture.backend).unwrap();
+    assert_eq!(report.still_down(), []);
+    let printed = &fixture.backend.lines.printed;
+    assert!(
+        printed
+            .iter()
+            .any(|line| line.starts_with("upgraded ck-aft") && line.ends_with(", restarted")),
+        "{printed:?}"
+    );
+}
+
+#[test]
+fn a_module_that_stays_down_still_needs_the_verified_file() {
+    let mut fixture = fixture("broken");
+    let target = fixture.aft;
+    let backend = &mut fixture.backend;
+    backend.create_rollback_copy(target).unwrap();
+    backend.replace_destination(target).unwrap();
+    backend.initiate_module_restart(target).unwrap();
+    let waited = backend
+        .poll_module_restart_completion(target, BUDGET, &mut |_| {})
+        .unwrap();
+    assert!(
+        waited.contains("isn't running, as before the update"),
+        "{waited}"
+    );
+    fs::write(
+        fixture.root.join("bin").join(target.label()),
+        "#!/bin/sh\necho 'fixture 0.2.0' # changed\n",
+    )
+    .unwrap();
+    let error = backend.post_verify(target).unwrap_err();
+    assert!(
+        error.contains("no longer matches the verified replacement"),
+        "{error}"
+    );
+}
+
+/// The service's answers about one module, as a list of times and states.
+#[derive(Clone, Default)]
+struct Service(Arc<Mutex<Answers>>);
+
+struct Answers {
+    since: Instant,
+    /// From this time on, the module is so. `None` is no answer.
+    states: Vec<(Duration, Option<State>)>,
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            states: Vec::new(),
+        }
+    }
+}
+
+type State = (&'static str, bool, &'static str);
+const HEALTHY: State = ("running", true, "ok");
+const DEGRADED: State = ("running", true, "degraded");
+const FAILED: State = ("failed", false, "unknown");
+/// Its process lives and hasn't registered.
+const STARTING: State = ("running", false, "unknown");
+
+impl Service {
+    fn says(&self, states: &[(u64, Option<State>)]) {
+        let mut answers = self.0.lock().unwrap();
+        answers.since = Instant::now();
+        answers.states = states
+            .iter()
+            .map(|(ms, state)| (Duration::from_millis(*ms), *state))
+            .collect();
+    }
+
+    fn now(&self) -> Option<State> {
+        let answers = self.0.lock().unwrap();
+        let elapsed = answers.since.elapsed();
+        answers
+            .states
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= elapsed)
+            .and_then(|(_, state)| *state)
+    }
+
+    fn row(&self, module: &str) -> Option<Value> {
+        let (state, live, health) = self.now()?;
+        Some(
+            json!({"module_id": module, "enabled": true, "state": state, "live": live,
+            "health": health, "restart_count": 0}),
+        )
+    }
+
+    fn status(&self, module: &str) -> Option<Value> {
+        let row = self.row(module)?;
+        Some(json!({"module": row, "health": {"status": row["health"]}}))
+    }
+}
+
+impl CommandRunner for Service {
+    fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let answer = match args.as_slice() {
+            ["--json", "module", "list"] => {
+                let rows = ["aft", "claustrum", "ckbus", "nats-server"].map(|id| self.row(id));
+                rows[0].as_ref().map(|_| json!({"modules": rows}))
+            }
+            ["--json", "module", "status", id] => self.status(id),
+            ["--json", "provenance", id] => self.now().map(|(_, live, _)| {
+                let observed = if live {
+                    json!({"pid": 1, "spawned_at_ms": 1, "running_image": {"status": "match"}})
+                } else {
+                    json!({"running_image": {"reason": "not_running"}})
+                };
+                json!({"modules": [{"module_id": id, "daemon_observed": observed}]})
+            }),
+            _ => panic!("unexpected command {args:?}"),
+        };
+        Ok(CommandResult {
+            success: answer.is_some(),
+            stdout: answer.unwrap_or_default().to_string(),
+            ..Default::default()
+        })
+    }
+}
+
+struct Update {
+    _root: cortexkit_test_support::ScratchDir,
+    backend: SystemUpgradeBackend,
+    target: UpgradeTarget,
+    service: Service,
+}
+
+/// An update of one module that was in the states `before` while it began.
+fn begun(before: &[(u64, Option<State>)]) -> Update {
+    let root = tests::fixture_dir("upgrade-still-down");
+    let target = tests::upgrade_target("ck-aft");
+    let mut backend = tests::managed_backend(root.path(), target, &root.join("ck-aft"));
+    backend.health_before.settle = SETTLE;
+    let service = Service::default();
+    service.says(before);
+    backend.runner = Box::new(service.clone());
+    backend.note_health_before();
+    Update {
+        _root: root,
+        backend,
+        target,
+        service,
+    }
+}
+
+impl Update {
+    /// How the wait for the restart ends when the module then goes through
+    /// `after`, and how long it took.
+    fn restarted(&mut self, after: &[(u64, Option<State>)]) -> (Result<String, String>, Duration) {
+        self.service.says(after);
+        let started = Instant::now();
+        let waited = self
+            .backend
+            .poll_module_restart_completion(self.target, BUDGET, &mut |_| {});
+        (waited, started.elapsed())
+    }
+
+    fn is_down(&self) -> bool {
+        self.backend.module_still_down(self.target).is_some()
+    }
+}
+
+#[test]
+fn only_a_module_that_did_not_run_before_may_stay_down() {
+    let after = [(0, Some(FAILED))];
+    let mut update = begun(&[(0, Some(FAILED))]);
+    let (waited, took) = update.restarted(&after);
+    waited.unwrap();
+    assert!(update.is_down());
+    assert!(took >= SETTLE && took < BUDGET, "{took:?}");
+
+    // Healthy before, worse than before, and nobody knows how it was.
+    for before in [Some(HEALTHY), Some(DEGRADED), None] {
+        let mut update = begun(&[(0, before)]);
+        let (waited, took) = update.restarted(&after);
+        let error = waited.unwrap_err();
+        assert!(
+            error.contains("did not become healthy"),
+            "{before:?}: {error}"
+        );
+        assert!(took >= BUDGET, "{before:?}: {took:?}");
+        assert!(!update.is_down(), "{before:?}");
+    }
+}
+
+#[test]
+fn a_repaired_module_may_start_slowly() {
+    let mut update = begun(&[(0, Some(FAILED))]);
+    let slow = SETTLE.as_millis() as u64 * 3;
+    let (waited, took) = update.restarted(&[(0, Some(STARTING)), (slow, Some(HEALTHY))]);
+    assert!(waited.unwrap().contains("live and healthy"));
+    assert!(took >= SETTLE * 3, "{took:?}");
+    assert!(!update.is_down());
+
+    // One that never gets further is no failure of the update either.
+    let mut update = begun(&[(0, Some(FAILED))]);
+    let (waited, took) = update.restarted(&[(0, Some(STARTING))]);
+    waited.unwrap();
+    assert!(took >= BUDGET && update.is_down(), "{took:?}");
+
+    // Without an answer nobody knows whether it runs.
+    let mut update = begun(&[(0, Some(FAILED))]);
+    update.restarted(&[(0, None)]).0.unwrap_err();
+}
+
+/// The update may begin right after the computer has started.
+#[test]
+fn a_module_in_the_middle_of_its_start_did_not_fail_before() {
+    let mut update = begun(&[(0, Some(STARTING)), (100, Some(HEALTHY))]);
+    update.restarted(&[(0, Some(FAILED))]).0.unwrap_err();
+
+    let mut update = begun(&[(0, Some(STARTING))]);
+    update.restarted(&[(0, Some(FAILED))]).0.unwrap();
+    assert!(update.is_down());
+}
+
+/// It answers once and is gone again before the last check.
+#[test]
+fn a_module_that_falls_back_into_its_old_trouble_does_not_fail_the_update() {
+    for (before, excused) in [(FAILED, true), (HEALTHY, false)] {
+        let mut update = begun(&[(0, Some(before))]);
+        update.restarted(&[(0, Some(HEALTHY))]).0.unwrap();
+        assert_eq!(update.backend.fell_back(update.target), Ok(false));
+        update.service.says(&[(0, Some(FAILED))]);
+        assert_eq!(update.backend.fell_back(update.target), Ok(excused));
+        assert_eq!(update.is_down(), excused);
+    }
+}
+
+#[test]
+fn a_start_that_fails_at_once_is_the_old_trouble_only_for_a_module_that_had_it() {
+    for (before, now, excused) in [
+        (Some(FAILED), Some(FAILED), true),
+        (Some(HEALTHY), Some(FAILED), false),
+        (Some(FAILED), None, false),
+    ] {
+        let mut update = begun(&[(0, before)]);
+        update.service.says(&[(0, now)]);
+        let answer = update
+            .backend
+            .start_failed_as_before(update.target, "no such driver".into());
+        assert_eq!(answer.is_ok(), excused, "{before:?} {now:?}");
+    }
+}
+
+/// Without the vault nobody can give the message bus its keys.
+#[test]
+fn the_message_bus_waits_for_a_vault_that_did_not_run_before() {
+    let mut update = begun(&[(0, Some(FAILED))]);
+    let (changed, detail) = update.backend.grant_message_keys(update.target).unwrap();
+    assert!(!changed);
+    assert!(
+        detail.starts_with("The Credential Vault isn't running"),
+        "{detail}"
+    );
+    let (changed, _) = update.backend.configure_message_bus(update.target).unwrap();
+    assert!(!changed);
+    let down = update.backend.still_down();
+    assert_eq!(down.len(), 1);
+    assert_eq!(down[0].name, "Credential Vault");
+}
+
+struct Bus(Service);
+
+impl BusControl for Bus {
+    fn full_status(&mut self, module: &str) -> Option<Value> {
+        self.0.status(module)
+    }
+    fn account(&self) -> u32 {
+        unreachable!()
+    }
+    fn port_is_free(&mut self, _: u16) -> bool {
+        unreachable!()
+    }
+    fn status(&mut self, _: &str) -> Result<Option<BusStatus>, String> {
+        unreachable!()
+    }
+    fn provenance(&mut self, _: &str) -> Result<Option<u32>, String> {
+        unreachable!()
+    }
+    fn rescan(&mut self) -> Result<BusRescan, String> {
+        unreachable!()
+    }
+    fn restart(&mut self, _: &str, _: Duration) -> Result<(), String> {
+        unreachable!()
+    }
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&mut self, _: Duration) {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_part_of_the_message_bus_may_stay_down_only_if_it_did_not_run_before() {
+    for (before, expected) in [(FAILED, true), (HEALTHY, false)] {
+        let mut update = begun(&[(0, Some(before))]);
+        update.service.says(&[(0, Some(FAILED))]);
+        let mut inner = Bus(update.service.clone());
+        let health = &mut update.backend.health_before;
+        let mut bus = health::BusAsBefore::new(&mut inner, health);
+        assert!(!bus.stays_down("ckbus"), "it gets time to start");
+        thread::sleep(SETTLE);
+        assert_eq!(bus.stays_down("ckbus"), expected);
+        let down = bus.finish(health);
+        let names: Vec<_> = down.iter().map(|down| down.name.as_str()).collect();
+        assert_eq!(names, ["Message Bus"][..usize::from(expected)]);
+    }
+}

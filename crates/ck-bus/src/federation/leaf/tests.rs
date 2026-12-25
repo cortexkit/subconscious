@@ -636,6 +636,58 @@ async fn other_bridge_failures_wait_at_most_thirty_seconds_and_news_ends_the_wai
     assert_eq!(fixture.bridges(), tries.len() + 1);
 }
 
+/// Asking the hub for a JWT needs the network, too, so it waits like a bridge that failed.
+#[tokio::test]
+async fn a_jwt_that_the_hub_does_not_give_is_asked_for_every_thirty_seconds() {
+    let fixture = Fixture::new();
+    *fixture.issuer.failures.lock().unwrap() = 1_000;
+    fixture.area.apply_hub(peer(&[]));
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    let mut tries = Vec::new();
+    for second in 0..130 {
+        let before = calls();
+        fixture.at(second).await;
+        if calls() > before {
+            tries.push(second);
+        }
+    }
+    assert_eq!(tries, [0, 1, 3, 7, 15, 31, 61, 91, 121]);
+}
+
+/// A bridge that opens shows that the hub computer answers again, so a renewal that waits
+/// for it is asked for at once.
+#[tokio::test]
+async fn a_new_bridge_ends_the_wait_for_a_renewal() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    let away = "callosum.leaf_bridge_open on callosum: fed_bridge_unsupported: no session";
+    fixture.next_bridges(&vec![Err(away); 5_000]);
+    *fixture.issuer.failures.lock().unwrap() = 5_000;
+    let renewal_due = 43_200;
+    let mut second = renewal_due;
+    while second < renewal_due + 200 {
+        fixture.at(second).await;
+        second += 1;
+    }
+    // Right after a try that failed, the hub computer comes back. The next one would be due
+    // in 30 seconds.
+    let before = calls();
+    while calls() == before {
+        fixture.at(second).await;
+        second += 1;
+    }
+    fixture.callosum.bridge_results.lock().unwrap().clear();
+    *fixture.issuer.failures.lock().unwrap() = 0;
+    let before = calls();
+    for _ in 0..8 {
+        fixture.at(second).await;
+        second += 1;
+    }
+    assert_eq!(calls(), before + 1);
+}
+
 fn peer(candidates: &[(&str, u16)]) -> HubView {
     HubView::Peer {
         fingerprint: HUB.to_string(),

@@ -300,6 +300,9 @@ describe("daemon unavailable", () => {
 });
 
 describe("managed calls across a service restart", () => {
+  const target = { kind: "management_surface", module_id: "m" } as const;
+  const unclaimed = { consumerIdentity: null };
+
   async function disconnected(options: Partial<ConnectOptions> = {}) {
     const { connFile } = tempConnectionFile();
     const first = await startFakeDaemon({ stats: newStats() });
@@ -310,6 +313,66 @@ describe("managed calls across a service restart", () => {
     rmSync(connFile);
     return { client, connFile };
   }
+
+  function holdRetry() {
+    let resume: (() => void) | undefined;
+    return {
+      sleep: () => new Promise<void>((resolve) => { resume = resolve; }),
+      paused: () => waitFor(() => resume !== undefined, "reconnect to pause between attempts"),
+      resume: () => resume?.(),
+    };
+  }
+
+  test("a refused request does not reconnect after the replacement route opens but its resend cannot be queued", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const first = await startFakeDaemon({ stats, dataMode: "unknown-channel-once" });
+    const nextStats = newStats();
+    const next = await startFakeDaemon({ stats: nextStats });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    const send = client["managedRequest"].bind(client);
+    let attempts = 0;
+    client["managedRequest"] = async (...args) => {
+      // Drop after route.open succeeded but before the client can queue the resend.
+      if (++attempts === 2) {
+        writeConnectionFile(connFile, next.port);
+        await first.stop();
+        await waitFor(() => clientClosedErr(client) !== null, "the replacement route's connection to drop");
+      }
+      return send(...args);
+    };
+    try {
+      const error = await rejectionOf(client.call("m", "change", {}));
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+      expect(nextStats.connections).toBe(0);
+    } finally { client.close(); }
+  });
+
+  test("a refused request does not reconnect if the connection drops while reopening its route", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const nextStats = newStats();
+    const next = await startFakeDaemon({ stats: nextStats });
+    const first = await startFakeDaemon({ stats, dataMode: "unknown-channel-once", onRouteOpen: (_moduleId, answer) => {
+      if (stats.routeOpens === 1) void answer();
+      else {
+        writeConnectionFile(connFile, next.port);
+        void first.stop();
+      }
+    } });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      const error = await rejectionOf(client.call("m", "change", {}));
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+      expect(nextStats.connections).toBe(0);
+    } finally { client.close(); }
+  });
 
   test("waits through the restart and rereads the new connection file for both callers", async () => {
     const clock = fakeClock();
@@ -381,6 +444,94 @@ describe("managed calls across a service restart", () => {
       expect(stats.connections).toBe(1);
       expect(stats.dataRequests).toBe(1);
     } finally { client.close(); resume?.(); }
+  });
+
+  test("aborting the last caller stops reconnect attempts even if a daemon becomes available", async () => {
+    const retry = holdRetry();
+    const { client, connFile } = await disconnected({ sleep: retry.sleep });
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const abort = new AbortController();
+    try {
+      const call = rejectionOf(client.call("m", "change", {}, { signal: abort.signal }));
+      await retry.paused();
+      abort.abort();
+      const error = await call;
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect((error as Error).message).toContain("aborted");
+      writeConnectionFile(connFile, next.port);
+      retry.resume();
+      await waitFor(() => client["reconnecting"] === null, "reconnect to finish");
+      expect(stats.connections).toBe(0);
+    } finally { client.close(); retry.resume(); }
+  });
+
+  test("closing a managed route during a reconnect pause prevents it from opening after restart", async () => {
+    const retry = holdRetry();
+    const { client, connFile } = await disconnected({ sleep: retry.sleep });
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    try {
+      const call = rejectionOf(client.call("m", "change", {}, unclaimed));
+      await retry.paused();
+      await client.closeManagedRoute(target, IDENTITY, unclaimed);
+      writeConnectionFile(connFile, next.port);
+      retry.resume();
+      expect(await call).toMatchObject({ kind: "not_sent", code: "route_closed" });
+      expect(stats.connections).toBe(1);
+      expect(stats.routeOpens).toBe(0);
+      expect(stats.dataRequests).toBe(0);
+    } finally { client.close(); retry.resume(); }
+  });
+
+  test("the request timer after reconnect uses only the unspent part of the call timeout", async () => {
+    const clock = fakeClock();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const { client, connFile } = await disconnected({
+      now: clock.now,
+      reconnectBackoff: { baseMs: 2_000, capMs: 2_000, maxAttempts: 2 },
+      sleep: async (ms) => {
+        await clock.sleep(ms);
+        writeConnectionFile(connFile, next.port);
+      },
+    });
+    const arm = client["armRequestTimeout"].bind(client);
+    const requestTimers: number[] = [];
+    client["armRequestTimeout"] = (...args) => {
+      const [, , channel, , ms] = args;
+      if (channel !== 0) requestTimers.push(ms);
+      arm(...args);
+    };
+    try {
+      expect(await client.call<unknown>("m", "echo", {}, { timeoutMs: 5_000 })).toEqual({ method: "echo", params: {} });
+      expect(clock.sleeps).toEqual([2_000]);
+      expect(requestTimers).toEqual([3_000]);
+    } finally { client.close(); }
+  });
+
+  test("a waiting managed route is still closable after the old connection is cleared a second time", async () => {
+    const { client, connFile } = await disconnected();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    writeConnectionFile(connFile, next.port);
+    const replace = client["replaceConnection"].bind(client);
+    let closing: Promise<void> | undefined;
+    client["replaceConnection"] = (opened) => {
+      replace(opened);
+      // Replacement clears the old connection again. Close the route after that
+      // cleanup but before its waiting caller resumes on the new connection.
+      closing = client.closeManagedRoute(target, IDENTITY, unclaimed);
+    };
+    try {
+      expect(await rejectionOf(client.call("m", "change", {}, unclaimed)))
+        .toMatchObject({ kind: "not_sent", code: "route_closed" });
+      expect(closing).toBeDefined();
+      await closing;
+      expect(stats.connections).toBe(1);
+      expect(stats.routeOpens).toBe(0);
+      expect(stats.dataRequests).toBe(0);
+    } finally { client.close(); }
   });
 
   test("a call starts a full new wait after the background attempts give up", async () => {

@@ -6600,7 +6600,7 @@ mod unix {
 
         #[tokio::test]
         async fn a_failed_upgrade_leaves_a_module_waiting_for_its_approval() {
-            let (_store, _owner, supervisor, _, spec) =
+            let (_store, owner, supervisor, handler, spec) =
                 crate::config_gate::runtime::RuntimeOwner::unactivated_supervisor_fixture_for_test(
                 );
             let handle = SupervisorHandle::new();
@@ -6619,6 +6619,11 @@ mod unix {
             // The program in place is no longer the approved one.
             std::fs::remove_file(&program).unwrap();
             std::fs::write(&program, "#!/bin/sh\nexec /bin/sleep 60\n").unwrap();
+            // No start before the end of the last process is recorded. The running service does
+            // that beside the upgrade.
+            for exited in owner.delivery_exits().unwrap() {
+                assert!(handler.record_config_exit_for_test(exited).await);
+            }
             let restarted = attempt.restart_stopped(vec!["a".into()]).await;
             assert!(matches!(restarted["a"], Ok(false)), "{restarted:?}");
             drop(attempt);

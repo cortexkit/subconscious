@@ -480,7 +480,12 @@ async fn config_many_modules_protection_goes_on_under_load_and_every_module_is_r
     let supervised = start_all(&many, &supervisor).await;
     let before: Vec<_> = supervised
         .iter()
-        .map(|module| module.status().unwrap().pid.unwrap())
+        .map(|module| {
+            let status = module.status().unwrap();
+            status
+                .pid
+                .unwrap_or_else(|| panic!("{status:?}; {:?}", module.terminal_history()))
+        })
         .collect();
     let stop = Arc::new(AtomicBool::new(false));
     let load = keep_busy(&many, &stop);
@@ -660,6 +665,8 @@ async fn config_many_modules_a_restart_of_the_failed_module_tries_again() {
         .unwrap();
     many.deliver(&["m18"]);
     assert!(no_version(&many.versions("m18")));
+    // A program that is stopped before it has begun writes no line.
+    wait_for_supervised_stage(&module, "the module started", || many.launches("m18") == 1).await;
     module.restart(Some(20)).await.unwrap();
     wait_for_supervised_stage(&module, "the module started again", || {
         many.launches("m18") == 2

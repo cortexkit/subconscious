@@ -299,8 +299,11 @@ async fn removes_one_part_or_every_unlocked_part() {
     ] {
         let fixture = removable_fixture(sample);
         let daemon = daemon::Daemon::start(None).await;
-        let mut run =
-            SetupRun::new(choose(&fixture, &index).env("SUBC_CONNECTION_FILE", &daemon.connection));
+        let mut run = SetupRun::new(
+            choose(&fixture, &index)
+                .env("SUBC_CONNECTION_FILE", &daemon.connection)
+                .env_remove("CK_TEST_SERVICE_WAIT_MS"),
+        );
         let question = run.question("components");
         let chosen = chosen(&question, &[], remove);
         if sample == "choose-remove-all" {
@@ -339,8 +342,11 @@ async fn adds_and_removes_in_one_plan() {
     let fixture = removable_fixture("choose-mixed");
     let daemon = daemon::Daemon::start(None).await;
     let index = magic_context_index();
-    let mut run =
-        SetupRun::new(choose(&fixture, &index).env("SUBC_CONNECTION_FILE", &daemon.connection));
+    let mut run = SetupRun::new(
+        choose(&fixture, &index)
+            .env("SUBC_CONNECTION_FILE", &daemon.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS"),
+    );
     let question = run.question("components");
     answer(
         &mut run,
@@ -385,8 +391,11 @@ async fn stops_during_remove_and_restores_the_first_removal() {
         resume,
     }))
     .await;
-    let mut run =
-        SetupRun::new(choose(&fixture, &index).env("SUBC_CONNECTION_FILE", &daemon.connection));
+    let mut run = SetupRun::new(
+        choose(&fixture, &index)
+            .env("SUBC_CONNECTION_FILE", &daemon.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS"),
+    );
     let question = run.question("components");
     answer(
         &mut run,
@@ -468,6 +477,7 @@ async fn stops_during_add_and_keeps_the_committed_removal() {
     let mut run = SetupRun::new(
         choose(&fixture, &index)
             .env("SUBC_CONNECTION_FILE", &daemon.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CK_CHOOSE_PROBE_READY", &ready)
             .env(
                 "CK_CHOOSE_PROBE_RELEASE",

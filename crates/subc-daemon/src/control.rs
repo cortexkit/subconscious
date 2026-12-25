@@ -435,8 +435,6 @@ pub struct ControlHandler {
     disk_status: Option<crate::disk_monitor::StatusReceiver>,
     #[cfg(test)]
     control_dispatch_delay: Option<Duration>,
-    #[cfg(test)]
-    provenance_probe_override: Option<subc_control::RunningImageAgreement>,
     /// Holds `route.open` after the route.bind is queued to the module and
     /// before it is marked enqueued, so a test can make the module's reply (or
     /// a client teardown) land exactly inside that window.
@@ -660,8 +658,6 @@ impl ControlHandler {
             disk_status: None,
             #[cfg(test)]
             control_dispatch_delay: None,
-            #[cfg(test)]
-            provenance_probe_override: None,
             #[cfg(test)]
             route_bind_relay_sent_hold: None,
             #[cfg(all(test, target_os = "macos"))]

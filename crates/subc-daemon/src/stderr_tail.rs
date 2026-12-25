@@ -1144,24 +1144,6 @@ mod tests {
     }
 
     #[test]
-    fn truncation_is_visible_so_a_cut_line_is_not_mistaken_for_a_short_one() {
-        let mut ring = ring(10, 10_000, 16);
-        ring.mark_captured();
-        ring.push_line("0123456789abcdefghij");
-        ring.push_line("short");
-
-        let snapshot = ring.snapshot(None, None);
-        let TailEntry::Line { truncated, .. } = &snapshot.entries[0] else {
-            panic!("expected a line");
-        };
-        assert!(truncated);
-        let TailEntry::Line { truncated, .. } = &snapshot.entries[1] else {
-            panic!("expected a line");
-        };
-        assert!(!truncated, "a short line must not be reported as truncated");
-    }
-
-    #[test]
     fn truncation_cuts_on_a_char_boundary_rather_than_splitting_utf8() {
         // A panic message with non-ASCII in it is not exotic, and slicing mid
         // sequence would panic while capturing a crash.
@@ -1395,34 +1377,13 @@ mod tests {
         // Forwarding is not optional. The daemon log is overwhelmingly module
         // output; a tap that captured without forwarding would leave it nearly
         // empty and every existing reader would report clean on nothing.
+        // Each line is one write, so that lines of several modules can't mix.
         let ring = shared(10, 10_000, 128);
         let source = std::io::Cursor::new(b"alpha\nbeta\n".to_vec());
         let mut sink = RecordingSink::default();
         pump_stderr_into(source, Arc::clone(&ring), &mut sink).await;
 
         assert_eq!(sink.writes, vec![b"alpha\n".to_vec(), b"beta\n".to_vec()]);
-    }
-
-    #[tokio::test]
-    async fn each_forwarded_line_is_exactly_one_write() {
-        // Inheriting the fd gave line atomicity for free. Reading a pipe and
-        // re-emitting can split a line that used to be atomic, so the framing
-        // must be one syscall per complete line -- asserted as one write per
-        // line, not merely as correct bytes.
-        let ring = shared(10, 10_000, 128);
-        let source = std::io::Cursor::new(b"first\nsecond\nthird\n".to_vec());
-        let mut sink = RecordingSink::default();
-        pump_stderr_into(source, Arc::clone(&ring), &mut sink).await;
-
-        assert_eq!(sink.writes.len(), 3);
-        for write in &sink.writes {
-            assert_eq!(
-                write.iter().filter(|byte| **byte == b'\n').count(),
-                1,
-                "a write carried something other than exactly one complete line"
-            );
-            assert_eq!(*write.last().unwrap(), b'\n');
-        }
     }
 
     #[test]

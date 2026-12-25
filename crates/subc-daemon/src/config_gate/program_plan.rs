@@ -145,7 +145,7 @@ impl RuntimeOwner {
             }) => program::program_files(value).map_err(unreadable)?,
             _ => return Err(unknown_module(module)),
         };
-        let launch = program::capture(&spec, &covered).map_err(unreadable)?;
+        let launch = program::capture_known(&spec, &covered).map_err(unreadable)?;
         captured.replace_programs(module, launch);
         Ok(captured)
     }

@@ -158,6 +158,11 @@ impl ProgramBindingRetirement {
 
 impl ProgramBindingPublication {
     #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn was_read_in_process(&self) -> bool {
+        let live = self.live.lock().unwrap().upgrade().unwrap();
+        live.was_read_in_process()
+    }
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn approve_another_image(&self, image: subc_os::FileIdentity) {
         let live = self.live.lock().unwrap().upgrade().unwrap();
         live.approve_another_image(image);
@@ -800,7 +805,7 @@ impl SupervisorHandle {
         let refused = || {
             crate::config_gate::GateError::new(
                 "program_refused",
-                "review requires the current admitted supervised channel",
+                format!("{module} can't check its settings now: it's starting or ending"),
             )
         };
         let spawn = self.registration_spawn(connection).ok_or_else(refused)?;
@@ -892,7 +897,8 @@ impl SupervisorHandle {
                     .ok_or_else(refused)?
             } else {
                 let (spec, _) = child.configuration().map_err(|_| refused())?;
-                crate::config_gate::program::capture(&spec, &[])?.image
+                // Only which file it is counts here, not what is in it.
+                crate::config_gate::program::capture_known(&spec, &[])?.image
             };
             if running != Some(expected) {
                 return Err(refused());

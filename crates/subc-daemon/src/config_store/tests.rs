@@ -124,6 +124,24 @@ impl Drop for Rig {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+impl ConfigStore {
+    /// Adds refusals of `module` up to the limit. The next publication writes
+    /// them, so a test needn't publish the store once for each of them.
+    pub(crate) fn fill_program_refusals_for_test(
+        &mut self,
+        module: &str,
+        base: &subc_config::Digest,
+    ) {
+        let refusals = &mut self.envelope.body.program_refusals;
+        for index in refusals.len()..PROGRAM_REFUSAL_LIMIT {
+            refusals.push(ProgramRefusal {
+                module: module.into(),
+                approved_base: base.clone(),
+                refused_identity: raw_digest(index.to_string().as_bytes()),
+            });
+        }
+    }
+}
 fn snapshot(a: i32, b: i32) -> Snapshot {
     [
         ("layer-a".into(), RecordedValue::new(serde_json::json!(a))),
@@ -1665,20 +1683,14 @@ fn config_admission_refusal_limit_evicts_only_unheld_module_records() {
     store
         .record_program_refusal("retired", base.clone(), raw_digest(b"old"), &held)
         .unwrap();
-    for index in 0..PROGRAM_REFUSAL_LIMIT {
-        store
-            .record_program_refusal(
-                "held",
-                base.clone(),
-                raw_digest(index.to_string().as_bytes()),
-                &held,
-            )
-            .unwrap();
-    }
+    store.fill_program_refusals_for_test("held", &base);
+    store
+        .record_program_refusal("held", base, raw_digest(b"the one too many"), &held)
+        .unwrap();
     let records = &store.body().unwrap().program_refusals;
     assert_eq!(records.len(), PROGRAM_REFUSAL_LIMIT);
     assert!(records.iter().all(|record| record.module == "held"));
-    assert_eq!(records[0].refused_identity, raw_digest(b"0"));
+    assert_eq!(records[0].refused_identity, raw_digest(b"1"));
 }
 
 #[test]

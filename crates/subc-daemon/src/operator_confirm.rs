@@ -435,6 +435,11 @@ mod os_outcome_tests {
             Gate::from_operator_outcome(&Outcome::unavailable("queue_full")),
             Gate::Unavailable
         );
+        // Nobody answered. The question itself stood on the screen.
+        assert_eq!(
+            Gate::from_operator_outcome(&Outcome::unavailable("timeout")),
+            Gate::Declined
+        );
     }
 
     #[test]
@@ -685,6 +690,8 @@ impl crate::config_gate::PresenceDecision {
         match outcome.code {
             "confirmed" => Self::InteractiveApproval,
             error_codes::OPERATOR_DECLINED => Self::Declined,
+            // The question stood on the screen, so nothing is missing there.
+            _ if outcome.reason.as_deref() == Some("timeout") => Self::Declined,
             _ => Self::Unavailable,
         }
     }

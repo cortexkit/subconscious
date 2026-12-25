@@ -36,6 +36,17 @@ fn operator_budget() -> Duration {
     Duration::from_secs(290)
 }
 
+/// How long to try to reach the service, which may be starting or restarting.
+fn service_wait() -> Duration {
+    #[cfg(feature = "test-support")]
+    if let Some(ms) =
+        std::env::var_os("CK_TEST_SERVICE_WAIT_MS").and_then(|value| value.to_str()?.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    CONTROL_RESPONSE_TIMEOUT
+}
+
 fn prompt_outcome(reply: &Result<Value, RpcError>) -> PromptEvent {
     let error = match reply {
         Ok(_) => return PromptEvent::Approved,
@@ -379,7 +390,7 @@ impl ModuleControl {
             tracing::debug!(%error, "could not start the installed service before authorization");
             return Ok(());
         }
-        if self.try_connect(Some(CONTROL_RESPONSE_TIMEOUT)).is_err() {
+        if self.try_connect(Some(service_wait())).is_err() {
             return Ok(());
         }
         self.authorize().map_err(|error| format!("Only the CortexKit service and its configured modules were started; nothing else was done.\n{error}"))
@@ -656,7 +667,7 @@ impl Session {
             }
         }
         if self.client.is_none() {
-            if let Err(text) = self.connect(Some(CONTROL_RESPONSE_TIMEOUT)).await {
+            if let Err(text) = self.connect(Some(service_wait())).await {
                 self.stopped = Some(text.clone());
                 return Err(StepError {
                     exit: 3,

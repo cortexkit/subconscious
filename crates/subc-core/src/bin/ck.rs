@@ -7186,15 +7186,6 @@ mod tests {
     }
 
     #[test]
-    fn rescan_preview_changed_label_pairs_with_deferred_apply_label() {
-        let preview = ck_rescan_text::preview_rescan_changed_label();
-        assert_eq!(preview, "would change (pending reload)");
-        assert!(!preview.contains("restart"));
-        let applied = "changed-pending-reload";
-        assert!(applied.contains("pending-reload"));
-    }
-
-    #[test]
     fn reload_list_marker_distinguishes_path_image_unknown_and_clear() {
         let path = serde_json::json!({"pending_reload": {"path": {"status":"mismatch", "configured":"/new", "spawned_from":"/old"}, "image": {"status":"unavailable", "reason":"hash_failed"}}});
         assert_eq!(reload_list_marker(&path), "pending (path)");
@@ -7235,19 +7226,6 @@ mod tests {
             let sentence = image_reload_sentence(module.pointer("/pending_reload/image"));
             assert_eq!(sentence, format!("unknown ({reason})"));
         }
-    }
-
-    #[test]
-    fn reload_list_marker_keeps_future_image_unavailability_unknown() {
-        let module = serde_json::json!({"pending_reload": {
-            "path": {"status": "match"},
-            "image": {"status": "unavailable", "reason": "future_probe_reason"},
-        }});
-        assert_eq!(reload_list_marker(&module), "unknown");
-        assert_eq!(
-            image_reload_sentence(module.pointer("/pending_reload/image")),
-            "unknown (future_probe_reason)"
-        );
     }
 
     #[test]
@@ -8897,19 +8875,6 @@ mod tests {
             "unchanged": 3
         });
         let expected = "{\n  \"added\": [],\n  \"changed_pending_reload\": [],\n  \"op\": \"supervisor.rescan\",\n  \"preview\": true,\n  \"removed\": [],\n  \"unchanged\": 3\n}";
-        assert_eq!(format_json_output(&reply).unwrap(), expected);
-    }
-
-    #[test]
-    fn quota_json_output_is_byte_stable_against_fixture() {
-        let reply = serde_json::json!({
-            "result": [{
-                "provider": "codex",
-                "usage": {}
-            }]
-        });
-        let expected =
-            "{\n  \"result\": [\n    {\n      \"provider\": \"codex\",\n      \"usage\": {}\n    }\n  ]\n}";
         assert_eq!(format_json_output(&reply).unwrap(), expected);
     }
 

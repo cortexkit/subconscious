@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FileVersion {
+pub(crate) struct FileVersion {
     modified: SystemTime,
     #[cfg(unix)]
     stat: (u64, u64, u64, i64, i64),
@@ -33,17 +33,13 @@ impl FileVersion {
         })
     }
 
-    pub(super) fn from_handle(file: &File) -> io::Result<Self> {
+    pub(crate) fn from_handle(file: &File) -> io::Result<Self> {
         #[cfg(unix)]
         return Self::from_metadata(&file.metadata()?);
         #[cfg(windows)]
         {
             let stat = subc_os::retained_file_version(file)?;
-            let ticks = u64::try_from(stat.last_write_time)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            let windows_epoch = SystemTime::UNIX_EPOCH - Duration::from_secs(11_644_473_600);
-            let modified = windows_epoch
-                + Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+            let modified = windows_time(stat.last_write_time)?;
             Ok(Self { modified, stat })
         }
     }
@@ -64,6 +60,51 @@ impl FileVersion {
         }
     }
 
+    /// When the file changed last, as the system says. No ordinary program can
+    /// set this time on Linux and macOS, unlike the modification time.
+    pub(crate) fn changed_at(&self) -> io::Result<SystemTime> {
+        #[cfg(unix)]
+        {
+            let (.., seconds, nanoseconds) = self.stat;
+            u64::try_from(seconds)
+                .ok()
+                .zip(u32::try_from(nanoseconds).ok())
+                .and_then(|(seconds, nanoseconds)| {
+                    SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, nanoseconds))
+                })
+                .ok_or_else(|| io::ErrorKind::InvalidData.into())
+        }
+        #[cfg(windows)]
+        windows_time(self.stat.change_time)
+    }
+
+    /// Whether the file can have the same bytes as at an earlier look, while it
+    /// stayed open in between.
+    ///
+    /// Windows moves the change time without a write: it notes beside a program
+    /// that it has checked its signature (`$KERNEL.PURGE.ESBCACHE`), shortly
+    /// after the program was started. A large one is still being read then, for
+    /// the check that follows its start, and would seem to change each time.
+    pub(crate) fn same_bytes_as(&self, earlier: &Self) -> bool {
+        #[cfg(unix)]
+        return self == earlier;
+        #[cfg(windows)]
+        return self.modified == earlier.modified
+            && self.stat.identity == earlier.stat.identity
+            && self.stat.len == earlier.stat.len;
+    }
+
+    /// The file's length in bytes.
+    pub(crate) fn len(&self) -> u64 {
+        #[cfg(unix)]
+        return self.stat.2;
+        #[cfg(windows)]
+        return self.stat.len;
+    }
+
+    /// Enough for reading a small settings file again and again. What the
+    /// service remembers about a program has a stricter rule; see
+    /// `crate::program_digests`.
     pub(super) fn is_clean(&self, read_started: SystemTime) -> bool {
         // A write in the same timestamp granule can have the same size and
         // timestamps. Read again until the last read lies beyond that window.
@@ -71,6 +112,15 @@ impl FileVersion {
             .duration_since(self.modified)
             .is_ok_and(|age| age > Duration::from_secs(2))
     }
+}
+
+/// A Windows file time: steps of 100 ns since the year 1601.
+#[cfg(windows)]
+fn windows_time(ticks: i64) -> io::Result<SystemTime> {
+    let ticks =
+        u64::try_from(ticks).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let windows_epoch = SystemTime::UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+    Ok(windows_epoch + Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

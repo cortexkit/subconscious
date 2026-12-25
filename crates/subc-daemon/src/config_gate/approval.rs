@@ -195,8 +195,8 @@ pub(super) enum Surface {
     /// "Verify it's you" for modules that are added, repaired or removed.
     Modules,
     /// "Verify it's you" for Settings protection on an installation where only
-    /// the proxy isn't standard.
-    ProtectionWithProxy,
+    /// the proxy isn't standard, or where a person turned protection off before.
+    Protection,
     Phone {
         facts: PhoneSurface,
         request: Box<ConsentRequest>,
@@ -304,20 +304,19 @@ impl PendingPlan {
                 .any(|field| field.module_id == "callosum")
     }
 
-    /// Whether a person can turn protection on after a look at the proxy alone.
-    pub(super) fn is_standard_but_for_the_proxy(&self) -> bool {
+    /// Whether a person can turn protection on with "Verify it's you", without
+    /// the review.
+    pub(super) fn takes_a_yes(&self) -> bool {
         self.kind == PlanKind::Stamp
             && !self.recovery
             && self.view.standard == Some(false)
-            && proxy_change::only_proxy(&self.view.not_standard)
+            && proxy_change::takes_a_yes(&self.view.not_standard)
     }
 
     /// The change of the proxy in this plan, for the question about it.
     fn proxy_change(&self, store: &ConfigStore) -> Option<ProxyChange> {
         match self.kind {
-            PlanKind::Stamp if self.is_standard_but_for_the_proxy() => {
-                ProxyChange::first_approval(&self.snapshot)
-            }
+            PlanKind::Stamp if self.takes_a_yes() => ProxyChange::first_approval(&self.snapshot),
             PlanKind::Change => {
                 let (_, body) = store.loaded_admission_state();
                 let approved = GateSnapshot::from_store(&body.approved).ok()?;
@@ -603,19 +602,21 @@ impl ConfigGate {
                     record: question.record,
                 }),
             )
-        } else if let Some(proxy) = proxy.as_ref().filter(|_| {
-            wire_apply && plan.is_standard_but_for_the_proxy() && !facts.caller.is_daemon_settings()
-        }) {
-            if !facts.os_prompt_available {
+        } else if wire_apply && plan.takes_a_yes() && !facts.caller.is_daemon_settings() {
+            // A proxy that the question can't name needs the review.
+            let names_all =
+                proxy.is_some() || !plan.view.not_standard.iter().any(proxy_change::is_proxy);
+            if !facts.os_prompt_available || !names_all {
                 return Err(unavailable());
             }
-            let text = format!("{TURN_ON}{}", proxy.beside());
+            let beside = proxy.as_ref().map(ProxyChange::beside).unwrap_or_default();
+            let text = format!("{TURN_ON}{beside}");
             let question = (text.chars().count() <= module_set::QUESTION_LIMIT)
                 .then(|| gate_question(&text, None, &[], &facts.caller, details))
                 .flatten()
                 .ok_or_else(unavailable)?;
             (
-                Surface::ProtectionWithProxy,
+                Surface::Protection,
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt: question.shown,
@@ -787,7 +788,7 @@ impl ConfigGate {
                 (*channel, None)
             }
             (
-                Surface::Os | Surface::Modules | Surface::ProtectionWithProxy,
+                Surface::Os | Surface::Modules | Surface::Protection,
                 ApplyReply::Interactive(ApprovalReply::Presence(decision)),
             ) => {
                 presence(decision)?;
@@ -886,12 +887,12 @@ impl ConfigGate {
             .is_some_and(|attempt| matches!(attempt.surface, Surface::Modules))
     }
 
-    /// Whether this approval names only the proxy, because everything else was
-    /// standard when the plan was made.
+    /// Whether this approval asks only to turn protection on, because a yes was
+    /// all that was missing when the plan was made.
     pub(super) fn asks_for_protection(&self, attempt: u64) -> bool {
         self.attempts
             .get(&attempt)
-            .is_some_and(|attempt| matches!(attempt.surface, Surface::ProtectionWithProxy))
+            .is_some_and(|attempt| matches!(attempt.surface, Surface::Protection))
     }
 
     pub(crate) fn cancel_approval(&mut self, attempt: u64) {

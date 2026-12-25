@@ -41,6 +41,8 @@ ck hub move <computer>
 
 You approve the change first. Then every computer connects to the new hub, and its modules send their records there. The command waits up to 15 minutes. The move goes on after that, and a computer that is offline finishes when it comes back.
 
+If you move the hub back to a computer that was the hub before, it starts empty and your computers send their records again. The hub's old records stay on that computer for 7 days, in `nats-hub/earlier` in the CortexKit data folder, and are then deleted.
+
 **Bring together two computers that each have a hub.** Run this on the computer that gives up its own hub, and name a paired computer of the group you want to join:
 
 ```sh
@@ -126,6 +128,8 @@ The Message Bus adds no commands of its own. These commands of `ck` belong to it
 **`ck health nats-server` says "A leaf is not connected".** "Leaf" means the connection from this computer to the hub, and it is down. Modules on this computer still exchange messages. Check that the hub computer is on, then run `ck hub status`.
 
 **`ck health nats-hub` says "Another program uses port …, which the message hub needs."** You don't have to do anything. The hub looks again for 15 seconds and then moves to two other ports by itself. Your other computers find it there. If the message stays for more than a few minutes, read `ck module logs ckbus`.
+
+**The hub doesn't start again after you moved it back.** The hub needs a new key from the Credential Vault first. If the vault is locked, unlock it. `ck module logs ckbus` says what the hub waits for.
 
 **Another computer doesn't get your changes.** Run `ck hub status`. If it shows `offline` for that computer or for the hub, turn that computer on. If it shows `needs attention`, run `ck doctor` on both computers.
 

@@ -54,6 +54,9 @@ struct PutOff {
     tries: u32,
     reason: String,
     logged: bool,
+    /// The process was made. The service can still end it before it signs in,
+    /// and start the module once more.
+    made: bool,
 }
 
 /// The queue in front of the owner's state.
@@ -223,8 +226,10 @@ impl RuntimeOwner {
                 tries: 0,
                 reason: String::new(),
                 logged: false,
+                made: false,
             }),
         };
+        put_off.made = false;
         put_off.last = now;
         put_off.tries = put_off.tries.saturating_add(1);
         reason.clone_into(&mut put_off.reason);
@@ -241,7 +246,24 @@ impl RuntimeOwner {
         }
     }
 
-    /// The start succeeded, or failed for a reason of its own.
+    /// The process of `module` was made. If the service ends it soon, that counts
+    /// as one more try of the same start.
+    pub(crate) fn start_made(&self, module: &str) {
+        let mut modules = lock_modules(&self.starts.modules);
+        let Some(attempt) = modules.remove(module) else {
+            return;
+        };
+        if let Some(mut put_off) = attempt.put_off {
+            put_off.made = true;
+            let attempt = StartAttempt {
+                put_off: Some(put_off),
+                ..StartAttempt::default()
+            };
+            modules.insert(module.to_owned(), attempt);
+        }
+    }
+
+    /// The start failed for a reason of its own.
     pub(crate) fn start_settled(&self, module: &str) {
         lock_modules(&self.starts.modules).remove(module);
     }
@@ -264,7 +286,8 @@ impl RuntimeOwner {
             .get(module)
             .and_then(|attempt| attempt.put_off.as_ref())
             .filter(|put_off| {
-                now.duration_since(put_off.since) >= PUT_OFF_NOTICE
+                !put_off.made
+                    && now.duration_since(put_off.since) >= PUT_OFF_NOTICE
                     && now.duration_since(put_off.last) < FORGOTTEN
             })
             .map(|put_off| put_off.reason.clone())

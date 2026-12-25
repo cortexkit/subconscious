@@ -51,6 +51,9 @@ use crate::{
     },
 };
 
+/// A computer that becomes the hub again.
+mod renewal;
+
 const HUB_FP: &str = "11111111111111111111111111111111";
 const PEER_FP: &str = "648aa5c579fb30f38af744d97d6ec840";
 const PEER_BOX: &str = "853ecdb6e1681c3dc8c1c578d14c23a2";
@@ -119,6 +122,8 @@ impl PairedDevices for FakeDevices {
 #[derive(Default)]
 struct FakeServer {
     down: AtomicBool,
+    /// Something answers at the hub's admin port.
+    listening: AtomicBool,
     applied: Mutex<Vec<(String, String)>>,
     streams: Mutex<Vec<HubStream>>,
     leafs: AtomicUsize,
@@ -222,6 +227,11 @@ impl HubServer for FakeServer {
 
     async fn disconnect(&self) {
         self.disconnects.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn answers(&self, admin_port: u16) -> bool {
+        self.asked_at.lock().unwrap().push(admin_port);
+        self.listening.load(Ordering::SeqCst)
     }
 }
 

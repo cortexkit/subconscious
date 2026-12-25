@@ -8,7 +8,13 @@ use subc_protocol::error_codes;
 const A: &str = "a.jsonc";
 const B: &str = "b.jsonc";
 const OWN: &str = "daemon.jsonc";
-const HOUR: Duration = Duration::from_secs(3600);
+/// Longer than two rounds of the worker's longest wait, the five minutes after
+/// which it asks a device again. A card that hasn't come by then never comes.
+/// The time is simulated, but the worker reads the files every two seconds of
+/// it, so a longer wait makes the tests slow.
+const NOTHING_COMES: Duration = Duration::from_secs(660);
+/// The service forgets a plan that nobody used for an hour.
+const LONGER_THAN_AN_UNUSED_PLAN: Duration = Duration::from_secs(62 * 60);
 
 fn limit() -> serde_json::Value {
     json!({
@@ -165,7 +171,10 @@ async fn config_one_card_holds_three_files_changed_ten_seconds_apart() {
     let view = fixture.owner.plan_get(&card.plan_digest).unwrap();
     assert!(view.settings_file_change.is_some());
     assert!(view.settings_first_changed_ms.unwrap() <= view.settings_last_changed_ms.unwrap());
-    assert!(next_frame(&mut fixture, HOUR).await.is_none(), "one card");
+    assert!(
+        next_frame(&mut fixture, NOTHING_COMES).await.is_none(),
+        "one card"
+    );
     stop(fixture, worker).await;
 }
 
@@ -240,7 +249,7 @@ async fn config_one_card_replacement_applies_with_one_yes() {
     })
     .await;
     assert!(
-        next_frame(&mut fixture, HOUR).await.is_none(),
+        next_frame(&mut fixture, NOTHING_COMES).await.is_none(),
         "nobody is asked again about the same changes"
     );
     stop(fixture, worker).await;
@@ -268,7 +277,7 @@ async fn config_one_card_comes_without_the_module_that_is_off() {
     })
     .await;
     assert!(
-        next_frame(&mut fixture, HOUR).await.is_none(),
+        next_frame(&mut fixture, NOTHING_COMES).await.is_none(),
         "no card for a module that can't look at it"
     );
     let approved = fixture.owner.approved_snapshot().unwrap();
@@ -306,7 +315,7 @@ async fn config_one_card_goes_and_nothing_waits_when_the_file_is_put_back() {
     assert_eq!(cancel.header.ty, FrameType::Cancel);
     assert_eq!(cancel.header.corr, corr);
     assert_eq!(waiting_changes(&fixture).await, 0);
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     assert_eq!(reason(&fixture), None);
     stop(fixture, worker).await;
 }
@@ -335,7 +344,9 @@ async fn config_one_card_has_no_end_and_holds_up_nothing() {
     write(&fixture, A, "{\"limit\":2}");
     let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
     assert!(
-        next_frame(&mut fixture, 2 * HOUR).await.is_none(),
+        next_frame(&mut fixture, LONGER_THAN_AN_UNUSED_PLAN)
+            .await
+            .is_none(),
         "the card stays as it is"
     );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -426,7 +437,7 @@ async fn config_one_card_on_an_older_surface_ends_once_and_is_not_filed_again() 
         .await
         .expect("the service ends the request before the surface does");
     assert_eq!(cancel.header.ty, FrameType::Cancel);
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     assert_eq!(read(&fixture, A), "{\"limit\":2}");
     assert_eq!(
         reason(&fixture).as_deref(),
@@ -451,7 +462,7 @@ async fn config_one_card_too_large_for_the_surface_waits_for_this_computer() {
     write(&fixture, A, "{\"limit\":2}");
     let (corr, _) = next_card(&mut fixture, Duration::from_secs(60)).await;
     fixture.reject(corr, error_codes::APPROVAL_PLAN_TOO_LARGE);
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     assert_eq!(
         reason(&fixture).as_deref(),
         Some("approve this change in Alfonso on this computer")
@@ -611,7 +622,7 @@ async fn config_one_card_never_asks_to_undo_a_yes_that_was_not_written() {
     allow_writes(&fixture, false);
     set_here(&fixture, "b", "/other", 8).await;
     assert!(
-        next_frame(&mut fixture, HOUR).await.is_none(),
+        next_frame(&mut fixture, NOTHING_COMES).await.is_none(),
         "no card is made from a file that lacks an approved setting"
     );
     assert_eq!(
@@ -653,20 +664,20 @@ async fn config_one_card_comes_once_the_module_takes_a_value_that_it_refused() {
     refuse.lock().unwrap().insert("b".into());
     let worker = start(&fixture).await;
     write(&fixture, B, "{\"limit\":5}");
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     assert_eq!(refusals(&fixture), ["b"]);
     assert_eq!(looks_at_b(), 1);
 
     // Another approval leads to one more look, and the refusal stays.
     set_here(&fixture, "a", "/limit", 3).await;
     assert_eq!(refusals(&fixture), ["b"]);
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     assert_eq!(refusals(&fixture), ["b"]);
     assert_eq!(looks_at_b(), 1, "a look must not lead to the next one");
 
     // An update brings a version that knows the value.
     refuse.lock().unwrap().clear();
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     let mut settings = limit();
     settings["limit"]["description"] = json!("How many");
     fixture.owner.disconnected(ConnectionId::new(21));
@@ -718,7 +729,7 @@ async fn config_one_card_says_nothing_about_a_device_once_nothing_waits() {
         !waits()
     })
     .await;
-    tokio::time::sleep(HOUR).await;
+    tokio::time::sleep(NOTHING_COMES).await;
     assert_eq!(reason(&fixture), None);
     assert_eq!(waiting_changes(&fixture).await, 0);
     stop(fixture, worker).await;
@@ -737,6 +748,6 @@ async fn config_one_card_a_no_is_not_asked_again_after_another_approval() {
     allow_writes(&fixture, true);
     assert_eq!(read(&fixture, A), "{\"limit\":2}");
     set_here(&fixture, "b", "/other", 7).await;
-    assert!(next_frame(&mut fixture, HOUR).await.is_none());
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
     stop(fixture, worker).await;
 }

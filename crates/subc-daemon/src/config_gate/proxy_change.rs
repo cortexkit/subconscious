@@ -90,9 +90,15 @@ fn exceptions(proxy: &ProxySetting) -> String {
     }
 }
 
-/// Whether a proxy is all that a person has to look at before protection goes on.
-pub(super) fn only_proxy(differences: &[ConfigDifference]) -> bool {
-    !differences.is_empty() && differences.iter().all(is_proxy)
+/// Whether a person's yes is all that is missing before protection goes on.
+pub(super) fn takes_a_yes(differences: &[ConfigDifference]) -> bool {
+    !differences.is_empty() && differences.iter().all(a_yes_settles)
+}
+
+/// The question names the proxy. That protection was off before needs a person,
+/// but no look at anything.
+pub(super) fn a_yes_settles(difference: &ConfigDifference) -> bool {
+    is_proxy(difference) || difference.code == super::standard::codes::TURNED_OFF_BEFORE
 }
 
 pub(super) fn is_proxy(difference: &ConfigDifference) -> bool {

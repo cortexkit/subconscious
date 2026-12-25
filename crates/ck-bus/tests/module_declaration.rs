@@ -238,8 +238,6 @@ async fn module_declaration_and_registration_names_every_observable() {
         "observable callosum principal log must start empty before any route binds"
     );
     assert_stub_principal_controls(&run).await;
-    let _claustrum_reply_registration_seam = run.claustrum.replies();
-    let _callosum_reply_registration_seam = run.callosum.replies();
 
     assert_hand_started_copy_refused(&run, binary, None).await;
     assert_hand_started_copy_refused(&run, binary, Some("altered-launch-nonce")).await;

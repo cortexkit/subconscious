@@ -583,6 +583,33 @@ async fn config_many_modules_a_long_put_off_start_says_why_once() {
     assert_eq!(owner.long_put_off("a"), None);
 }
 
+/// A module that the service starts and ends again, over and over, has waited since
+/// the first time. One that ran for a while begins anew.
+#[tokio::test(start_paused = true)]
+async fn config_many_modules_a_start_that_is_ended_each_time_says_why() {
+    let rig = Rig::new();
+    let owner = rig.owner("ended-each-time");
+    let (logs, _logs_guard) = log_capture(tracing::Level::WARN);
+    let said = || {
+        captured_logs(&logs)
+            .matches("still waits for its start")
+            .count()
+    };
+    for _ in 0..12 {
+        owner.start_put_off("a", "its program can't be checked");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        owner.start_made("a");
+        // While its process is there, nobody says that it waits.
+        assert_eq!(owner.long_put_off("a"), None);
+    }
+    assert_eq!(said(), 1);
+    assert_eq!(owner.start_retry_delay("a"), Duration::from_secs(2));
+    tokio::time::advance(Duration::from_secs(120)).await;
+    owner.start_put_off("a", "its program can't be checked");
+    assert_eq!(owner.start_retry_delay("a"), Duration::from_millis(100));
+    assert_eq!(owner.long_put_off("a"), None);
+}
+
 /// What 0.25.38 left behind: one module failed the only generation there is.
 fn left_by_0_25_38(mode: &'static str) -> Many {
     let mut many = Many::stamped(mode);
@@ -968,12 +995,7 @@ fn config_many_modules_a_repeated_start_reads_an_unchanged_program_once() {
     let write = |bytes: &[u8]| {
         std::fs::write(&program, bytes).unwrap();
         // A file that was written just now is read again for safety.
-        std::fs::File::options()
-            .write(true)
-            .open(&program)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
+        crate::program_digests::tests::settle(&program);
     };
     write(b"one program");
     let reads = ProgramReads::default();

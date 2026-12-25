@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.99"
+version = "0.13.100"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.5"
+version = "0.16.6"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.31"
+version = "0.52.32"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.40"
+version = "0.25.41"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4306,7 +4306,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.75.0"
+version = "0.75.1"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4408,7 +4408,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.92"
+version = "0.1.93"
 dependencies = [
  "cortexkit-test-support",
  "libc",

@@ -54,6 +54,7 @@ pub mod local_listener;
 #[doc(hidden)]
 pub mod log_reader;
 pub mod machine_id;
+mod memory_peak;
 pub mod observability;
 pub mod operator_apps;
 pub mod operator_confirm;
@@ -64,6 +65,7 @@ mod peer_identity_lane;
 mod permission_setup;
 mod policy_root;
 mod privileged_prompt;
+mod program_digests;
 pub(crate) mod program_origin;
 mod program_place;
 #[allow(dead_code)]

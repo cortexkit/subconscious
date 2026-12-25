@@ -695,6 +695,7 @@ mod service {
             let mut command = self.old.command(args);
             command
                 .env("SUBC_CONNECTION_FILE", &self.connection)
+                .env_remove("CK_TEST_SERVICE_WAIT_MS")
                 .env("FIXTURE_CONNECTION", &self.connection)
                 .env("FIXTURE_NEW_CONNECTION", &self.next.connection_file_path);
             command

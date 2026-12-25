@@ -86,6 +86,58 @@ fn config_daemon_boots_from_a_store_whose_anchor_has_to_follow() {
     }
 }
 
+/// The same for the approval that turns protection on: the keychain holds no
+/// anchor yet, or only that protection was turned off. Without this, every module
+/// stayed off after a power cut in that moment.
+#[test]
+fn config_daemon_boots_from_the_first_store_whose_anchor_has_to_follow() {
+    for again in [false, true] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        let mut first_on = None;
+        if again {
+            approve(&mut store, CommitKind::Stamp, "1", false);
+            first_on = Some(rig.bytes());
+            commit(&mut store, CommitKind::Unstamp);
+        }
+        rig.key.lock().unwrap().fail = true;
+        let stamp = daemon_entry(CommitKind::Stamp, "2", false);
+        error_code(
+            store.commit_generation(stamp, snapshot(1, 1), snapshot(1, 1), 12),
+            StoreErrorCode::AnchorPending,
+        );
+        let bytes = rig.bytes();
+
+        let mut restarted = rig.open(true);
+        assert_eq!(restarted.status().state, StoreState::Stamped, "{again}");
+        assert!(restarted.status().anchor_pending);
+        restarted.select_boot_generation().unwrap();
+        assert_eq!(rig.bytes(), bytes);
+        error_code(restarted.delivery_ready(), StoreErrorCode::AnchorPending);
+
+        // A changed store isn't the approved one, and an older one doesn't follow.
+        let mut changed = bytes.clone();
+        let at = changed.iter().position(|byte| *byte == b'2').unwrap();
+        changed[at] = b'3';
+        rig.replace(&changed);
+        assert_ne!(
+            rig.open(true).status().state,
+            StoreState::Stamped,
+            "{again}"
+        );
+        if let Some(first_on) = first_on {
+            rig.replace(&first_on);
+            assert_eq!(rig.open(true).status().state, StoreState::Unstamped);
+        }
+
+        rig.replace(&bytes);
+        rig.key.lock().unwrap().fail = false;
+        let mut restarted = rig.open(true);
+        restarted.delivery_ready().unwrap();
+        assert!(!restarted.status().anchor_pending);
+    }
+}
+
 /// A store that doesn't follow its anchor is still refused.
 #[test]
 fn config_daemon_doesnt_boot_from_a_store_that_the_anchor_doesnt_know() {

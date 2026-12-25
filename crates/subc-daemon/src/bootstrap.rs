@@ -1195,7 +1195,8 @@ fn load_bootstrap_authority(
     config: BootstrapConfig,
     mut store: Option<&mut crate::config_store::ConfigStore>,
 ) -> Result<BootstrapConfig, BootstrapError> {
-    let store_state = store.as_mut().map(|store| store.status().state);
+    let status = store.as_mut().map(|store| store.status());
+    let store_state = status.as_ref().map(|status| status.state);
     let recovery = matches!(
         store_state,
         Some(
@@ -1208,6 +1209,11 @@ fn load_bootstrap_authority(
         ..BootstrapConfig::with_optional_port(&config.connection_file_path, None)
     };
     let authority = if recovery {
+        let reason = status.map(|status| status.warnings.join("; "));
+        tracing::error!(
+            reason = reason.unwrap_or_default(),
+            "the approved settings can't be verified; starting without modules"
+        );
         in_recovery()
     } else if store_state == Some(crate::config_store::StoreState::Stamped) {
         let store = store.expect("stamped store was just checked");
@@ -1628,16 +1634,8 @@ async fn serve_bound_daemon(
     let (disk_status, disk_monitor_task) =
         crate::disk_monitor::spawn(daemon_config::default_data_home().join("cortexkit"));
     let _disk_monitor_task = AbortOnDrop::new(disk_monitor_task);
-    // The descriptions of all modules arrive in the first minute, and that is
-    // the peak. Later ones are smaller and rare.
     #[cfg(target_os = "linux")]
-    let _free_memory_task = AbortOnDrop::new(tokio::spawn(async {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        loop {
-            subc_os::release_free_memory();
-            tokio::time::sleep(Duration::from_secs(600)).await;
-        }
-    }));
+    let _free_memory_task = AbortOnDrop::new(tokio::spawn(crate::memory_peak::give_back()));
     #[cfg(feature = "test-support")]
     supervisor_handle.set_shutdown_intent_window(shutdown_intent_window);
     let connected_clients = ConnectedClients::new();

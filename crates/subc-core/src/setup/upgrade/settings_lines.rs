@@ -16,14 +16,27 @@ pub(super) enum OwnLines {
 }
 
 impl SystemUpgradeBackend {
+    /// Look what waits for the person before this update replaces the first
+    /// program. A new program counts as waiting, too, until its module starts.
+    pub(super) fn look_what_waits(&mut self) {
+        self.approval.others_waited = Some(self.others_wait());
+    }
+
+    fn others_wait(&self) -> bool {
+        self.module_control.as_ref().is_some_and(|control| {
+            control.protection() == Some(Protection::On) && control.files_wait()
+        })
+    }
+
     /// Call right before this update writes its first line.
     pub(super) fn before_settings_line(&mut self) {
         if self.approval.own_lines != OwnLines::None {
             return;
         }
-        let others = self.module_control.as_ref().is_some_and(|control| {
-            control.protection() == Some(Protection::On) && control.files_wait()
-        });
+        let others = match self.approval.others_waited {
+            Some(waited) => waited,
+            None => self.others_wait(),
+        };
         self.approval.own_lines = if others {
             OwnLines::BesideOthers
         } else {
@@ -35,6 +48,10 @@ impl SystemUpgradeBackend {
     /// a failure is only a line for the person.
     #[doc(hidden)]
     pub fn approve_settings_lines(&self) -> Option<String> {
+        // Asking the service takes ten seconds while it's stopped.
+        if self.approval.own_lines == OwnLines::None {
+            return None;
+        }
         let control = self
             .module_control
             .as_ref()

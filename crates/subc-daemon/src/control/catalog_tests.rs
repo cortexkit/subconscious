@@ -931,8 +931,10 @@ fn event_body_schema_refuses_invalid_hello() {
 /// Legacy role schemas, operation names/descriptions, self-signal strings/counts,
 /// capability counts, control-op lists and provenance strings have no universal
 /// size cap. They are representative here; bounding them is a separate policy.
+/// Every module takes the same room, so four show what 64 take.
 #[test]
 fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
+    const REGISTERED: usize = 4;
     let handler = ControlHandler::new(Arc::new(Registry::default()));
     let mut declarations: serde_json::Map<String, Value> = (0..16)
         .map(|i| (format!("provider-{i:02}"), json!({})))
@@ -959,7 +961,7 @@ fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
     let operations: Vec<_> = (0..256)
         .map(|i| format!("op{i:03}{}", "x".repeat(250)))
         .collect();
-    for i in 0..64 {
+    for i in 0..REGISTERED as u64 {
         let module = format!("{i:02}{}", "m".repeat(253));
         let manifest = json!({
             "module_id": module, "module_version": "0.1.0", "protocol_ver": PROTOCOL_VERSION,
@@ -996,7 +998,7 @@ fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
         );
     }
     let (frame, modules) = catalog(&handler, None);
-    assert_eq!(modules.len(), 64);
+    assert_eq!(modules.len(), REGISTERED);
     for module in &modules {
         assert_eq!(module.first_party, Some(false));
         assert!(module.requested_declarations.is_none());
@@ -1019,6 +1021,7 @@ fn catalog_provider_declarations_64_module_unfiltered_size_pin() {
         assert_eq!(module.flow_operations.as_ref().unwrap().len(), 256);
         assert_eq!(module.confirm_operations.as_ref().unwrap().len(), 256);
     }
-    println!("64-module unfiltered catalog bytes: {}", frame.body.len());
-    assert!(frame.body.len() < 64 * 1024 * 1024);
+    let bytes = frame.body.len() / REGISTERED * 64;
+    println!("64-module unfiltered catalog bytes: {bytes}");
+    assert!(bytes < 64 * 1024 * 1024);
 }

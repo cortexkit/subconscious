@@ -2884,6 +2884,12 @@ fn server_describe_default_build_advertises_no_config_capability() {
             config, allowed,
             "a default build must not announce configuration authority: {capabilities:?}"
         );
+        // Without a runtime there is nothing to turn on.
+        assert_eq!(
+            capabilities.contains(&Value::from("settings-protection/v1")),
+            !allowed.is_empty(),
+            "{capabilities:?}"
+        );
     };
     assert_default(&ControlHandler::new(Arc::new(Registry::default())), &[]);
     #[cfg(unix)]
@@ -8299,15 +8305,6 @@ async fn supervisor_provenance_rejects_unknown_exact_module() {
     let error = parse_error(&response[0]);
     assert_eq!(error["code"], "unknown_module");
     assert_eq!(error["message"], "module_id 'missing' is not supervised");
-}
-
-#[test]
-fn provenance_probe_override_keeps_handler_tests_deterministic() {
-    let expected = subc_control::RunningImageAgreement::Unavailable {
-        reason: subc_control::RunningImageUnavailableReason::HashFailed,
-    };
-    let handler = ControlHandler::default().with_provenance_probe_result(expected.clone());
-    assert_eq!(handler.provenance_probe_override, Some(expected));
 }
 
 #[test]

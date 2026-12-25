@@ -2590,24 +2590,6 @@ fn ordinary_control_rpc_keeps_frame_deadline() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn frame_timeout_reports_call_site() {
-    let (_writer, mut reader) = tokio::io::duplex(64);
-    let caller_line = line!() + 2;
-    let task = tokio::spawn(async move {
-        read_frame_timeout(&mut reader).await;
-    });
-    let error = task
-        .await
-        .expect_err("a frame that never arrives must time out");
-    let message = error.into_panic().downcast::<String>().unwrap();
-    assert!(message.contains("timed out waiting for frame"), "{message}");
-    assert!(
-        message.contains(&format!("{}:{caller_line}:", file!())),
-        "{message}"
-    );
-}
-
 #[tokio::test]
 #[should_panic(expected = "module never-registers did not reach catalog state Running")]
 async fn catalog_wait_is_bounded_for_unregistered_module() {

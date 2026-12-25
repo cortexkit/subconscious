@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- No change in behaviour: a test of it is faster.
+
 ## 0.1.8
 
 - No change in behaviour: its dependencies are newer.

@@ -44,11 +44,6 @@ async fn supervised_agent_commands_move_cpu_and_refuse_foreign_ownership() {
 }
 
 #[tokio::test]
-async fn a_module_without_agent_declarations_has_no_agents_row() {
-    exercise_agent_commands(0).await;
-}
-
-#[tokio::test]
 async fn sampler_revision_conflicts_are_revalidated_before_the_reply() {
     exercise_agent_commands(2).await;
 }

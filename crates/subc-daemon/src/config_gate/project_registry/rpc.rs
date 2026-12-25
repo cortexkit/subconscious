@@ -3,8 +3,13 @@ use crate::{
     forwarding::{ForwardingTable, ModuleControlRpcOutcome},
     registry::Registry,
 };
+use serde::de::DeserializeOwned;
 use subc_protocol::{Frame, FrameType};
 use tokio::time::{timeout_at, Duration, Instant};
+
+/// How old a kept list may be. It has facts that the provider reads from the disk
+/// and that its generation says nothing about.
+const LIST_AGE: Duration = Duration::from_secs(5 * 60);
 
 /// Channel-0 access uses the same correlation and cancellation machinery as
 /// config.review, but requires the reserved registry principal, not a reviewer.
@@ -12,6 +17,15 @@ pub struct EntorhinalProjectRegistry {
     registry: Arc<Registry>,
     forwarding: Arc<ForwardingTable>,
     root_io: std::io::Result<RootIoPool>,
+    /// The last whole list that a poll got, and when it asked for it.
+    kept: std::sync::Mutex<Option<(Instant, EnumerateReply)>>,
+}
+
+/// What [`GENERATION_OP`] answers: the same two values that the list has.
+#[derive(Deserialize)]
+struct ListVersion {
+    generation: i64,
+    incarnation: String,
 }
 
 impl EntorhinalProjectRegistry {
@@ -20,6 +34,7 @@ impl EntorhinalProjectRegistry {
             registry,
             forwarding,
             root_io: RootIoPool::new(),
+            kept: std::sync::Mutex::default(),
         }
     }
 
@@ -49,11 +64,38 @@ impl EntorhinalProjectRegistry {
     }
 
     async fn enumerate(&self) -> Result<EnumerateReply> {
+        self.ask(ENUMERATE_OP).await
+    }
+
+    async fn enumerate_if_changed(&self) -> Result<EnumerateReply> {
+        if !self
+            .target()?
+            .control_ops
+            .iter()
+            .any(|op| op == GENERATION_OP)
+        {
+            return self.enumerate().await;
+        }
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some((asked, list)) = kept.filter(|(asked, _)| asked.elapsed() < LIST_AGE) {
+            let now: ListVersion = self.ask(GENERATION_OP).await?;
+            if (now.generation, &now.incarnation) == (list.generation, &list.incarnation) {
+                return Ok(list);
+            }
+            tracing::debug!(age = ?asked.elapsed(), "the project list has changed");
+        }
+        let asked = Instant::now();
+        let list = self.enumerate().await?;
+        *self.kept.lock().unwrap_or_else(|p| p.into_inner()) = Some((asked, list.clone()));
+        Ok(list)
+    }
+
+    async fn ask<T: DeserializeOwned>(&self, op: &'static str) -> Result<T> {
         let registration = self.target()?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let pending = self
             .forwarding
-            .begin_module_control_rpc_for("entorhinal", ENUMERATE_OP, deadline)
+            .begin_module_control_rpc_for("entorhinal", op, deadline)
             .map_err(|_| unavailable("entorhinal is unreachable"))?;
         let mut guard = RpcGuard {
             forwarding: self.forwarding.clone(),
@@ -73,17 +115,17 @@ impl EntorhinalProjectRegistry {
             0,
             0,
             pending.corr,
-            serde_json::to_vec(&serde_json::json!({"op": ENUMERATE_OP}))
-                .map_err(|_| unavailable("cannot encode projects.enumerate"))?,
+            serde_json::to_vec(&serde_json::json!({ "op": op }))
+                .map_err(|_| unavailable(format!("cannot encode {op}")))?,
         )
-        .map_err(|_| unavailable("cannot frame projects.enumerate"))?;
+        .map_err(|_| unavailable(format!("cannot frame {op}")))?;
         timeout_at(deadline, pending.module_sink.send(frame))
             .await
-            .map_err(|_| unavailable("entorhinal projects.enumerate timed out"))?
+            .map_err(|_| unavailable(format!("entorhinal {op} timed out")))?
             .map_err(|_| unavailable("entorhinal disconnected"))?;
         let outcome = timeout_at(deadline, pending.receiver)
             .await
-            .map_err(|_| unavailable("entorhinal projects.enumerate timed out"))?
+            .map_err(|_| unavailable(format!("entorhinal {op} timed out")))?
             .map_err(|_| unavailable("entorhinal disconnected"))?;
         guard.armed = false;
         if self.target()?.connection_id != registration.connection_id {
@@ -95,18 +137,18 @@ impl EntorhinalProjectRegistry {
                 return Err(unavailable(format!("entorhinal: {}", error.message)))
             }
             ModuleControlRpcOutcome::DeadlineElapsed => {
-                return Err(unavailable("entorhinal projects.enumerate timed out"))
+                return Err(unavailable(format!("entorhinal {op} timed out")))
             }
-            _ => return Err(unavailable("entorhinal did not answer projects.enumerate")),
+            _ => return Err(unavailable(format!("entorhinal did not answer {op}"))),
         };
         #[derive(Deserialize)]
-        struct Reply {
+        struct Reply<T> {
             op: String,
-            result: EnumerateReply,
+            result: T,
         }
-        let reply: Reply = serde_json::from_slice(&bytes)
-            .map_err(|_| unavailable("entorhinal returned an invalid projects.enumerate reply"))?;
-        if reply.op != ENUMERATE_OP {
+        let reply: Reply<T> = serde_json::from_slice(&bytes)
+            .map_err(|_| unavailable(format!("entorhinal returned an invalid {op} reply")))?;
+        if reply.op != op {
             return Err(unavailable("entorhinal returned the wrong control op"));
         }
         Ok(reply.result)
@@ -122,6 +164,14 @@ impl ProjectRegistry for EntorhinalProjectRegistry {
 
     fn enumerate_live(&self) -> RegistryEnumerationFuture<'_> {
         Box::pin(self.enumerate())
+    }
+
+    fn enumerate_for_poll(&self) -> RegistryEnumerationFuture<'_> {
+        Box::pin(self.enumerate_if_changed())
+    }
+
+    fn membership_for_poll(&self) -> RegistryMembershipFuture<'_> {
+        Box::pin(async move { Ok(Some(self.enumerate_if_changed().await?)) })
     }
 
     fn snapshot_scoped<'a>(
@@ -269,6 +319,95 @@ mod tests {
         let revision = reader.snapshot("module", &BTreeSet::new()).await.unwrap();
         assert!(revision.projects.is_empty());
         module.await.unwrap();
+    }
+
+    /// What the module was asked for, in this order, while `polls` looks were made
+    /// and `between` ran after each.
+    async fn asked_by_polls(
+        ops: &[&str],
+        polls: usize,
+        mut between: impl FnMut(usize, &std::sync::Mutex<(i64, &'static str)>),
+    ) -> Vec<String> {
+        let ops = ops.iter().map(|op| (*op).to_owned()).collect();
+        let (reader, handler, mut frames, ctx) = rig(true, true, ops);
+        let version = Arc::new(std::sync::Mutex::new((1, "first")));
+        let served = version.clone();
+        let (seen, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let module = tokio::spawn(async move {
+            while let Some(frame) = frames.recv().await {
+                let request: serde_json::Value = serde_json::from_slice(&frame.frame.body).unwrap();
+                let op = request["op"].as_str().unwrap().to_owned();
+                let (generation, incarnation) = *served.lock().unwrap();
+                let mut result =
+                    serde_json::json!({"generation":generation,"incarnation":incarnation});
+                if op == ENUMERATE_OP {
+                    result["projects"] = serde_json::json!([]);
+                    result["workspaces"] = serde_json::json!([]);
+                }
+                let response = Frame::build(
+                    FrameType::Response,
+                    crate::control::control_flags(),
+                    0,
+                    0,
+                    frame.frame.header.corr,
+                    serde_json::to_vec(&serde_json::json!({"op":op,"result":result})).unwrap(),
+                )
+                .unwrap();
+                seen.send(op).unwrap();
+                handler.handle_control_frame(&ctx, response).await.unwrap();
+            }
+        });
+        for poll in 0..polls {
+            // The two polls of the service share one list.
+            let list = if poll % 2 == 0 {
+                reader.enumerate_for_poll().await.unwrap()
+            } else {
+                reader.membership_for_poll().await.unwrap().unwrap()
+            };
+            let now = *version.lock().unwrap();
+            assert_eq!((list.generation, list.incarnation.as_str()), now);
+            between(poll, &version);
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        module.abort();
+        let mut ops = Vec::new();
+        while let Ok(op) = asked.try_recv() {
+            ops.push(op);
+        }
+        ops
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_asks_for_the_whole_list_only_when_it_changed() {
+        let ops = asked_by_polls(&[ENUMERATE_OP, GENERATION_OP], 6, |poll, version| {
+            match poll {
+                1 => version.lock().unwrap().0 = 2,
+                // The store was replaced, and its counter began again.
+                3 => version.lock().unwrap().1 = "second",
+                _ => {}
+            }
+        })
+        .await;
+        let (list, version) = (ENUMERATE_OP, GENERATION_OP);
+        assert_eq!(
+            ops,
+            [list, version, version, list, version, version, list, version]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_asks_for_the_whole_list_every_five_minutes() {
+        let ops = asked_by_polls(&[ENUMERATE_OP, GENERATION_OP], 601, |_, _| ()).await;
+        let lists = ops.iter().enumerate().filter(|(_, op)| *op == ENUMERATE_OP);
+        assert_eq!(lists.map(|(at, _)| at).collect::<Vec<_>>(), [0, 300, 600]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_provider_is_asked_for_the_whole_list_each_time() {
+        assert_eq!(
+            asked_by_polls(&[ENUMERATE_OP], 3, |_, _| ()).await,
+            [ENUMERATE_OP; 3]
+        );
     }
 
     #[tokio::test]

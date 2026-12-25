@@ -298,6 +298,23 @@ mod dual_path_tests {
         }
     }
 
+    /// Whoever lists the modules has the launch record for a moment. A module
+    /// counted as gone then, and an approval was refused.
+    #[tokio::test]
+    async fn dual_path_reviewer_is_admitted_while_somebody_reads_its_launch() {
+        for gated in [false, true] {
+            let f = Fixture::new(gated, "subc").await;
+            assert_eq!(f.hello(true, None).header.ty, FrameType::HelloAck);
+            let (acquired, held) = std::sync::mpsc::channel();
+            let hold = std::time::Duration::from_millis(200);
+            let reader = f.module.hold_snapshot_for_test(acquired, hold);
+            held.recv().unwrap();
+            f.review().expect("the module runs all the time");
+            reader.join().unwrap();
+            f.stop().await;
+        }
+    }
+
     #[tokio::test]
     async fn dual_path_ungated_channel_reviewer_is_admitted() {
         let f = Fixture::new(false, "subc").await;

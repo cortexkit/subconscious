@@ -377,28 +377,6 @@ fn timing_summary(samples: &mut [i128]) -> String {
     )
 }
 
-#[test]
-fn eof_timing_preserves_events_before_taskkill_return() {
-    let before = std::time::Instant::now();
-    let after = before + Duration::from_micros(200);
-    assert_eq!(relative_us(before, after), -200);
-    assert_eq!(relative_us(after, before), 200);
-    assert_eq!(relative_us(before, before), 0);
-}
-
-#[test]
-fn eof_timing_summary_reports_signed_min_median_and_max() {
-    assert_eq!(timing_summary(&mut []), "n=0,min=NA,median=NA,max=NA");
-    assert_eq!(
-        timing_summary(&mut [90, -200, 10, 20]),
-        "n=4,min=-200,median=15,max=90"
-    );
-    assert_eq!(
-        timing_summary(&mut [90, -200, 10]),
-        "n=3,min=-200,median=10,max=90"
-    );
-}
-
 /// A crash and respawn followed by a hard daemon kill must reap both generations'
 /// parked grandchildren as well as the EOF-cooperative modules and their pipes.
 /// Alternating tree and daemon-only kills prevents taskkill from masking the

@@ -299,6 +299,10 @@ pub(super) struct DeliveryState {
     stamp_running: HashSet<ConnectionId>,
     initial_generation: u64,
     children: HashMap<ConnectionId, DeliverySpawn>,
+    /// The processes that were running when Settings protection went off.
+    /// Nothing is delivered to them any more, but the service still knows which
+    /// program each of them runs, for the day when protection goes on again.
+    earlier_children: HashMap<ConnectionId, DeliverySpawn>,
     healthy_children: HashSet<(ConnectionId, u64)>,
     readiness_observed: HashSet<(ConnectionId, u64)>,
     unregistered_children: HashMap<(String, bool), DeliverySpawn>,
@@ -448,11 +452,14 @@ fn track_mark(records: &mut MarkRecords, spawn: &DeliverySpawn) {
 
 impl DeliveryState {
     pub(super) fn reset_for_authority_exit(&mut self, generation: u64) {
+        let mut earlier_children = std::mem::take(&mut self.earlier_children);
+        earlier_children.extend(std::mem::take(&mut self.children));
         *self = Self {
             next_spawn: self.next_spawn,
             next_attempt: self.next_attempt,
             mark_records: std::mem::take(&mut self.mark_records),
             first_views: std::mem::take(&mut self.first_views),
+            earlier_children,
             ..Self::new(generation)
         };
     }
@@ -489,7 +496,11 @@ impl DeliveryState {
     /// The SHA-256 of the program that the process on `connection` was proven
     /// to run, as release lists write it.
     pub(super) fn proven_program_of(&self, connection: ConnectionId) -> Option<String> {
-        let record = self.children.get(&connection)?.authority()?;
+        let spawn = self
+            .children
+            .get(&connection)
+            .or_else(|| self.earlier_children.get(&connection))?;
+        let record = spawn.authority()?;
         Some(record.proven_program()?.hex_digest())
     }
     /// Whether the process on `connection` was launched from a release.
@@ -718,6 +729,7 @@ impl DeliveryState {
         held |= self.live_projects.disconnected(connection);
         held |= self.stamp_running.remove(&connection);
         held |= self.children.remove(&connection).is_some();
+        held |= self.earlier_children.remove(&connection).is_some();
         let observed = self.healthy_children.len() + self.readiness_observed.len();
         self.healthy_children
             .retain(|(child, _)| *child != connection);

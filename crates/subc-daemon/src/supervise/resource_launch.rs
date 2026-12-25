@@ -69,6 +69,14 @@ impl SupervisedModule {
         snapshot.process_alive = false;
     }
 
+    /// The launch record as it is once whoever has it now is done.
+    pub(super) fn current_launch(&self) -> Option<ResourceLaunch> {
+        let snapshot = super::lock_snapshot(&self.inner.snapshot).ok()?;
+        Some(ResourceLaunch::from_snapshot(&snapshot))
+    }
+
+    /// The launch record, or `None` while somebody else has it. That says
+    /// nothing about the module, so nobody may take it for a stopped one.
     pub(crate) fn resource_launch(&self) -> Option<ResourceLaunch> {
         let snapshot = self.inner.snapshot.try_lock().ok()?;
         Some(ResourceLaunch::from_snapshot(&snapshot))

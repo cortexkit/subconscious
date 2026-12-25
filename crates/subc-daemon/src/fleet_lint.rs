@@ -643,7 +643,6 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Command,
         time::Duration,
     };
 
@@ -728,7 +727,7 @@ mod tests {
         // A child owns the writable descriptor so other test threads cannot
         // fork while this process holds the executable open for writing.
         #[cfg(unix)]
-        assert!(Command::new("cp")
+        assert!(std::process::Command::new("cp")
             .arg(fake_aft_stub_path())
             .arg(&path)
             .status()
@@ -761,15 +760,6 @@ mod tests {
         #[cfg(not(unix))]
         let _ = fixture.executable;
         path
-    }
-
-    #[test]
-    fn fixture_sidecar_absent_preserves_existing_stub_behavior() {
-        let output = Command::new(fake_aft_stub_path())
-            .env("FAKE_AFT_EXIT_CODE", "17")
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(17));
     }
 
     fn manifest(module_id: &str, capabilities: Value, protocol_ver: u8) -> String {

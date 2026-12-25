@@ -28,6 +28,8 @@ pub use rpc::EntorhinalProjectRegistry;
 pub(in crate::config_gate) use write_back::FileWritten;
 
 pub const ENUMERATE_OP: &str = "projects.enumerate";
+/// Says whether the list of [`ENUMERATE_OP`] has changed, without making it.
+pub const GENERATION_OP: &str = "projects.generation";
 
 fn unavailable(detail: impl std::fmt::Display) -> GateError {
     GateError::new("project_registry_unavailable", detail)
@@ -856,6 +858,9 @@ pub type RegistryBatch = (Option<EnumerateReply>, BTreeMap<String, RegistryRevis
 pub type RegistryBatchFuture<'a> = Pin<Box<dyn Future<Output = Result<RegistryBatch>> + Send + 'a>>;
 pub type RegistryEnumerationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<EnumerateReply>> + Send + 'a>>;
+#[doc(hidden)]
+pub type RegistryMembershipFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<EnumerateReply>>> + Send + 'a>>;
 
 pub trait ProjectRegistry: Send + Sync {
     fn snapshot_scoped<'a>(
@@ -878,6 +883,27 @@ pub trait ProjectRegistry: Send + Sync {
             Err(unavailable(
                 "project registry cannot enumerate live projects",
             ))
+        })
+    }
+
+    /// As [`Self::enumerate_live`], for a look that repeats all the time. The
+    /// list can be some minutes old as long as no project was added, removed or
+    /// approved. What the provider reads from the disk for it, such as whether a
+    /// folder is still the same one, can change in that time. So whoever applies
+    /// or delivers settings doesn't use this.
+    #[doc(hidden)]
+    fn enumerate_for_poll(&self) -> RegistryEnumerationFuture<'_> {
+        self.enumerate_live()
+    }
+
+    /// The membership for a look that repeats all the time, as old as
+    /// [`Self::enumerate_for_poll`] allows. `None` when this registry has no
+    /// list of its projects, so there is nothing to compare.
+    #[doc(hidden)]
+    fn membership_for_poll(&self) -> RegistryMembershipFuture<'_> {
+        Box::pin(async move {
+            let nothing = BTreeMap::new();
+            Ok(self.capture_batch(&nothing).await?.0)
         })
     }
 

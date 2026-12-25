@@ -622,6 +622,12 @@ impl ConfigStore {
         };
         let bytes = disk::read(&self.path())?;
         self.expected_digest = bytes.as_deref().map(hash);
+        if let Some((key, bytes)) = key.as_ref().zip(bytes.as_deref()) {
+            if let Some(envelope) = stamped_before_anchor(key, bytes) {
+                self.await_anchor(envelope, key.anchor);
+                return Ok(());
+            }
+        }
         // A cleared sealed anchor makes all file states non-authoritative. In
         // particular an old stamped store cannot re-enable the gate after unstamp.
         if key
@@ -701,26 +707,16 @@ impl ConfigStore {
                         "sealed store does not match anchor",
                     ));
                 }
-                self.envelope = envelope;
                 if next {
-                    self.pending_prior_anchor = Some(key.anchor);
-                    self.pending_anchor = Some((
-                        StoreAnchor {
-                            revision: self.envelope.revision,
-                            sha256: hash(&bytes),
-                        },
-                        self.envelope.body.stamped,
-                    ));
-                    if let Err(error) = self.retry_anchor() {
-                        tracing::warn!(%error, "the approved settings aren't anchored yet; the service tries again");
-                        self.warnings.push(error.to_string());
-                    }
-                }
-                self.state = if self.envelope.body.stamped || self.pending_anchor.is_some() {
-                    StoreState::Stamped
+                    self.await_anchor(envelope, key.anchor);
                 } else {
-                    StoreState::Unstamped
-                };
+                    self.state = if envelope.body.stamped {
+                        StoreState::Stamped
+                    } else {
+                        StoreState::Unstamped
+                    };
+                    self.envelope = envelope;
+                }
                 return Ok(());
             }
         }
@@ -746,6 +742,30 @@ impl ConfigStore {
                 .push("Re-stamp would seal this digest-only store".into());
         }
         Ok(())
+    }
+
+    /// Take the store that follows `prior`, and let the anchor follow now. If
+    /// the keychain refuses, the store counts all the same, and only new
+    /// approvals wait.
+    fn await_anchor(&mut self, envelope: Envelope, prior: AnchorState) {
+        self.envelope = envelope;
+        self.pending_prior_anchor = Some(prior);
+        self.pending_anchor = Some((
+            StoreAnchor {
+                revision: self.envelope.revision,
+                sha256: self.expected_digest.expect("the store was just read"),
+            },
+            self.envelope.body.stamped,
+        ));
+        if let Err(error) = self.retry_anchor() {
+            tracing::warn!(%error, "the approved settings aren't anchored yet; the service tries again");
+            self.warnings.push(error.to_string());
+        }
+        self.state = if self.envelope.body.stamped || self.pending_anchor.is_some() {
+            StoreState::Stamped
+        } else {
+            StoreState::Unstamped
+        };
     }
 
     fn degrade_unstamped(&mut self, error: StoreError) -> Result<(), StoreError> {
@@ -1161,6 +1181,30 @@ impl ConfigStore {
         }
         Ok(())
     }
+}
+
+/// The store of an approval that turned protection on, when the keychain hasn't
+/// heard of it: the power went out between the two, or the keychain refused.
+///
+/// The keychain holds no anchor then, only the last revision before. The next
+/// one with a good MAC can only come from a service that had the approval. An
+/// older store with protection on has a lower revision and stays refused.
+fn stamped_before_anchor(key: &KeychainState, bytes: &[u8]) -> Option<Envelope> {
+    if key.anchor.current.is_some() {
+        return None;
+    }
+    let mut envelope = serde_json::from_slice::<Envelope>(bytes).ok()?;
+    let follows = key.anchor.high_water.checked_add(1) == Some(envelope.revision);
+    if envelope.format_version != STORE_FORMAT_VERSION
+        || envelope.integrity != IntegrityMode::Sealed
+        || !envelope.body.stamped
+        || !follows
+        || !envelope.valid_mac(&key.key, bytes)
+    {
+        return None;
+    }
+    envelope.body.share_snapshots();
+    Some(envelope)
 }
 
 fn hash(bytes: &[u8]) -> [u8; 32] {

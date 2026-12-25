@@ -2,15 +2,12 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 use std::{
-    collections::HashMap,
     fs::File,
-    io::{self, Read},
+    io,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-#[cfg(target_os = "linux")]
-use sha2::{Digest, Sha256};
 use subc_control::{RunningImageAgreement, RunningImageUnavailableReason};
 // Both evidence constructors are cfg-gated to their probing platform, so on a
 // platform without a probe this import has no user and -D warnings rejects it.
@@ -504,23 +501,11 @@ fn process_start_time_from_stat(stat: &str) -> Option<u64> {
         .ok()
 }
 
+/// Locked while a program is read, so that two questions about the same program
+/// don't both read it. What was read is remembered in `crate::program_digests`.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default)]
-struct ImageDigestCache {
-    digests: HashMap<FileCacheKey, String>,
-    #[cfg(all(test, target_os = "linux"))]
-    digest_computations: usize,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FileCacheKey {
-    device: u64,
-    inode: u64,
-    size: u64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-}
+struct ImageDigestCache;
 
 #[cfg(target_os = "linux")]
 fn compare_opened_paths(
@@ -564,50 +549,16 @@ fn compare_opened_descriptor(
 }
 
 #[cfg(target_os = "linux")]
-fn digest_open_file(cache: &mut ImageDigestCache, mut file: File) -> io::Result<String> {
-    let key = cache_key(&file)?;
-    if let Some(digest) = cache.digests.get(&key) {
-        return Ok(digest.clone());
-    }
+fn digest_open_file(_: &mut ImageDigestCache, file: File) -> io::Result<String> {
+    use crate::program_digests::{ReadError, ShownDigest, PROGRAM_DIGESTS};
 
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let digest = format!("{:x}", hasher.finalize());
-    if cache.digests.len() == 64 {
-        cache.digests.clear();
-    }
-    cache.digests.insert(key, digest.clone());
-    #[cfg(test)]
-    {
-        cache.digest_computations += 1;
-    }
-    Ok(digest)
-}
-
-#[cfg(target_os = "linux")]
-/// All five fields are load-bearing; none is redundant. Inode numbers are
-/// reused after deletion, so a `(device, inode)` key alone would serve a
-/// cached digest for replaced content — the same identifier-reuse hazard the
-/// start-time pairing above guards against for PIDs. `size` and the
-/// nanosecond mtime are what make a recycled inode miss the cache.
-fn cache_key(file: &File) -> io::Result<FileCacheKey> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = file.metadata()?;
-    Ok(FileCacheKey {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        size: metadata.len(),
-        mtime_sec: metadata.mtime(),
-        mtime_nsec: metadata.mtime_nsec(),
-    })
+    PROGRAM_DIGESTS
+        .digest_to_show(&file)
+        .map(ShownDigest::into_text)
+        .map_err(|error| match error {
+            ReadError::Io(error) => error,
+            ReadError::TooLarge => io::ErrorKind::FileTooLarge.into(),
+        })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -632,17 +583,6 @@ fn compare_spawn_inode(
 
 fn unavailable(reason: RunningImageUnavailableReason) -> RunningImageAgreement {
     RunningImageAgreement::Unavailable { reason }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-impl ImageDigestCache {
-    fn len(&self) -> usize {
-        self.digests.len()
-    }
-
-    fn digest_computations(&self) -> usize {
-        self.digest_computations
-    }
 }
 
 #[cfg(test)]
@@ -738,7 +678,7 @@ mod tests {
         fs::write(&left, b"same executable image").unwrap();
         fs::write(&right, b"same executable image").unwrap();
 
-        let mut cache = ImageDigestCache::default();
+        let mut cache = ImageDigestCache;
         let agreement = compare_opened_paths(&mut cache, &left, &right);
 
         assert!(matches!(agreement, RunningImageAgreement::Match { .. }));
@@ -754,7 +694,7 @@ mod tests {
         fs::write(&right, b"original executable image").unwrap();
         fs::write(&right, b"mutated executable image with a different size").unwrap();
 
-        let mut cache = ImageDigestCache::default();
+        let mut cache = ImageDigestCache;
         let agreement = compare_opened_paths(&mut cache, &left, &right);
 
         match agreement {
@@ -770,7 +710,7 @@ mod tests {
         let left = dir.join("left");
         fs::write(&left, b"existing executable image").unwrap();
 
-        let mut cache = ImageDigestCache::default();
+        let mut cache = ImageDigestCache;
         let agreement = compare_opened_paths(&mut cache, &left, &dir.join("missing"));
 
         assert_eq!(
@@ -788,7 +728,7 @@ mod tests {
         let disk = dir.join("disk");
         fs::write(&disk, b"existing spawned image").unwrap();
 
-        let mut cache = ImageDigestCache::default();
+        let mut cache = ImageDigestCache;
         let agreement = compare_opened_paths(&mut cache, &dir.join("missing"), &disk);
 
         assert_eq!(
@@ -812,12 +752,8 @@ mod tests {
         fs::remove_file(&running_path).unwrap();
         fs::write(&running_path, b"content B").unwrap();
 
-        let agreement = compare_opened_descriptor(
-            &mut ImageDigestCache::default(),
-            &running_path,
-            running,
-            &spawned_path,
-        );
+        let agreement =
+            compare_opened_descriptor(&mut ImageDigestCache, &running_path, running, &spawned_path);
 
         assert_eq!(
             agreement,
@@ -972,46 +908,6 @@ mod tests {
             }
         );
         assert!(!matches!(agreement, RunningImageAgreement::Mismatch { .. }));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn cache_reuses_an_opened_identity_and_invalidates_changed_metadata() {
-        let dir = temp_dir("cache");
-        let image = dir.join("image");
-        fs::write(&image, b"first executable image").unwrap();
-
-        let mut cache = ImageDigestCache::default();
-        let first = digest_open_file(&mut cache, File::open(&image).unwrap()).unwrap();
-        let computations_after_first = cache.digest_computations();
-        let repeated = digest_open_file(&mut cache, File::open(&image).unwrap()).unwrap();
-        assert_eq!(first, repeated);
-        assert_eq!(cache.digest_computations(), computations_after_first);
-
-        fs::write(&image, b"second executable image with a different size").unwrap();
-        let changed = digest_open_file(&mut cache, File::open(&image).unwrap()).unwrap();
-        assert_ne!(first, changed);
-        assert_eq!(cache.digest_computations(), computations_after_first + 1);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn cache_clears_before_storing_the_sixty_fifth_identity() {
-        let dir = temp_dir("cache-bound");
-        let mut cache = ImageDigestCache::default();
-        for index in 0..65 {
-            let image = dir.join(format!("image-{index}"));
-            fs::write(&image, format!("image-{index}")).unwrap();
-            digest_open_file(&mut cache, File::open(image).unwrap()).unwrap();
-        }
-
-        assert_eq!(
-            cache.len(),
-            1,
-            "the 65th identity clears the 64-entry cache"
-        );
-        // No manual cleanup: the cortexkit_test_support::ScratchDir guard removes the tree on drop and
-        // deliberately preserves it when the test panics.
     }
 
     #[test]

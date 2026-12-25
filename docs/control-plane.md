@@ -1173,7 +1173,7 @@ the sentence of a code that it doesn't know.
 
 | Code | What differs |
 | --- | --- |
-| `turned_off_before` | A person turned Settings protection off on this computer before. Only a person turns it on again, for good: a restart or an update doesn't change that. |
+| `turned_off_before` | A person turned Settings protection off on this computer before. Only a person turns it on again, for good: a restart or an update doesn't change that. If it's the only difference, "Verify it's you" is enough. |
 | `already_on` | Settings protection is on already. A change needs its own approval. |
 | `approval_unknown` | The service can't read what was approved before. |
 | `unknown_module` | The module isn't one that `ck setup` installs, or the service doesn't know where CortexKit is installed. |
@@ -1191,10 +1191,13 @@ the sentence of a code that it doesn't know.
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 
 A `proxy` in `daemon.jsonc` is always such a difference (`setting_changed`), also
-when Setup wrote it, because the service can't tell who wrote it. If it's the only
-one, "Verify it's you" at this computer approves the plan instead of the review:
-"Turn on Settings protection, and use the proxy http://proxy.example:8080 (not for
-intranet.example)". `ck config protect on` asks it.
+when Setup wrote it, because the service can't tell who wrote it.
+
+If a plan has no other difference than the proxy and `turned_off_before`, "Verify
+it's you" at this computer approves it instead of the review: "Turn on Settings
+protection", and with a proxy also ", and use the proxy http://proxy.example:8080
+(not for intranet.example)". `ck config protect on` asks it. An older service asks
+only when the proxy is the one difference.
 
 The members are for display and outside the digest. What decides is the service's
 own judgement: when the plan is applied, it looks at everything again and judges
@@ -2986,6 +2989,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | `config.review` | Request | Review a candidate settings tuple against its approved view. Return `refusals` for values the module can't accept; the daemon ignores the returned `fields`. |
 | `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route (`presence-request/v1`), or, with `any_device: true`, on any eligible paired device (`presence-request-any/v1`). Sent only to the ready `callosum` registration with that catalog capability. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
+| `projects.generation` | Request | Optional. Ask the same registration whether the list of `projects.enumerate` has changed. Sent only when HELLO `control_ops` has it. |
 | `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |
 
 What a module does with these is in [`module-surface.md`](module-surface.md).
@@ -3003,6 +3007,14 @@ running tool calls have finished or been handed back. The daemon leaves other
 modules serving until all participating primaries are ready or gone, or until
 20 seconds elapse. An unmarked `daemon_shutdown` notice does not ask for
 `module.drain_ready`.
+
+`projects.generation` says whether that list has changed, without making it:
+`{"op":"projects.generation","result":{"generation":<integer>,"incarnation":<string>}}`,
+the same two values that the list has. The daemon asks for it only if the
+registration declares it. The looks that the daemon repeats every second then
+take the whole list again only when one of the values differs, and at least every
+five minutes, because the list also has facts from the disk that neither value
+covers. A plan, an approval and a delivery always read the whole list.
 
 `projects.enumerate` uses the same channel-0 request/response framing as
 `consent/v1`, not a routed capability request. The request is
@@ -4284,6 +4296,7 @@ only in `server.describe`.
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow. An app checks it before it shows a button for that. |
+| `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
 
 A client checks for a capability before sending a field or op that depends on
 it. Modules supporting older daemons must check `server.describe` when

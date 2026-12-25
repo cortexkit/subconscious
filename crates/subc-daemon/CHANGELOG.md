@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.75.1
+
+- With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.
+- On Windows, a large module such as Code Tools starts with Settings protection on. Windows notes beside a program that it has checked its signature, shortly after the program's start, and that moves one of the file's times. The service was still reading the file then, took it for changed, ended the module, and started it again without end.
+- On a Mac, the approval that turns Settings protection on also counts when the power goes out just before the keychain has noted it. The service started without any module then, until somebody approved again.
+- When the approved settings can't be verified at a start, the log says why.
+- A running module no longer counts as gone for a moment while somebody lists the modules. An approval of settings was refused then ("review requires the current admitted supervised channel"), and a card could miss the phone. The refusal of a module that really starts or ends names it.
+- `ck config protect on` turns Settings protection on again after `ck config protect off`, with "Verify it's you". It sent the person to Alfonso, which a server doesn't have. It also knows the MCP gateway's program still, so nothing has to be restarted first.
+- `server.describe` lists `settings-protection/v1`: an app may offer to turn Settings protection on. With an older service, modules could stay off after it.
+- While Settings protection is off, the service still knows which program each running module was started from. It forgot that when protection went off, so protection couldn't go on again before every module was restarted.
+- An approval of settings whose "Verify it's you" nobody answers in time is refused as `approval_declined`, no longer as `approval_surface_unavailable`. `ck config protect off` sent the person to Alfonso then, although only the time was up.
+- A module that the service starts and ends again, over and over, because its program or its approval can't be checked, is named in the log after ten seconds, with the reason, and the pauses between the tries grow to two seconds. Nothing said so until now.
+- `ck doctor` and `ck config protect on` need much less computing time. For each plan of all settings the service read every module's program three times. It now reads a program again only when its file changed.
+- With Settings protection on, modules start with less computing time on Linux. The service read each program eight times at a start. Two times are left: right before the start, and the running program right after it.
+- On Linux, the service gives the memory that a plan needed back after a few seconds. It took up to ten minutes before.
+
 ## 0.75.0
 
 - Turning Settings protection on ends within seconds, also with 25 modules and while other programs ask the service a lot. Until now the service could stay busy with itself for good: the modules that it had stopped never came back, and it used a whole core.

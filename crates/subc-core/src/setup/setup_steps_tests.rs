@@ -392,7 +392,7 @@ printf '%s' '{RULE_TEXT}' >\"$root/usr/share/apparmor/extra-profiles/bwrap-usern
     fn a_package_manager_that_stays_locked_ends_the_wait() {
         let computer = Computer::new("apt-get", LOCKED);
         assert_eq!(
-            computer.install_with(DEBIAN, "6"),
+            computer.install(DEBIAN),
             ["installing", "waiting", "result locked"]
         );
         let computer = Computer::new(
@@ -400,7 +400,7 @@ printf '%s' '{RULE_TEXT}' >\"$root/usr/share/apparmor/extra-profiles/bwrap-usern
             "echo 'Failed to obtain the transaction lock'; exit 1",
         );
         assert_eq!(
-            computer.install_with(FEDORA, "6"),
+            computer.install(FEDORA),
             ["installing", "waiting", "result locked"]
         );
     }

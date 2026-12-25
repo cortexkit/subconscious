@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex,
     },
 };
@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use nkeys::KeyPair;
 
 use crate::credentials::{
+    roots::RootCredential,
     vault::{Retry, VaultError, VaultSigning},
     wire::{key_id_for, VaultPublicKey, VaultSignature},
 };
@@ -21,6 +22,12 @@ use crate::credentials::{
 pub struct KeyVault {
     keys: Mutex<HashMap<String, KeyPair>>,
     pub down: AtomicBool,
+    /// The code of every refusal while the vault signs and replaces nothing, for example
+    /// `vault_locked`. It still answers with public keys.
+    pub refuses: Mutex<Option<&'static str>>,
+    /// Whether the vault can replace the hub's TLS key, and how often it did.
+    pub can_rotate: AtomicBool,
+    pub rotations: AtomicUsize,
     pub calls: Mutex<Vec<String>>,
 }
 
@@ -58,6 +65,16 @@ impl KeyVault {
         }
         Ok(())
     }
+
+    fn refused(&self) -> Result<(), VaultError> {
+        if let Some(code) = *self.refuses.lock().unwrap() {
+            return Err(VaultError::Refused {
+                code: code.to_string(),
+                class: Some("transient".to_string()),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -72,6 +89,7 @@ impl VaultSigning for KeyVault {
             .unwrap()
             .push(format!("sign {credential_id}"));
         self.unavailable()?;
+        self.refused()?;
         let keys = self.keys.lock().unwrap();
         let pair = keys
             .get(credential_id)
@@ -99,6 +117,27 @@ impl VaultSigning for KeyVault {
                 credential_id: credential_id.to_string(),
             })?;
         let public = nkeys::from_public_key(&pair.public_key()).unwrap().1;
+        Ok(VaultPublicKey {
+            public,
+            key_id: key_id_for(&public),
+        })
+    }
+
+    async fn can_rotate_hub_tls(&self) -> Result<bool, VaultError> {
+        self.unavailable()?;
+        Ok(self.can_rotate.load(Ordering::SeqCst))
+    }
+
+    async fn rotate_hub_tls(&self, expected: &[u8; 32]) -> Result<VaultPublicKey, VaultError> {
+        let id = RootCredential::BusHubTls.credential_id().unwrap();
+        self.calls.lock().unwrap().push(format!("rotate {id}"));
+        self.unavailable()?;
+        self.refused()?;
+        if self.raw_public(&id) == *expected {
+            self.mint(&id, KeyPair::new_user());
+            self.rotations.fetch_add(1, Ordering::SeqCst);
+        }
+        let public = self.raw_public(&id);
         Ok(VaultPublicKey {
             public,
             key_id: key_id_for(&public),

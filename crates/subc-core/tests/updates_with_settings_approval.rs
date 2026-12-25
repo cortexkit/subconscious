@@ -723,12 +723,26 @@ impl Rig {
     async fn wait_service(&self) {
         let deadline = Instant::now() + LIMIT;
         while !self.quiet(&["--json", "daemon"]).status.success() {
-            assert!(
-                Instant::now() < deadline,
-                "the service didn't start:\n{}",
+            if Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            let processes = Command::new("ps")
+                .args(["-eo", "pid,ppid,stat,args"])
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default();
+            let root = self.root.to_string_lossy();
+            let ours: Vec<_> = processes
+                .lines()
+                .filter(|line| line.contains(&*root))
+                .collect();
+            panic!(
+                "the service didn't start: {:?}\n{}\n{}",
+                self.quiet(&["--json", "daemon"]),
+                ours.join("\n"),
                 self.service_log()
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -1154,7 +1168,9 @@ verb=$1; shift
 alive() {
   [ -f "$state/pid" ] || return 1
   pid=$(cat "$state/pid")
-  [ -d "/proc/$pid" ] && ! grep -q '^State:.Z' "/proc/$pid/status" 2>/dev/null
+  # One read only: a process that goes away between two looks isn't a running one.
+  state_now=$(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "/proc/$pid/status" 2>/dev/null)
+  [ -n "$state_now" ] && [ "$state_now" != Z ]
 }
 start() {
   alive && return 0
@@ -1642,6 +1658,10 @@ async fn a_module_update_that_adds_a_setting() {
 async fn updates_of_the_message_bus_and_ck() {
     let bus = ["ckbus", "nats-server", "nats-hub"];
     let rig = Rig::new(&Extra::default());
+    // The update adds this line again, after it has replaced other programs.
+    rig.edit_settings(|modules| {
+        modules["aft"].as_object_mut().unwrap().remove("reserved");
+    });
     rig.start().await;
     rig.stamp().await;
     // `ck upgrade` takes a new message server only with its engine and the
@@ -1655,14 +1675,19 @@ async fn updates_of_the_message_bus_and_ck() {
         release("ck-nats-engine", "0.2.0", engine),
         update("ck-nats-server", "0.2.0", "none"),
         update("ck-bus", "0.2.0", "none"),
+        update("ck-aft", "1.1.0", "none"),
     ]);
     rig.ck(&["upgrade", "--check"]);
     let (exit, text) = rig.ck(&["upgrade"]);
     assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains("wait for your approval"), "{text}");
     for module in bus {
         assert_serves(&rig.facts(module).await, "0.2.0");
     }
-    assert_serves(&rig.facts("aft").await, "1.0.0");
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+    let settings: Value = serde_json::from_slice(&fs::read(rig.settings()).unwrap()).unwrap();
+    assert_eq!(settings["modules"]["aft"]["reserved"], true);
+    rig.nothing_waits().await;
     look(&rig);
     drop(rig);
 

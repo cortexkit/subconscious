@@ -2400,6 +2400,9 @@ impl SetupFixture {
             // that reaches for a daemon finds the developer's live one and
             // passes here while failing on a runner with no daemon.
             .env("SUBC_CONNECTION_FILE", self.home.join("no-daemon.json"))
+            // Don't wait ten seconds for a service that isn't there. A test
+            // that has one removes this again.
+            .env("CK_TEST_SERVICE_WAIT_MS", "200")
             .env("CK_RELEASE_INDEX_URL", &index.url)
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", &index.public_key)
             // Copied launchers skip the usual CLI isolation. Most fixture
@@ -3703,6 +3706,7 @@ fn setup_live_daemon_uses_core_release_not_connection_library_version() {
         let output = fixture
             .command(&index, args)
             .env("SUBC_CONNECTION_FILE", &connection_path)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .output()
             .unwrap();
         assert_exit(&output, 0);
@@ -3952,6 +3956,7 @@ async fn setup_noninteractive_fresh_install_becomes_its_own_hub() {
         .command(&index, &[])
         .args(["setup", "--yes"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     assert_exit(&output, 0);
@@ -3983,6 +3988,7 @@ async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
         .command(&index, &[])
         .args(["setup", "claustrum"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     assert_exit(&output, 0);
@@ -4015,6 +4021,7 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
         .command(&index, &[])
         .args(["setup", "claustrum", "--yes"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     assert_exit(&output, 0);
@@ -4073,6 +4080,7 @@ async fn a_computer_that_joins_others_gets_no_hub_from_a_later_setup() {
             .command(&index, &[])
             .args(["setup", "claustrum"])
             .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .output()
             .unwrap();
         assert_exit(&output, 0);
@@ -4190,6 +4198,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     let output = fixture
         .command(&index, &["setup", "claustrum", "--first-computer"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     daemon.assert_complete().await;
@@ -4372,6 +4381,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     let output = fixture
         .command(&index, &["setup", "claustrum", "--first-computer"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .env("XDG_STATE_HOME", &state)
         .output()
         .unwrap();
@@ -6234,6 +6244,9 @@ impl UpgradeFixture {
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum")
             .env("CK_TEST_UPGRADE_INITIAL_RUNNING", "1")
+            // Nothing listens at the endpoint in the connection file, so don't
+            // wait ten seconds for a service. A test that has one removes this.
+            .env("CK_TEST_SERVICE_WAIT_MS", "200")
             .env(
                 "CK_UPDATE_CACHE_PATH",
                 self._root.path().join("update-metadata.json"),
@@ -6566,6 +6579,7 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         .env("PATH", path)
         .env("FIXTURE_NEW_CONNECTION", &running.connection_file_path)
         .env("FIXTURE_CONNECTION", &fixture.connection_file)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .kill_on_drop(true);
     let output = timeout(SETUP_TIMEOUT, command.output())
         .await
@@ -6912,8 +6926,16 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
             &"55".repeat(32),
         )
     });
-    let output = fixture.command(&index, &["upgrade"]).output().unwrap();
+    // This update writes no settings line, so it has nothing to ask the stopped
+    // service. The wait for it is far longer than an update on a busy computer.
+    let started = Instant::now();
+    let output = fixture
+        .command(&index, &["upgrade"])
+        .env("CK_TEST_SERVICE_WAIT_MS", "240000")
+        .output()
+        .unwrap();
     assert_exit(&output, 0);
+    assert!(started.elapsed() < Duration::from_secs(200));
     assert_eq!(text(&output.stdout), upgrade_hand_made_ckbus_output());
     assert_eq!(fs::read(&config).unwrap(), before);
 }

@@ -149,6 +149,61 @@ If two paired computers started with separate hubs, run
 its hub. Name a paired computer in the fleet you want to join. After approving
 the hub change, review the changes to shared records before confirming the join.
 
+### A computer that becomes the hub again
+
+A new hub starts empty, and every module on every computer fills it from its own store. The
+modules know a new hub by its id, the SHA-256 pin of its TLS key. A computer that was the hub
+before still has the key and the streams of that time. So when it gets the role back after it
+was linked to another computer's hub, ck-bus makes its hub a new one: a new key, and empty
+streams for everything that all computers share.
+
+That happens when all of these are true:
+
+- Callosum's hub row names this computer (`source: "self"`), and `ckbus/hub.json` exists.
+- `ckbus/last_linked_hub.json` names another computer. The leaf writes it at each first link.
+- `role_generation` in `hub.json` isn't the row's `generation`. It is the generation of the
+  hub row that the identity last served under, and only keeps a restart before the first link
+  from making the hub new once more. A row without a generation leaves the decision to the
+  other conditions, and so does a record without the member, which an earlier ck-bus wrote.
+  ck-bus adds it with the next write, or once when it is missing. An earlier ck-bus ignores
+  it.
+
+A higher generation alone changes nothing, because the number also goes up on a hub that runs
+well. A restart, an update, a rotated key and a return before the leaf linked elsewhere keep
+the id and the streams. If `last_linked_hub.json` can't be read, they stay as well, and the
+log says so once.
+
+ck-bus then does this, in this order:
+
+1. It looks in the daemon's catalog for the vault's capability `bus-hub-tls-rotate/v1`. A
+   vault without it can't make a new key, so the hub goes on with its old id and its old
+   streams, and the log says why. ck-bus also has the vault sign once. While the vault is
+   locked or can't be reached, nothing changes, and a server that still runs keeps running.
+2. It withdraws the listener. `ck-nats-server` then ends its engine, and the next one opens no
+   port.
+3. It waits until the engine has ended. That is certain once the hub's admin port has answered
+   and is silent, because NATS closes its store before its port. Otherwise it is certain once
+   an open `ckbus.hub_server_watch` has had the withdrawal for 30 seconds. Silence alone
+   proves nothing: a server that starts reads its whole store before it opens the port. What
+   still answers after the 30 seconds is another program, and the hub moves to other ports as
+   usual.
+4. It moves the streams from `nats-hub/js` to `nats-hub/earlier/<unix ms>/`. The inboxes
+   (`HUB_INBOX_*`) stay, because they hold messages that a computer hasn't fetched yet. If
+   the folders aren't where NATS usually has them, nothing moves and the hub stays off. Any
+   ck-bus deletes these folders after 7 days, also when its computer isn't the hub any more.
+5. It asks the vault for the new key with
+   `bus.hub_tls_rotate {"expected_public_key": "<64 hex>"}`, which answers
+   `{"public_key": "<64 hex>", "key_id": "...", "record_version": <n>}`. The request always
+   names the key of `hub.json`. If that key is already gone, the vault changes nothing and
+   answers with the current one, so a repeated request never replaces a second key.
+6. It writes `hub.json` with the new certificate, pin and `role_generation`, and then sends
+   the listener. Accounts, issued logins, revocations and ports stay as after a rotated key.
+
+If ck-bus stops anywhere in between, `hub.json` is still the old one and the next start does
+the same again; what is done already isn't repeated. Meanwhile `ckbus.hub_identity_read`
+answers `not_ready`, never the old pin, because Callosum tells every other computer the first
+pin it gets. `fed.hub_setup` and `fed.hub_setup_error` in health say what the hub waits for.
+
 ## Constraints
 
 Evidence currency and citation form. Every citation is a repository-relative path plus
@@ -998,7 +1053,9 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   pass, whichever happens first. If the old link is already down, ck-bus re-pins without
   waiting. The old hub keeps serving for ten minutes after its row stops naming itself,
   then withdraws its listener without deleting the store. A return to `self` within
-  those ten minutes cancels withdrawal.
+  those ten minutes cancels withdrawal, unless this computer's leaf has linked to the other
+  hub meanwhile (see
+  [A computer that becomes the hub again](#a-computer-that-becomes-the-hub-again)).
 - Leaf configuration. ck-bus follows Callosum's hub row. Exactly one hub is accepted;
   two are refused. A peer hub is reached only through the encrypted Callosum session:
   after obtaining the leaf credential, ck-bus opens `callosum.leaf_bridge_open` and

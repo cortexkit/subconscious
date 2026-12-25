@@ -3,6 +3,9 @@ nextest-version = "0.9.152"
 # These files are looked up beside the test binaries, not through Cargo's
 # integration-test metadata. The archive job builds them before archiving.
 [profile.ci]
+# Without this, a test that never ends holds its job until the job's own limit, and
+# nobody learns which one it was. The slowest tests take about three minutes.
+slow-timeout = { period = "60s", terminate-after = 10 }
 archive.include = [
     { path = "ci-test-fixtures", relative-to = "target", on-missing = "ignore" },
     { path = "debug/ck-subc-under-test", relative-to = "target", on-missing = "ignore" },

@@ -452,8 +452,8 @@ impl ControlHandler {
     /// The capabilities `server.describe` lists. `supervisor.rescan_checked`
     /// is announced only by a daemon that has a config file to rescan; any
     /// other daemon refuses the op as `rescan_unavailable`. `hub-commands/v1`
-    /// and `operator-prompt-setup/v1` describe the `ck` shipped with this daemon, so
-    /// modules never see them.
+    /// and `operator-prompt-setup/v1` describe the `ck` shipped with this daemon, and
+    /// `settings-protection/v1` is for apps, so modules never see them.
     pub(super) fn describe_capabilities(&self) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
         if self.rescan.is_some() {
@@ -461,6 +461,12 @@ impl ControlHandler {
         }
         capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
         capabilities.push(super::server_describe::CAP_OPERATOR_PROMPT_SETUP.to_string());
+        if capabilities
+            .iter()
+            .any(|capability| capability == subc_control::config::CONFIG_SETTINGS_CAPABILITY)
+        {
+            capabilities.push(super::server_describe::CAP_SETTINGS_PROTECTION.to_string());
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self
             .upgrade

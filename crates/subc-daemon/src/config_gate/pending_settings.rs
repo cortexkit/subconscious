@@ -956,7 +956,7 @@ impl RuntimeOwner {
             })
             .await?;
         if self.project_capture_enabled && !modules.is_empty() {
-            match self.capturer.projects.enumerate_live().await {
+            match self.capturer.projects.enumerate_for_poll().await {
                 Ok(reply) => {
                     let roots = reply
                         .projects

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.6
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.16.5
 
 - On Windows, a test's `nats-server` ends at once. The kit asked it to end, which Windows can't do, and then waited ten seconds before it ended it by force, in every test.

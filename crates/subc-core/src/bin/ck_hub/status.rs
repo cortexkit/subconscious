@@ -83,9 +83,34 @@ pub(super) struct Computer {
     tunnel: Tunnel,
     /// When it joined the account, by the account's clock.
     account_joined_ms: Option<u64>,
+    /// It was removed from the account and came back. The old pairing doesn't count
+    /// any more, so nothing reaches it until the two are paired again.
+    needs_pairing: bool,
 }
 
 impl Computer {
+    /// What to type for this computer in a command: its name if every shell takes it as
+    /// one word in double quotes, or else its fingerprint.
+    pub(super) fn in_command(&self) -> String {
+        match &self.name {
+            Some(name)
+                if name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_.".contains(c)) =>
+            {
+                name.clone()
+            }
+            Some(name)
+                if name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_. '’()".contains(c)) =>
+            {
+                format!("\"{name}\"")
+            }
+            _ => self.fingerprint.clone(),
+        }
+    }
+
     fn name(&self) -> &str {
         self.name.as_deref().unwrap_or_else(|| {
             if self.this_computer {
@@ -159,10 +184,25 @@ fn local_computer_name() -> Option<String> {
 pub(super) struct Roster {
     hub: Option<Hub>,
     computers: Vec<Computer>,
+    /// Computers that used this hub until they left the account. Empty where this
+    /// computer isn't the hub.
+    removed: Vec<RemovedComputer>,
     pub(super) unpaired_hub: Option<Value>,
 }
 
+#[derive(Clone, Serialize)]
+struct RemovedComputer {
+    name: String,
+    fingerprint: String,
+}
+
 impl Roster {
+    /// The computer that is the hub, if it's one of the person's own.
+    pub(super) fn main_computer(&self) -> Option<&Computer> {
+        let fingerprint = self.hub_fingerprint().ok()??;
+        self.computer_by_fingerprint(fingerprint)
+    }
+
     pub(super) fn hub_fingerprint(&self) -> Result<Option<&str>, CkError> {
         let hub = self
             .hub
@@ -269,9 +309,20 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         hub_conflict: None,
         tunnel: Tunnel::Established,
         account_joined_ms: own["account_joined_ms"].as_u64(),
+        needs_pairing: false,
     }];
+    let mut removed = Vec::new();
     for device in devices {
-        if device["device_class"] != "computer" || device["trust"] == "tombstoned" {
+        if device["device_class"] != "computer" {
+            continue;
+        }
+        if device["trust"] == "tombstoned" {
+            if let Some(fp) = fingerprint(device).filter(|_| hub == Some(Hub::ThisComputer)) {
+                removed.push(RemovedComputer {
+                    name: device["name"].as_str().unwrap_or(fp).to_owned(),
+                    fingerprint: fp.to_owned(),
+                });
+            }
             continue;
         }
         let fp = fingerprint(device).ok_or_else(|| {
@@ -294,12 +345,15 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
             hub_conflict: device.get("hub_conflict").cloned(),
             tunnel,
             account_joined_ms: device["account_joined_ms"].as_u64(),
+            needs_pairing: device["trust"] == "suspended",
         });
     }
     computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    removed.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
     Ok(Roster {
         hub,
         computers,
+        removed,
         unpaired_hub: body.get("unpaired_hub").cloned(),
     })
 }
@@ -597,7 +651,12 @@ impl ComputerProgress {
                 Tunnel::Connecting => State::Connecting,
                 Tunnel::Offline => State::Offline,
             },
-            message: None,
+            message: computer.needs_pairing.then(|| {
+                format!(
+                    "needs to be paired again: ck callosum pair --computer {}",
+                    computer.in_command()
+                )
+            }),
             hub_id: None,
             entorhinal_state: None,
         }
@@ -619,6 +678,8 @@ pub(super) struct Progress {
     pub(super) new_hub_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hub_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed_computers: Vec<RemovedComputer>,
 }
 
 impl Progress {
@@ -631,6 +692,7 @@ impl Progress {
                 .collect(),
             new_hub_id: None,
             hub_fingerprint: None,
+            removed_computers: Vec::new(),
         }
     }
 
@@ -640,6 +702,12 @@ impl Progress {
                 .computers
                 .iter()
                 .all(|row| matches!(row.state, State::Done | State::Offline))
+    }
+
+    pub(super) fn waits_for_join(&self) -> bool {
+        self.computers
+            .iter()
+            .any(|row| row.state == State::JoinPending)
     }
 
     pub(super) fn offline(&self) -> Vec<String> {
@@ -680,13 +748,12 @@ impl Progress {
         } else {
             output_line(out, format_args!("Computer | State"))?;
             for row in &self.computers {
-                let state = if self.hub_fingerprint.is_some() && row.state == State::Offline {
-                    "offline".to_owned()
-                } else {
-                    match &row.message {
-                        Some(message) => terminal_safe_string(message),
-                        None => row.state.text().to_owned(),
+                let state = match &row.message {
+                    Some(message) => terminal_safe_string(message),
+                    None if self.hub_fingerprint.is_some() && row.state == State::Offline => {
+                        "offline".to_owned()
                     }
+                    None => row.state.text().to_owned(),
                 };
                 let role = if self.hub_fingerprint.as_deref() == Some(&row.fingerprint)
                     && row.state != State::IsTheHub
@@ -696,6 +763,13 @@ impl Progress {
                     ""
                 };
                 output_line(out, format_args!("{} | {role}{state}", row.label()))?;
+            }
+            for computer in &self.removed_computers {
+                let name = terminal_safe_string(&computer.name);
+                output_line(
+                    out,
+                    format_args!("{name} | removed from your account, no access here"),
+                )?;
             }
             Ok(())
         }
@@ -732,6 +806,9 @@ pub(super) async fn read_progress(
     context: ProgressContext,
 ) -> Progress {
     let mut progress = Progress::unknown(roster);
+    if context == ProgressContext::Status {
+        progress.removed_computers = roster.removed.clone();
+    }
     let mut target_hub_id = known_new_hub_id.map(str::to_owned);
     let mut samples = Vec::with_capacity(roster.computers.len());
     for computer in &roster.computers {

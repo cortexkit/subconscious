@@ -22,6 +22,7 @@ use super::{
     daemon_settings, program::ProgramObservation, settings_fingerprint::FileVersion, CapturedInput,
     GateError, GateSnapshot, InputKey, Result,
 };
+use crate::program_digests::{ProgramBytes, ReadError, PROGRAM_DIGESTS};
 use daemon_settings::DAEMON_SETTINGS_MODULE;
 
 // A configuration document is small control-plane input, not an unbounded stream.
@@ -32,14 +33,15 @@ const PROGRAM_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 
 enum Programs<'a, 'b> {
     Skip,
-    Fresh,
+    /// For a plan or an approval. Neither starts anything.
+    Known,
     Observe(&'a mut ProgramObservation<'b>),
 }
 
 impl From<bool> for Programs<'_, '_> {
     fn from(programs: bool) -> Self {
         if programs {
-            Self::Fresh
+            Self::Known
         } else {
             Self::Skip
         }
@@ -458,7 +460,7 @@ impl CapturedConfiguration {
             let InputKey::Program { path, .. } = key else {
                 unreachable!()
             };
-            let (file, captured) = capture_program(Path::new(path))?;
+            let (file, captured, _) = capture_known_program(Path::new(path))?;
             self.diagnostic.inputs.insert(key.clone(), captured);
             self._program_handles.push(file);
         }
@@ -548,7 +550,7 @@ impl ConfigCapturer {
             daemon,
             declarations,
             None,
-            Programs::Fresh,
+            Programs::Known,
             CapturedFile::open,
         )
     }
@@ -911,7 +913,7 @@ impl ConfigCapturer {
                 if let Some(spec) = launch_specs.get(module) {
                     let covered = super::program::program_files(entry)?;
                     let launch = match &mut programs {
-                        Programs::Fresh => super::program::capture(spec, &covered),
+                        Programs::Known => super::program::capture_known(spec, &covered),
                         Programs::Observe(observer) => observer.capture(spec, &covered),
                         Programs::Skip => unreachable!(),
                     }
@@ -1221,7 +1223,7 @@ pub(crate) fn capture_program(path: &Path) -> Result<(File, CapturedInput)> {
 }
 
 pub(crate) fn capture_program_classified(path: &Path) -> Result<(File, CapturedInput, bool)> {
-    let (file, input, script, _) = capture_program_inner(path, None, None)?;
+    let (file, input, script, _) = capture_program_inner(path, ProgramRead::Fresh)?;
     Ok((file, input, script))
 }
 
@@ -1230,30 +1232,25 @@ pub(super) fn capture_program_for_start(
     path: &Path,
     reads: &ProgramReads,
 ) -> Result<(File, CapturedInput, bool)> {
-    let (file, input, script, _) = capture_program_inner(path, None, Some(reads))?;
+    let (file, input, script, _) = capture_program_inner(path, ProgramRead::Start(reads))?;
     Ok((file, input, script))
 }
 
-/// What the tries of one start have read of its program files. A start that was
-/// put off doesn't read an unchanged file again. Within one try every look at a
-/// file still reads it, and the first try of a start knows nothing from before.
+/// Which program files the tries of one start have read whole. A start that was
+/// put off doesn't read them again: a later try takes what
+/// `crate::program_digests` remembers about the very version that an earlier one
+/// read. Within one try every look at a file reads it, and the first try of a
+/// start uses nothing from before.
 #[derive(Clone, Default)]
 pub(crate) struct ProgramReads(std::sync::Arc<std::sync::Mutex<KeptReads>>);
 
 #[derive(Default)]
 struct KeptReads {
     current: u64,
-    files: Vec<KeptRead>,
+    /// The number of the try, and the version that it read.
+    files: Vec<(u64, FileVersion)>,
     #[cfg(test)]
     fresh: usize,
-}
-
-struct KeptRead {
-    /// The try that read the file.
-    by: u64,
-    version: FileVersion,
-    started: std::time::SystemTime,
-    bytes: ProgramBytes,
 }
 
 impl ProgramReads {
@@ -1267,21 +1264,19 @@ impl ProgramReads {
         self.kept().current += 1;
     }
 
-    /// The bytes that an earlier try read, if the file is still the same one by
-    /// its place on the disk, size, and times of writing and change.
-    fn earlier(&self, version: &FileVersion) -> Option<ProgramBytes> {
-        let kept = self.kept();
-        kept.files
-            .iter()
-            .find(|read| {
-                read.by < kept.current
-                    && read.version == *version
-                    && read.version.is_clean(read.started)
-            })
-            .map(|read| read.bytes.clone())
+    /// What an earlier try of this start read, if the file didn't change since.
+    fn earlier(&self, file: &File) -> Option<ProgramBytes> {
+        let version = FileVersion::from_handle(file).ok()?;
+        {
+            let kept = self.kept();
+            kept.files
+                .iter()
+                .find(|(by, read)| *by < kept.current && *read == version)?;
+        }
+        PROGRAM_DIGESTS.known(file)
     }
 
-    fn keep(&self, version: FileVersion, started: std::time::SystemTime, bytes: ProgramBytes) {
+    fn keep(&self, version: FileVersion) {
         let mut kept = self.kept();
         #[cfg(test)]
         {
@@ -1290,21 +1285,15 @@ impl ProgramReads {
         let by = kept.current;
         // The files of earlier versions are of no use any more.
         kept.files
-            .retain(|read| read.version != version && by.saturating_sub(read.by) <= 1);
-        kept.files.push(KeptRead {
-            by,
-            version,
-            started,
-            bytes,
-        });
+            .retain(|(read_by, read)| *read != version && by.saturating_sub(*read_by) <= 1);
+        kept.files.push((by, version));
     }
 
     /// The SHA-256 of an open file, if an earlier try has read this version.
     // Windows starts a program without comparing its image once more.
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn sha256(&self, file: &File) -> Option<[u8; 32]> {
-        let version = FileVersion::from_handle(file).ok()?;
-        self.earlier(&version).map(|bytes| bytes.raw)
+        self.earlier(file).map(|bytes| bytes.sha256)
     }
 
     // Only the Unix tests need it.
@@ -1315,24 +1304,26 @@ impl ProgramReads {
     }
 }
 
-#[derive(Clone)]
-struct ProgramBytes {
-    length: u64,
-    raw: [u8; 32],
-    script: bool,
-    #[cfg(target_os = "macos")]
-    signature: subc_os::code_signature::FileSignature,
+/// As [`capture_program_classified`], without reading a program again that
+/// didn't change since it was read last. Nothing may start because of the
+/// answer alone; `crate::program_digests` says what counts as unchanged.
+pub(crate) fn capture_known_program(path: &Path) -> Result<(File, CapturedInput, bool)> {
+    let (file, input, script, _) = capture_program_inner(path, ProgramRead::Known)?;
+    Ok((file, input, script))
 }
 
-// The bounded cache is shared by file proposals, not by launch admission,
-// stamping, review plans, or approval revalidation. Those call the fresh
-// capture functions above and always read the bytes on a retained handle.
-type ProgramCache = std::collections::VecDeque<(FileVersion, ProgramBytes)>;
-
-fn program_cache() -> &'static std::sync::Mutex<ProgramCache> {
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<ProgramCache>> = OnceLock::new();
-    CACHE.get_or_init(Mutex::default)
+/// Which reading of a program file a caller needs.
+enum ProgramRead<'a> {
+    /// The bytes, whatever is remembered. For a start and for the check of a
+    /// file that somebody names.
+    Fresh,
+    /// As `Fresh`, except for what an earlier try of the same start has read.
+    Start(&'a ProgramReads),
+    /// The bytes, unless this very file was read before and didn't change.
+    Known,
+    /// As `Known`, and `check` can end the reading. The caller gets a witness
+    /// with which it can see later whether the file changed.
+    Observed(&'a dyn Fn() -> Result<()>),
 }
 
 #[cfg(test)]
@@ -1353,7 +1344,8 @@ impl ProgramWitness {
     pub(super) fn unchanged(&self) -> bool {
         std::fs::canonicalize(&self.supplied).is_ok_and(|current| current == self.resolved)
             && subc_os::open_regular_nofollow(&self.resolved).is_ok_and(|file| {
-                FileVersion::from_handle(&file).is_ok_and(|version| version == self.version)
+                FileVersion::from_handle(&file)
+                    .is_ok_and(|version| version.same_bytes_as(&self.version))
             })
     }
 }
@@ -1362,7 +1354,7 @@ pub(super) fn capture_program_observed(
     path: &Path,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<(File, CapturedInput, bool, ProgramWitness)> {
-    let (file, input, script, witness) = capture_program_inner(path, Some(check), None)?;
+    let (file, input, script, witness) = capture_program_inner(path, ProgramRead::Observed(check))?;
     Ok((
         file,
         input,
@@ -1373,10 +1365,13 @@ pub(super) fn capture_program_observed(
 
 fn capture_program_inner(
     path: &Path,
-    observation: Option<&dyn Fn() -> Result<()>>,
-    reads: Option<&ProgramReads>,
+    read: ProgramRead<'_>,
 ) -> Result<(File, CapturedInput, bool, Option<ProgramWitness>)> {
-    let check = || observation.map_or(Ok(()), |check| check());
+    let observed = matches!(read, ProgramRead::Observed(_));
+    let check = || match read {
+        ProgramRead::Observed(check) => check(),
+        ProgramRead::Fresh | ProgramRead::Start(_) | ProgramRead::Known => Ok(()),
+    };
     check()?;
     if !path.is_absolute() {
         return Err(GateError::new(
@@ -1407,18 +1402,13 @@ fn capture_program_inner(
     }
     let id = file_object_id(&file)?;
     let version = FileVersion::from_handle(&file).map_err(capture_error)?;
-    let remembered = observation.and_then(|_| {
-        program_cache()
-            .lock()
-            .ok()?
-            .iter()
-            .find(|(key, _)| *key == version)
-            .map(|(_, bytes)| bytes.clone())
-    });
-    let remembered = remembered.or_else(|| reads?.earlier(&version));
-    let started = std::time::SystemTime::now();
-    let cache_miss = remembered.is_none();
-    let bytes = remembered.map_or_else(
+    let known = match read {
+        ProgramRead::Fresh => None,
+        ProgramRead::Start(reads) => reads.earlier(&file),
+        ProgramRead::Known | ProgramRead::Observed(_) => PROGRAM_DIGESTS.known(&file),
+    };
+    let was_read = known.is_none();
+    let bytes = known.map_or_else(
         || {
             #[cfg(test)]
             PROGRAM_READ_PROBE.with(|probe| {
@@ -1436,36 +1426,26 @@ fn capture_program_inner(
         resolved,
         version,
     };
-    if FileVersion::from_handle(&file).map_err(capture_error)? != witness.version
+    let after = FileVersion::from_handle(&file).map_err(capture_error)?;
+    if !after.same_bytes_as(&witness.version)
         || !witness.unchanged()
         || bytes
             .as_ref()
             .is_ok_and(|bytes| bytes.length != before.len())
     {
-        return Err(if observation.is_some() {
+        return Err(if observed {
             GateError::capture_race()
         } else {
             GateError::stale()
         });
     }
     let bytes = bytes?;
-    if let Some(reads) = reads.filter(|_| cache_miss) {
-        reads.keep(witness.version.clone(), started, bytes.clone());
-    }
-    if observation.is_some() && cache_miss {
-        if let Ok(mut cache) = program_cache().lock() {
-            if cache.len() >= 256 {
-                cache.pop_front();
-            }
-            cache.push_back((witness.version.clone(), bytes.clone()));
+    if let ProgramRead::Start(reads) = read {
+        if was_read {
+            reads.keep(witness.version.clone());
         }
     }
-    let raw = bytes
-        .raw
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let identity = json!({ "path": witness.resolved, "file": id, "length": bytes.length, "raw": format!("sha256:{raw}") });
+    let identity = json!({ "path": witness.resolved, "file": id, "length": bytes.length, "raw": format!("sha256:{}", bytes.hex_digest()) });
     #[cfg(target_os = "macos")]
     let identity = {
         let mut identity = identity;
@@ -1501,64 +1481,28 @@ fn capture_program_inner(
             value: RecordedValue::new(identity),
         },
         bytes.script,
-        observation.map(|_| witness),
+        observed.then_some(witness),
     ))
 }
 
 fn read_program_bytes(file: &File, check: &dyn Fn() -> Result<()>) -> Result<ProgramBytes> {
-    let mut length = 0;
-    // Classify the same byte stream that supplies the approved hash, not an
-    // earlier path open that could have seen different content on this inode.
-    let mut prefix = Vec::with_capacity(2);
-    let mut feed = |chunk: &[u8]| {
-        prefix.extend_from_slice(&chunk[..chunk.len().min(2 - prefix.len())]);
-        length += chunk.len() as u64;
-    };
-    #[cfg(target_os = "macos")]
-    let (signature, raw) = subc_os::code_signature::file_signature_and_sha256(
-        file,
-        || check().map_err(|error| io::Error::other(error.detail)),
-        &mut feed,
-    )
-    .map_err(|error| match error {
-        subc_os::code_signature::SignatureError::Parse => GateError::new(
-            "program_invalid",
-            "covered program has an invalid or unsupported Mach-O structure",
-        ),
-        other => capture_error(other),
-    })?;
-    #[cfg(not(target_os = "macos"))]
-    let raw = {
-        use sha2::{Digest as _, Sha256};
-        let mut hasher = Sha256::new();
-        let mut reader = file;
-        let mut streamed = 0;
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            check()?;
-            let count = reader.read(&mut buffer).map_err(capture_error)?;
-            if count == 0 {
-                break;
-            }
-            streamed += count as u64;
-            if streamed > PROGRAM_FILE_LIMIT {
-                return Err(GateError::new(
-                    "input_too_large",
-                    "covered program exceeds the 512 MiB streamed-hash limit",
-                ));
-            }
-            feed(&buffer[..count]);
-            hasher.update(&buffer[..count]);
-        }
-        hasher.finalize().into()
-    };
-    Ok(ProgramBytes {
-        length,
-        raw,
-        script: prefix == b"#!",
-        #[cfg(target_os = "macos")]
-        signature,
-    })
+    PROGRAM_DIGESTS
+        .read(file, PROGRAM_FILE_LIMIT, &|| {
+            check().map_err(|error| io::Error::other(error.detail))
+        })
+        .map_err(|error| match error {
+            #[cfg(not(target_os = "macos"))]
+            ReadError::TooLarge => GateError::new(
+                "input_too_large",
+                "covered program exceeds the 512 MiB streamed-hash limit",
+            ),
+            #[cfg(target_os = "macos")]
+            ReadError::Invalid => GateError::new(
+                "program_invalid",
+                "covered program has an invalid or unsupported Mach-O structure",
+            ),
+            ReadError::Io(error) => capture_error(error),
+        })
 }
 
 pub(super) fn refusal_code(code: subc_config::RefusalCode) -> &'static str {
@@ -1609,14 +1553,9 @@ mod tests {
         let program = rig.root.join("fixture-program");
         std::fs::write(&program, b"program bytes from disk").unwrap();
         let (file, approved, _, _) = capture_program_observed(&program, &|| Ok(())).unwrap();
-        let version = FileVersion::from_handle(&file).unwrap();
-        {
-            let mut cache = program_cache().lock().unwrap();
-            let (_, bytes) = cache.iter_mut().find(|(key, _)| *key == version).unwrap();
-            // Model a metadata match with a stale program digest, as on a file
-            // system that reports two writes in the same timestamp granule.
-            bytes.raw = [0; 32];
-        }
+        let mut bytes = PROGRAM_DIGESTS.read(&file, u64::MAX, &|| Ok(())).unwrap();
+        bytes.sha256 = [0; 32];
+        PROGRAM_DIGESTS.pretend(&program, bytes);
         let (_, diagnostic, _, _) = capture_program_observed(&program, &|| Ok(())).unwrap();
         assert_ne!(
             diagnostic, approved,
@@ -1632,6 +1571,39 @@ mod tests {
         let launch = super::super::program::capture(&spec, &[]).unwrap();
         assert_eq!(launch.inputs.values().next(), Some(&approved));
         launch.check_files(false).unwrap();
+    }
+
+    /// Toggling an attribute moves the change time alone, as Windows does by itself
+    /// for a program that was just started.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)] // Windows knows no other writers.
+    fn a_program_counts_as_unchanged_when_only_its_change_time_moves() {
+        fn version(path: &Path) -> FileVersion {
+            FileVersion::from_handle(&File::open(path).unwrap()).unwrap()
+        }
+        let rig = Rig::new();
+        let program = rig.root.join("fixture-program");
+        std::fs::write(&program, b"program").unwrap();
+        let capture_while = |change: fn(&Path)| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            PROGRAM_READ_PROBE.with(|probe| *probe.borrow_mut() = Some(Box::new(change)));
+            let captured = capture_program_classified(&program);
+            PROGRAM_READ_PROBE.with(|probe| probe.borrow_mut().take());
+            captured.map(drop)
+        };
+        capture_while(|path| {
+            let before = version(path);
+            for readonly in [true, false] {
+                let mut permissions = std::fs::metadata(path).unwrap().permissions();
+                permissions.set_readonly(readonly);
+                std::fs::set_permissions(path, permissions).unwrap();
+            }
+            assert_ne!(version(path), before, "the change time didn't move");
+        })
+        .unwrap();
+        let error = capture_while(|path| std::fs::write(path, b"another").unwrap()).unwrap_err();
+        assert_eq!(error.code, "plan_stale");
     }
 
     struct Rig {

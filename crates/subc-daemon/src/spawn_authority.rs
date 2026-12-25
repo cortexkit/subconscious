@@ -216,8 +216,7 @@ impl CapturedProgram {
         })
     }
 
-    /// [`Self::read`], unless an earlier try of the same start has read this
-    /// version of the file.
+    /// [`Self::read`], unless the same start has read this version of the file.
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn read_unless(
         earlier: Option<[u8; 32]>,
@@ -688,12 +687,13 @@ impl SpawnAuthorityRecord {
     /// The program that this process was proven to run, as it was hashed at
     /// the launch. `None` for a program that isn't proven yet, or that is
     /// neither a release, nor a placed build, nor one that runs the code of
-    /// others. The answer says nothing about where the program comes from.
+    /// others. The answer says nothing about where the program comes from. So
+    /// it holds for the last kind also after the mark was ruled out, as it is
+    /// whenever Settings protection goes on or off.
     pub(crate) fn proven_program(&self) -> Option<CapturedProgram> {
         let state = self.lock();
         let without_origin = matches!(state.launch.image_proof, ImageProof::ProvenWithoutOrigin)
             && state.launch.admitted
-            && state.stage != MarkStage::Lowered
             && !matches!(
                 state.hello,
                 Some(FrozenHello::LegacyPendingPublication | FrozenHello::LegacyPublished { .. })

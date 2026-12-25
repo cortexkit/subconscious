@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.25.41
+
+- With Settings protection on, sharing between your computers works after a restart of the computer. Several parts could say "hub_unavailable" until the message bus was restarted.
+- On Windows, Code Tools could stay off after a restart with Settings protection on. It starts now (`subc-daemon` 0.75.1).
+- After `ck config protect off`, `ck config protect on` turns Settings protection on again with "Verify it's you" (`subc-daemon` 0.75.1). It sent the person to Alfonso.
+- `ck upgrade` ends ten seconds sooner while the service is stopped, if it wrote no setting.
+- With Settings protection on, `ck upgrade` no longer says that some of its settings wait for your approval when nothing waits. It took its own new programs for changes that had waited before, so lines that an update really adds weren't approved with it either.
+- When `ck hub move` can't finish because the new main computer waits for a join that nobody can confirm, it says so and names the command to go back. It said that the move carries on by itself.
+- `ck hub status` on your main computer names a computer that was removed from your account: "removed from your account, no access here". Its row just disappeared. For one that signed in again, it says that the two need to be paired again, with the command. It said "offline".
+- A computer that becomes your main computer again starts sharing afresh, and no part works with what it knew from before (with `ck-bus` 0.13.100).
+- `ck doctor` and `ck config protect on` need much less computing time: the service reads a module's program again only when its file changed. On Linux, it also starts modules faster with Settings protection on, and gives the memory that `ck doctor` needed back within seconds (`subc-daemon` 0.75.1).
+
 ## 0.25.40
 
 - Settings protection goes on without a standstill and without a card about nothing, and CortexKit's parts all start after a restart of the computer (`subc-daemon` 0.75.0).

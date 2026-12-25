@@ -157,6 +157,7 @@ pub mod terminal_agent;
 pub mod user_scope;
 #[cfg(windows)]
 pub use loopback_connect::connect_loopback;
+mod file_changes;
 mod free_memory;
 mod glibc_version;
 mod macos_version;
@@ -170,6 +171,9 @@ mod own_identity;
 #[cfg(target_os = "macos")]
 pub use own_identity::answer_for_itself;
 pub mod privacy_identity;
+pub use file_changes::later_writes_change_ctime;
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+pub use file_changes::MappedForWriting;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;
 pub use macos_version::macos_version;

@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.99"
+version = "0.13.100"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."
@@ -53,10 +53,10 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 nkeys = "=0.4.5"
 serde_json = "1"
 sha2 = "0.10"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.31" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.32" }
 # The sentences about the main computer, which `ck` says too.
 subc-control = { path = "../subc-control", version = "0.52.23" }
-subc-os = { path = "../subc-os", version = "0.1.92" }
+subc-os = { path = "../subc-os", version = "0.1.93" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.14" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
@@ -67,14 +67,14 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.4"
-cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.5" }
+cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.6" }
 syn = { version = "2", features = ["full", "visit"] }
 cortexkit-test-support = "0.1.3"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
 subc-config = { path = "../subc-config", version = "0.2.18" }
-subc-core = { path = "../subc-core", version = "0.25.40", features = ["test-support"] }
-subc-daemon = { path = "../subc-daemon", version = "0.75.0", features = ["test-support"] }
+subc-core = { path = "../subc-core", version = "0.25.41", features = ["test-support"] }
+subc-daemon = { path = "../subc-daemon", version = "0.75.1", features = ["test-support"] }
 subc-control = { path = "../subc-control", version = "0.52.23" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.6" }
 subc-transport = { path = "../subc-transport", version = "0.20.3" }

@@ -23,7 +23,7 @@ use super::release_rule::{genuine, kept_lists};
 use super::safety_levels::{collect_marks, equal, summarize};
 use super::*;
 use crate::config_gate::{
-    capture::{capture_program, parse_layer, CapturedFile, CapturedModule},
+    capture::{capture_known_program, parse_layer, CapturedFile, CapturedModule},
     daemon_settings::DAEMON_SETTINGS_MODULE,
     project_registry::{RegistryScope, RootSettings},
     proxy_change,
@@ -152,9 +152,9 @@ impl RuntimeOwner {
                 if !path.exists() || !lists.can_check(&path) || !looked_at.insert(path.clone()) {
                     continue;
                 }
-                let known = capture_program(&path)
+                let known = capture_known_program(&path)
                     .ok()
-                    .and_then(|(_, input)| genuine_input(lists, module, &input));
+                    .and_then(|(_, input, _)| genuine_input(lists, module, &input));
                 if known.is_none() {
                     rows.push(not_a_release(module.id, &path));
                 }
@@ -471,9 +471,9 @@ fn own_program_is_placed(
     lists: &KeptLists,
 ) -> bool {
     cfg!(feature = "dev-placement")
-        && capture_program(&module.program_path(installation))
+        && capture_known_program(&module.program_path(installation))
             .ok()
-            .and_then(|(_, input)| genuine_input(lists, module, &input))
+            .and_then(|(_, input, _)| genuine_input(lists, module, &input))
             == Some(ConfigProgramOrigin::Development)
 }
 
@@ -783,9 +783,10 @@ impl RuntimeOwner {
         digest: &Digest,
         current: &CapturedConfiguration,
     ) -> Result<()> {
-        // The person was shown the proxy, and the gate compares its bytes.
-        let proxy_is_known = state.gate.asks_for_protection(attempt);
-        let turns_on = state.gate.plans[digest].is_standard() || proxy_is_known;
+        // The person said yes. The question named the proxy, if there is one, and
+        // the gate compares its bytes.
+        let said_yes = state.gate.asks_for_protection(attempt);
+        let turns_on = state.gate.plans[digest].is_standard() || said_yes;
         if !turns_on && !state.gate.asks_for_modules(attempt) {
             return Ok(());
         }
@@ -808,7 +809,7 @@ impl RuntimeOwner {
         if let Some(row) = judgement
             .not_standard
             .iter()
-            .find(|row| !(proxy_is_known && proxy_change::is_proxy(row)))
+            .find(|row| !(said_yes && proxy_change::a_yes_settles(row)))
         {
             tracing::info!(code = %row.code, detail = %row.message, "the installation changed since the plan was made");
             return Err(GateError::stale());

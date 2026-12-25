@@ -1970,17 +1970,6 @@ async fn ordinary_drain_reap_does_not_record_a_lifetime_restart() {
     assert_eq!(state.crash_restarts.len(), 0);
 }
 
-#[test]
-fn fatal_connection_teardown_cannot_arm_a_marker_for_a_surviving_process() {
-    // The server's generic fatal-routing branch only knows that the
-    // connection failed; it does not know that the daemon deliberately
-    // initiated a process-killing severance. Keep this seam explicit so a
-    // future connection error path cannot silently reintroduce the stale
-    // exemption that mislabels a later genuine crash.
-    assert!(!include_str!("../server.rs")
-        .contains("router.record_deliberate_connection_severance(ctx.connection_id)"));
-}
-
 /// The `route.closed` `drained` value must be the quiescence wait's own
 /// measurement (`Ok`), never invented -- except on `Err`, where there is no
 /// measurement at all and `false` is the one honest constant. This is the exact

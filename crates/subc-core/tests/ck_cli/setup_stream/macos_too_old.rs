@@ -147,11 +147,7 @@ fn uninstall_works_on_an_old_macos() {
         assert!(!text(&output.stdout).contains(FACT), "{output:?}");
         assert!(!text(&output.stderr).contains(FACT), "{output:?}");
     };
-    let program = fixture.data_home.join(if cfg!(target_os = "macos") {
-        "cortexkit/apps/Subconscious.app/Contents/MacOS/ck-subc"
-    } else {
-        "cortexkit/bin/ck-subc"
-    });
+    let program = fixture_binary_path(&fixture.data_home.join("cortexkit/bin"), "ck-aft");
     run(&["setup", "--uninstall", "--dry-run"]);
     run(&["setup", "--uninstall", "--stream", "--dry-run"]);
     assert!(program.exists());

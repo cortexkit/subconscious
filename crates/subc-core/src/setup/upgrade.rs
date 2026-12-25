@@ -2404,7 +2404,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 "CortexKit is stopped, so the message bus could not be given its keys. Run ck setup to finish".into(),
             ));
         }
-        self.note_health_before();
+        self.note_health_for_the_bus();
         if self.vault_stays_down() {
             let detail = "The Credential Vault isn't running, so the message bus could not be given its keys. Run ck setup when it runs again".to_string();
             self.lines.completed(detail.clone());
@@ -2431,7 +2431,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 "CortexKit is stopped, so the message bus could not be set up. Run ck setup to finish".into(),
             ));
         }
-        self.note_health_before();
+        self.note_health_for_the_bus();
         if self.vault_stays_down() {
             return Ok((
                 false,
@@ -2458,7 +2458,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .parent()
             .ok_or("installed program has no parent folder")?
             .to_owned();
-        self.note_health_before();
+        self.note_health_for_the_bus();
         let comeback = self.health_before.comeback(local_mcp::MODULE);
         self.publish_index_once()?;
         let paths = self.runtime_paths()?;

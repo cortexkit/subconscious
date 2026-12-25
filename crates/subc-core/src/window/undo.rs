@@ -439,6 +439,25 @@ impl UndoReport {
         report
     }
 
+    /// Both halves of an undo in one process.
+    #[cfg(test)]
+    pub(crate) fn undo_here(connection: Option<&Path>) -> Self {
+        let mut asked = Self::new(UndoAction::Undo);
+        let confirmed = match asked.execute(connection, None, Part::Ask) {
+            Ok(Some(confirmed)) => confirmed,
+            Ok(None) => return asked,
+            Err(error) => {
+                asked.refuse("refused", error);
+                return asked;
+            }
+        };
+        let mut report = Self::new(UndoAction::Undo);
+        if let Err(error) = report.execute(connection, None, Part::Work(&confirmed)) {
+            report.refuse("refused", error);
+        }
+        report
+    }
+
     /// Ask the person about the undo of the newest update, and leave a request
     /// for the process that does it. The error is the answer to print instead.
     /// Nothing has stopped or changed then, unless the newest update was a

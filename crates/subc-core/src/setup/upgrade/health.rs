@@ -137,6 +137,16 @@ impl SystemUpgradeBackend {
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
     }
 
+    /// The same for the steps that follow the programs, if none was replaced.
+    pub(super) fn note_health_for_the_bus(&mut self) {
+        // Fixtures without a service have no health either.
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+            return;
+        }
+        self.note_health_before();
+    }
+
     fn module_list(&mut self) -> Option<Value> {
         let output = self
             .run_ck_with_runner(&["--json", "module", "list"])

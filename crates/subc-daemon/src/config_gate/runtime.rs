@@ -3037,8 +3037,9 @@ impl RuntimeOwner {
             );
         let unstamp_hints = recovery::changed_file_views(self, &mut state, &current);
         // Only a service that knew before that protection was off can tell how
-        // its processes were started.
-        let running = if was_unstamped && !was_recovery {
+        // its processes were started. While it leaves a recovery, it admits no
+        // start, and so keeps no process either, whatever is found here.
+        let running = if was_unstamped {
             self.judge_running(&mut state, &current)
         } else {
             BTreeMap::new()

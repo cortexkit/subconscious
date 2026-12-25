@@ -817,8 +817,9 @@ async fn a_process_from_another_approval_is_replaced() {
 }
 
 /// The store was damaged while the modules ran, and protection goes off and on
-/// again before the service has finished leaving that state. No process counts
-/// as known then, as with an approval that ends the recovery directly.
+/// again before the service has finished leaving that state. It admits no start
+/// then, and so keeps no process, as with an approval that ends the recovery
+/// directly.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_process_is_kept_while_the_store_recovers() {
     let service = service!(no_process_is_kept_while_the_store_recovers)

@@ -102,7 +102,10 @@ impl RouteRig {
         assert_eq!(replies[0].header.ty, FrameType::Error);
         let body: serde_json::Value = serde_json::from_slice(&replies[0].body).unwrap();
         assert_eq!(body["code"], "config_gated");
-        assert_eq!(body["message"], subc_control::StoppedReason::store_unreadable().message);
+        assert_eq!(
+            body["message"],
+            subc_control::StoppedReason::store_unreadable().message
+        );
         assert!(
             self.binds.try_recv().is_err(),
             "a refused open must not reach its target"
@@ -269,7 +272,10 @@ async fn config_rpc_reports_recovery_if_request_or_poll_finds_tampering_first() 
             let second = registration_declaration_poll(handler, op).await;
             assert_eq!(first, second, "{op}, poll_first={poll_first}");
             assert_eq!(first["code"], "config_gated", "{op}: {first}");
-            assert_eq!(first["message"], subc_control::StoppedReason::store_unreadable().message);
+            assert_eq!(
+                first["message"],
+                subc_control::StoppedReason::store_unreadable().message
+            );
             assert!(owner
                 .take_activities()
                 .iter()

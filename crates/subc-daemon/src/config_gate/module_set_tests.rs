@@ -762,6 +762,16 @@ fn protection_goes_on_with_one_question_that_names_the_proxy() {
     );
 
     computer.write_settings("aft", r#"{"asks": "sometimes"}"#);
+    // A proxy that can't be used has no name for the question, so a yes would hide it.
+    computer.write_settings("daemon", r#"{"proxy": {"address": "ftp://proxy.example"}}"#);
+    let view = plan(&owner, PlanKind::Stamp);
+    assert!(view.not_standard.iter().any(super::super::proxy_change::is_proxy));
+    assert_eq!(
+        begin(&owner, &view, &facts).err().unwrap().code,
+        "approval_surface_unavailable"
+    );
+
+    computer.write_settings("daemon", PROXY);
     let view = plan(&owner, PlanKind::Stamp);
     assert_eq!(
         begin(&owner, &view, &person(false)).err().unwrap().code,

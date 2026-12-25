@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -21,6 +22,7 @@ use tokio::sync::mpsc;
 use super::super::{
     control_flags, parse_client_control_request, ControlHandler, ControlRequestBodyError,
 };
+use super::ModuleEntries;
 use crate::{
     registry::{ConnectionId, Registry},
     router::{FrameSink, OutboundFrame, RouteCtx},
@@ -1088,6 +1090,42 @@ async fn modules_that_cannot_start_do_not_keep_the_other_changes_from_being_appl
     // Nothing is left over for a second rescan.
     let again = rig.apply_file().await;
     assert_eq!((again.unchanged, again.enabled_changes.len()), (5, 0));
+}
+
+/// The next rescan compares with these entries. One that failed must still differ then, or
+/// nobody tries it again.
+#[test]
+fn an_entry_that_failed_to_apply_stays_as_it_was_for_the_next_rescan() {
+    let dir = ScratchDir::new("rescan-checked-entries");
+    let config = dir.join("subc.jsonc");
+    let read = |modules: Value| {
+        std::fs::write(&config, doc(modules)).unwrap();
+        let config = crate::daemon_config::load(&config).unwrap().unwrap();
+        config
+            .modules
+            .into_iter()
+            .map(|module| (module.module_id.clone(), module))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let starts = |timeout: u64| {
+        let mut module = entry(true);
+        module["register_timeout_s"] = timeout.into();
+        module
+    };
+    let before = read(json!({"applied": starts(10), "failed": starts(10), "stays": starts(10)}));
+    let after = read(json!({"applied": starts(20), "failed": starts(20), "new": starts(20)}));
+
+    let mut entries = ModuleEntries::default();
+    entries.seed(&before.values().cloned().collect::<Vec<_>>());
+    let not_applied = ["failed", "new", "stays"].map(str::to_owned).into();
+    entries.record(&after, &[], &[], &not_applied);
+
+    let timeouts = entries
+        .configured
+        .iter()
+        .map(|(id, module)| (id.as_str(), module.register_timeout.as_secs()))
+        .collect::<Vec<_>>();
+    assert_eq!(timeouts, [("applied", 20), ("failed", 10), ("stays", 10)]);
 }
 
 #[tokio::test]

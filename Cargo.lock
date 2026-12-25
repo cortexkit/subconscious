@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.35"
+version = "0.5.36"
 dependencies = [
  "async-trait",
  "ck-inspect",

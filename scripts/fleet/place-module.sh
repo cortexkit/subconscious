@@ -925,11 +925,13 @@ rollback_mode() {
     store_saved_dir=$(mktemp -d "$STAGING/.${MODULE}.store-set-aside.XXXXXX") \
       || refuse "could not create an owner-only store preservation folder in $STAGING"
     chmod 700 "$store_saved_dir"
-    for suffix in "" -wal -shm; do
+    # All three: SQLite rolls a leftover -journal into the restored file at its
+    # next open, which can cut it to nothing without an error.
+    for suffix in "" -wal -shm -journal; do
       source_path="$RESTORE_STORE$suffix"
       if [ -e "$source_path" ] || [ -L "$source_path" ]; then
         if ! mv "$source_path" "$store_saved_dir/$(basename "$RESTORE_STORE")$suffix"; then
-          for restore_suffix in "" -wal -shm; do
+          for restore_suffix in "" -wal -shm -journal; do
             saved_path="$store_saved_dir/$(basename "$RESTORE_STORE")$restore_suffix"
             [ -e "$saved_path" ] || [ -L "$saved_path" ] || continue
             mv "$saved_path" "$RESTORE_STORE$restore_suffix" || refuse "could not put the set-aside store files back; preserved copies remain in $store_saved_dir"
@@ -940,7 +942,7 @@ rollback_mode() {
     done
     if ! cp "$store_snapshot" "$RESTORE_STORE" || ! chmod 600 "$RESTORE_STORE"; then
       rm -f "$RESTORE_STORE"
-      for suffix in "" -wal -shm; do
+      for suffix in "" -wal -shm -journal; do
         saved_path="$store_saved_dir/$(basename "$RESTORE_STORE")$suffix"
         [ -e "$saved_path" ] || [ -L "$saved_path" ] || continue
         mv "$saved_path" "$RESTORE_STORE$suffix" || refuse "could not restore the set-aside store files; preserved copies remain in $store_saved_dir"
@@ -951,7 +953,7 @@ rollback_mode() {
     integrity_output=$(sqlite3 "$RESTORE_STORE" 'PRAGMA integrity_check' 2>&1) || integrity_status=$?
     if [ "$integrity_status" -ne 0 ] || [ "$integrity_output" != "ok" ]; then
       rm -f "$RESTORE_STORE"
-      for suffix in "" -wal -shm; do
+      for suffix in "" -wal -shm -journal; do
         saved_path="$store_saved_dir/$(basename "$RESTORE_STORE")$suffix"
         [ -e "$saved_path" ] || [ -L "$saved_path" ] || continue
         mv "$saved_path" "$RESTORE_STORE$suffix" || refuse "restored store failed integrity_check and the prior files could not be restored; preserved copies remain in $store_saved_dir"

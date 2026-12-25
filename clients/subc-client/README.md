@@ -99,18 +99,22 @@ fails loud with an `AuthError` rather than connecting insecurely.
 
 ### Unavailable daemon
 
-Initial `ENOENT` or `ECONNREFUSED` failures and exhausted transient transport
-reconnects throw `DaemonUnavailableError` (a `SubcCallError`). Its
-`recovery: "user_action_required"` tells hosts to stop issuing CortexKit tool
-calls and ask the user to run `ck setup` or restart the CortexKit service. Resume
-only after the user confirms it is running. `code` retains the original error
-code when present, and `cause` retains the original error for diagnostics.
+First connect still makes one attempt. After a lost connection, a managed call
+that hasn't sent its request waits up to 60 seconds for CortexKit to answer, or
+until its own `timeoutMs` deadline or cancellation, whichever comes first.
+Waiting calls share attempts, and each attempt reads the connection file again.
+A custom `reconnectBackoff` replaces the default schedule and 60-second limit.
+Background reconnects without a waiting call still use the short schedule.
+`outcome_unknown` still means an already-sent request may have executed; the
+client doesn't send it again when the connection drops.
 
-The recovery classification is separate from `kind: "not_sent"`, which only
-describes whether request bytes left the process. Stale-route refreshes do not
-require user action, and `outcome_unknown` still means an already-sent request
-may have executed. The existing bounded reconnect budget still handles brief
-daemon restarts before this error is surfaced.
+If the connection file is missing, the first connection is refused, or retrying
+doesn't restore the connection, the client can report `DaemonUnavailableError`
+with `kind: "not_sent"`. Its message says the call was not sent, suggests trying
+once more later, and points to `ck doctor` if CortexKit still doesn't answer.
+The `recovery: "user_action_required"` field is unchanged for compatibility.
+`code` is the underlying error code when present, and `cause` is the underlying
+error. A caller's own deadline while waiting is reported as `request_deadline`.
 
 ### Scoped routes
 

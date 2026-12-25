@@ -103,6 +103,14 @@ capacity: the Rust SDK bounds ALL of them and aborts expired requests as
 unbounded caller hang — and the hang reports as the CALLER's unresponsiveness,
 one component away from the cause.
 
+After a connection is lost, the TypeScript SDK gives each managed call that
+hasn't sent its request up to 60 seconds to reconnect. Its own deadline or
+cancellation can end that wait sooner without affecting other calls. Waiting
+calls share the attempts, and each attempt reads the connection file again. A
+custom reconnect backoff supplies its own schedule and limit. First connect
+and background-only reconnects do not get the 60-second wait. The Rust SDK's
+reconnect budget is unchanged.
+
 ## 5. Reconnects preserve identity and treat auth failure as transient
 
 Both SDKs drop their cached routes when the connection ends and re-open each one

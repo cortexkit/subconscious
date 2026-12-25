@@ -335,6 +335,7 @@ export interface RequestOptions {
    * acknowledgement exists at any layer. Only the module's own reply proves what
    * happened, so the promise is NOT rejected here -- it settles however the module
    * answers, which may be a normal completion that beat the cancel.
+   * A managed call still waiting to reconnect instead ends without sending.
    */
   signal?: AbortSignal;
 }
@@ -450,6 +451,11 @@ export const DEFAULT_RECONNECT_BACKOFF: ReconnectBackoff = {
   maxAttempts: 6,
 };
 
+const MANAGED_RECONNECT_WAIT_MS = 60_000;
+// An absent local service normally fails the dial immediately. Leave room for
+// reading its new connection file and authenticating between polls.
+const MANAGED_RECONNECT_MAX_PAUSE_MS = 750;
+
 export type SubcCallErrorKind = "not_sent" | "outcome_unknown" | "terminal";
 
 /**
@@ -500,14 +506,17 @@ export class SubcCallError extends Error {
   }
 }
 
-/** No connection was restored; hosts should stop calls until the user restores service. */
+/** No connection was available, so the call was never sent. */
 export class DaemonUnavailableError extends SubcCallError {
   readonly recovery = "user_action_required" as const;
 
-  constructor(cause: unknown) {
+  constructor(cause: unknown, waitedAMinute = false) {
     super(
       "not_sent",
-      "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.",
+      (waitedAMinute
+        ? "CortexKit hasn't answered on this computer for a minute."
+        : "CortexKit isn't answering on this computer.") +
+        " This tool call was not sent. Try again once later; CortexKit may still be starting. If it still doesn't answer, ask the person using this computer to check it with `ck doctor`.",
       errorCode(cause),
       cause,
     );
@@ -625,13 +634,13 @@ export interface ConnectOptions {
   identity?: BindIdentity;
   /** Default route target kind used by managed call(); defaults to management_surface. */
   targetKind?: ManagedRouteKind;
-  /** Backoff for managed reconnect after a connection drop. */
+  /** Override the retry schedule and attempt limit after a connection drop. */
   reconnectBackoff?: ReconnectBackoff;
   /** Injectable sleep for timer-free reconnect tests. */
   sleep?: (ms: number) => Promise<void>;
   /**
-   * Injectable clock (milliseconds) for the route.open retry deadline. Tests pair
-   * it with `sleep` so a minute-long module restart runs in fake time.
+   * Injectable clock (milliseconds) for reconnect and route.open retry deadlines.
+   * Tests pair it with `sleep` to simulate restarts without waiting in real time.
    */
   now?: () => number;
   /**
@@ -777,6 +786,8 @@ interface NormalizedConnectOptions {
   identity?: BindIdentity;
   targetKind: ManagedRouteKind;
   reconnectBackoff: ReconnectBackoff;
+  customReconnectBackoff: boolean;
+  reconnectSleep?: ConnectOptions["sleep"];
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   random: () => number;
@@ -888,6 +899,7 @@ interface CachedRoute {
   reverseRequests: ReverseRequestRegistry;
   handle: RouteHandle | null;
   opening: Promise<RouteHandle> | null;
+  reconnectWaiters?: number;
   /**
    * Tombstone set by closeManagedRoute. An in-flight openCachedRoute holds this exact
    * object across its routeOpen await; if closeManagedRoute flips this while the open is in
@@ -897,6 +909,33 @@ interface CachedRoute {
    * key creates a fresh object and opens legitimately.
    */
   closed?: boolean;
+}
+
+interface ManagedReconnect {
+  readonly signal?: AbortSignal;
+  readonly callDeadline?: number;
+  waitDeadline?: number;
+  waited?: boolean;
+  sent?: boolean;
+}
+
+interface ReconnectWaiter {
+  readonly deadline: number;
+  expire(): void;
+  finish(result?: { error: unknown }): void;
+}
+
+interface ReconnectRun {
+  readonly cancel: AbortController;
+  readonly waiters: Set<ReconnectWaiter>;
+  background: boolean;
+  lastError: unknown;
+  speedUp?: () => void;
+}
+
+// A route.open is shared, but each caller waits for the connection on its own time.
+class RouteOpenDisconnected {
+  constructor(readonly cause: unknown, readonly refusals: RouteOpenRefusals) {}
 }
 
 export class SubcClient {
@@ -913,7 +952,7 @@ export class SubcClient {
   private ingressEpochDropCount = 0;
   private closedErr: Error | null = null;
   private closeStarted = false;
-  private reconnecting: Promise<void> | null = null;
+  private reconnecting: ReconnectRun | null = null;
   private generation = 1;
   private routeOpenGateInstance: RouteOpenGate | undefined;
   private requestGates?: Map<RouteHandle, RequestGate>;
@@ -1270,13 +1309,25 @@ export class SubcClient {
     // One resend per call after a refusal that proves the module never
     // received the request (route dead, or the module draining).
     let retriedUnknownChannel = false;
-    // Read only when the call has a timeout, which is the only use for it.
-    const startedAt = opts.timeoutMs === undefined ? undefined : this.opts.now();
+    const reconnect: ManagedReconnect = {
+      signal: opts.signal,
+      callDeadline: opts.timeoutMs === undefined ? undefined : this.opts.now() + opts.timeoutMs,
+    };
     let attemptOpts = opts;
     for (;;) {
-      const routeHandle = await this.cachedRouteHandle(moduleId, attemptOpts);
+      const routeHandle = await this.cachedRouteHandle(moduleId, attemptOpts, reconnect);
+      let requestOpts = attemptOpts;
+      if (reconnect.waited) {
+        if (opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
+        if (reconnect.callDeadline !== undefined) {
+          const remaining = reconnect.callDeadline - this.opts.now();
+          if (remaining <= 0) throw this.notSentCallError("the call deadline passed before the request was sent",
+            new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
+          requestOpts = { ...attemptOpts, timeoutMs: remaining };
+        }
+      }
       try {
-        return await this.managedRequest(routeHandle, body, attemptOpts);
+        return await this.managedRequest(routeHandle, body, requestOpts);
       } catch (err) {
         if (!(err instanceof SubcCallError)) throw this.terminalCallError("managed call failed", err);
         // unknown_channel is the daemon ROUTER refusing an unrouted channel — the
@@ -1294,6 +1345,7 @@ export class SubcClient {
           err.code,
         );
         if (deadBindCode && !retriedUnknownChannel && !this.closeStarted) {
+          reconnect.sent = true;
           retriedUnknownChannel = true;
           this.evictRouteHandle(routeHandle);
           continue;
@@ -1306,11 +1358,9 @@ export class SubcClient {
         // runs on what is left of the call's own timeoutMs, and a call whose
         // signal was aborted is not resent.
         if (isDataPlaneDrainRefusal(err.code) && !retriedUnknownChannel && !this.closeStarted && !opts.signal?.aborted) {
-          const remainingMs =
-            opts.timeoutMs === undefined || startedAt === undefined
-              ? undefined
-              : opts.timeoutMs - (this.opts.now() - startedAt);
+          const remainingMs = reconnect.callDeadline === undefined ? undefined : reconnect.callDeadline - this.opts.now();
           if (remainingMs === undefined || remainingMs > 0) {
+            reconnect.sent = true;
             retriedUnknownChannel = true;
             this.evictRouteHandle(routeHandle);
             attemptOpts = remainingMs === undefined ? opts : { ...opts, timeoutMs: remainingMs };
@@ -1325,12 +1375,8 @@ export class SubcClient {
           throw err;
         }
         if (err.kind === "not_sent") {
-          if (!this.closedErr) throw err;
-          try {
-            await this.reconnectAfterDrop(err);
-          } catch (reconnectErr) {
-            throw this.notSentRecoveryError("managed call was not sent", reconnectErr);
-          }
+          if (!this.closedErr || reconnect.sent) throw err;
+          await this.waitForReconnect(reconnect, err);
           continue;
         }
         if (err.kind === "outcome_unknown" && err.code !== DEADLINE_NO_DROP_CODE) {
@@ -1566,7 +1612,11 @@ export class SubcClient {
 
   close(): void {
     this.closeStarted = true;
-    this.fail(new SubcError("client closed"));
+    const error = new SubcError("client closed");
+    if (this.reconnecting) this.finishReconnect(this.reconnecting, {
+      error: this.notSentCallError("client closed before the request was sent"),
+    });
+    this.fail(error);
     this.sock.close();
   }
 
@@ -1609,7 +1659,7 @@ export class SubcClient {
     });
   }
 
-  private static async openConnection(opts: NormalizedConnectOptions): Promise<OpenedConnection> {
+  private static async openConnection(opts: NormalizedConnectOptions, signal?: AbortSignal): Promise<OpenedConnection> {
     const conn: ConnectionInfoWithLocalEndpoint = opts.transport === "local"
       ? await readConnectionFileWithLocalEndpoint(opts.connectionFile)
       : await readConnectionFile(opts.connectionFile);
@@ -1622,16 +1672,22 @@ export class SubcClient {
       if ((local.kind === "unix") !== (process.platform !== "win32")) {
         throw new SubcError("unsupported local endpoint kind on this platform", "local_endpoint_unsupported");
       }
-      sock = await SubcSocket.connectLocal(local.kind === "unix" ? local.path : local.name, deadline);
+      sock = await SubcSocket.connectLocal(local.kind === "unix" ? local.path : local.name, deadline, signal);
     } else {
-      sock = await SubcSocket.connect(endpoint.host, endpoint.port, deadline);
+      sock = await SubcSocket.connect(endpoint.host, endpoint.port, deadline, signal);
     }
+    const abort = () => sock.close();
+    signal?.addEventListener("abort", abort, { once: true });
     try {
+      signal?.throwIfAborted();
       await authenticateClient(sock, conn, deadline);
       await bindConsumer(sock, deadline);
+      signal?.throwIfAborted();
     } catch (err) {
       sock.close();
       throw err;
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
     return { sock, conn };
   }
@@ -1994,7 +2050,7 @@ export class SubcClient {
     });
   }
 
-  private async cachedRouteHandle(moduleId: string, opts: ManagedCallOptions): Promise<RouteHandle> {
+  private async cachedRouteHandle(moduleId: string, opts: ManagedCallOptions, reconnect: ManagedReconnect): Promise<RouteHandle> {
     const scope = validatedRouteScope(opts.scope);
     const identity = opts.identity ?? this.opts.identity;
     if (!identity) {
@@ -2016,7 +2072,7 @@ export class SubcClient {
     // whichever comes first. Without timeoutMs the call has no overall deadline
     // here: the default request timeout bounds only the response wait.
     const startedAt = this.opts.now();
-    const callDeadline = opts.timeoutMs === undefined ? undefined : startedAt + opts.timeoutMs;
+    const callDeadline = reconnect.callDeadline;
     const retryDeadline = startedAt + this.opts.routeOpenRetryDeadlineMs;
     const deadline = callDeadline === undefined ? retryDeadline : Math.min(retryDeadline, callDeadline);
     let refusals = new RouteOpenRefusals();
@@ -2038,25 +2094,39 @@ export class SubcClient {
       }
       if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
       if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
-      if (!cached.opening) {
+      let opening = cached.opening;
+      const sharesOpening = opening !== null;
+      if (!opening) {
         const entry = cached;
-        entry.opening = this.openCachedRoute(entry, deadline, refusals).finally(() => {
+        opening = entry.opening = this.openCachedRoute(entry, deadline, refusals).finally(() => {
           entry.opening = null;
         });
-        return entry.opening;
       }
       // Another call is already opening this route, on its own deadline. Share its
       // result, but never wait past this call's own timeout for it.
       try {
-        return await (callDeadline === undefined
-          ? cached.opening
-          : this.awaitOpeningUntil(cached.opening, callDeadline, moduleId, refusals));
+        return await (sharesOpening && callDeadline !== undefined
+          ? this.awaitOpeningUntil(opening, callDeadline, moduleId, refusals)
+          : opening);
       } catch (error) {
+        if (error instanceof RouteOpenDisconnected) {
+          if (cached.closed) throw this.routeClosedDuringOpen();
+          if (reconnect.sent) throw this.notSentCallError("the connection was lost while reopening the route", error.cause);
+          cached.reconnectWaiters = (cached.reconnectWaiters ?? 0) + 1;
+          try {
+            await this.waitForReconnect(reconnect, error.cause);
+          } finally {
+            cached.reconnectWaiters--;
+          }
+          if (cached.closed) throw this.routeClosedDuringOpen();
+          refusals = error.refusals;
+          continue;
+        }
         // The other call's time ran out, not this one's: go round again and open
         // the route on this call's own time. Every other failure counts for both,
         // and a closed route or an aborted call must not open anything new.
         const seen = error instanceof SubcCallError ? expiredOpenings.get(error) : undefined;
-        if (!seen || cached.closed || opts.signal?.aborted || this.opts.now() >= deadline) throw error;
+        if (!sharesOpening || !seen || cached.closed || opts.signal?.aborted || this.opts.now() >= deadline) throw error;
         refusals = seen;
       }
     }
@@ -2094,11 +2164,8 @@ export class SubcClient {
     for (;;) {
       if (cached.closed) throw this.routeClosedDuringOpen();
       if (cached.endReason !== undefined) throw this.endedCachedRoute(cached.endReason);
-      try {
-        await this.ensureConnectedForManaged();
-      } catch (error) {
-        throw this.notSentRecoveryError("route.open could not run because reconnect failed", error);
-      }
+      if (this.closeStarted) throw this.notSentCallError("client closed before the request was sent");
+      if (this.closedErr) throw new RouteOpenDisconnected(this.closedErr, refusals);
       if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
       // Do not start a zero-budget control call after the last retry sleep: its
       // local timeout would hide the daemon refusal that exhausted the deadline.
@@ -2140,12 +2207,7 @@ export class SubcClient {
       const { error } = outcome;
       if (error instanceof SubcCallError && error.code === "route_closed") throw error;
       if (!this.closeStarted && isConsumerReconnectTransient(error)) {
-        try {
-          await this.reconnectAfterDrop(error);
-        } catch (reconnectError) {
-          throw this.notSentRecoveryError("route.open was not sent and reconnect failed", reconnectError);
-        }
-        continue;
+        throw new RouteOpenDisconnected(error, refusals);
       }
       if (!this.closeStarted && error instanceof SubcError && isRetryableRouteOpenRefusal(error)) {
         // The deadline is the ONLY binder here. An attempt cap used to share
@@ -2317,52 +2379,105 @@ export class SubcClient {
     this.livenessProbe = probe;
   }
 
-  private async ensureConnectedForManaged(): Promise<void> {
-    if (this.closeStarted) throw new SubcError("client closed");
-    if (this.reconnecting) await this.reconnecting;
-    if (this.closedErr) await this.reconnectAfterDrop(this.closedErr);
-  }
-
   private scheduleReconnectAfterDrop(err: unknown): void {
     if (this.closeStarted || this.reconnecting) return;
-    void this.reconnectAfterDrop(err).catch(() => {
-      // The originating call keeps its OutcomeUnknown classification. A later call
-      // will retry reconnect with the same closed connection state if this attempt
-      // cannot restore the daemon yet.
+    this.startReconnect(err, true);
+  }
+
+  private reconnectAborted(signal: AbortSignal): SubcCallError {
+    return this.notSentCallError("the call was aborted before the request was sent", signal.reason);
+  }
+
+  private async waitForReconnect(call: ManagedReconnect, trigger: unknown): Promise<void> {
+    if (this.closeStarted) throw this.notSentCallError("client closed before the request was sent");
+    const { signal, callDeadline } = call;
+    if (signal?.aborted) throw this.reconnectAborted(signal);
+    const now = this.opts.now();
+    call.waited = true;
+    const waitDeadline = call.waitDeadline ??= this.opts.customReconnectBackoff ? Infinity : now + MANAGED_RECONNECT_WAIT_MS;
+    const deadline = Math.min(callDeadline ?? Infinity, waitDeadline);
+    const expired = (cause: unknown): DaemonUnavailableError => deadline < waitDeadline
+      ? new DaemonUnavailableError(new SubcError("call deadline exceeded while reconnecting", REQUEST_DEADLINE_MARKER))
+      : new DaemonUnavailableError(cause, true);
+    if (now >= deadline) throw expired(trigger);
+
+    const run = this.reconnecting ?? this.startReconnect(trigger, false);
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const abort = () => waiter.finish({ error: this.reconnectAborted(signal!) });
+      const waiter: ReconnectWaiter = {
+        deadline,
+        expire: () => waiter.finish({ error: expired(run.lastError) }),
+        finish: (result) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+          run.waiters.delete(waiter);
+          if (!run.background && run.waiters.size === 0) this.finishReconnect(run);
+          if (result) reject(this.notSentRecoveryError("the request was not sent because reconnect failed", result.error));
+          else resolve();
+        },
+      };
+      run.waiters.add(waiter);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (Number.isFinite(deadline)) timer = setTimeout(waiter.expire, deadline - now);
+      run.speedUp?.();
     });
   }
 
-  private reconnectAfterDrop(trigger: unknown): Promise<void> {
-    if (this.closeStarted) return Promise.reject(new SubcError("client closed"));
-    if (this.reconnecting) return this.reconnecting;
-
-    const promise = this.reconnectWithRetry(trigger).finally(() => {
-      if (this.reconnecting === promise) this.reconnecting = null;
-    });
-    this.reconnecting = promise;
-    return promise;
+  private startReconnect(trigger: unknown, background: boolean): ReconnectRun {
+    const run: ReconnectRun = { cancel: new AbortController(), waiters: new Set(), background, lastError: trigger };
+    this.reconnecting = run;
+    void this.reconnectWithRetry(run).then(
+      () => this.finishReconnect(run),
+      (error: unknown) => this.finishReconnect(run, { error }),
+    );
+    return run;
   }
 
-  private async reconnectWithRetry(_trigger: unknown): Promise<void> {
+  private finishReconnect(run: ReconnectRun, result?: { error: unknown }): void {
+    if (this.reconnecting !== run) return;
+    this.reconnecting = null;
+    run.cancel.abort();
+    for (const waiter of run.waiters) waiter.finish(result);
+  }
+
+  private expireReconnectWaiters(run: ReconnectRun): void {
+    const now = this.opts.now();
+    for (const waiter of run.waiters) {
+      if (now >= waiter.deadline) waiter.expire();
+    }
+  }
+
+  private async reconnectWithRetry(run: ReconnectRun): Promise<void> {
+    const signal = run.cancel.signal;
+    const { reconnectBackoff: backoff, customReconnectBackoff: custom } = this.opts;
     let attempt = 0;
-    let delay = this.opts.reconnectBackoff.baseMs;
+    let delay = backoff.baseMs;
 
     for (;;) {
-      if (this.closeStarted) throw new SubcError("client closed");
+      this.expireReconnectWaiters(run);
+      signal.throwIfAborted();
       attempt += 1;
       try {
-        const opened = await SubcClient.openConnection(this.opts);
-        if (this.closeStarted) {
+        const opened = await SubcClient.openConnection(this.opts, signal);
+        this.expireReconnectWaiters(run);
+        if (signal.aborted) {
           opened.sock.close();
-          throw new SubcError("client closed");
+          throw signal.reason;
         }
         this.replaceConnection(opened);
         return;
       } catch (err) {
-        if (!isConsumerReconnectTransient(err) || attempt >= this.opts.reconnectBackoff.maxAttempts) {
-          if (isConsumerReconnectTransient(err) && !(err instanceof AuthError)) {
-            throw new DaemonUnavailableError(err);
-          }
+        signal.throwIfAborted();
+        run.lastError = err;
+        const transient = isConsumerReconnectTransient(err);
+        if (!transient) throw err;
+        const attemptsExhausted = attempt >= backoff.maxAttempts;
+        if (attemptsExhausted) run.background = false;
+        this.expireReconnectWaiters(run);
+        signal.throwIfAborted();
+        if (attemptsExhausted && (custom || run.waiters.size === 0)) {
+          if (!(err instanceof AuthError)) throw new DaemonUnavailableError(err);
           // An auth failure that survives the whole budget (which re-reads the
           // connection file every attempt) is no longer explainable by key
           // rotation — but the raw "impostor daemon" wording sent a real
@@ -2377,10 +2492,41 @@ export class SubcClient {
           }
           throw err;
         }
-        await this.opts.sleep(delay);
-        delay = Math.min(delay * 2, this.opts.reconnectBackoff.capMs);
+        let pause = delay;
+        if (!custom && run.waiters.size > 0) {
+          pause = Math.min(pause, MANAGED_RECONNECT_MAX_PAUSE_MS);
+          if (!run.background) {
+            let nextDeadline = Infinity;
+            for (const waiter of run.waiters) nextDeadline = Math.min(nextDeadline, waiter.deadline);
+            pause = Math.min(pause, Math.max(0, nextDeadline - this.opts.now()));
+          }
+        }
+        await this.sleepForReconnect(run, pause, !custom && pause > MANAGED_RECONNECT_MAX_PAUSE_MS);
+        delay = Math.min(delay * 2, backoff.capMs);
       }
     }
+  }
+
+  private sleepForReconnect(run: ReconnectRun, ms: number, canSpeedUp: boolean): Promise<void> {
+    const signal = run.cancel.signal;
+    return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        if (run.speedUp === done) run.speedUp = undefined;
+      };
+      const done = () => { cleanup(); resolve(); };
+      const abort = () => { cleanup(); reject(signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      // A caller joining a background retry should not inherit its longer pause.
+      if (canSpeedUp) run.speedUp = done;
+      if (this.opts.reconnectSleep) {
+        void this.opts.reconnectSleep(ms).then(done, (error: unknown) => { cleanup(); reject(error); });
+      } else {
+        timer = setTimeout(done, ms);
+      }
+    });
   }
 
   private replaceConnection(opened: OpenedConnection): void {
@@ -2816,7 +2962,7 @@ export class SubcClient {
     // closeManagedRoute would not find the first.
     for (const [key, cached] of this.routes) {
       // The next connection may use the same channel number for another route.
-      if (cached.opening || cached.endReason !== undefined) cached.handle = null;
+      if (cached.opening || cached.reconnectWaiters || cached.endReason !== undefined) cached.handle = null;
       else this.routes.delete(key);
     }
     for (const [key, pending] of this.pending) {
@@ -3095,6 +3241,8 @@ function normalizeConnectOptions(opts: ConnectOptions): NormalizedConnectOptions
     identity: opts.identity,
     targetKind: opts.targetKind ?? DEFAULT_MANAGED_TARGET_KIND,
     reconnectBackoff: opts.reconnectBackoff ?? DEFAULT_RECONNECT_BACKOFF,
+    customReconnectBackoff: opts.reconnectBackoff !== undefined,
+    reconnectSleep: opts.sleep,
     sleep: opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     now: opts.now ?? Date.now,
     random: opts.random ?? Math.random,

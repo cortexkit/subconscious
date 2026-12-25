@@ -440,13 +440,13 @@ describe("reader skew", () => {
       budgets.push(timeout);
       return control(body, accept, late, timeout);
     };
-    h.setHandler((frame) => {
-      if (JSON.parse(new TextDecoder().decode(frame.body)).op === "route.open") h.reply(frame, { route_channel: 7, route_epoch: 1 });
-    });
-    await h.internals.sendRouteOpen(target, identity, {}, Date.now() + 25);
-    expect(budgets[0]).toBeGreaterThan(0);
-    expect(budgets[0]).toBeLessThanOrEqual(25);
-    expect(budgets[1]).toBeLessThanOrEqual(budgets[0]!);
+    let now = 0;
+    Object.assign(h.internals.opts, { now: () => now, sleep: async () => {} });
+    // The probe stays unanswered for all of the route's time.
+    h.setHandler(() => { now = 25; });
+    expect(await rejectionOf(h.internals.sendRouteOpen(target, identity, {}, 25))).toMatchObject({ code: "request_deadline" });
+    // Only the probe was sent: no time was left for a route.open.
+    expect(budgets).toEqual([25]);
   });
 
   test("reconnect during discovery probes the new connection before opening", async () => {

@@ -116,6 +116,10 @@ interface FakeDaemonOptions {
   deafAtRouteOpenOnConnection?: number;
   // The same, at the first catalog.watch.
   deafAtWatchOnConnection?: number;
+  // The same, at the first server.describe.
+  deafAtDescribeOnConnection?: number;
+  // Leave every server.describe to the test, which answers through `answer`.
+  onDescribe?: (answer: () => Promise<void>) => void;
   closeAfterDataResponses?: number;
   // Before answering catalog.list, emit daemon-originated channel-0 control
   // pushes: first a well-formed route.closing, then one with an UNPARSEABLE
@@ -2278,6 +2282,132 @@ describe("a route.open without an answer", () => {
   });
 });
 
+describe("a call whose time runs out before its route.open", () => {
+  const FAST = { reconnectBackoff: BACKOFF, timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40 };
+
+  test("while a living service is slow with server.describe, the connection and another session's call stay", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    let answerDescribe: (() => Promise<void>) | undefined;
+    let answerHeld: (() => Promise<void>) | undefined;
+    const daemon = await startFakeDaemon({
+      stats,
+      onDescribe: (answer) => { answerDescribe = answer; },
+      onHeldData: (reply) => { answerHeld = reply; },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      const short = rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }));
+      const other = client.call<unknown>("m", "hold", { n: 2 }, { identity: { ...IDENTITY, session: "other" } });
+      // Handled where it's awaited below; a failure before that must not end the test run.
+      other.catch(() => undefined);
+      const error = await short;
+      expect(error).toMatchObject({ kind: "not_sent", code: "request_deadline" });
+      expect((error as Error).message).toContain("server.describe");
+      expect((error as Error).message).not.toContain("slot");
+      await answerDescribe!();
+      await waitFor(() => stats.pings === 1, "the check of the connection");
+      await waitFor(() => answerHeld !== undefined, "the other session's call to run");
+      // Outlast the 40 ms a check takes, so a wrong verdict would have closed the connection.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await answerHeld!();
+      expect(await other).toEqual({ method: "hold", params: { n: 2 } });
+      expect(stats.dataRequests).toBe(1);
+      expect(stats.routeOpens).toBe(1);
+      expect(stats.connections).toBe(1);
+      expect(stats.closedConnections).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("on a dead connection, the check closes it and the next call gets a new one", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, deafAtDescribeOnConnection: 1 });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({
+        kind: "not_sent", code: "request_deadline",
+      });
+      expect(clientClosedErr(client)).toBeNull();
+      await waitFor(() => clientClosedErr(client) !== null, "the check of the connection");
+      expect(clientClosedErr(client)!.message).toContain("liveness probe");
+      expect(stats.connections).toBe(1);
+      expect(await client.call<unknown>("m", "echo", { n: 2 }, { timeoutMs: 3_000 })).toEqual({ method: "echo", params: { n: 2 } });
+      expect(stats.connections).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a route.open whose write isn't finished in time ends as a deadline and keeps the connection", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    let late: (() => Promise<void>) | undefined;
+    const daemon = await startFakeDaemon({
+      stats,
+      onRouteOpen: (moduleId, answer) => {
+        if (moduleId === "slow") late = () => answer();
+        else void answer();
+      },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...FAST });
+    try {
+      // One call first, so that the next one sends only its route.open.
+      await client.call("earlier", "echo", {});
+      const socket = (client as unknown as { sock: { sock: Socket } }).sock.sock;
+      const write = socket.write;
+      const writeNow = write.bind(socket) as (bytes: Uint8Array, done: (error?: Error | null) => void) => boolean;
+      // The bytes go out, but the socket reports it only after the call's time.
+      socket.write = ((bytes: Uint8Array, done: (error?: Error | null) => void) =>
+        writeNow(bytes, (error) => setTimeout(() => done(error), 300))) as typeof socket.write;
+      expect(await rejectionOf(client.call("slow", "echo", {}, { timeoutMs: 100 }))).toMatchObject({
+        kind: "not_sent", code: "request_deadline",
+      });
+      socket.write = write;
+      await late!();
+      await waitFor(() => stats.goodbyes.length === 1, "the late route to be closed");
+      expect(stats.goodbyes).toEqual([42]);
+      expect(await client.call<unknown>("earlier", "echo", { n: 2 })).toEqual({ method: "echo", params: { n: 2 } });
+      expect(stats.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("during a reconnect, the error names the deadline, not route slots", async () => {
+    const { connFile } = tempConnectionFile();
+    const first = await startFakeDaemon({ stats: newStats() });
+    writeConnectionFile(connFile, first.port);
+    let ahead = 0;
+    const stats = newStats();
+    const client = await SubcClient.connect({
+      connectionFile: connFile, identity: IDENTITY, ...FAST,
+      now: () => Date.now() + ahead,
+      // The service is back only after the call's time.
+      sleep: async () => {
+        ahead = 60_000;
+        writeConnectionFile(connFile, (await startFakeDaemon({ stats })).port);
+      },
+    });
+    try {
+      await first.stop();
+      await waitFor(() => clientClosedErr(client) !== null, "client to observe the stop");
+      const error = await rejectionOf(client.call("m", "echo", {}, { timeoutMs: 5_000 }));
+      expect(error).toMatchObject({ kind: "not_sent", code: "request_deadline" });
+      expect((error as Error).message).not.toContain("slot");
+      expect(stats.routeOpens).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe("scoped route opens", () => {
   const scope: RouteScope = { owner: { kind: "reserved", module_id: "session-owner" }, ref: "session-α", scopeEpoch: 7 };
 
@@ -2624,7 +2754,9 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
       requestFrame.controlOp = request.op;
       const describe = serverDescribeReply(frame);
       if (describe) {
-        await writeFrame(socket, describe, deadline);
+        if (connectionNumber === options.deafAtDescribeOnConnection) deaf = true;
+        else if (options.onDescribe) options.onDescribe(() => writeFrame(socket, describe, Date.now() + 5_000));
+        else await writeFrame(socket, describe, deadline);
         continue;
       }
       if (request.op === "catalog.list") {

@@ -1104,6 +1104,16 @@ export class SubcClient {
     do {
       connection = this.connectionToken;
       acceptsCloseReasons = await this.supportsCloseReasons(remaining());
+      // A timer may fire up to a millisecond early, so one left counts as none.
+      if (remaining() <= MIN_REQUEST_BUDGET_MS) {
+        // server.describe used up the caller's time. A route.open sent now could not
+        // be answered in time, so end here and leave the connection to its check,
+        // because other calls may be running on it. The check waits for
+        // setImmediate: until then the timed-out server.describe still counts as
+        // pending and would keep the check from starting.
+        setImmediate(() => this.probeLivenessAfterDeadline());
+        throw new SubcError("the time ran out while server.describe was unanswered; route.open was not sent", REQUEST_DEADLINE_MARKER);
+      }
     } while (connection !== this.connectionToken);
     const body = this.encode({
       op: "route.open",
@@ -1804,6 +1814,10 @@ export class SubcClient {
         // write.queued, not the error's class, to prove an attempt was unsent.
         if (error instanceof SocketWriteNotQueuedError || error instanceof SocketWriteQueuedError) error = error.cause ?? error;
         const current = this.pending.get(key);
+        // A route.open that runs out of time while its write is unfinished says
+        // nothing about the connection. Its own timer, set to the same time, ends
+        // it as a deadline and closes the route if the daemon still grants it.
+        if (current?.onLateResponse && error instanceof SocketTimeoutError) return;
         if (current) this.rejectPending(key, current, error instanceof Error ? error : new SubcError(String(error)));
       });
       // Queue REQUEST first: an already-aborted signal emits CANCEL immediately,
@@ -2088,7 +2102,10 @@ export class SubcClient {
       if (cached.handle && this.isLiveHandle(cached.handle)) return cached.handle;
       // Do not start a zero-budget control call after the last retry sleep: its
       // local timeout would hide the daemon refusal that exhausted the deadline.
-      if (this.opts.now() >= deadline) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
+      if (this.opts.now() >= deadline) {
+        if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
+        throw this.routeOpenExpired(cached.moduleId, refusals);
+      }
 
       // Waiting for a free slot spends the same deadline as retrying refusals.
       const release = await this.routeOpenGate.acquire(Math.max(0, deadline - this.opts.now()));
@@ -2158,12 +2175,20 @@ export class SubcClient {
       // its timeout alone proves that the route-open budget has elapsed.
       if (!this.closeStarted && error instanceof SubcError && error.code === REQUEST_DEADLINE_MARKER) {
         if (refusals.last) throw this.routeOpenRetryExhausted(cached.moduleId, refusals);
-        const expired = this.notSentCallError(`route.open for module ${cached.moduleId} got no answer before its deadline`, error);
-        expiredOpenings.set(expired, refusals);
-        throw expired;
+        throw this.routeOpenExpired(cached.moduleId, refusals, error);
       }
       throw this.terminalCallError(`route.open failed for module ${cached.moduleId}`, error);
     }
+  }
+
+  /** The not_sent error for an opening that ran out of time without any refusal. */
+  private routeOpenExpired(moduleId: string, refusals: RouteOpenRefusals, cause?: SubcError): SubcCallError {
+    const expired = this.notSentCallError(
+      `the route to module ${moduleId} was not open before the deadline`,
+      cause ?? new SubcError("the time ran out before route.open could be sent", REQUEST_DEADLINE_MARKER),
+    );
+    expiredOpenings.set(expired, refusals);
+    return expired;
   }
 
   /**
@@ -2236,7 +2261,8 @@ export class SubcClient {
    * for as long as calls follow each other.
    *
    * Runs after a managed call on an open route, and after any route.open, that
-   * got no answer in time. A slow module leaves a route.open unanswered too, but
+   * got no answer in time, also when the time ran out before the route.open could
+   * be sent because server.describe was unanswered. A slow module leaves a route.open unanswered too, but
    * the daemon still answers the Ping, so the connection stays.
    */
   private hasRequestHoldingDaemonLoop(): boolean {

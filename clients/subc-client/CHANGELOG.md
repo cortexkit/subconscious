@@ -13,6 +13,10 @@
   connection, where before each call waited out its whole time. A module that is
   only slow doesn't cost the connection. An open `catalogWatch`, or another
   session that waits for its route, doesn't keep a dead connection alive.
+- A call with a short `timeoutMs` no longer closes the connection when its time
+  runs out before its route could be asked for, so other sessions' running calls
+  go on. It ends with kind `not_sent` and code `request_deadline`, and can be
+  repeated.
 
 ## 0.30.1
 

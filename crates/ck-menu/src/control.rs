@@ -403,16 +403,17 @@ mod tests {
                 QUIT_TIMEOUT,
                 std::env::current_exe,
                 &mut io::stdout(),
-                |_, instance| {
+                |_, mut instance| {
+                    let (sender, asked) = std::sync::mpsc::channel();
+                    instance.on_quit(move || sender.send(()).unwrap())?;
                     fs::write(ready_path(&home, std::process::id()), [])?;
                     if behavior == "stuck" {
                         loop {
                             thread::park()
                         }
                     }
-                    while !instance.quit_requested()? {
-                        thread::sleep(POLL_INTERVAL);
-                    }
+                    asked.recv().unwrap();
+                    assert!(instance.quit_requested()?);
                     Ok(())
                 },
             )

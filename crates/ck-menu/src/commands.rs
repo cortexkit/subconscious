@@ -99,7 +99,7 @@ impl Commands {
     /// The caller sets background deadlines and handles failed reads without dialogs.
     pub fn background(&self, action: Background) -> Command {
         let args: &[&str] = match action {
-            // The menu asks every half minute and shows nothing of what a setup left
+            // The menu asks again and again and shows nothing of what a setup left
             // unfinished. Looking for that starts programs of the modules.
             Background::StackStatus => &["stack", "status", "--quick"],
             Background::ModuleList => &["module", "list"],

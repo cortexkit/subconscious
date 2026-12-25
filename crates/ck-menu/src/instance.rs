@@ -44,6 +44,11 @@ impl Instance {
     pub fn quit_requested(&self) -> io::Result<bool> {
         self.listener.requested()
     }
+
+    /// Calls `wake` from another thread as soon as the menu is asked to quit.
+    pub fn on_quit(&mut self, wake: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        self.listener.on_request(wake)
+    }
 }
 
 pub(crate) struct HeldLock {
@@ -131,7 +136,10 @@ pub(crate) mod platform {
     use super::*;
     use std::{
         io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
+        os::unix::{
+            fs::{MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+        },
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -147,6 +155,7 @@ pub(crate) mod platform {
     pub(super) struct Listener {
         requested: Arc<AtomicBool>,
         registration: signal_hook::SigId,
+        waker: Option<signal_hook::SigId>,
     }
 
     impl Endpoint {
@@ -156,6 +165,7 @@ pub(crate) mod platform {
             Ok(Listener {
                 requested,
                 registration,
+                waker: None,
             })
         }
 
@@ -191,11 +201,35 @@ pub(crate) mod platform {
         pub(super) fn requested(&self) -> io::Result<bool> {
             Ok(self.requested.load(Ordering::Relaxed))
         }
+
+        pub(super) fn on_request(
+            &mut self,
+            wake: impl FnOnce() + Send + 'static,
+        ) -> io::Result<()> {
+            let (mut reader, writer) = UnixStream::pair()?;
+            // Registered after the flag, so the flag is set when `wake` runs.
+            self.waker = Some(signal_hook::low_level::pipe::register(
+                libc::SIGTERM,
+                writer,
+            )?);
+            thread::Builder::new()
+                .name("ck-menu-quit".into())
+                .spawn(move || {
+                    // Dropping the listener closes the other end, which is no request.
+                    if reader.read_exact(&mut [0]).is_ok() {
+                        wake();
+                    }
+                })?;
+            Ok(())
+        }
     }
 
     impl Drop for Listener {
         fn drop(&mut self) {
             signal_hook::low_level::unregister(self.registration);
+            if let Some(waker) = self.waker {
+                signal_hook::low_level::unregister(waker);
+            }
         }
     }
 
@@ -260,7 +294,8 @@ pub(crate) mod platform {
         Foundation::{ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0, WAIT_TIMEOUT},
         Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
         System::Threading::{
-            CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+            CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject,
+            EVENT_MODIFY_STATE, INFINITE,
         },
     };
 
@@ -324,6 +359,23 @@ pub(crate) mod platform {
                 WAIT_TIMEOUT => Ok(false),
                 _ => Err(io::Error::last_os_error()),
             }
+        }
+
+        pub(super) fn on_request(
+            &mut self,
+            wake: impl FnOnce() + Send + 'static,
+        ) -> io::Result<()> {
+            let event = self.0.try_clone()?;
+            thread::Builder::new()
+                .name("ck-menu-quit".into())
+                .spawn(move || {
+                    // SAFETY: The thread owns the live event handle that it waits for.
+                    let status = unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) };
+                    if status == WAIT_OBJECT_0 {
+                        wake();
+                    }
+                })?;
+            Ok(())
         }
     }
 

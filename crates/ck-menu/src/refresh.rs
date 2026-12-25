@@ -17,11 +17,23 @@ use crate::{
     },
 };
 
-const NORMAL_INTERVAL: Duration = Duration::from_secs(30);
+const OPEN_INTERVAL: Duration = Duration::from_secs(30);
+const CLOSED_INTERVAL: Duration = Duration::from_secs(120);
 const FAST_INTERVAL: Duration = Duration::from_secs(5);
 const FAST_LIMIT: Duration = Duration::from_secs(120);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CHILD_POLL: Duration = Duration::from_millis(20);
+
+/// The time from one read of the state to the next.
+fn read_interval(menu_open: bool, transitioning: bool) -> Duration {
+    if transitioning {
+        FAST_INTERVAL
+    } else if menu_open {
+        OPEN_INTERVAL
+    } else {
+        CLOSED_INTERVAL
+    }
+}
 
 /// Own on the tray thread after the native backend is available. Call `tick`
 /// after events and on a timer, and send any returned job to a worker.
@@ -57,7 +69,16 @@ impl Refresh {
         self.interactive_requested = true;
     }
 
-    pub fn tick(&mut self, now: Instant, pending: Option<PendingAction<'_>>) -> Option<RefreshJob> {
+    pub fn busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn tick(
+        &mut self,
+        now: Instant,
+        pending: Option<PendingAction<'_>>,
+        menu_open: bool,
+    ) -> Option<RefreshJob> {
         let transitioning = matches!(
             pending,
             Some(PendingAction::Stack(_) | PendingAction::Module { .. })
@@ -74,14 +95,11 @@ impl Refresh {
         } else {
             self.transition_since = None;
         }
-        let interval = if self
-            .transition_since
-            .is_some_and(|since| now - since < FAST_LIMIT)
-        {
-            FAST_INTERVAL
-        } else {
-            NORMAL_INTERVAL
-        };
+        let interval = read_interval(
+            menu_open,
+            self.transition_since
+                .is_some_and(|since| now - since < FAST_LIMIT),
+        );
         self.scheduled_requested |= self.last_started.is_none_or(|last| now - last >= interval);
         if self.in_flight.is_some() || (!self.interactive_requested && !self.scheduled_requested) {
             return None;
@@ -422,7 +440,7 @@ mod tests {
         let mut refresh = Refresh::default();
         let mut observe = |at, status, rows| {
             clock.set(at);
-            let job = refresh.tick(clock.now(), None).expect("timer cycle");
+            let job = refresh.tick(clock.now(), None, true).expect("timer cycle");
             assert_eq!(job.started, clock.at(at));
             let result = cycle(job, &clock, Some(status), rows, &Cell::new(None));
             assert!(clock.now() > clock.at(at));
@@ -455,6 +473,37 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_menu_reads_every_two_minutes_and_at_once_when_it_opens() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(read_interval(false, false), minutes(2));
+        assert_eq!(read_interval(true, false), Duration::from_secs(30));
+        assert_eq!(read_interval(false, true), FAST_INTERVAL);
+        assert_eq!(read_interval(true, true), FAST_INTERVAL);
+
+        let clock = Clock::new();
+        let mut refresh = Refresh::default();
+        let mut read = |at, opened| {
+            if opened {
+                refresh.menu_opened(clock.at(at));
+            }
+            let job = refresh.tick(clock.at(at), None, false);
+            let started = job.is_some();
+            assert_eq!(refresh.busy(), started);
+            if let Some(job) = job {
+                let result = job.run_with(|_| Ok(STOPPED.into()));
+                refresh.complete(result, clock.at(at), |_| {});
+            }
+            started
+        };
+        assert!(read(0, false));
+        assert!(!read(119, false));
+        assert!(read(120, false));
+        assert!(read(140, true));
+        assert!(!read(259, false));
+        assert!(read(260, false));
+    }
+
+    #[test]
     fn each_stalled_read_is_killed_at_its_own_deadline_and_not_a_stop() {
         let clock = Clock::new();
         let killed = Cell::new(None);
@@ -466,7 +515,7 @@ mod tests {
             (60, None, None),
         ] {
             clock.set(start);
-            let job = refresh.tick(clock.now(), None).unwrap();
+            let job = refresh.tick(clock.now(), None, true).unwrap();
             let result = cycle(job, &clock, status, list, &killed);
             refresh.complete(result, clock.now(), |err| errors.push(err.to_owned()));
             if start == 30 {
@@ -501,47 +550,47 @@ mod tests {
     fn merges_open_and_timer_triggers_and_keeps_the_open_floor() {
         let clock = Clock::new();
         let mut refresh = Refresh::default();
-        let first = refresh.tick(clock.at(0), None).unwrap();
+        let first = refresh.tick(clock.at(0), None, true).unwrap();
         refresh.menu_opened(clock.at(4));
-        assert!(refresh.tick(clock.at(4), None).is_none());
+        assert!(refresh.tick(clock.at(4), None, true).is_none());
         refresh.complete(first.run_with(|_| Ok(STOPPED.into())), clock.at(4), |_| {});
-        assert!(refresh.tick(clock.at(5), None).is_none());
+        assert!(refresh.tick(clock.at(5), None, true).is_none());
 
         refresh.menu_opened(clock.at(6));
-        let second = refresh.tick(clock.at(6), None).unwrap();
+        let second = refresh.tick(clock.at(6), None, true).unwrap();
         for at in [12, 14, 36] {
             refresh.menu_opened(clock.at(at));
-            assert!(refresh.tick(clock.at(at), None).is_none());
+            assert!(refresh.tick(clock.at(at), None, true).is_none());
         }
         refresh.complete(
             second.run_with(|_| Ok(STOPPED.into())),
             clock.at(37),
             |_| {},
         );
-        let follow_up = refresh.tick(clock.at(37), None).unwrap();
+        let follow_up = refresh.tick(clock.at(37), None, true).unwrap();
         refresh.complete(
             follow_up.run_with(|_| Ok(STOPPED.into())),
             clock.at(38),
             |_| {},
         );
-        assert!(refresh.tick(clock.at(42), None).is_none());
-        assert!(refresh.tick(clock.at(66), None).is_none());
-        assert!(refresh.tick(clock.at(67), None).is_some());
+        assert!(refresh.tick(clock.at(42), None, true).is_none());
+        assert!(refresh.tick(clock.at(66), None, true).is_none());
+        assert!(refresh.tick(clock.at(67), None, true).is_some());
     }
 
     #[test]
     fn discards_pre_command_cycles_and_runs_follow_up_without_waiting_for_floor() {
         let clock = Clock::new();
         let mut refresh = Refresh::default();
-        let first = refresh.tick(clock.at(0), None).unwrap();
+        let first = refresh.tick(clock.at(0), None, true).unwrap();
         refresh.interactive_finished(clock.at(1));
-        assert!(refresh.tick(clock.at(1), None).is_none());
+        assert!(refresh.tick(clock.at(1), None, true).is_none());
         refresh.complete(first.run_with(|_| Ok(STOPPED.into())), clock.at(2), |_| {});
         assert!(matches!(
             refresh.status(clock.at(2)),
             StatusRead::Failed { last_success: None }
         ));
-        let follow_up = refresh.tick(clock.at(2), None).unwrap();
+        let follow_up = refresh.tick(clock.at(2), None, true).unwrap();
         let result = follow_up.run_with(|action| {
             Ok(match action {
                 Background::StackStatus => DAEMON,
@@ -564,14 +613,14 @@ mod tests {
             let mut refresh = Refresh::default();
             for at in (0..=120).step_by(5) {
                 clock.set(at);
-                let job = refresh.tick(clock.now(), None).unwrap();
+                let job = refresh.tick(clock.now(), None, true).unwrap();
                 let result = cycle(job, &clock, Some(status), list, &killed);
                 refresh.complete(result, clock.now(), |_| {});
-                assert!(refresh.tick(clock.now(), None).is_none());
+                assert!(refresh.tick(clock.now(), None, true).is_none());
             }
-            assert!(refresh.tick(clock.at(125), None).is_none());
-            assert!(refresh.tick(clock.at(149), None).is_none());
-            assert!(refresh.tick(clock.at(150), None).is_some());
+            assert!(refresh.tick(clock.at(125), None, true).is_none());
+            assert!(refresh.tick(clock.at(149), None, true).is_none());
+            assert!(refresh.tick(clock.at(150), None, true).is_some());
             if status == STARTING {
                 assert!(
                     matches!(refresh.status(clock.at(150)), StatusRead::Current { daemon_unreachable_for, .. }

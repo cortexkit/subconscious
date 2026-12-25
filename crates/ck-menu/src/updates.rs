@@ -64,6 +64,10 @@ impl Updates {
         updates
     }
 
+    pub fn busy(&self) -> bool {
+        self.in_flight
+    }
+
     /// Call on the tray timer and with `menu_opened` set on each open event.
     pub fn tick(
         &mut self,

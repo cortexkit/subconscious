@@ -3,15 +3,19 @@
 use std::{
     io,
     path::PathBuf,
-    sync::{mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
 use muda::{
-    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem as NativeItem, PredefinedMenuItem, Submenu,
+    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem as NativeItem, PredefinedMenuItem,
+    Submenu,
 };
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::{
     commands::{self, Commands, Finished, Interactive, InteractiveJob},
@@ -23,22 +27,59 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_millis(100);
+const IDLE_TICK: Duration = Duration::from_secs(1);
+/// A menu whose closing nobody reported counts as closed after this time.
+const OPEN_LIMIT: Duration = Duration::from_secs(60);
 const TITLE: &str = "CortexKit";
 
 fn warn(message: &str) {
     tracing::warn!(target: "ck_menu", "{message}");
 }
 
-pub fn run(paths: UserPaths, instance: Instance) -> io::Result<()> {
+/// The time from one step to the next. Clicks and the request to quit don't wait
+/// for it, they call `wake`.
+fn pace(menu_open: bool, busy: bool) -> Duration {
+    if menu_open || busy {
+        TICK
+    } else {
+        IDLE_TICK
+    }
+}
+
+/// Set by `wake` until the next step begins. A menu or dialog that a step shows runs
+/// a loop of its own, which can take the platform's wake-up away.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+/// Makes the event loop take its next step now. Any thread may call it.
+fn wake() {
+    WOKEN.store(true, Ordering::SeqCst);
+    platform::wake();
+}
+
+/// What the event loop knows about the menu. Only Linux says when it is open:
+/// there the desktop shows it. Elsewhere a step shows it and lasts until it closes.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// The tray can be shown.
+    ready: bool,
+    /// The menu was opened since the last step.
+    opened: bool,
+    open: bool,
+}
+
+pub fn run(paths: UserPaths, mut instance: Instance) -> io::Result<()> {
     if let Err(error) = cortexkit_log::init(cortexkit_log::Config::for_module("ck-menu")) {
         eprintln!("ck-menu: could not initialize logging: {error}");
+    }
+    if let Err(error) = instance.on_quit(wake) {
+        warn(&format!("the menu may quit a second late: {error}"));
     }
     let mut session = Session {
         app: None,
         paths,
         instance,
     };
-    platform::run(move |ready, opened| session.step(ready, opened))
+    platform::run(move |seen| session.step(seen))
         .inspect_err(|error| warn(&format!("menu event loop failed: {error}")))
 }
 
@@ -50,27 +91,31 @@ struct Session {
 }
 
 impl Session {
-    fn step(&mut self, ready: bool, opened: bool) -> io::Result<bool> {
+    /// Returns the time to the next step, or `None` to quit.
+    fn step(&mut self, seen: Seen) -> io::Result<Option<Duration>> {
+        WOKEN.store(false, Ordering::SeqCst);
         if self.instance.quit_requested()? {
             // Drop the tray while its GUI thread still owns it and before releasing the lock.
             self.app = None;
-            return Ok(false);
+            return Ok(None);
         }
-        if !ready {
-            return Ok(true);
+        if !seen.ready {
+            return Ok(Some(IDLE_TICK));
         }
         if self.app.is_none() {
             self.app = Some(App::new(&self.paths)?);
         }
-        let keep_running = self
+        let next = self
             .app
             .as_mut()
             .expect("tray initialized")
-            .step(&self.paths, opened)?;
-        if !keep_running {
+            .step(&self.paths, seen)?;
+        if next.is_none() {
             self.app = None;
+        } else if WOKEN.load(Ordering::SeqCst) {
+            return Ok(Some(Duration::ZERO));
         }
-        Ok(keep_running)
+        Ok(next)
     }
 }
 
@@ -83,6 +128,9 @@ enum Received {
 
 struct App {
     tray: NativeTray,
+    /// The menu items that were clicked.
+    clicked: mpsc::Receiver<MenuId>,
+    opened_at: Option<Instant>,
     cmd: Arc<Commands>,
     executable: PathBuf,
     interactive: Interactive,
@@ -110,9 +158,16 @@ impl App {
             login,
             Instant::now(),
         ))?;
+        let (clicks, clicked) = mpsc::channel();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            let _ = clicks.send(event.id);
+            wake();
+        })));
         let (sender, receiver) = mpsc::channel();
         Ok(Self {
             tray,
+            clicked,
+            opened_at: None,
             cmd,
             executable,
             interactive,
@@ -126,15 +181,19 @@ impl App {
         })
     }
 
-    fn step(&mut self, paths: &UserPaths, opened: bool) -> io::Result<bool> {
+    fn step(&mut self, paths: &UserPaths, seen: Seen) -> io::Result<Option<Duration>> {
         let show_menu = self.tray.menu_requested();
-        let menu_opened = opened || show_menu;
-        for event in MenuEvent::receiver().try_iter() {
-            if !self.activate(paths, &event.id)? {
-                return Ok(false);
+        let menu_opened = seen.opened || show_menu;
+        while let Ok(id) = self.clicked.try_recv() {
+            if !self.activate(paths, &id)? {
+                return Ok(None);
             }
         }
         let now = Instant::now();
+        if seen.opened {
+            self.opened_at = Some(now);
+        }
+        let menu_open = seen.open && self.opened_at.is_some_and(|at| now - at < OPEN_LIMIT);
         if menu_opened {
             self.login = read_login(paths);
             self.refresh.menu_opened(now);
@@ -183,7 +242,10 @@ impl App {
             }
         }
 
-        if let Some(job) = self.refresh.tick(now, self.interactive.pending()) {
+        if let Some(job) = self
+            .refresh
+            .tick(now, self.interactive.pending(), menu_open)
+        {
             self.spawn("refresh", move |cmd| Received::Refresh(now, job.run(cmd)))?;
         }
         if let Some(job) = self.updates.tick(SystemTime::now(), menu_opened, warn) {
@@ -202,7 +264,14 @@ impl App {
         if show_menu {
             self.tray.tray.show_menu();
         }
-        Ok(true)
+        Ok(Some(pace(menu_open, self.busy())))
+    }
+
+    fn busy(&self) -> bool {
+        self.refresh.busy()
+            || self.updates.busy()
+            || self.interactive.pending().is_some()
+            || self.terminal_in_flight
     }
 
     fn activate(&mut self, paths: &UserPaths, id: &muda::MenuId) -> io::Result<bool> {
@@ -317,6 +386,8 @@ fn action_for<'a>(
 
 struct NativeTray {
     tray: TrayIcon,
+    /// A click on the icon that opens the menu. On Linux the desktop opens it.
+    icon_clicked: mpsc::Receiver<()>,
     menu: Menu,
     view: MenuModel,
     login_check: Option<CheckMenuItem>,
@@ -325,6 +396,19 @@ struct NativeTray {
 
 impl NativeTray {
     fn new(view: MenuModel) -> io::Result<Self> {
+        let (clicks, icon_clicked) = mpsc::channel();
+        // This process has one tray icon, so every event is about it.
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = clicks.send(());
+                wake();
+            }
+        }));
         let menu = Menu::new();
         let login_check = fill_menu(&view.items, &|item| menu.append(item))?;
         let appearance = platform::theme();
@@ -351,6 +435,7 @@ impl NativeTray {
         let tray = builder.build().map_err(io::Error::other)?;
         Ok(Self {
             tray,
+            icon_clicked,
             menu,
             view,
             login_check,
@@ -359,18 +444,7 @@ impl NativeTray {
     }
 
     fn menu_requested(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return false;
-        #[cfg(not(target_os = "linux"))]
-        {
-            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-            let mut opened = false;
-            for event in TrayIconEvent::receiver().try_iter() {
-                opened |= matches!(event, TrayIconEvent::Click { ref id, button: MouseButton::Left | MouseButton::Right, button_state: MouseButtonState::Up, .. }
-                    if id == self.tray.id());
-            }
-            opened
-        }
+        self.icon_clicked.try_iter().count() > 0
     }
 
     fn render(&mut self, view: MenuModel) -> io::Result<()> {
@@ -558,7 +632,6 @@ mod platform {
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
-        sync::atomic::{AtomicBool, Ordering},
     };
 
     use gtk::{gio, glib, prelude::*};
@@ -567,7 +640,57 @@ mod platform {
 
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
-    pub fn run(mut step: impl FnMut(bool, bool) -> io::Result<bool> + 'static) -> io::Result<()> {
+    type Step = dyn FnMut() -> io::Result<Option<Duration>>;
+
+    struct Timer {
+        step: RefCell<Box<Step>>,
+        next: RefCell<Option<glib::SourceId>>,
+        result: RefCell<io::Result<()>>,
+    }
+
+    thread_local! {
+        static TIMER: RefCell<Option<Rc<Timer>>> = const { RefCell::new(None) };
+    }
+
+    impl Timer {
+        fn fire_after(self: &Rc<Self>, delay: Duration) {
+            let timer = self.clone();
+            let next = glib::timeout_add_local_once(delay, move || {
+                timer.next.take();
+                timer.fire();
+            });
+            if let Some(earlier) = self.next.replace(Some(next)) {
+                earlier.remove();
+            }
+        }
+
+        fn fire(self: &Rc<Self>) {
+            // A dialog that a step shows runs a nested event loop.
+            let Ok(mut step) = self.step.try_borrow_mut() else {
+                return;
+            };
+            match step() {
+                Ok(Some(delay)) => self.fire_after(delay),
+                exit => {
+                    *self.result.borrow_mut() = exit.map(|_| ());
+                    gtk::main_quit();
+                }
+            }
+        }
+    }
+
+    pub fn wake() {
+        // Not the step itself: the caller can be a click that GTK still handles.
+        glib::timeout_add_once(Duration::ZERO, || {
+            if let Some(timer) = TIMER.with_borrow(Clone::clone) {
+                timer.fire_after(Duration::ZERO);
+            }
+        });
+    }
+
+    pub fn run(
+        mut step: impl FnMut(Seen) -> io::Result<Option<Duration>> + 'static,
+    ) -> io::Result<()> {
         if gtk::init().is_err() {
             warn("No display for the CortexKit menu");
             return Ok(());
@@ -585,25 +708,30 @@ mod platform {
 
         let ready = Rc::new(Cell::new(false));
         let opened = Arc::new(AtomicBool::new(false));
+        let open = Arc::new(AtomicBool::new(false));
         let filter = Rc::new(RefCell::new(None));
         let watch = gio::bus_watch_name(
             gio::BusType::Session,
             WATCHER,
             gio::BusNameWatcherFlags::NONE,
             {
-                let (ready, opened, filter) = (ready.clone(), opened.clone(), filter.clone());
+                let (ready, filter) = (ready.clone(), filter.clone());
+                let (opened, open) = (opened.clone(), open.clone());
                 move |connection, _, _| {
-                    let opened = opened.clone();
+                    let (opened, open) = (opened.clone(), open.clone());
                     // AppIndicator exports the GTK menu over D-Bus. Observe the shell's
                     // own root-menu open request, not item activation or host registration.
                     let id = connection.add_filter(move |_, message, incoming| {
-                        if incoming && menu_open_request(message) {
-                            opened.store(true, Ordering::Relaxed);
+                        if let Some(shown) = menu_shown(message).filter(|_| incoming) {
+                            open.store(shown, Ordering::Relaxed);
+                            opened.fetch_or(shown, Ordering::Relaxed);
+                            super::wake();
                         }
                         Some(message.clone())
                     });
                     *filter.borrow_mut() = Some((connection.clone(), id));
                     ready.set(true);
+                    super::wake();
                 }
             },
             {
@@ -617,41 +745,50 @@ mod platform {
             },
         );
 
-        let result = Rc::new(RefCell::new(Ok(())));
-        glib::timeout_add_local(TICK, {
-            let result = result.clone();
-            move || match step(ready.get(), opened.swap(false, Ordering::Relaxed)) {
-                Ok(true) => glib::ControlFlow::Continue,
-                exit => {
-                    *result.borrow_mut() = exit.map(|_| ());
-                    gtk::main_quit();
-                    glib::ControlFlow::Break
-                }
-            }
+        let timer = Rc::new(Timer {
+            step: RefCell::new(Box::new(move || {
+                step(Seen {
+                    ready: ready.get(),
+                    opened: opened.swap(false, Ordering::Relaxed),
+                    open: open.load(Ordering::Relaxed),
+                })
+            })),
+            next: RefCell::default(),
+            result: RefCell::new(Ok(())),
         });
+        TIMER.set(Some(timer.clone()));
+        timer.fire_after(TICK);
         gtk::main();
+        TIMER.take();
+        if let Some(next) = timer.next.take() {
+            next.remove();
+        }
         gio::bus_unwatch_name(watch);
         if let Some((connection, id)) = filter.borrow_mut().take() {
             connection.remove_filter(id);
         }
-        result.replace(Ok(()))
+        timer.result.replace(Ok(()))
     }
 
-    fn menu_open_request(message: &gio::DBusMessage) -> bool {
+    /// Whether the message says that the menu itself opens (`true`) or closed.
+    fn menu_shown(message: &gio::DBusMessage) -> Option<bool> {
         if message.message_type() != gio::DBusMessageType::MethodCall
             || message.interface().as_deref() != Some("com.canonical.dbusmenu")
         {
-            return false;
+            return None;
         }
-        let Some(body) = message.body() else {
-            return false;
-        };
-        match message.member().as_deref() {
-            Some("AboutToShow") => body.get::<(i32,)>() == Some((0,)),
-            Some("Event") => body
-                .get::<(i32, String, glib::Variant, u32)>()
-                .is_some_and(|(id, event, _, _)| id == 0 && event == "opened"),
-            _ => false,
+        let body = message.body()?;
+        match message.member().as_deref()? {
+            "AboutToShow" => (body.get::<(i32,)>()? == (0,)).then_some(true),
+            "Event" => {
+                let (id, event, _, _) = body.get::<(i32, String, glib::Variant, u32)>()?;
+                match event.as_str() {
+                    "opened" if id == 0 => Some(true),
+                    "closed" if id == 0 => Some(false),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -659,30 +796,27 @@ mod platform {
     #[test]
     fn app_menu_open_is_the_shells_request_for_the_root_menu() {
         use glib::variant::ToVariant;
-        let open = |interface, method, body: glib::Variant| {
+        let shown = |interface, method, body: glib::Variant| {
             let message =
                 gio::DBusMessage::new_method_call(None, "/tray/Menu", Some(interface), method);
             message.set_body(&body);
-            menu_open_request(&message)
+            menu_shown(&message)
         };
         let menu = "com.canonical.dbusmenu";
-        assert!(open(menu, "AboutToShow", (0i32,).to_variant()));
-        assert!(!open(menu, "AboutToShow", (12i32,).to_variant()));
-        assert!(open(
-            menu,
-            "Event",
-            (0i32, "opened", 0i32.to_variant(), 1u32).to_variant()
-        ));
-        assert!(!open(
-            menu,
-            "Event",
-            (0i32, "clicked", 0i32.to_variant(), 1u32).to_variant()
-        ));
-        assert!(!open(
-            "other.interface",
-            "AboutToShow",
-            (0i32,).to_variant()
-        ));
+        let event = |id: i32, name: &str| {
+            let body = (id, name, 0i32.to_variant(), 1u32).to_variant();
+            shown(menu, "Event", body)
+        };
+        assert_eq!(shown(menu, "AboutToShow", (0i32,).to_variant()), Some(true));
+        assert_eq!(shown(menu, "AboutToShow", (12i32,).to_variant()), None);
+        assert_eq!(event(0, "opened"), Some(true));
+        assert_eq!(event(0, "closed"), Some(false));
+        assert_eq!(event(12, "closed"), None);
+        assert_eq!(event(0, "clicked"), None);
+        assert_eq!(
+            shown("other.interface", "AboutToShow", (0i32,).to_variant()),
+            None
+        );
     }
 
     pub fn theme() -> Theme {
@@ -760,17 +894,43 @@ mod platform {
     use std::{cell::RefCell, ptr::NonNull, rc::Rc};
 
     use block2::RcBlock;
-    use objc2::MainThreadMarker;
+    use objc2::{rc::Retained, MainThreadMarker};
     use objc2_app_kit::{
         NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
         NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType, NSScreen,
     };
-    use objc2_foundation::{NSArray, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
+    use objc2_foundation::{
+        NSArray, NSDate, NSOperationQueue, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer,
+    };
 
     pub use super::dialogs::{confirm, show_error};
     use super::*;
 
-    pub fn run(step: impl FnMut(bool, bool) -> io::Result<bool> + 'static) -> io::Result<()> {
+    thread_local! {
+        static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
+    }
+
+    fn fire_after(timer: &NSTimer, delay: Duration) {
+        let delay = delay.as_secs_f64();
+        // Lets macOS join this wake-up with others.
+        timer.setTolerance(delay / 4.0);
+        timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(delay));
+    }
+
+    pub fn wake() {
+        let fire = RcBlock::new(|| {
+            TIMER.with_borrow(|timer| {
+                if let Some(timer) = timer {
+                    fire_after(timer, Duration::ZERO);
+                }
+            });
+        });
+        // SAFETY: The block holds nothing. The main queue runs it on the main thread,
+        // which has the timer.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&fire) };
+    }
+
+    pub fn run(step: impl FnMut(Seen) -> io::Result<Option<Duration>> + 'static) -> io::Result<()> {
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| io::Error::other("menu needs the main thread"))?;
         let app = NSApplication::sharedApplication(mtm);
@@ -797,17 +957,25 @@ mod platform {
                 let Ok(mut step) = step.try_borrow_mut() else {
                     return;
                 };
-                if let exit @ (Ok(false) | Err(_)) = step(true, false) {
-                    *result.borrow_mut() = exit.map(|_| ());
-                    // SAFETY: AppKit supplied this timer to its main-thread callback.
-                    unsafe { timer.as_ref().invalidate() };
-                    app.stop(None);
-                    // stop() takes effect after AppKit dispatches its next event.
-                    if let Some(event) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-                        NSEventType::ApplicationDefined, NSPoint::new(0.0, 0.0),
-                        NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0,
-                    ) {
-                        app.postEvent_atStart(&event, false);
+                // SAFETY: AppKit supplied this timer to its main-thread callback.
+                let timer = unsafe { timer.as_ref() };
+                let seen = Seen {
+                    ready: true,
+                    ..Seen::default()
+                };
+                match step(seen) {
+                    Ok(Some(delay)) => fire_after(timer, delay),
+                    exit => {
+                        *result.borrow_mut() = exit.map(|_| ());
+                        timer.invalidate();
+                        app.stop(None);
+                        // stop() takes effect after AppKit dispatches its next event.
+                        if let Some(event) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                            NSEventType::ApplicationDefined, NSPoint::new(0.0, 0.0),
+                            NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0,
+                        ) {
+                            app.postEvent_atStart(&event, false);
+                        }
                     }
                 }
             }
@@ -816,11 +984,14 @@ mod platform {
         // between run loops and is invalidated before the captured session is dropped.
         let timer = unsafe {
             let timer =
-                NSTimer::timerWithTimeInterval_repeats_block(TICK.as_secs_f64(), true, &tick);
+                NSTimer::timerWithTimeInterval_repeats_block(IDLE_TICK.as_secs_f64(), true, &tick);
             NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
             timer
         };
+        fire_after(&timer, TICK);
+        TIMER.set(Some(timer.clone()));
         app.run();
+        TIMER.take();
         timer.invalidate();
         result.replace(Ok(()))
     }
@@ -845,17 +1016,17 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use std::{cell::RefCell, ptr::null_mut};
+    use std::{cell::RefCell, ptr::null_mut, sync::atomic::AtomicU32};
 
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::Threading::GetCurrentThreadId,
         UI::WindowsAndMessaging::{
             CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, KillTimer,
-            MessageBoxW, SetDlgItemTextW, SetTimer, SetWindowsHookExW, TranslateMessage,
-            UnhookWindowsHookEx, HCBT_ACTIVATE, IDCANCEL, IDOK, MB_DEFBUTTON2, MB_ICONERROR,
-            MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG, SM_CMONITORS, WH_CBT,
-            WM_TIMER,
+            MessageBoxW, PostThreadMessageW, SetDlgItemTextW, SetTimer, SetWindowsHookExW,
+            TranslateMessage, UnhookWindowsHookEx, HCBT_ACTIVATE, IDCANCEL, IDOK, MB_DEFBUTTON2,
+            MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG, SM_CMONITORS,
+            WH_CBT, WM_APP, WM_TIMER,
         },
     };
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
@@ -941,14 +1112,24 @@ mod platform {
         }
     }
 
-    pub fn run(mut step: impl FnMut(bool, bool) -> io::Result<bool>) -> io::Result<()> {
+    /// The thread that runs the event loop.
+    static LOOP: AtomicU32 = AtomicU32::new(0);
+
+    pub fn wake() {
+        // SAFETY: The message carries no pointer. Without a loop the call only fails.
+        unsafe { PostThreadMessageW(LOOP.load(Ordering::SeqCst), WM_APP, 0, 0) };
+    }
+
+    pub fn run(mut step: impl FnMut(Seen) -> io::Result<Option<Duration>>) -> io::Result<()> {
         // SAFETY: The metric has no pointer arguments or caller-owned state.
         if unsafe { GetSystemMetrics(SM_CMONITORS) } == 0 {
             warn("No display for the CortexKit menu");
             return Ok(());
         }
+        // SAFETY: The call has no arguments and cannot fail.
+        LOOP.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
         // SAFETY: A null HWND creates a thread timer in the current thread's queue.
-        let timer = unsafe { SetTimer(null_mut(), 0, TICK.as_millis() as u32, None) };
+        let mut timer = unsafe { SetTimer(null_mut(), 0, TICK.as_millis() as u32, None) };
         if timer == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -962,10 +1143,27 @@ mod platform {
             if status == 0 {
                 break Ok(());
             }
-            if message.hwnd.is_null() && message.message == WM_TIMER && message.wParam == timer {
-                match step(true, false) {
-                    Ok(true) => (),
+            let fired = message.message == WM_TIMER && message.wParam == timer;
+            if message.hwnd.is_null() && (fired || message.message == WM_APP) {
+                let seen = Seen {
+                    ready: true,
+                    ..Seen::default()
+                };
+                let delay = match step(seen) {
+                    Ok(Some(delay)) => delay,
                     exit => break exit.map(|_| ()),
+                };
+                // SAFETY: The timer belongs to this thread. SetTimer replaces it and
+                // returns its id, or else a new timer's, and then the old one goes.
+                unsafe {
+                    let next = SetTimer(null_mut(), timer, delay.as_millis() as u32, None);
+                    if next == 0 {
+                        break Err(io::Error::last_os_error());
+                    }
+                    if next != timer {
+                        KillTimer(null_mut(), timer);
+                        timer = next;
+                    }
                 }
             } else {
                 // SAFETY: GetMessageW initialized this message before dispatch.
@@ -1032,10 +1230,23 @@ mod tests {
             paths,
             instance,
         };
-        assert!(session.step(false, false).unwrap());
-        assert!(session.step(false, true).unwrap());
+        for opened in [false, true] {
+            let seen = Seen {
+                opened,
+                ..Seen::default()
+            };
+            assert_eq!(session.step(seen).unwrap(), Some(IDLE_TICK));
+        }
         assert!(session.app.is_none());
         assert!(!session.paths.state_path().exists());
+    }
+
+    #[test]
+    fn app_steps_quickly_only_while_the_menu_is_open_or_work_runs() {
+        assert_eq!(pace(false, false), Duration::from_secs(1));
+        for (menu_open, busy) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(pace(menu_open, busy), Duration::from_millis(100));
+        }
     }
 
     #[test]

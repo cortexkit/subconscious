@@ -66,7 +66,7 @@ Version comparisons:
 
 CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
-        module-pages, citations, file-size, notices, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
+        module-pages, citations, file-size, notices, log-manifests, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
@@ -169,6 +169,19 @@ require_vector_python() {
   fi
 }
 
+# The lines each module may log, which `ck doctor` reads. A changed log line needs a new
+# manifest: run the same command without --check.
+log_manifests() {
+  if ! command -v cortexkit-log-manifest >/dev/null 2>&1; then
+    echo '[gate] skipped: log manifests (cargo install --locked cortexkit-log-manifest); CI checks them'
+    return 0
+  fi
+  local crate
+  for crate in ck-bus ck-nats-server ck-inspect subc-mcp; do
+    step "Log manifest of $crate" cortexkit-log-manifest --check --crate "crates/$crate"
+  done
+}
+
 vectors() {
   local directory
   for directory in vectors/*/; do
@@ -216,6 +229,7 @@ fast_check() {
       step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
       step 'License notices script tests' python3 scripts/checks/test_release_notices.py
       step 'Recognised Alfonso release guard' python3 -B scripts/release/test_recognised_alfonso.py ;;
+    log-manifests) log_manifests ;;
     core-unsafe) step 'Single subc-core unsafe exception' python3 scripts/checks/check-core-unsafe.py ;;
     unbound)
       step 'Unbound-variable fail-open hazards' bash scripts/checks/no-unbound-fail-open.sh
@@ -457,7 +471,7 @@ case "$STAGE" in
   fast)
     if [ -n "$CHECK" ]; then fast_check "$CHECK" "${3:-}"; else
       step 'Pinned vector Python prerequisite' require_vector_python
-      for check in fmt versions metadata paths layout links module-pages citations file-size notices core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
+      for check in fmt versions metadata paths layout links module-pages citations file-size notices log-manifests core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
     if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;

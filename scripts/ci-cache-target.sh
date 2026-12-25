@@ -1,17 +1,45 @@
 #!/usr/bin/env bash
-# Cache four lanes under a combined 7.2 GB budget, leaving room for other CI caches.
+# The build cache of the test archives: the crates from outside this workspace, built.
+#
+#   build SUITE      builds them for a suite of ci-nextest.sh, into an empty target folder
+#   pack ARCHIVE     packs the target folder and the downloaded crates
+#   restore ARCHIVE  unpacks both
+#
+# Our own crates are left out: they change with every commit, and with them the folder
+# has more than 30 GB. Four lanes share a budget of 7.2 GB, which leaves room for the
+# other caches of this repository.
 set -euo pipefail
-mode=${1:?usage: ci-cache-target.sh pack|restore ARCHIVE}
-archive=${2:?usage: ci-cache-target.sh pack|restore ARCHIVE}
+usage='usage: ci-cache-target.sh build SUITE|pack ARCHIVE|restore ARCHIVE'
+mode=${1:?$usage}
+argument=${2:?$usage}
+target_dir=${CARGO_TARGET_DIR:-$PWD/target}
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 # Git Bash on Windows hands tar `C:\Users\...`, which GNU tar can't `-C` into.
 if command -v cygpath >/dev/null 2>&1; then
+  target_dir=$(cygpath -u "$target_dir")
   cargo_home=$(cygpath -u "$cargo_home")
 fi
 
-pack() {
-  local result
-  if tar --format=pax -cf - target -C "$cargo_home" registry git | gzip -1 | python -c '
+case "$mode" in
+  build)
+    scripts=$PWD/scripts
+    stub=$(mktemp -d)
+    python "$scripts/ci-dependencies.py" stub "$stub"
+    cd "$stub"
+    # ci-nextest.sh asks git for the root of the checkout.
+    git init --quiet
+    # The very commands that build the tests and their helper programs, so a new one
+    # needs no second place where its dependencies are listed.
+    for part in fixtures archive; do
+      CARGO_TARGET_DIR=$target_dir bash "$scripts/ci-nextest.sh" "$part" "$argument" "$stub/archives"
+    done
+    CARGO_TARGET_DIR=$target_dir cargo clean --workspace --locked
+    cd /
+    rm -rf -- "$stub"
+    ;;
+  pack)
+    mkdir -p "$cargo_home/registry" "$cargo_home/git"
+    if tar --format=pax -cf - -C "$(dirname "$target_dir")" target -C "$cargo_home" registry git | gzip -1 | python -c '
 import sys
 
 remaining = 1_800_000_000
@@ -21,16 +49,14 @@ with open(sys.argv[1], "wb") as archive:
         if remaining < 0:
             sys.exit(75)
         archive.write(chunk)
-' "$archive"; then
-    return 0
-  else
-    result=$?
-    rm -f -- "$archive"
-    return "$result"
-  fi
-}
-
-case "$mode" in
+' "$argument"; then
+      du -h "$argument"
+      echo 'ready=true' >> "${GITHUB_OUTPUT:?set by the cache pack step}"
+    else
+      rm -f -- "$argument"
+      echo "::warning::The build cache is over its limit or can't be packed, so none is saved. Test builds stay correct, but build more crates."
+    fi
+    ;;
   restore)
     mkdir -p "$cargo_home"
     # Read the archive on stdin: GNU tar takes a `-f` name with a colon
@@ -38,28 +64,7 @@ case "$mode" in
     # Unpacking takes minutes on Windows, so read the archive only once: target/ goes
     # into the checkout, and the downloaded crates go into Cargo's home. -P allows
     # their absolute names, and S leaves the targets of symbolic links as they are.
-    tar -xzPf - --transform "s,^\(registry\|git\)\(/\|\$\),$cargo_home/\1\2,S" < "$archive"
+    tar -xzPf - --transform "s,^\(registry\|git\)\(/\|\$\),$cargo_home/\1\2,S" < "$argument"
     ;;
-  pack)
-    mkdir -p "$cargo_home/registry" "$cargo_home/git"
-    if pack; then
-      echo 'Cache payload: full target'
-    elif [ "$?" -eq 75 ]; then
-      echo 'Full target exceeds the lane budget; saving dependencies only'
-      # Archives have already been uploaded. Keep dependencies and their
-      # fingerprints, but drop workspace outputs and incremental state.
-      cargo clean --workspace --locked
-      rm -rf target/debug/incremental
-      if ! pack; then
-        echo 'Dependency cache does not fit or could not be packed; skipping save'
-        exit 0
-      fi
-    else
-      echo 'Cache could not be packed; skipping save'
-      exit 0
-    fi
-    du -h "$archive"
-    echo 'ready=true' >> "${GITHUB_OUTPUT:?set by the cache pack step}"
-    ;;
-  *) echo "unknown cache mode: $mode" >&2; exit 64 ;;
+  *) echo "$usage" >&2; exit 64 ;;
 esac

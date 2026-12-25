@@ -807,6 +807,64 @@ jobs:
       suite: daemon
       partitions: '["slice:1/2", "slice:2/2"]'
 
+  # The test builds of every branch start from the crates that this job builds. Nothing
+  # waits for it, so the tests on master don't start later because a cache is packed.
+  # Only when those crates changed is there something to do.
+  build-cache:
+    name: Build cache (${{ matrix.os }} ${{ matrix.suite }})
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, windows]
+        suite: [workspace-without-daemon, daemon]
+    env:
+      # The same values as in test-nextest.yml: they are part of what cargo compares.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+        id: rust
+      - name: Look for the cache of these crates
+        id: cache
+        uses: ./.github/actions/restore-build-cache
+        with:
+          suite: ${{ matrix.suite }}
+          rust-key: ${{ steps.rust.outputs.cachekey }}
+          lookup-only: 'true'
+
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        if: ${{ steps.cache.outputs.exact != 'true' }}
+        with:
+          tool: nextest@0.9.152
+      - name: Install GTK for workspace test builds
+        if: ${{ steps.cache.outputs.exact != 'true' && matrix.os == 'ubuntu' && matrix.suite != 'daemon' }}
+        uses: ./.github/actions/install-menu-gtk
+      # Without the older cache, so that crates which nothing uses any more don't pile up.
+      - name: Build the crates from outside this workspace
+        if: ${{ steps.cache.outputs.exact != 'true' }}
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          bash scripts/ci-cache-target.sh build "$SUITE"
+          du -sh target
+      - name: Pack the cache
+        id: pack
+        if: ${{ steps.cache.outputs.exact != 'true' }}
+        shell: bash
+        run: bash scripts/ci-cache-target.sh pack "$RUNNER_TEMP/nextest-build-cache.tar.gz"
+      - name: Save the cache
+        if: ${{ steps.pack.outputs.ready == 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/nextest-build-cache.tar.gz
+          key: ${{ steps.cache.outputs.key }}
+
   lint-macos:
     name: Lint (macos)
     runs-on: macos-latest

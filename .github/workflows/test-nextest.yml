@@ -21,14 +21,13 @@ jobs:
     timeout-minutes: 90
     env:
       # Every run builds this workspace's crates once and from scratch, so the notes that
-      # cargo keeps for the next build only cost time and space.
+      # cargo keeps for the next build only cost time and space. The build-cache job of
+      # ci.yml needs the same three values, or its crates don't fit this build.
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       # The runner holds cached outputs, new compilation and archives at once.
       # This repository has already exhausted a stock Ubuntu runner's free space.
@@ -55,7 +54,6 @@ jobs:
         run: git status --porcelain | sort > "$RUNNER_TEMP/tree-before.txt"
 
       - name: Restore the build cache
-        id: cache
         uses: ./.github/actions/restore-build-cache
         with:
           suite: ${{ inputs.suite }}
@@ -90,19 +88,6 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-      - name: Pack a bounded target cache from master pushes only
-        id: pack
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.exact != 'true' }}
-        shell: bash
-        run: bash scripts/ci-cache-target.sh pack "$RUNNER_TEMP/nextest-build-cache.tar.gz"
-
-      - name: Save target cache
-        if: ${{ steps.pack.outputs.ready == 'true' }}
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ${{ runner.temp }}/nextest-build-cache.tar.gz
-          key: ${{ steps.cache.outputs.primary-key }}
-
   # Tests start helper programs that no test build makes, or that need other features
   # than the test build gives them. They are built on a runner of their own, because one
   # after the other they take as long as the tests' own build.
@@ -116,8 +101,6 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Free runner disk
         if: ${{ runner.os == 'Linux' }}

@@ -95,6 +95,12 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
 
+**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, and from either of them to Antigravity. Other changes, such as to or from Model Runner or Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
+
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, and the old chat stays as it was. In very old chats, single messages of yours can be missing. Chats from Pi can't be brought in yet.
+
+**Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
 ## Ask a person

@@ -1176,12 +1176,21 @@ async fn apply_command(
             for left in failure.report.needs_approval() {
                 out.line(&left.sentence);
             }
-            setup::render_execution_report(&failure.report, json);
+            // At a terminal, the steps are for the log.
+            let to_log = run.filter(|_| !json && !verbose);
+            match to_log {
+                Some(run) => {
+                    let steps = &failure.report.evidence;
+                    steps.iter().for_each(|step| run.log(&step.to_string()));
+                }
+                None => setup::render_execution_report(&failure.report, json),
+            }
             let undo_refused = undo_refusal().is_some();
-            let error = CkError::rejected(failure.to_string());
+            let error = failure.to_string();
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);
-            Err(error)
+            let said = to_log.and_then(|run| run.failure_for_terminal(&error));
+            Err(CkError::rejected(said.unwrap_or(error)))
         }
     }
 }

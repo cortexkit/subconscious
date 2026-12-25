@@ -7,6 +7,8 @@
 - `ck doctor` warns when only this terminal knows the proxy (`network.proxy_only_here`) and when the saved one can't be used (`network.proxy_unusable`).
 - With a saved proxy, `ck config protect on` turns Settings protection on with one question that names it. Setup's last page and `ck doctor` say so.
 - `ck config apply` names `ck stack restart` when a change counts only after a restart.
+- A failed `ck upgrade` says in one sentence what is updated and what isn't, then the
+  reason, and names the log that has every step. Before, it listed all steps.
 
 ## 0.25.37
 

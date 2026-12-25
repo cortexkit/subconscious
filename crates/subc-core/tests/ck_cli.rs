@@ -6684,9 +6684,19 @@ fn upgrade_reports_bus_entry_write_failure_and_closes_its_journal() {
     assert_exit(&output, 1);
     let stdout = text(&output.stdout);
     let stderr = text(&output.stderr);
+    // The steps are in the log that the last line names.
+    assert!(!stdout.contains("evidence: "), "{stdout}");
     assert!(
-        stdout.contains("evidence: ck-bus message bus: failed:"),
-        "{stdout}"
+        stderr.starts_with(
+            "The update failed, and every part still has its old version. Try again later.\nReason: ck-bus message bus failed:"
+        ),
+        "{stderr}"
+    );
+    let (_, log) = stderr.trim_end().rsplit_once("\nDetails: ").unwrap();
+    let log = fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("evidence: ck-bus message bus: failed:"),
+        "{log}"
     );
     assert!(
         stderr.contains("ck-bus message bus failed:")

@@ -4,6 +4,7 @@
 
 - With Settings protection on, sharing between your computers works after a restart of the computer. Several parts could say "hub_unavailable" until the message bus was restarted.
 - On Windows, Code Tools could stay off after a restart with Settings protection on. It starts now (`subc-daemon` 0.75.1).
+- When `ck hub move` can't finish because the new main computer waits for a join that nobody can confirm, it says so and names the command to go back. It said that the move carries on by itself.
 - `ck hub status` on your main computer names a computer that was removed from your account: "removed from your account, no access here". Its row just disappeared. For one that signed in again, it says that the two need to be paired again, with the command. It said "offline".
 - A computer that becomes your main computer again starts sharing afresh, and no part works with what it knew from before (with `ck-bus` 0.13.100).
 - `ck doctor` and `ck config protect on` need much less computing time: the service reads a module's program again only when its file changed. On Linux, it also starts modules faster with Settings protection on, and gives the memory that `ck doctor` needed back within seconds (`subc-daemon` 0.75.1).

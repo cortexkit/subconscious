@@ -530,6 +530,29 @@ async fn offline_peers_do_not_hold_a_completed_move() {
     }
 }
 
+/// Nobody can confirm a join during a move, so waiting on doesn't help.
+#[tokio::test(start_paused = true)]
+async fn a_move_that_waits_for_a_join_says_how_to_go_back() {
+    let mut calls = Calls::default();
+    calls.prepare(peer_hub(), bus(Some(OLD), "ok"));
+    calls.switch(json!({"self":true}), Ok(json!({})));
+    calls.roster(self_hub(), "established");
+    for peer in [false, true] {
+        let waiting = registry(Some(OLD), "join_pending");
+        calls.sample(peer, bus(Some(NEW), "ok"), waiting);
+    }
+    let action = Action::Move {
+        computer: "Desk".into(),
+        wait: Duration::from_secs(1),
+    };
+    let (result, _, err) = calls.run(action, false).await;
+    assert_eq!(result.unwrap_err().exit_code(), 2);
+    assert_eq!(
+        err,
+        "The move can't finish: the new main computer doesn't know yet that your computers belong together. Nothing is lost. To go back, run: ck hub move Studio\n"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
     for json in [false, true] {

@@ -467,9 +467,19 @@ async fn monitor(
         }
         last = Some(progress);
     }
-    last.unwrap_or_else(|| status::Progress::unknown(initial_roster))
-        .render(output.json_output, output.out)?;
-    output_line(output.err, format_args!("Stopped waiting. The move carries on by itself; run `ck hub status` to see its progress."))?;
+    let last = last.unwrap_or_else(|| status::Progress::unknown(initial_roster));
+    last.render(output.json_output, output.out)?;
+    match initial_roster.main_computer() {
+        // A move asks nobody to join, so this doesn't end by itself.
+        Some(old) if last.waits_for_join() => output_line(
+            output.err,
+            format_args!(
+                "The move can't finish: the new main computer doesn't know yet that your computers belong together. Nothing is lost. To go back, run: ck hub move {}",
+                old.in_command()
+            ),
+        )?,
+        _ => output_line(output.err, format_args!("Stopped waiting. The move carries on by itself; run `ck hub status` to see its progress."))?,
+    }
     Err(CkError::RenderedExit {
         exit_code: TIMEOUT_EXIT_CODE,
     })

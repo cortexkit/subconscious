@@ -91,7 +91,7 @@ pub(super) struct Computer {
 impl Computer {
     /// What to type for this computer in a command: its name if every shell takes it as
     /// one word in double quotes, or else its fingerprint.
-    fn in_command(&self) -> String {
+    pub(super) fn in_command(&self) -> String {
         match &self.name {
             Some(name)
                 if name
@@ -197,6 +197,12 @@ struct RemovedComputer {
 }
 
 impl Roster {
+    /// The computer that is the hub, if it's one of the person's own.
+    pub(super) fn main_computer(&self) -> Option<&Computer> {
+        let fingerprint = self.hub_fingerprint().ok()??;
+        self.computer_by_fingerprint(fingerprint)
+    }
+
     pub(super) fn hub_fingerprint(&self) -> Result<Option<&str>, CkError> {
         let hub = self
             .hub
@@ -696,6 +702,12 @@ impl Progress {
                 .computers
                 .iter()
                 .all(|row| matches!(row.state, State::Done | State::Offline))
+    }
+
+    pub(super) fn waits_for_join(&self) -> bool {
+        self.computers
+            .iter()
+            .any(|row| row.state == State::JoinPending)
     }
 
     pub(super) fn offline(&self) -> Vec<String> {

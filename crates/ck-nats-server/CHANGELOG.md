@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.29
+
+- The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.
+
 ## 0.1.28
 
 - Settings protection can be turned on. This module has no settings, but refused every

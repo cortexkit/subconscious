@@ -1,0 +1,13 @@
+[package]
+name = "nats-engine-program-info"
+version = "0.1.0"
+edition = "2021"
+publish = false
+repository = "https://github.com/cortexkit/subconscious"
+license = "MIT"
+description = "Writes the name, version and icon that Windows shows for the message bus engine."
+
+# The engine is a Go program, so no build script of cargo can put them into it.
+
+[dependencies]
+cortexkit-windows-program-info = "0.1"

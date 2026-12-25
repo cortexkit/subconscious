@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows_program_info::Program;
+use cortexkit_windows_program_info::Program;
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(loom)");
@@ -40,7 +40,7 @@ fn main() {
         ("ck", "CortexKit command line"),
         ("ck-subc", "CortexKit service"),
     ] {
-        windows_program_info::embed(&Program {
+        cortexkit_windows_program_info::embed(&Program {
             file,
             description,
             version: env!("CARGO_PKG_VERSION"),

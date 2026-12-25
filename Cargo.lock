@@ -638,6 +638,7 @@ dependencies = [
  "cortexkit-lease",
  "cortexkit-store-types",
  "cortexkit-test-support",
+ "cortexkit-windows-program-info",
  "data-encoding",
  "ed25519-dalek",
  "futures-util",
@@ -661,7 +662,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "windows-program-info",
 ]
 
 [[package]]
@@ -687,10 +687,11 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "block2",
  "cortexkit-log",
+ "cortexkit-windows-program-info",
  "gtk",
  "libc",
  "libloading 0.8.9",
@@ -708,19 +709,19 @@ dependencies = [
  "tempfile",
  "tracing",
  "tray-icon",
- "windows-program-info",
  "windows-sys 0.61.2",
  "winreg",
 ]
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
  "cortexkit-doctor-conformance",
  "cortexkit-store-types",
+ "cortexkit-windows-program-info",
  "serde",
  "serde_json",
  "subc-client-rs",
@@ -729,7 +730,6 @@ dependencies = [
  "subc-transport",
  "tempfile",
  "tokio",
- "windows-program-info",
 ]
 
 [[package]]
@@ -1148,6 +1148,12 @@ dependencies = [
  "sha2",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "cortexkit-windows-program-info"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18a5d44ed91a5fe8bfbc1f879af600488ae4149d3f3461e0dd0eea0d7526c8c5"
 
 [[package]]
 name = "cpufeatures"
@@ -2637,12 +2643,13 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.7"
+version = "0.11.8"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
  "cortexkit-store-types",
  "cortexkit-test-support",
+ "cortexkit-windows-program-info",
  "rustix",
  "serde",
  "serde_jcs",
@@ -2658,7 +2665,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "windows-program-info",
 ]
 
 [[package]]
@@ -2786,6 +2792,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "427802e8ec3a734331fec1035594a210ce1ff4dc5bc1950530920ab717964ea3"
 dependencies = [
  "libloading 0.8.9",
+]
+
+[[package]]
+name = "nats-engine-program-info"
+version = "0.1.0"
+dependencies = [
+ "cortexkit-windows-program-info",
 ]
 
 [[package]]
@@ -4242,6 +4255,7 @@ dependencies = [
  "cortexkit-test-support",
  "cortexkit-tls",
  "cortexkit-trust",
+ "cortexkit-windows-program-info",
  "crc32fast",
  "crossterm",
  "ed25519-dalek",
@@ -4283,7 +4297,6 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "vt100",
- "windows-program-info",
  "winreg",
  "zip",
 ]
@@ -4363,7 +4376,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.56"
+version = "0.2.57"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4372,6 +4385,7 @@ dependencies = [
  "cortexkit-paths",
  "cortexkit-store-types",
  "cortexkit-test-support",
+ "cortexkit-windows-program-info",
  "rmcp",
  "ryu-js 1.0.3",
  "serde",
@@ -4387,7 +4401,6 @@ dependencies = [
  "subc-transport",
  "tokio",
  "tracing",
- "windows-program-info",
 ]
 
 [[package]]
@@ -5325,10 +5338,6 @@ dependencies = [
  "windows-core",
  "windows-link",
 ]
-
-[[package]]
-name = "windows-program-info"
-version = "0.1.0"
 
 [[package]]
 name = "windows-result"

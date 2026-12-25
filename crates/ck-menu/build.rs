@@ -1,4 +1,4 @@
-use windows_program_info::{embed, Program};
+use cortexkit_windows_program_info::{embed, Program};
 
 /// The menu's version is the CortexKit release's, as `ck-menu --version` says.
 const RELEASE: &str = include_str!("../subc-core/Cargo.toml");

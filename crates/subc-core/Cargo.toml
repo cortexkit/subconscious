@@ -161,7 +161,7 @@ subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
 winreg = "0.10"
 
 [build-dependencies]
-windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 async-trait = "0.1"
@@ -180,7 +180,7 @@ vt100 = "0.15"
 
 [target.'cfg(windows)'.dev-dependencies]
 # Asks Windows what it shows for the built programs.
-windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+cortexkit-windows-program-info = "0.1"
 
 [lints.rust]
 # Only the daemon entry point may take inherited descriptors.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.57
+
+- The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.
+
 ## 0.2.56
 
 - Tested with `subc-daemon` 0.73.0. Nothing else changes.

@@ -18,13 +18,19 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "ck-script-transport",
+ "cortexkit-windows-program-info",
  "serde_json",
- "windows-program-info",
 ]
 
 [[package]]
 name = "ck-script-transport"
 version = "0.1.0"
+
+[[package]]
+name = "cortexkit-windows-program-info"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18a5d44ed91a5fe8bfbc1f879af600488ae4149d3f3461e0dd0eea0d7526c8c5"
 
 [[package]]
 name = "find-msvc-tools"
@@ -126,10 +132,6 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
-
-[[package]]
-name = "windows-program-info"
-version = "0.1.0"
 
 [[package]]
 name = "zmij"

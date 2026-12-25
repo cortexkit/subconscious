@@ -46,7 +46,7 @@ else
         # every .syso file for the target that lies beside the sources.
         VERSION=$(sed -n 's/^const version = "\(.*\)"$/\1/p' main.go)
         cargo run --quiet --locked --manifest-path "$ROOT/Cargo.toml" \
-            -p windows-program-info --example object -- \
+            -p nats-engine-program-info -- \
             ck-nats-engine "Message Bus Engine" "$VERSION" "$GOARCH" "program_info_windows_$GOARCH.syso"
     fi
     GOOS=$GOOS GOARCH=$GOARCH go build -mod=readonly \

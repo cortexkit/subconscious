@@ -497,6 +497,16 @@ impl SupervisorHandle {
 }
 
 impl RegistrationSpawn {
+    /// Make this launch look like one that an in-place upgrade handed over
+    /// together with the hash of its launch nonce.
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(crate) fn hand_over_nonce_for_test(&self, nonce: &str) {
+        let mut witnesses = self.resume_witnesses.lock().unwrap();
+        let witnesses = witnesses.as_mut().expect("the module has registered");
+        witnesses.resumed = true;
+        witnesses.launch_nonce_sha256 = Some(sha256(nonce.as_bytes()));
+    }
+
     /// A start under Settings protection gets no launch nonce, so a process
     /// that is taken over keeps none, not even the hash from an earlier daemon.
     pub(super) fn withdraw_consumer_nonce(&self) {

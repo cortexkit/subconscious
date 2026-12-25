@@ -62,8 +62,20 @@ pub(super) fn release_in(program: &[u8]) -> Option<Value> {
 /// program hands over to the service from this build under a name with which
 /// the service accepts scripted answers to "Verify it's you".
 pub(super) fn write_service(root: &Path, data: &Path) {
-    let service = root.join("tools/ckdev-subc");
+    let folder = root.join("service");
+    fs::create_dir_all(&folder).unwrap();
+    let service = folder.join("ckdev-subc");
     executable(&service, &fs::read(env!("CARGO_BIN_EXE_ck-subc")).unwrap());
+    // The service looks for `ck` in the installation that it runs from. This
+    // copy is outside of it, so it looks beside itself.
+    executable(
+        &folder.join("ck"),
+        format!(
+            "#!/bin/sh\nexec '{}' \"$@\"\n",
+            data.join("bin/ck").display()
+        )
+        .as_bytes(),
+    );
     let program = service_program(data);
     let contents = data.join("apps/Subconscious.app/Contents");
     fs::create_dir_all(program.parent().unwrap()).unwrap();
@@ -165,7 +177,8 @@ start() {
   set -- $(cat "$registered")
   [ -x "$1" ] || { echo "the service's program $1 is missing" >&2; return 1; }
   cd /
-  nohup "$@" </dev/null >>"$state/service.log" 2>&1 &
+  # As nohup, which needs a console and so fails in a job of a build server.
+  (trap '' HUP; exec "$@") </dev/null >>"$state/service.log" 2>&1 &
   echo $! > "$state/pid"
 }
 stop() {

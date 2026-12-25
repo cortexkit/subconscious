@@ -7653,7 +7653,8 @@ fn upgrade_prints_no_undo_on_success_or_failure() {
     let said = format!("{}{}", text(&success.stdout), text(&success.stderr));
     assert!(!said.contains("undo") && !said.contains("undone"), "{said}");
 
-    let fixture = UpgradeFixture::new("upgrade-no-undo-on-failure");
+    // The message names the log's path, so the folder's name mustn't hold the word.
+    let fixture = UpgradeFixture::new("upgrade-fails-quietly");
     let runner = fixture
         .home
         .join(".local/share/cortexkit/bin")

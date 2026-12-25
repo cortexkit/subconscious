@@ -1,0 +1,326 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "view": {
+      "base_revision": 0,
+      "digest": "sha256:855667feaa0a8efcb450159b2113a9b3a652691e6650335517b7819bdfcd94be",
+      "field_directions": [
+        {
+          "direction": "ordinary",
+          "module_id": "demo",
+          "path": "/color"
+        }
+      ],
+      "plan": {
+        "active_generations": {},
+        "base_generation": 0,
+        "base_revision": 0,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "edit_plan": {
+              "unstamped": true,
+              "write_back": [
+                {
+                  "candidate_digest": "sha256:a5249e1fa6daf244ffe345efc3af8f074278a3dd89a124e860c4805cfe079be9",
+                  "expected": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "module_id": "demo",
+                  "path": "/home/example/cortexkit/demo.jsonc",
+                  "plan_time_digest": "sha256:f054e65a171af0ded523f1ea5a2952afd0dfc33e034f7d67d6dd8c0982cb543c"
+                }
+              ]
+            },
+            "module_transitions": {
+              "demo": {
+                "deferred_live_fields": [],
+                "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+                "transition": "live",
+                "waits_for_daemon_restart": false,
+                "waits_for_next_start": false,
+                "whole_generation": true
+              }
+            },
+            "operation": "change",
+            "previous": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "demo": {
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "color": {
+                            "default": "blue",
+                            "description": "Color of the list",
+                            "type": "string",
+                            "x-ck-guards": false
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/demo.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"demo\",\"path\":\"/home/example/cortexkit/demo.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "color": "blue"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"demo\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/program",
+                      "raw": "sha256:868d6bd28d3a6fa8e5ab189904db15df65f49ea4369735a771678aad32ab23b4"
+                    }
+                  }
+                }
+              }
+            },
+            "review": null,
+            "reviewed_programs": {
+              "demo": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "demo": {
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "color": {
+                            "default": "blue",
+                            "description": "Color of the list",
+                            "type": "string",
+                            "x-ck-guards": false
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/demo.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"demo\",\"path\":\"/home/example/cortexkit/demo.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "color": "green"
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"demo\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/program",
+                      "raw": "sha256:868d6bd28d3a6fa8e5ab189904db15df65f49ea4369735a771678aad32ab23b4"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [
+            {
+              "apply": "live",
+              "module_id": "demo",
+              "new": {
+                "kind": "value",
+                "value": "green"
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": "blue"
+              },
+              "old_source": "user",
+              "path": "/color",
+              "project_id": null,
+              "reasons": []
+            }
+          ],
+          "launch_manifests": {},
+          "policy_changes": []
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"demo\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "unstamped": true
+    }
+  },
+  "request": {
+    "base_generations": {
+      "demo": 0
+    },
+    "edits": [
+      {
+        "layer": "user",
+        "module_id": "demo",
+        "path": "/color",
+        "set": "green"
+      }
+    ],
+    "op": "config.plan"
+  }
+}

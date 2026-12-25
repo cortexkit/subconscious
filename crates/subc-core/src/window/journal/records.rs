@@ -66,6 +66,12 @@ pub enum Role {
     FormatMap,
 }
 
+/// The `after` of a bundle step that removed the bundle. No tree has this
+/// digest. A `null` there would make the whole journal unreadable for an older
+/// `ck`, which can be the installed one again after an undo.
+pub(crate) const REMOVED_BUNDLE: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Action {
@@ -154,7 +160,10 @@ impl Action {
     pub fn placement(&self) -> Option<(Option<&str>, Option<&str>)> {
         match self {
             Self::File { before, after, .. } => Some((before.as_deref(), after.as_deref())),
-            Self::Bundle { before, after } => Some((before.as_deref(), Some(after))),
+            Self::Bundle { before, after } => Some((
+                before.as_deref(),
+                (after != REMOVED_BUNDLE).then_some(after.as_str()),
+            )),
             _ => None,
         }
     }
@@ -229,7 +238,9 @@ impl Step {
                     })
             }
             Action::Bundle { before, after } => {
-                before.iter().all(|value| digest(value)) && digest(after)
+                before.iter().all(|value| digest(value))
+                    && digest(after)
+                    && (before.is_some() || after != REMOVED_BUNDLE)
             }
             Action::Store {
                 snapshot_sha256,

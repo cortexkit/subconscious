@@ -223,6 +223,13 @@ impl<W: Write> TerminalRenderer<W> {
             SetupEvent::Prompt { sentence } => self.announce_prompt(sentence),
             // The plain screen leaves the announcement where it printed it.
             SetupEvent::PromptEnded => Ok(()),
+            SetupEvent::SettingsProtection { line, .. } => {
+                if let Some(line) = line {
+                    self.log.line(&line)?;
+                    self.summary_notes.push(line);
+                }
+                Ok(())
+            }
             SetupEvent::Notice { line } => self.visible_notice(&line),
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;

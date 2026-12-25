@@ -1,6 +1,7 @@
 use super::*;
 use ck_ui::{
     draw::{status_glyph, trunc},
+    glyphs,
     model::Status,
     theme::{theme_for, Fg},
 };
@@ -29,9 +30,14 @@ fn role(text: &str, fg: Fg) -> String {
 fn glyph(status: Status) -> String {
     let (glyph, style) = status_glyph(status);
     role(
-        glyph,
+        &glyphs::text(glyph),
         style.fg.expect("status glyphs have a foreground role"),
     )
+}
+
+/// A module's own words about something that went wrong, cut to one line.
+pub(super) fn warning(detail: &str) -> String {
+    format!("{} {}", glyphs::text("⚠"), truncate_cell(detail))
 }
 
 fn accepting_drain_label(module: &Value, state: &str) -> Option<&'static str> {

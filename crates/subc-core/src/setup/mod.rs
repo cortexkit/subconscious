@@ -1,4 +1,8 @@
 mod app_bundle;
+pub use app_bundle::{damaged_apps, AppDamage, DamagedApp};
+pub(crate) use app_bundle::{is_module_app, launch_path, module_app_program, remove_empty_home};
+#[cfg(unix)]
+pub(crate) use daemon_bundle::exchange;
 mod app_glibc;
 mod app_lock;
 mod apply;
@@ -19,6 +23,7 @@ mod conversion;
 mod daemon_bundle;
 mod definition;
 mod desktop;
+mod desktop_computer;
 mod desktop_session;
 pub(crate) mod file_modes;
 #[doc(hidden)]
@@ -57,10 +62,14 @@ mod model;
 mod nats_migration;
 pub mod needs_approval;
 pub(crate) mod owner_control;
+#[doc(hidden)]
+pub use owner_control::protection as settings_protection;
 mod planner;
 mod plexus_catalog;
 pub mod presentation;
 mod prompt;
+#[doc(hidden)]
+pub mod proxy;
 pub(crate) mod release_index;
 #[doc(hidden)]
 pub use release_index::SignedIndex;
@@ -86,6 +95,9 @@ pub mod text;
 mod uninstall;
 mod update_cache;
 mod update_check;
+mod update_first;
+#[doc(hidden)]
+pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
 mod upgrade_check_report;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
@@ -108,12 +120,15 @@ mod upgrade_executor;
 pub mod upgrade_preview;
 mod upgrade_verification;
 mod validation;
+mod vault_key_file;
 #[doc(hidden)]
 pub mod vault_password;
 #[doc(hidden)]
 pub mod waiting_app;
 pub mod wizard;
 
+#[doc(hidden)]
+pub use apply::app_offer::AppOffer;
 pub use apply::data_directory;
 #[doc(hidden)]
 pub use apply::share_keys::share_keys;
@@ -131,6 +146,8 @@ pub use bootstrap_error::{BootstrapError, BootstrapErrorClass, SETUP_RUNNING};
 pub use bootstrap_handoff::{continue_after_setup, run as run_desktop_bootstrap};
 pub(crate) use components::digest_file;
 pub use components::{component_binaries_for_target, module_program, supervised_module_ids};
+#[doc(hidden)]
+pub use conversion::is_bare_setup;
 #[doc(hidden)]
 pub use install_journal::bootstrap::desktop::{place_desktop_bootstrap, DesktopBootstrapError};
 #[doc(hidden)]
@@ -183,6 +200,7 @@ pub use upgrade_executor::{
 };
 pub mod app_protection;
 pub mod operator_prompt;
+pub mod setup_steps;
 
 use std::{
     collections::BTreeSet,
@@ -305,8 +323,24 @@ impl bus::BusControl for SystemBusControl {
     }
 
     fn rescan(&mut self) -> Result<bus::BusRescan, String> {
-        if let Some(control) = &self.module_control {
-            return parse_rescan(control.rescan().map_err(|error| error.text)?);
+        if let Some(control) = self.module_control.clone() {
+            let modules = [
+                bus_monitoring::NATS_SERVER_MODULE,
+                bus_monitoring::CKBUS_MODULE,
+            ];
+            let report = control.rescan_for(&modules).map_err(|error| error.text)?;
+            let mut report = parse_rescan(report)?;
+            if control.protection() == Some(settings_protection::Protection::On) {
+                // An ordinary rescan also starts what is switched off. Approving
+                // the files doesn't when they hold nothing new.
+                for id in modules {
+                    if self.status(id)?.is_some_and(|status| !status.enabled) {
+                        control.set_enabled(id, true).map_err(|error| error.text)?;
+                        report.enabled_changes.push(id.into());
+                    }
+                }
+            }
+            return Ok(report);
         }
         parse_rescan(Self::json(self.run(&["--json", "module", "rescan"])?)?)
     }

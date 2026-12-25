@@ -1,0 +1,118 @@
+//! The Alfonso app in a setup that didn't name it, and what the last page says is
+//! still missing.
+
+use std::path::Path;
+
+use subc_core::setup::{
+    self,
+    presentation::{self, SetupEvent, SetupSession},
+    AppOffer, Component, SetupBackend, SetupObserved, SetupRequest,
+};
+
+use super::{ask_on_terminal, safety_cli, setup_preflight_error, CkError};
+
+const APP_MISSING: &str = "Alfonso isn't installed. To install it, run `ck setup alfonso-desktop`.";
+const NO_SAFETY_LEVEL: &str =
+    "No safety level is chosen yet. `ck safety set balanced` sets the recommended one.";
+
+pub(super) struct App {
+    look: AppOffer,
+    declined: bool,
+}
+
+impl App {
+    /// Look for the app at the start of a run whose plan is possible, and offer
+    /// it if the person named no parts. The answer goes into `request`, and
+    /// `observed` then fits it. The app's own setup stream never asks this.
+    pub(super) fn offer(
+        session: &SetupSession,
+        backend: &mut SetupBackend,
+        request: &mut SetupRequest,
+        observed: &mut SetupObserved,
+        may_ask: bool,
+    ) -> Result<Self, CkError> {
+        let mut app = Self {
+            look: AppOffer::default(),
+            declined: false,
+        };
+        if session.stream().is_some() || request.uninstall {
+            return Ok(app);
+        }
+        app.look = backend.app_offer();
+        let may_ask = may_ask && !request.dry_run;
+        if !setup::is_bare_setup(request) || !(request.yes || may_ask) {
+            return Ok(app);
+        }
+        if let Some(line) = &app.look.too_old {
+            presentation::emit(SetupEvent::SummaryNote { line: line.clone() });
+        }
+        let Some(bytes) = app.look.offer else {
+            return Ok(app);
+        };
+        request.with_app = request.yes || {
+            let open = backend.begin_question().map_err(CkError::Message)?;
+            let answer = ask_on_terminal(Some(session), &presentation::app_question(bytes));
+            backend
+                .end_question(open)
+                .map_err(|error| setup_preflight_error(None, error))?;
+            // A question that was closed isn't a "No", so the next run asks again.
+            app.declined = answer == Some(1);
+            answer == Some(0)
+        };
+        if request.with_app {
+            backend
+                .observe_chosen_app(observed)
+                .map_err(CkError::Message)?;
+        }
+        Ok(app)
+    }
+
+    /// The same look for the list of modules, which never offers the app.
+    pub(super) fn look(session: &SetupSession, backend: &mut SetupBackend) -> Self {
+        Self {
+            look: if session.stream().is_some() {
+                AppOffer::default()
+            } else {
+                backend.app_offer()
+            },
+            declined: false,
+        }
+    }
+
+    /// Remember a "No" once this run has done its work. A person who cancels the
+    /// plan afterwards has changed nothing.
+    pub(super) fn note_answer(&self, backend: &mut SetupBackend) {
+        if self.declined {
+            backend.note_app_declined();
+        }
+    }
+
+    fn is_missing(&self, request: &SetupRequest) -> bool {
+        self.look.installable
+            && !request.with_app
+            && !request
+                .optional_components
+                .contains(&Component::AlfonsoDesktop)
+    }
+}
+
+/// Say at the end of a finished run what a person may think is there.
+/// `safety_was_told`: this run has already said what became of the safety level.
+pub(super) async fn say_what_is_missing(
+    session: &SetupSession,
+    connection: Option<&Path>,
+    request: &SetupRequest,
+    app: &App,
+    safety_was_told: bool,
+) {
+    if session.stream().is_some() || request.dry_run || request.uninstall {
+        return;
+    }
+    let say = |line: &str| presentation::emit(SetupEvent::SummaryNote { line: line.into() });
+    if app.is_missing(request) {
+        say(APP_MISSING);
+    }
+    if !safety_was_told && safety_cli::nobody_was_asked(connection).await {
+        say(NO_SAFETY_LEVEL);
+    }
+}

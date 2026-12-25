@@ -1,7 +1,7 @@
 //! Named-computer picker, pairing ceremony and details frames.
 
 use crate::computer::{platform, short_id, Flow, Rendezvous, Session, Watch};
-use crate::draw::{chrome, frame_end, heading, pad_right, trunc, Canvas};
+use crate::draw::{chrome, frame_end, heading, pad_right, trunc, width, Canvas};
 use crate::model::{Status, Tab};
 use crate::theme::{Bg, St};
 
@@ -11,7 +11,8 @@ fn spinner(tick: u64) -> &'static str {
     ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(tick % 10) as usize]
 }
 
-fn button(c: &mut Canvas, x: i32, y: i32, text: &str, primary: bool) {
+/// Draws a button and returns the column after it.
+fn button(c: &mut Canvas, x: i32, y: i32, text: &str, primary: bool) -> i32 {
     c.put(
         x,
         y,
@@ -21,8 +22,10 @@ fn button(c: &mut Canvas, x: i32, y: i32, text: &str, primary: bool) {
         } else {
             St::NONE.on(Bg::Key)
         },
-    );
+    )
 }
+
+const PAIR: &str = " ⏎  Pair ";
 
 pub fn picker(c: &mut Canvas, v: &View, flow: &Flow) {
     c.dim_all();
@@ -187,15 +190,14 @@ pub fn picker(c: &mut Canvas, v: &View, flow: &Flow) {
             c.put(l, top + 7 + count as i32, "▲", St::W);
             c.put(l + 2, top + 7 + count as i32, message, St::W);
         }
-        button(c, l, by, " ⏎  Pair ", true);
+        button(c, l, by, PAIR, true);
     }
-    button(
-        c,
-        l + if flow.candidates.is_empty() { 0 } else { 11 },
-        by,
-        " esc  Close ",
-        false,
-    );
+    let close = if flow.candidates.is_empty() {
+        l
+    } else {
+        l + width(PAIR) as i32 + 2
+    };
+    button(c, close, by, " esc  Close ", false);
 }
 
 fn account_status(c: &mut Canvas, v: &View, state: Option<Rendezvous>, l: i32, top: i32, by: i32) {
@@ -234,8 +236,8 @@ fn account_status(c: &mut Canvas, v: &View, state: Option<Rendezvous>, l: i32, t
         } else {
             " ⏎  Sign in "
         };
-        button(c, l, by, label, true);
-        close += 26;
+        // The button beside it keeps its place unless the label reaches it.
+        close = (l + 26).max(button(c, l, by, label, true) + 2);
     }
     button(c, close, by, " esc  Close ", false);
 }
@@ -447,11 +449,11 @@ fn ceremony(c: &mut Canvas, v: &View, flow: &Flow, session: &Session, l: i32, to
                 );
             }
             if paired {
-                button(c, l, by, " ⏎  Open details ", true);
-                button(c, l + 19, by, " esc  Done ", false);
+                let end = button(c, l, by, " ⏎  Open details ", true);
+                button(c, end + 2, by, " esc  Done ", false);
             } else {
-                button(c, l, by, " ⏎  Start again ", true);
-                button(c, l + 18, by, " esc  Close ", false);
+                let end = button(c, l, by, " ⏎  Start again ", true);
+                button(c, end + 2, by, " esc  Close ", false);
             }
         }
     }

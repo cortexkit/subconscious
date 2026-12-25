@@ -133,6 +133,25 @@ pub struct DeliverySpawn {
     program: Option<super::admission::AdmittedProgram>,
 }
 
+/// A process that the service started. `program` is what it was admitted under
+/// with Settings protection on.
+#[cfg(all(test, feature = "test-support"))]
+pub(super) fn spawn_for_test(
+    state: &mut OwnerState,
+    module: &str,
+    record: std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>,
+    program: Option<super::admission::AdmittedProgram>,
+) -> DeliverySpawn {
+    let now = tokio::time::Instant::now();
+    let long = Duration::from_secs(120);
+    let stamped = program.is_some();
+    let authority = Some((record, stamped));
+    allocate_spawn(
+        state, module, 0, now, long, long, authority, !stamped, program,
+    )
+    .unwrap()
+}
+
 /// Store facts checked before an adopted child's resume HELLO is published.
 #[derive(Clone, Copy)]
 pub(crate) struct ResumeAdmissionSnapshot((StoreState, u64, bool, u64));
@@ -307,6 +326,23 @@ impl DeliveryState {
         connection: ConnectionId,
     ) -> Option<&super::admission::AdmittedProgram> {
         self.children.get(&connection)?.admitted_program()
+    }
+    /// The SHA-256 of the program that the process on `connection` was proven
+    /// to run, as release lists write it.
+    pub(super) fn proven_program_of(&self, connection: ConnectionId) -> Option<String> {
+        let record = self.children.get(&connection)?.authority()?;
+        Some(record.proven_program()?.hex_digest())
+    }
+    /// Whether the process on `connection` was launched from a release.
+    pub(super) fn is_release(&self, connection: ConnectionId) -> bool {
+        self.children
+            .get(&connection)
+            .and_then(DeliverySpawn::authority)
+            .is_some_and(|record| record.launched_from_release())
+    }
+    #[cfg(all(test, feature = "test-support"))]
+    pub(super) fn run_for_test(&mut self, connection: ConnectionId, spawn: DeliverySpawn) {
+        self.children.insert(connection, spawn);
     }
     /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(

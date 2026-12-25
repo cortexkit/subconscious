@@ -4,6 +4,7 @@
 //! switch to rewrite them from the app's output.
 
 use ck_ui::app::{App, Overlay, Request, Tab};
+use ck_ui::glyphs::{use_on_this_thread, Glyphs};
 use ck_ui::live::settings::{PreviewOutcome, PreviewReply};
 use ck_ui::model::{Daemon, ServiceStatus};
 use ck_ui::screens::logs::LogState;
@@ -766,6 +767,72 @@ fn upgrade_120x36() {
     app.tab = Tab::Settings;
     app.settings.section = 2;
     check("upgrade-120x36", &app, &Snapshot::fixture());
+}
+
+/// The module list for the older Windows console, with one module in each
+/// state, so every status mark's replacement shows.
+#[test]
+fn modules_in_the_plain_set() {
+    use ck_ui::model::Status;
+    let _plain = use_on_this_thread(Glyphs::Plain);
+    let mut app = app();
+    app.tab = Tab::Modules;
+    let mut snap = Snapshot::fixture();
+    let states = [
+        Status::Ok,
+        Status::Degraded,
+        Status::Failed,
+        Status::Starting,
+        Status::Stopped,
+        Status::Unknown,
+    ];
+    for (module, status) in snap.modules.data.iter_mut().zip(states) {
+        module.status = status;
+    }
+    check("plain-modules-80x24", &app, &snap);
+    check("plain-modules-120x36", &app, &snap);
+}
+
+/// Settings → Updates for the older Windows console, before an upgrade and
+/// after one that stopped.
+#[test]
+fn upgrade_in_the_plain_set() {
+    use ck_ui::upgrade::{Run, StageRef, StageState, UpgradeOutcome};
+    let _plain = use_on_this_thread(Glyphs::Plain);
+    let mut app = app();
+    app.tab = Tab::Settings;
+    app.settings.section = 2;
+    let mut snap = Snapshot::fixture();
+    check("plain-upgrade-80x24", &app, &snap);
+    check("plain-upgrade-120x36", &app, &snap);
+
+    let now = Snapshot::fixture_now();
+    let stage = |stage: &str| StageRef {
+        target: "ck".into(),
+        stage: stage.into(),
+    };
+    let stages = [
+        stage("download-and-verify"),
+        stage("rollback-copy"),
+        stage("destination-replacement"),
+        stage("warm-execution"),
+    ];
+    let mut run = Run::new(now.add_secs(-12.0), &stages);
+    run.stages[0].state = StageState::Done(String::new());
+    run.stages[1].state = StageState::Running;
+    snap.upgrade.run = Some(run.clone());
+    check("plain-upgrade-running-120x36", &app, &snap);
+
+    run.stages[1].state = StageState::Failed("The disk is full.".into());
+    run.outcome = Some((
+        now,
+        UpgradeOutcome {
+            error: Some("The disk is full.".into()),
+            ..UpgradeOutcome::default()
+        },
+    ));
+    snap.upgrade.run = Some(run);
+    check("plain-upgrade-stopped-120x36", &app, &snap);
 }
 
 /// Settings → Updates when the check is refused before anything is checked:

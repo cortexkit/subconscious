@@ -4,7 +4,7 @@ use std::{
     io::{self, Read as _, Write},
     path::Path,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -13,6 +13,7 @@ use subc_daemon::update_runs::{self as records, INTERRUPTED};
 use super::{envelope, error, line, now_ms};
 
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+const GONE_LIMIT: Duration = Duration::from_secs(120);
 
 /// Print the run `id` to `out`, unchanged, and return its exit code. `None`
 /// means that there is no such run. A run that ended without a last line gets
@@ -56,6 +57,23 @@ pub fn follow(root: &Path, id: &str, out: &mut impl Write) -> Result<Option<i32>
         }
         thread::sleep(LOOK_EVERY);
     }
+}
+
+/// Wait until the process of the run `id` has ended. After its last line it still
+/// deletes old backups. It holds a lock meanwhile, and a command that changes the
+/// installation would be refused because of that.
+pub fn wait_until_gone(root: &Path, id: &str) -> Result<(), String> {
+    let deadline = Instant::now() + GONE_LIMIT;
+    let Some(file) = records::open(root, id)? else {
+        return Ok(());
+    };
+    while subc_os::is_readable_lock_held(&file).map_err(|error| error.to_string())? {
+        if Instant::now() >= deadline {
+            return Err("the update has said its last line but doesn't end".into());
+        }
+        thread::sleep(LOOK_EVERY);
+    }
+    Ok(())
 }
 
 fn show(out: &mut impl Write, line: &[u8]) -> io::Result<()> {

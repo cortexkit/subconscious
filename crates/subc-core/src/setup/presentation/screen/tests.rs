@@ -1,5 +1,5 @@
 use super::*;
-use crate::setup::presentation::{PartState, SetupPart};
+use crate::setup::presentation::{PartState, SetupPart, TerminalRenderer};
 use cortexkit_test_support::ScratchDir;
 
 fn part(component: Component, name: &str, bytes: u64) -> SetupPart {
@@ -419,4 +419,94 @@ fn the_confirmation_is_a_choice_between_doing_it_and_cancelling() {
     assert_eq!(confirm_question(false).choices, ["Install", "Cancel"]);
     assert_eq!(confirm_question(true).choices, ["Remove", "Cancel"]);
     assert_eq!(confirm_question(false).selected, 0);
+}
+
+/// The question comes before the plan, so the screen has nothing else yet.
+#[test]
+fn the_app_question_fits_80_columns_and_starts_on_yes() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let question = app_question(94_300_000);
+    assert_eq!(question.choices[question.selected], "Yes");
+    let view = SetupView {
+        question: Some(question.clone()),
+        ..Default::default()
+    };
+    let mut frame = Buffer::empty(Rect::new(0, 0, 80, 24));
+    ck_ui::screens::setup::render(&mut frame, &view, ck_ui::Theme::dark());
+    let screen: String = frame
+        .content
+        .as_chunks::<80>()
+        .0
+        .iter()
+        .map(|row| {
+            let row: String = row.iter().map(|cell| cell.symbol()).collect();
+            format!("{}\n", row.trim_end())
+        })
+        .collect();
+
+    let mut plain = Vec::new();
+    let answer = crate::setup::presentation::ask_paragraph_question(
+        &question,
+        80,
+        &mut b"\n".as_slice(),
+        &mut plain,
+    );
+    assert_eq!(answer.unwrap(), Some(0));
+    let plain = format!("{}\n", String::from_utf8(plain).unwrap());
+
+    for (name, actual) in [("screen-80x24", screen), ("plain-80", plain)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/golden/setup/app-question-{name}.txt"));
+        let expected = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(actual, expected, "{name}:\n{actual}");
+    }
+}
+
+/// The plain page and the full-screen one close with the same line.
+#[test]
+fn both_closing_pages_say_whether_settings_protection_is_on() {
+    use crate::setup::settings_protection::TurnOn;
+
+    for (outcome, words) in [
+        (
+            TurnOn::TurnedOn,
+            "Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.",
+        ),
+        (
+            TurnOn::NotStandard(vec!["Model Runner starts with a line that somebody added by hand.".into()]),
+            "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Model Runner starts with a line that somebody added by hand.",
+        ),
+        (
+            TurnOn::NobodyToAsk("Set it up with `ck setup operator-prompt`.".into()),
+            "Settings protection is off, because nobody can be asked on this computer yet. Set it up with `ck setup operator-prompt`.",
+        ),
+    ] {
+        let scratch = ScratchDir::new("setup-closing-protection");
+        let events = || {
+            let (on, reason) = outcome.state().unwrap();
+            [
+                SetupEvent::SettingsProtection {
+                    on,
+                    reason,
+                    line: outcome.line(),
+                },
+                SetupEvent::Summary {
+                    settings_path: PathBuf::from("/settings/subc.jsonc"),
+                },
+            ]
+        };
+        let mut screen = renderer(&scratch, false);
+        started(&mut screen, false);
+        events().into_iter().for_each(|event| screen.handle(event));
+        let page = view(&screen).summary.unwrap();
+        assert!(page.contains(&(words.to_owned(), Tone::Plain)), "{page:?}");
+        assert!(screen.closing_lines(true).contains(&words.to_owned()));
+
+        let log = SetupLog::at(scratch.path().join("plain.log")).unwrap();
+        let mut plain = TerminalRenderer::new(Vec::new(), log, false, true, false);
+        events().into_iter().for_each(|event| plain.handle(event));
+        let shown = String::from_utf8(plain.output().clone()).unwrap();
+        assert!(shown.lines().any(|line| line == words), "{shown}");
+    }
 }

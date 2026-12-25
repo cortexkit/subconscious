@@ -365,6 +365,41 @@ fn out(options: Options) -> Out {
     }
 }
 
+/// The review of the update that `ck upgrade` would do now, for setup: the
+/// `plan` of `ck --json upgrade --dry-run`, or its `error`. It prints nothing.
+pub(super) async fn review(executable: &Path, subc: Option<&Path>) -> Result<Value, Value> {
+    let install = setup::current_install().ok_or_else(|| plan_error("discovery_failed", ""))?;
+    if let Some(unfinished) = setup::unfinished(&install).ok().flatten() {
+        return Err(unfinished.error());
+    }
+    // Not the list of an earlier check: setup has just read the newest one.
+    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
+    let planned = planning::plan(&Request {
+        executable,
+        subc,
+        check: false,
+        read_only: true,
+        out: Out::Nobody,
+        source: &source,
+        run: None,
+        authorization: None,
+    })
+    .await;
+    match planned {
+        Ok(Planning::Planned(planned)) => review_of(&planned, 0).await.unwrap_or_else(|error| {
+            tracing::debug!(%error, "no plan");
+            Err(plan_error("discovery_failed", ""))
+        }),
+        Ok(Planning::Recovered { .. }) => unreachable!("a read-only plan recovers nothing"),
+        Err(stopped) => {
+            let mut error = plan_error(stopped.code, &stopped.detail);
+            // The technical cause goes into setup's log.
+            error["detail"] = serde_json::json!(stopped.detail);
+            Err(error)
+        }
+    }
+}
+
 /// `--check` and `--dry-run`.
 async fn look(
     executable: &Path,
@@ -419,7 +454,7 @@ async fn look(
         Err(stopped) => {
             if review {
                 tracing::debug!(detail = %stopped.detail, "no plan");
-                summary.review = Some(Err(plan_error(stopped.code)));
+                summary.review = Some(Err(plan_error(stopped.code, &stopped.detail)));
             }
             return Err(*stopped.error);
         }
@@ -545,7 +580,7 @@ async fn review_of(planned: &Planned, checked_at_ms: u64) -> Result<Result<Value
         Ok(preview) => preview,
         Err((code, detail)) => {
             tracing::debug!(%detail, "no plan");
-            return Ok(Err(plan_error(code)));
+            return Ok(Err(plan_error(code, detail)));
         }
     };
     let changes = mutates(&planned.plan);
@@ -851,6 +886,9 @@ async fn apply_command(
         out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
+        if !person_stopped {
+            protect(subc, summary, run, out);
+        }
         if let Some(run) = run {
             run.up_to_date(observed.app_needs_newer_system.as_deref());
         }
@@ -1036,6 +1074,9 @@ async fn apply_command(
         }
     };
     let result = execution.result;
+    if let (Some(run), Some(line)) = (run, backend.removed_nvidia_part()) {
+        run.notice(line);
+    }
     summary.backup = execution.recorded;
     let finished = execution.finished_ms;
     summary.finished_record = finished.is_some();
@@ -1084,6 +1125,9 @@ async fn apply_command(
             {
                 out.line(app);
             }
+            if let Some(waits) = backend.approve_settings_lines() {
+                out.line(waits);
+            }
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);
@@ -1095,6 +1139,9 @@ async fn apply_command(
                     }
                 })
                 .await;
+            if !person_stopped && app_failure.is_none() {
+                protect(subc, summary, run, out);
+            }
             let refusal = undo_refusal();
             let undo_refused = refusal.is_some();
             if let Some(finished) = finished {
@@ -1131,6 +1178,20 @@ async fn apply_command(
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);
             Err(error)
+        }
+    }
+}
+
+/// The last step of an update that went well: turn settings protection on, if
+/// this is a standard installation and nobody has ever turned it off.
+fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: Out) {
+    if matches!(summary.hub_step, Some(ck_hub_setup::HubStep::Failed { .. })) {
+        return;
+    }
+    if let Some(line) = setup::settings_protection::turn_on_after_update(subc) {
+        out.line(line);
+        if let Some(run) = run {
+            run.turned_protection_on();
         }
     }
 }

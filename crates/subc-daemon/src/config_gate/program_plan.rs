@@ -5,6 +5,7 @@
 use super::release_rule::{judge, kept_lists, unchanged, updated_records};
 use super::*;
 use crate::config_gate::{program, GateSnapshot, InputKey};
+use crate::program_place::Files;
 
 fn unknown_module(module: &str) -> GateError {
     GateError::new(
@@ -35,7 +36,7 @@ impl RuntimeOwner {
         if state.store.loaded_admission_state().0 != StoreState::Stamped {
             return Err(GateError::new(
                 "not_stamped",
-                "Settings approval is off on this computer, so there is nothing to approve.",
+                "Settings protection is off on this computer, so there is nothing to approve.",
             ));
         }
         state.store.ensure_history_writable()?;
@@ -49,7 +50,15 @@ impl RuntimeOwner {
         let records = updated_records(body, &lists, Some(module));
         if unchanged(&approved, &actual)
             || unchanged(&started, &actual)
-            || judge(&lists, &records, module, &started, &actual).is_ok()
+            || judge(
+                &lists,
+                &records,
+                module,
+                &started,
+                &actual,
+                Files::Installed,
+            )
+            .is_ok()
         {
             return Err(GateError::new(
                 "nothing_to_approve",
@@ -74,6 +83,8 @@ impl RuntimeOwner {
                 ..Default::default()
             },
             module_names: BTreeMap::new(),
+            standard: None,
+            evidence: None,
             bases: BTreeMap::new(),
             base_schemas: BTreeMap::new(),
             kind: PlanKind::Change,

@@ -91,6 +91,7 @@ impl SetupScreen {
             // The background color query needs raw mode, and must finish
             // before the loop starts reading keys.
             let theme = detect_theme();
+            crate::glyphs::choose_for_terminal();
             let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
             clear_screen(&mut terminal)?;
             Self::spawn(terminal, guard, TerminalInput, theme, interrupt)

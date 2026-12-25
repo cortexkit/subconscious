@@ -1953,6 +1953,7 @@ async fn event_loop<W: Write, R: RawMode>(
     let theme = tokio::task::spawn_blocking(detect_theme)
         .await
         .unwrap_or_else(|_| Theme::light());
+    crate::glyphs::choose_for_terminal();
     let mut app = App::new(theme);
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     clear_screen(&mut terminal)?;

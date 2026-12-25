@@ -21,6 +21,8 @@ use subc_transport::{
 };
 use tokio::{io::AsyncBufReadExt, time};
 
+pub mod protection;
+
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -428,8 +430,17 @@ impl ModuleControl {
             .map_err(|error| error.text)
     }
 
+    /// Make the service read its settings file again. With settings protection
+    /// on it refuses that, and planning and approving the files takes its place.
     pub(super) fn rescan(&self) -> Result<Value, StepError> {
+        self.rescan_for(&[])
+    }
+
+    /// The same for a caller that wrote only the entries of `modules`. What
+    /// else waits in the files is then no reason to ask anybody.
+    pub(super) fn rescan_for(&self, modules: &[&str]) -> Result<Value, StepError> {
         self.step(Request::SupervisorRescan { preview: false }, "rescan", None)
+            .or_else(|error| self.approve_instead(error, modules))
     }
 
     pub(super) fn preview_rescan(&self) -> Result<Value, String> {
@@ -948,7 +959,7 @@ impl std::fmt::Display for ProgramCheckError {
 }
 
 /// Ask the running service whether each module could start with new program
-/// files, and whether settings approval is on. This needs no approval.
+/// files, and whether settings protection is on. This needs no approval.
 pub(super) fn program_check(
     connection: Option<&Path>,
     modules: Vec<subc_control::config::ConfigProgramCheck>,

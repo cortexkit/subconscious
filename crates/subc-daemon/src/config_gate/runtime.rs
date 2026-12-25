@@ -153,6 +153,10 @@ pub struct RuntimeOwner {
     phone_withdrawals: Mutex<phone::PhoneWithdrawals>,
     #[cfg(any(test, feature = "test-support"))]
     os_prompt_policy: std::sync::atomic::AtomicBool,
+    installation: std::sync::OnceLock<super::standard::Installation>,
+    /// The version of `subc.jsonc` that [`Self::adopt_standard_entries`] has
+    /// looked at last, with the approval and the release lists of that time.
+    entries_seen: Mutex<Option<(Digest, u64, Vec<std::path::PathBuf>)>>,
     #[cfg(test)]
     spawn_preflight_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -509,6 +513,9 @@ struct OwnerState {
     retained_plan_files: BTreeMap<Digest, Vec<std::fs::File>>,
     pending_settings_card: Option<(Digest, u64)>,
     open_settings_approval: Option<(Digest, u64, bool)>,
+    /// What was read for the plan that turns Settings protection on without a
+    /// question, just before its approval is published.
+    standard_evidence: Option<(Digest, standard_judge::Evidence)>,
     latest_explicit_settings_request: u64,
     pending_settings_card_reason: Option<String>,
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
@@ -908,6 +915,10 @@ pub struct PreparedPlan {
     programs: program_rows::ProgramRows,
     /// The modules' names for a person, for the texts of the plan view.
     pub(crate) module_names: BTreeMap<String, String>,
+    /// Set for a plan that turns Settings protection on.
+    standard: Option<standard_judge::Judgement>,
+    /// Set for a plan that may only change which modules this computer runs.
+    evidence: Option<standard_judge::Evidence>,
     pub candidate: CapturedConfiguration,
     pub bases: BTreeMap<String, ConfigView>,
     pub base_schemas: BTreeMap<String, subc_config::Schema>,
@@ -1034,12 +1045,16 @@ mod program_check;
 #[path = "service_release.rs"]
 mod service_release;
 pub use program_check::refused_by_list;
+#[path = "module_set.rs"]
+pub(super) mod module_set;
 #[path = "program_plan.rs"]
 mod program_plan;
 #[path = "program_rows.rs"]
 mod program_rows;
 #[path = "release_settings.rs"]
 mod release_settings;
+#[path = "standard_judge.rs"]
+pub(crate) mod standard_judge;
 pub(crate) use release_settings::carried_settings;
 #[path = "settings.rs"]
 pub(crate) mod settings;
@@ -1237,6 +1252,7 @@ impl RuntimeOwner {
                 retained_plan_files: BTreeMap::new(),
                 pending_settings_card: None,
                 open_settings_approval: None,
+                standard_evidence: None,
                 latest_explicit_settings_request: 0,
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
@@ -1313,6 +1329,8 @@ impl RuntimeOwner {
             phone_withdrawals: Mutex::new(phone::PhoneWithdrawals::default()),
             #[cfg(any(test, feature = "test-support"))]
             os_prompt_policy: std::sync::atomic::AtomicBool::new(false),
+            installation: std::sync::OnceLock::new(),
+            entries_seen: Mutex::new(None),
             #[cfg(test)]
             spawn_preflight_hook: Mutex::new(None),
             #[cfg(test)]
@@ -1847,6 +1865,21 @@ impl RuntimeOwner {
             .capture_modules(&Self::declarations(state)?, modules)
     }
 
+    /// Read again what a plan of this kind was made from.
+    fn capture_reviewed(
+        &self,
+        state: &mut OwnerState,
+        kind: PlanKind,
+        modules: &BTreeSet<String>,
+    ) -> Result<CapturedConfiguration> {
+        if kind == PlanKind::Stamp {
+            // Such a plan covers everything, and leaves out a settings file that
+            // its module refuses. Any other capture fails at that file.
+            return self.capturer.capture_stamp(&Self::declarations(state)?);
+        }
+        self.capture_modules(state, modules)
+    }
+
     fn check_authority(state: &mut OwnerState, recovery: bool) -> Result<()> {
         if let Err(error) = state.store.check() {
             return if recovery
@@ -2203,6 +2236,8 @@ impl RuntimeOwner {
             settings_users: None,
             programs: Default::default(),
             module_names: Default::default(),
+            standard: None,
+            evidence: None,
             candidate,
             bases,
             base_schemas,
@@ -2291,7 +2326,7 @@ impl RuntimeOwner {
         } else if let Some(projects) = &project_plan {
             self.capture_with_project_context(state, &prepared.touched_modules, &projects.context)
         } else {
-            self.capture_modules(state, &prepared.touched_modules)
+            self.capture_reviewed(state, prepared.kind, &prepared.touched_modules)
         }
         .map_err(|_| GateError::stale())?;
         if prepared.settings_users.is_none() && prepared.programs.module.is_none() {
@@ -2517,6 +2552,8 @@ impl RuntimeOwner {
         let daemon_fields = prepared.daemon_review_fields()?;
         let refusals = prepared.daemon_capture_refusals();
         let programs = std::mem::take(&mut prepared.programs);
+        let standard = prepared.standard.take();
+        let evidence = prepared.evidence.take();
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2559,6 +2596,11 @@ impl RuntimeOwner {
         view.skipped = project_skips;
         view.programs = programs.approved;
         view.program_changes = programs.changes;
+        if let Some(standard) = standard {
+            view.standard = Some(standard.not_standard.is_empty() && view.refusals.is_empty());
+            view.not_standard = standard.not_standard;
+            view.safety_level = standard.safety_level;
+        }
         if !file_summary.is_empty() {
             let fields = &view.plan.changeset.fields;
             for file in &mut file_summary {
@@ -2591,6 +2633,13 @@ impl RuntimeOwner {
             plan.program_module = programs.module;
             plan.view.skipped.clone_from(&view.skipped);
             plan.view.programs.clone_from(&view.programs);
+            plan.view.standard = view.standard;
+            plan.view.not_standard.clone_from(&view.not_standard);
+            plan.view.safety_level = view.safety_level;
+            if let Some(evidence) = evidence.filter(|_| view.refusals.is_empty()) {
+                view.module_set = self.module_set(store, &plan.snapshot, &evidence);
+                plan.view.module_set.clone_from(&view.module_set);
+            }
             plan.view.program_changes.clone_from(&view.program_changes);
             plan.view
                 .settings_file_change
@@ -2722,7 +2771,8 @@ impl RuntimeOwner {
         } else if let Some(capture) = &projects {
             self.capture_with_project_context(&mut state, &modules, capture)
         } else {
-            self.capture_modules(&mut state, &modules)
+            let kind = state.gate.plans[digest].kind;
+            self.capture_reviewed(&mut state, kind, &modules)
         }
         .map_err(|_| GateError::stale())?;
         if let Some(capture) = projects {
@@ -2902,7 +2952,8 @@ impl RuntimeOwner {
             } else if let Some(capture) = &project_capture {
                 self.capture_with_project_context(&mut state, &modules, capture)
             } else {
-                self.capture_modules(&mut state, &modules)
+                let kind = state.gate.plans[&digest].kind;
+                self.capture_reviewed(&mut state, kind, &modules)
             }
             .map_err(|_| {
                 if project_capture.is_some() {
@@ -2930,6 +2981,10 @@ impl RuntimeOwner {
                 return Err(error);
             }
         };
+        if let Err(error) = self.still_standard(&mut state, attempt, &digest, &current) {
+            state.gate.cancel_attempt(attempt);
+            return Err(error);
+        }
         let facts = state.with_desktop_view(&digest, facts);
         self.drain_canceled_approvals(&mut state);
         self.drain_disconnections(&mut state);

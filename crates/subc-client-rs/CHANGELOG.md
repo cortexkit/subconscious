@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.27
+
+- `PermissionSetupResolveReply` (from `subc-control` 0.52.20) has `app_path()`: the folder of the macOS app around the program that a person drags into System Settings, or `None` for a plain program file.
+
 ## 0.52.26
 
 - `confirm_operator` and the other confirmations wait 295 seconds instead of 290, so that the service's answer that nobody answered arrives before they give up. They returned `ConnectionLost`.
@@ -16,6 +20,7 @@
 - Add `SubcConsumer::config_plan_program`: a plan that approves the changed program files of one module and nothing else. They are in `program_changes` of its view.
 - Add `SubcConsumer::config_program_check`: whether modules could start with program files that aren't installed yet. With no modules in the request it only tells whether settings approval is on.
 - `ConfigStatus` has `approval`: whether settings approval is on, since when, and how a person confirmed that.
+- Export `ConfigDifference` and `ConfigModuleSet`, the rows and names in the new members `not_standard` and `module_set` of `ConfigPlanView`.
 
 ## 0.52.23
 

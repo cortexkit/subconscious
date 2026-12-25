@@ -15,7 +15,7 @@ use subc_transport::{
 
 /// Tests keep scratch and socket names short: a macOS Unix socket path must be
 /// shorter than 104 bytes, and CI scratch roots already use most of that.
-fn script(
+pub(super) fn script(
     connection: &Path,
     socket: &Path,
     handler: impl FnOnce(tokio::net::UnixStream) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
@@ -71,7 +71,7 @@ fn script(
     })
 }
 
-async fn exchange(
+pub(super) async fn exchange(
     stream: &mut tokio::net::UnixStream,
     expected: Value,
     ty: FrameType,

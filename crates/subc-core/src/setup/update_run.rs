@@ -35,7 +35,7 @@ mod recorder;
 mod tests;
 mod worker;
 
-pub use follow::{follow, refuse, Refusal};
+pub use follow::{follow, refuse, wait_until_gone, Refusal};
 pub use recorder::{AppState, Outcome, Recorder};
 pub use worker::{answer_starter, start_worker, Started};
 
@@ -122,6 +122,8 @@ struct State {
     last_prompt: Option<PromptEvent>,
     /// It first has to finish or undo what an earlier command left.
     recovering: bool,
+    /// This run turned settings protection on.
+    protected: bool,
 }
 
 impl UpdateRun {
@@ -178,6 +180,7 @@ impl UpdateRun {
                 phase: None,
                 last_prompt: None,
                 recovering: false,
+                protected: false,
             }),
         })))))
     }
@@ -297,6 +300,9 @@ impl UpdateRun {
             "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
         });
         name_waiting(&mut upgrade, &outcome.needs_approval);
+        if self.state().protected {
+            upgrade["settings_protection"] = json!({"state": "on"});
+        }
         self.write(
             "end",
             json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": upgrade}),
@@ -316,6 +322,11 @@ impl UpdateRun {
         }
         self.nothing_changed(unchanged_reason(app_refused.is_some()));
         self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
+    }
+
+    /// Say at the end that this run turned settings protection on.
+    pub fn turned_protection_on(&self) {
+        self.state().protected = true;
     }
 
     /// Whether this run is still busy with what an earlier command left.
@@ -423,7 +434,12 @@ impl UpdateRun {
     /// report.
     pub fn stop_unplanned(&self, code: &str, detail: &str) {
         let retry = code == "offline";
-        self.stop(code, plan_error_sentence(code), retry, Some(detail));
+        self.stop(
+            code,
+            &plan_error_sentence(code, detail),
+            retry,
+            Some(detail),
+        );
     }
 
     /// Write a line to the log that the run names. It may be technical.

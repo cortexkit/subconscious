@@ -66,10 +66,12 @@ async fn scripted(
 fn config_fleet_parses_optional_module_and_has_help() {
     assert!(matches!(
         super::super::parse(&["fleet".into()]).unwrap(),
-        Command::Config(Request::FleetStatus { module_id: None })
+        Command::Config(super::super::Action::Ask(Request::FleetStatus {
+            module_id: None
+        }))
     ));
     assert!(
-        matches!(super::super::parse(&["fleet".into(), "a".into()]).unwrap(), Command::Config(Request::FleetStatus { module_id: Some(id) }) if id == "a")
+        matches!(super::super::parse(&["fleet".into(), "a".into()]).unwrap(), Command::Config(super::super::Action::Ask(Request::FleetStatus { module_id: Some(id) })) if id == "a")
     );
     assert!(super::super::parse(&["fleet".into(), "a".into(), "b".into()]).is_err());
     assert!(super::super::HELP.contains("ck config fleet [<module>]"));

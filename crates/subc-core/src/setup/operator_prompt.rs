@@ -1,6 +1,7 @@
 //! What an administrator has to allow once on Linux: the per-user rule for
-//! "Verify it's you", and the setting without which Alfonso isn't recognized
-//! ([`super::app_protection`]). One password is enough for both.
+//! "Verify it's you", the setting without which Alfonso isn't recognized
+//! ([`super::app_protection`]), and the packages that a module needs
+//! ([`super::setup_steps`]). One password is enough for all of them.
 
 use std::io;
 
@@ -12,7 +13,10 @@ use subc_control::operator_prompt::OperatorPromptState;
 use subc_presence::polkit::RuleState;
 
 #[cfg(target_os = "linux")]
-use super::app_protection::{self, Changed, Protection};
+use super::app_protection::{self, Protection};
+#[cfg(target_os = "linux")]
+use super::setup_steps::{self, Needed};
+use super::setup_steps::{Outcome, Step};
 
 /// CortexKit's two files outside the person's own folders.
 #[cfg(target_os = "linux")]
@@ -31,13 +35,23 @@ pub(super) fn left_behind() -> Option<String> {
         .into_iter()
         .filter(|file| app_protection::is_there(file))
         .collect();
-    (!files.is_empty()).then(|| {
+    let ours = (!files.is_empty()).then(|| {
         format!(
             "Kept for an administrator to remove: {}. Run: sudo rm {}",
             files.join(" and "),
             files.join(" ")
         )
-    })
+    });
+    let packages = setup_steps::left_behind();
+    match (ours, packages) {
+        // The command stands at the end, so that it can be copied.
+        (Some(ours), Some(packages)) => Some(format!(
+            "Kept, because other programs may use it: {packages}. {ours}"
+        )),
+        (ours, packages) => ours.or_else(|| {
+            packages.map(|packages| format!("Kept, because other programs may use it: {packages}"))
+        }),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -101,6 +115,32 @@ pub fn missing() -> Option<Missing> {
     None
 }
 
+/// What is missing for a person who typed `ck setup operator-prompt`. Unlike
+/// [`missing`], this also counts an older rule that still asks at the computer's own
+/// screen, so that the command replaces it.
+pub fn missing_for_the_command() -> Option<Missing> {
+    #[cfg(feature = "test-support")]
+    if let Ok(state) = std::env::var("CK_TEST_OPERATOR_PROMPT") {
+        return scripted(&state);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let rule = subc_presence::polkit::rule_state(subc_os::effective_uid());
+        let prompt = subc_daemon::operator_prompt::read();
+        if rule == RuleState::Current && prompt.state == OperatorPromptState::Ready {
+            return None;
+        }
+        Some(Missing {
+            rule: rule != RuleState::Current,
+            outdated: rule == RuleState::Outdated,
+            password_unknown: rule != RuleState::Current && subc_presence::password_is_unknown(),
+            prompt,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[cfg(any(target_os = "linux", feature = "test-support", test))]
 fn needed(missing: bool, outdated: bool, prompt: OperatorPrompt) -> Option<Missing> {
     let blocked = prompt.state == OperatorPromptState::NotPossible;
@@ -139,12 +179,31 @@ impl std::fmt::Display for InstallError {
 }
 
 /// What the administrator's password is needed for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// Install the rule for this account, or replace the one that is there.
     pub rule: bool,
     /// Keep other programs from changing a running one, now and after a restart.
     pub app_protection: bool,
+    /// Install the packages of this step.
+    pub step: Option<&'static Step>,
+}
+
+impl Work {
+    pub fn is_empty(&self) -> bool {
+        !self.rule && !self.app_protection && self.step.is_none()
+    }
+}
+
+/// What happens after the password. Installing a package can take minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// The password was right, and the packages are being installed.
+    Installing,
+    /// Another program installs something. The script waits until it is done.
+    Waiting,
+    /// Nothing new for some seconds.
+    Still,
 }
 
 #[cfg(target_os = "linux")]
@@ -154,17 +213,27 @@ impl Work {
     /// else that this program could write. So the script starts with a comment that
     /// this text ends, and each text has 37 characters.
     fn in_the_window(self) -> &'static str {
-        match (self.rule, self.app_protection) {
-            (true, false) => "CortexKit's question: Verify it's you",
-            (true, true) => "Verify it's you, and Alfonso's window",
-            (false, _) => "what Alfonso needs to show its window",
+        match (self.rule, self.app_protection, self.step.is_some()) {
+            (true, false, false) => "CortexKit's question: Verify it's you",
+            (true, true, false) => "Verify it's you, and Alfonso's window",
+            (false, _, false) => "what Alfonso needs to show its window",
+            (true, false, true) => "Verify it's you, and commands' limits",
+            (true, true, true) => "the three things that you just chose.",
+            (false, true, true) => "Alfonso's window and commands' limits",
+            (false, false, true) => "the limits for your Fonsos' commands.",
         }
     }
 }
 
 /// Do it with one question for the password. Success says only that Linux let
-/// it happen: look again with [`missing`] and `app_protection::after_change`.
-pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallError> {
+/// it happen: look again with [`missing`], `app_protection::after_change` and
+/// `setup_steps::Needed::proof`. The packages' own end is in the result, so that
+/// a missing network doesn't hide what else was done.
+pub fn install(
+    administrator: Administrator,
+    work: Work,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Option<Outcome>, InstallError> {
     #[cfg(feature = "test-support")]
     if let Ok(result) = std::env::var("CK_TEST_OPERATOR_PROMPT_INSTALL") {
         return match result.as_str() {
@@ -174,18 +243,27 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) |= work.rule;
                 #[cfg(target_os = "linux")]
-                if work.app_protection && result == "ok" {
+                {
                     // The real script, in the folder that the test gave.
-                    let root = std::env::var_os("CK_TEST_SYSTEM_ROOT")
-                        .expect("the setting is off only in a test's own folder");
-                    let status = std::process::Command::new("/bin/sh")
-                        .args(["-c", app_protection::SCRIPT, "sh", "", ""])
-                        .args(app_protection::script(root.as_ref()))
-                        .status()
-                        .expect("sh runs");
-                    assert!(status.success());
+                    let protect = work.app_protection && result == "ok";
+                    if !protect && work.step.is_none() {
+                        return Ok(None);
+                    }
+                    let root = app_protection::root().expect("a test's own folder");
+                    let mut command = std::process::Command::new("/bin/sh");
+                    command.args(["-c", app_protection::SCRIPT, "sh", "", ""]);
+                    let work = Work {
+                        app_protection: protect,
+                        ..work
+                    };
+                    command.args(later_arguments(work, &root));
+                    administrator.run(command, work, progress)
                 }
-                Ok(())
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = (administrator, progress);
+                    Ok(None)
+                }
             }
             "closed" => Err(InstallError::Closed),
             other => Err(InstallError::Failed(other.into())),
@@ -194,8 +272,8 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
     #[cfg(target_os = "linux")]
     {
         let uid = rustix::process::getuid().as_raw();
-        if !work.rule && !work.app_protection {
-            return Ok(());
+        if work.is_empty() {
+            return Ok(None);
         }
         let rule = if work.rule {
             subc_presence::polkit::action_xml(uid)
@@ -206,20 +284,31 @@ pub fn install(administrator: Administrator, work: Work) -> Result<(), InstallEr
         command
             .args(["/bin/sh", "-c", app_protection::SCRIPT, "sh"])
             .arg(rule)
-            .arg(subc_presence::polkit::action_path(uid));
-        if work.app_protection {
-            command.args(app_protection::script("/".as_ref()));
-        } else {
-            command.args(["", "", ""]);
-        }
-        command.arg(work.in_the_window());
-        administrator.run(command)
+            .arg(subc_presence::polkit::action_path(uid))
+            .args(later_arguments(work, "/".as_ref()));
+        administrator.run(command, work, progress)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (administrator, work);
-        Ok(())
+        let _ = (administrator, work, progress);
+        Ok(None)
     }
+}
+
+/// The script's arguments behind the rule for "Verify it's you".
+#[cfg(target_os = "linux")]
+fn later_arguments(work: Work, root: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut arguments = if work.app_protection {
+        app_protection::script(root).to_vec()
+    } else {
+        vec![std::ffi::OsString::new(); 3]
+    };
+    match work.step {
+        Some(step) => arguments.extend(step.arguments(root)),
+        None => arguments.extend(vec![std::ffi::OsString::new(); 6]),
+    }
+    arguments.push(work.in_the_window().into());
+    arguments
 }
 
 #[cfg(target_os = "linux")]
@@ -237,22 +326,74 @@ impl Administrator {
         }
     }
 
-    fn run(self, mut command: std::process::Command) -> Result<(), InstallError> {
+    /// Wait for the command, however long it takes. The script itself limits what can
+    /// be ended without harm; ending a package manager in the middle of its work
+    /// would do more damage than waiting for it.
+    fn run(
+        self,
+        mut command: std::process::Command,
+        work: Work,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Option<Outcome>, InstallError> {
+        use std::{
+            io::BufRead,
+            process::Stdio,
+            sync::mpsc::{self, RecvTimeoutError},
+        };
         let name = match self {
             Self::Terminal => "sudo",
             Self::Window => "pkexec",
         };
-        let status = if self == Self::Window {
-            // The setup stream owns stdin and stdout.
-            command
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .status()
-        } else {
-            command.status()
+        if self == Self::Window {
+            // The setup stream owns stdin.
+            command.stdin(Stdio::null());
         }
-        .map_err(|error| InstallError::Failed(format!("could not start {name}: {error}")))?;
-        administrator_result(self, name, status.code(), &status.to_string())
+        // `sudo` asks on the terminal itself, so its question still appears.
+        let mut child = command
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| InstallError::Failed(format!("could not start {name}: {error}")))?;
+        let output = child.stdout.take().expect("stdout is piped");
+        let mut outcome = work.step.map(|_| Outcome::Failed);
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(output).split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut installing = false;
+        loop {
+            let line = match lines.recv_timeout(std::time::Duration::from_secs(3)) {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) => {
+                    if installing {
+                        progress(Progress::Still);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            match line.split_once(' ').unwrap_or((&line, "")) {
+                ("installing", "") => {
+                    installing = true;
+                    progress(Progress::Installing);
+                }
+                ("waiting", "") => progress(Progress::Waiting),
+                ("put", what) => setup_steps::remember(what),
+                ("log", text) => super::presentation::log(text),
+                ("result", word) => outcome = Some(Outcome::from_script(word)),
+                _ => {}
+            }
+        }
+        let status = child
+            .wait()
+            .map_err(|error| InstallError::Failed(format!("could not wait for {name}: {error}")))?;
+        administrator_result(self, name, status.code(), &status.to_string())?;
+        Ok(outcome)
     }
 }
 
@@ -309,7 +450,7 @@ fn scripted(state: &str) -> Option<Missing> {
 #[cfg(target_os = "linux")]
 const NOT_RUN: &str = "nothing has changed yet. Without a terminal, this command only prints what an administrator has to run. In a terminal, it asks for the administrator's password and does it.";
 
-/// What Alfonso needs, and what changes besides. Every way to set it up says it.
+/// What Alfonso needs, and what changes besides.
 pub const APP_PROTECTION_WHY: &str = "Other programs on this computer may change a running one. Alfonso only works when that's off. Without it, its window stays empty.";
 /// For a terminal.
 pub const APP_PROTECTION_EFFECT: &str =
@@ -328,117 +469,100 @@ pub fn app_protection_result(changed: &super::app_protection::Changed) -> String
     }
 }
 
-/// `ck setup operator-prompt`. Interactive sudo inherits the terminal. Scripts
-/// get the complete policy and command instead, and an error, so that nobody takes
-/// the printed commands for done; no password prompt or privileged mutation happens
-/// unseen.
-pub fn run(uninstall: bool, interactive: bool) -> io::Result<()> {
+/// Whether Alfonso is there and other programs may change it.
+pub fn app_protection_state() -> super::app_protection::Protection {
+    use super::app_protection::{app_is_installed, read, Protection};
+    if app_is_installed() {
+        read()
+    } else {
+        Protection::On
+    }
+}
+
+/// `ck setup operator-prompt` without a terminal: the complete policy and commands,
+/// and an error, so that nobody takes the printed commands for done. No password
+/// prompt or privileged mutation happens unseen. In a terminal, the command shows
+/// Setup's own page instead.
+pub fn print_commands() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        let uid = rustix::process::getuid().as_raw();
-        if uninstall {
-            return remove(uid, interactive);
-        }
-        let destination = subc_presence::polkit::action_path(uid);
-        let before = subc_presence::polkit::rule_state(uid);
-        let protection = if app_protection::app_is_installed() {
-            app_protection::read()
-        } else {
-            Protection::On
-        };
-        let mut work = Work {
-            rule: before != RuleState::Current,
-            app_protection: protection == Protection::Off,
-        };
-        if !interactive && (work.rule || work.app_protection) {
+        let missing = missing_for_the_command();
+        let rule = missing.as_ref().is_some_and(|missing| missing.rule);
+        let protection = app_protection_state();
+        let needed = setup_steps::find();
+        if rule || protection == Protection::Off || needed.is_some() {
             println!(
                 "# Run these commands as this user. sudo asks for the administrator's password."
             );
-            if work.rule {
-                if subc_presence::password_is_unknown() {
+            if rule {
+                if missing.is_some_and(|missing| missing.password_unknown) {
                     println!("# {PASSWORD_CONDITION}");
                 }
-                print!("{}", administrator_script(uid, false));
+                print!(
+                    "{}",
+                    administrator_script(rustix::process::getuid().as_raw(), false)
+                );
             }
-            if work.app_protection {
+            if protection == Protection::Off {
                 println!("# {APP_PROTECTION_WHY}\n# {APP_PROTECTION_EFFECT}");
                 println!("{}", app_protection::administrator_command());
             }
+            if let Some(Needed { step, .. }) = needed {
+                println!("# {LIMITS_WHY}");
+                for command in step.administrator_commands() {
+                    println!("{command}");
+                }
+            }
             return Err(io::Error::other(NOT_RUN));
         }
-        if work.app_protection {
-            println!("{APP_PROTECTION_WHY}\n{APP_PROTECTION_EFFECT}");
-            work.app_protection = wants_it(&mut io::stdin().lock(), &mut io::stdout().lock())?;
-            if !work.app_protection {
-                println!("Alfonso won't work on this computer until you change that.");
-            }
-        }
-        if work.rule {
-            println!("Installing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
-            if subc_presence::password_is_unknown() {
-                println!("{PASSWORD_CONDITION}");
-            }
-        } else {
-            println!("Verify it's you is already set up: {destination}");
-            if work.app_protection {
-                println!("Changing the setting needs administrator rights once. sudo may ask for your password.");
-            }
-        }
-        install(Administrator::Terminal, work)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        if work.rule {
-            println!(
-                "Verify it's you policy {}: {destination}",
-                if before == RuleState::Outdated {
-                    "replaced"
-                } else {
-                    "installed"
-                }
-            );
-        }
-        // The rule alone doesn't help an account that has no password.
-        if let Some(missing) = missing() {
-            println!("{}", missing.prompt.message);
-        }
-        if protection == Protection::Unavailable {
-            println!("{NO_APP_PROTECTION}");
-        }
-        if work.app_protection {
-            let changed = app_protection::after_change();
-            let result = format!("Alfonso: {}.", app_protection_result(&changed));
-            if changed != Changed::Lasting {
-                return Err(io::Error::other(result));
-            }
-            println!("{result}");
+        for line in nothing_to_install() {
+            println!("{line}");
         }
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (uninstall, interactive);
         println!("Verify it's you needs no setup on this platform.");
         Ok(())
     }
 }
 
+/// What `ck setup operator-prompt` says when an administrator can't help, or doesn't
+/// have to.
+pub fn nothing_to_install() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let destination = subc_presence::polkit::action_path(subc_os::effective_uid());
+        let mut lines = vec![format!("Verify it's you is already set up: {destination}")];
+        // The rule alone doesn't help an account that has no password.
+        lines.extend(missing().map(|missing| missing.prompt.message));
+        if app_protection_state() == Protection::Unavailable {
+            lines.push(NO_APP_PROTECTION.into());
+        }
+        lines
+    }
+    #[cfg(not(target_os = "linux"))]
+    vec!["Verify it's you needs no setup on this platform.".into()]
+}
+
+/// `ck setup operator-prompt --uninstall`.
+pub fn uninstall(interactive: bool) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return remove(rustix::process::getuid().as_raw(), interactive);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = interactive;
+        println!("Verify it's you needs no setup on this platform.");
+        Ok(())
+    }
+}
+
+/// What a computer without bubblewrap means, in the words of Setup's page.
+pub const LIMITS_WHY: &str = "Without bubblewrap, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.";
+
 /// Alfonso is there, and nothing on this computer can make the service
 /// recognize it.
 pub const NO_APP_PROTECTION: &str = "CortexKit can't recognize Alfonso on this computer, because its Linux kernel can't keep other programs from changing a running one.";
-
-/// Enter means yes: the person typed the command that does it.
-#[cfg(target_os = "linux")]
-fn wants_it(input: &mut impl io::BufRead, output: &mut impl io::Write) -> io::Result<bool> {
-    write!(output, "Do it now? [Y/n] ")?;
-    output.flush()?;
-    let mut answer = String::new();
-    if input.read_line(&mut answer)? == 0 {
-        return Ok(false);
-    }
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "" | "y" | "yes"
-    ))
-}
 
 #[cfg(target_os = "linux")]
 fn remove(uid: u32, interactive: bool) -> io::Result<()> {
@@ -454,7 +578,7 @@ fn remove(uid: u32, interactive: bool) -> io::Result<()> {
     let mut command = Administrator::Terminal.command();
     command.args(["rm", "-f", "--"]).args(&files);
     Administrator::Terminal
-        .run(command)
+        .run(command, Work::default(), &mut |_| {})
         .map_err(|error| io::Error::other(error.to_string()))?;
     println!("Verify it's you policy removed: {}", files[0]);
     if setting {
@@ -462,6 +586,9 @@ fn remove(uid: u32, interactive: bool) -> io::Result<()> {
             "The setting for Alfonso is removed, too: {}. It ends with the next restart.",
             files[1]
         );
+    }
+    if let Some(packages) = setup_steps::left_behind() {
+        println!("Kept, because other programs may use it: {packages}.");
     }
     Ok(())
 }
@@ -491,6 +618,7 @@ mod missing_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use super::super::app_protection::Changed;
     use super::*;
 
     #[test]
@@ -519,23 +647,46 @@ mod tests {
     /// name only the program, `/bin/sh`.
     #[test]
     fn the_password_window_says_who_asks_and_why() {
-        for (rule, app_protection, reason) in [
-            (true, false, "CortexKit's question: Verify it's you"),
-            (true, true, "Verify it's you, and Alfonso's window"),
-            (false, true, "what Alfonso needs to show its window"),
+        let step = Needed::sample("ID=ubuntu\nVERSION_ID=24.04").step;
+        for (rule, app_protection, step, reason) in [
+            (true, false, None, "CortexKit's question: Verify it's you"),
+            (true, true, None, "Verify it's you, and Alfonso's window"),
+            (false, true, None, "what Alfonso needs to show its window"),
+            (
+                true,
+                false,
+                Some(step),
+                "Verify it's you, and commands' limits",
+            ),
+            (
+                true,
+                true,
+                Some(step),
+                "the three things that you just chose.",
+            ),
+            (
+                false,
+                true,
+                Some(step),
+                "Alfonso's window and commands' limits",
+            ),
+            (
+                false,
+                false,
+                Some(step),
+                "the limits for your Fonsos' commands.",
+            ),
         ] {
             let work = Work {
                 rule,
                 app_protection,
+                step,
             };
-            let command = [
-                "/bin/sh",
-                "-c",
-                app_protection::SCRIPT,
-                "sh",
-                work.in_the_window(),
-            ]
-            .join(" ");
+            let mut command = format!("/bin/sh -c {} sh", app_protection::SCRIPT);
+            for argument in later_arguments(work, "/".as_ref()) {
+                command.push(' ');
+                command.push_str(argument.to_str().unwrap());
+            }
             let shown = format!("{} ... {}", &command[..38], &command[command.len() - 37..]);
             assert_eq!(
                 shown,
@@ -544,19 +695,26 @@ mod tests {
         }
     }
 
+    /// The words for the password window stand behind the packages' arguments and
+    /// must not be taken for one of them.
     #[test]
-    fn enter_means_yes_and_everything_unclear_means_no() {
-        for (typed, expected) in [
-            ("\n", true),
-            ("y\n", true),
-            ("Yes\n", true),
-            ("n\n", false),
-            ("maybe\n", false),
-            ("", false),
-        ] {
-            let answer = wants_it(&mut typed.as_bytes(), &mut Vec::new()).unwrap();
-            assert_eq!(answer, expected, "{typed:?}");
-        }
+    fn without_a_step_the_script_installs_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let value = root.path().join("proc/sys/kernel/yama/ptrace_scope");
+        std::fs::create_dir_all(value.parent().unwrap()).unwrap();
+        std::fs::write(&value, "0\n").unwrap();
+        let work = Work {
+            app_protection: true,
+            ..Work::default()
+        };
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", app_protection::SCRIPT, "sh", "", ""])
+            .args(later_arguments(work, root.path()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(value).unwrap(), "1\n");
     }
 
     #[test]

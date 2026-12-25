@@ -369,8 +369,11 @@ async function buildEntry(
     const program = mainProgram(parsed);
     let verified = await readVerifiedAsset(options.storage, cacheKey, expected);
     // A remembered archive without the required checksum was read under another
-    // program name, so it is read again.
-    if (!verified || (program.required && verified.executableSha256 === undefined)) {
+    // program name, so it is read again. So is one that was read before the
+    // program was looked for in apps.
+    const missesProgram = verified?.executableSha256 === undefined &&
+      (program.required || (program.app !== "ignored" && verified?.appsRead !== true));
+    if (!verified || missesProgram) {
       if (asset.size > MAX_ARCHIVE_BYTES) {
         // Streaming bounds memory; this separate cap bounds one attempt's work.
         refuse(refusals, spec.id, release.tag_name, asset.name, "asset_too_large");
@@ -394,18 +397,25 @@ async function buildEntry(
       const member = await zipMemberDigestFromSource(
         rangedZipSource(env, fetchFn, asset, hashed.bytes),
         program.path,
+        program.app,
       );
       const executableSha256 = member.sha256;
-      if (program.required && executableSha256 === undefined) {
+      if ((program.required || member.app) && executableSha256 === undefined) {
+        // The service recognises a program in an app only by this checksum, and
+        // setup refuses an app without its program or around one that must be plain.
         refuse(refusals, spec.id, release.tag_name, asset.name,
           member.complete ? "program_missing" : "program_unreadable");
         return null;
+      }
+      if (program.app !== "ignored" && executableSha256 === undefined) {
+        console.warn(`no program found: component=${spec.id} tag=${release.tag_name} asset=${asset.name}`);
       }
       verified = {
         schema: 1,
         sha256: hashed.sha256,
         bytes: hashed.bytes,
         ...(executableSha256 === undefined ? {} : { executableSha256 }),
+        ...(program.app !== "ignored" ? { appsRead: true } : {}),
       };
       // Persist each archive before starting another. A replacement has another
       // key, so an interrupted attempt can resume without trusting stale bytes.
@@ -511,6 +521,8 @@ interface VerifiedAsset {
   schema: 1;
   sha256: string;
   executableSha256?: string;
+  /** The program was looked for in apps as well. */
+  appsRead?: boolean;
   bytes: number;
 }
 

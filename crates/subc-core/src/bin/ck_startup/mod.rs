@@ -1,4 +1,4 @@
-use std::{env, path::Path, sync::Arc, time::Duration};
+use std::{env, io::IsTerminal, path::Path, sync::Arc, time::Duration};
 
 use ck_ui::{model::ServiceStatus, RunExit};
 
@@ -32,9 +32,14 @@ pub(super) fn print_not_set_up_json() {
     );
 }
 
-/// What the system needs before `ck` reads a key or changes an app; today only
-/// macOS does. No step may stop `ck`: most commands work without them.
+/// What `ck` settles before its first output, and what the system needs before
+/// `ck` reads a key or changes an app; only macOS needs something. No step may
+/// stop `ck`: most commands work without them.
 pub(super) fn prepare(argv: &[std::ffi::OsString]) {
+    // Output to a file or another program keeps its usual characters.
+    if std::io::stdout().is_terminal() {
+        ck_ui::glyphs::choose_for_terminal();
+    }
     #[cfg(target_os = "macos")]
     {
         // The install script hands setup /dev/tty.
@@ -52,21 +57,43 @@ pub(super) fn prepare(argv: &[std::ffi::OsString]) {
 /// and an app is there already. See `subc_os::answer_for_itself`.
 #[cfg(target_os = "macos")]
 fn may_change_apps(argv: &[std::ffi::OsString]) -> bool {
+    changes_apps(argv)
+        && setup::data_directory().is_ok_and(|data| data.join("apps").is_dir())
+        // Under its own identity, a `ck` on another disk would lose the
+        // terminal's permission to read that disk.
+        && env::current_exe().is_ok_and(|program| !program.starts_with("/Volumes"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn changes_apps(argv: &[std::ffi::OsString]) -> bool {
     let command = argv
         .iter()
         .skip(1)
         .find(|argument| !argument.to_string_lossy().starts_with('-'));
     // `ck` alone can go on with setup or an update.
-    let changes = command.is_none_or(|command| {
+    command.is_none_or(|command| {
         ["setup", "upgrade", "app", "daemon", "doctor"]
             .iter()
             .any(|name| command == name)
-    });
-    changes
-        && setup::data_directory().is_ok_and(|data| data.join("apps").is_dir())
-        // Under its own identity, a `ck` on another disk would lose the
-        // terminal's permission to read that disk.
-        && env::current_exe().is_ok_and(|program| !program.starts_with("/Volumes"))
+    })
+}
+
+#[test]
+fn setup_answers_for_itself_like_the_update_that_it_can_run() {
+    let changes = |line: &str| {
+        let argv: Vec<_> = line.split(' ').map(std::ffi::OsString::from).collect();
+        changes_apps(&argv)
+    };
+    // Setup runs an update in its own process, and for the desktop app in the
+    // process that the third command stands for.
+    for line in [
+        "ck",
+        "ck setup",
+        "ck upgrade --plan 00 --backup --stream-worker 1-2",
+    ] {
+        assert!(changes(line), "{line}");
+    }
+    assert!(!changes("ck module list"));
 }
 
 fn uses_default_connection(connection: Option<&Path>) -> bool {

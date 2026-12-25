@@ -52,7 +52,9 @@ fn a_journal_with_a_living_writer_is_busy_and_one_without_is_cut_off() {
     let left = unfinished(&root).unwrap().unwrap();
     assert_eq!(left, Unfinished::Busy);
     assert_eq!(left.error().get("plan_digest"), None);
-    drop(lock);
+    // As setup does it. A closed file alone would keep the lock while a program that
+    // another test starts at this moment still has a copy of it.
+    lock.unlock().unwrap();
     assert_eq!(
         unfinished(&root).unwrap().unwrap().code(),
         "recovery_needed"

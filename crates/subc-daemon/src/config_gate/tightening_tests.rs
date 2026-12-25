@@ -426,3 +426,194 @@ async fn approved_tightening_that_loosens_active_settings_prompts() {
     let view = plan(&owner, 2, &[set("/limit", 7)]);
     assert_desktop_prompts(&rig, owner, view, 2).await;
 }
+
+/// `color` and `labels` protect nothing by the approved declaration.
+#[cfg(target_os = "linux")]
+fn with_ordinary_settings(changes: Option<&str>, declare_before: bool) -> (Rig, Arc<RuntimeOwner>) {
+    let mut rig = Rig::new();
+    rig.write_native_program("sleep");
+    let color = |marked: bool| {
+        let mut color = json!({"type":"string", "description":"Color", "default":"blue"});
+        if marked {
+            color["x-ck-guards"] = json!(false);
+        }
+        color
+    };
+    rig.declaration.schema["properties"] = json!({
+        "limit": {"type":"integer", "description":"Limit", "default":20, "x-ck-bound":"raise_only"},
+        "reach": {"type":"integer", "description":"Reach", "default":0},
+        "color": color(declare_before),
+        "labels": {"type":"object", "unevaluatedProperties":false, "patternProperties": {
+            "^[a-z]+$": {"type":"string", "description":"Label", "x-ck-required":false,
+                "x-ck-guards":false}}}
+    });
+    std::fs::write(
+        rig.path.join("cortexkit/a.jsonc"),
+        br#"{"limit":10,"reach":1}"#,
+    )
+    .unwrap();
+    if let Some(changes) = changes {
+        std::fs::write(
+            rig.path.join("cortexkit/daemon.jsonc"),
+            json!({"settings_changes": changes}).to_string(),
+        )
+        .unwrap();
+    }
+    let owner = Arc::new(rig.owner("ordinary-settings"));
+    rig.declare(&owner, 10);
+    let stamp = rig.stamp(&owner);
+    activate(&owner, stamp);
+    owner.set_os_prompt_policy_for_tests();
+    if !declare_before {
+        // A new version calls the setting ordinary, and nobody approved that.
+        rig.declaration.schema["properties"]["color"] = color(true);
+        rig.declare(&owner, 11);
+    }
+    (rig, owner)
+}
+
+#[cfg(target_os = "linux")]
+fn paint(color: &str) -> serde_json::Value {
+    json!({"module_id":"a", "layer":"user", "path":"/color", "set":color})
+}
+
+/// How often a person is asked, and how the approval without a question is
+/// recorded.
+#[cfg(target_os = "linux")]
+async fn checks(
+    changes: Option<&str>,
+    edits: &[serde_json::Value],
+    desktop: bool,
+) -> (usize, Option<String>) {
+    let (rig, owner) = with_ordinary_settings(changes, true);
+    let view = plan(&owner, 1, edits);
+    let (reply, calls) = apply(&rig, owner.clone(), &view, desktop, true).await;
+    let history = owner.history().unwrap().0;
+    let skipped = history
+        .get(1)
+        .and_then(|entry| entry.presence_skipped.clone());
+    // The person who is asked says no.
+    assert_eq!(history.len() == 2, skipped.is_some(), "{reply}");
+    (calls, skipped)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_ordinary_setting_is_saved_in_the_app_without_a_check() {
+    let ordinary = Some("ordinary_settings".to_owned());
+    let label = |action: (&str, serde_json::Value)| {
+        let mut edit = json!({"module_id":"a", "layer":"user", "path":"/labels/team"});
+        edit[action.0] = action.1;
+        edit
+    };
+    for (edits, expected) in [
+        (vec![paint("red")], (0, ordinary.clone())),
+        (vec![label(("set", json!("x")))], (0, ordinary.clone())),
+        // Together with a tightening one.
+        (vec![paint("red"), set("/limit", 12)], (0, ordinary.clone())),
+        (
+            vec![set("/limit", 12)],
+            (0, Some("tightening_only".to_owned())),
+        ),
+        // One setting that guards something makes the whole plan ask.
+        (vec![paint("red"), set("/reach", 2)], (1, None)),
+        (vec![paint("red"), set("/limit", 9)], (1, None)),
+        (vec![set("/reach", 2)], (1, None)),
+    ] {
+        assert_eq!(checks(None, &edits, true).await, expected, "{edits:?}");
+        // From a terminal nothing is saved without a person: a small change
+        // asks, and the others need the review.
+        let (_, skipped) = checks(None, &edits, false).await;
+        assert_eq!(skipped, None, "{edits:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn how_often_an_ordinary_setting_asks_follows_the_persons_choice() {
+    let paint = [paint("red")];
+    let ordinary = Some("ordinary_settings".to_owned());
+    let never = (0, Some("settings_no_prompt".to_owned()));
+    assert_eq!(
+        checks(Some("prompt_loosening"), &paint, true).await,
+        (0, ordinary)
+    );
+    assert_eq!(checks(Some("prompt_always"), &paint, true).await, (1, None));
+    assert_eq!(checks(Some("no_prompt"), &paint, true).await, never);
+    assert_eq!(checks(Some("no_prompt"), &paint, false).await, never);
+    assert_eq!(
+        checks(Some("prompt_always"), &paint, false).await,
+        (1, None)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_new_declaration_cant_call_its_own_setting_ordinary() {
+    let (rig, owner) = with_ordinary_settings(None, false);
+    let view = plan(&owner, 1, &[paint("red")]);
+    assert!(view
+        .field_directions
+        .iter()
+        .all(|row| row.direction != subc_control::config::FieldDirection::Ordinary));
+    let (reply, calls) = apply(&rig, owner.clone(), &view, true, true).await;
+    assert_eq!(calls, 1, "{reply}");
+    assert_eq!(owner.history().unwrap().0.len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_ordinary_setting_with_another_program_asks() {
+    let (rig, owner) = with_ordinary_settings(None, true);
+    let program = rig.path.join("program");
+    let mut bytes = std::fs::read(&program).unwrap();
+    bytes.extend_from_slice(b"another build");
+    std::fs::remove_file(&program).unwrap();
+    std::fs::write(&program, bytes).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        rig.path.join("cortexkit/a.jsonc"),
+        br#"{"limit":10,"reach":1,"color":"red"}"#,
+    )
+    .unwrap();
+    let view = plan(&owner, 1, &[]);
+    let (reply, calls) = apply(&rig, owner.clone(), &view, true, true).await;
+    assert_eq!(calls, 1, "{reply}");
+}
+
+/// A phone gets the same request as for any other setting.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_ordinary_setting_from_a_phone_asks_there() {
+    let (_rig, owner) = with_ordinary_settings(None, true);
+    let label = json!({"module_id":"a", "layer":"user", "path":"/labels/team", "set":"x"});
+    let view = plan(&owner, 1, &[paint("red"), label]);
+    let mut facts = Rig::facts();
+    facts.connection = CLIENT.get();
+    facts.attested_operator_app = false;
+    facts.desktop_app = false;
+    facts.os_prompt_available = false;
+    facts.phone = Some(crate::config_gate::approval::PhoneSurface {
+        module_id: "callosum".into(),
+        connection: 9,
+        spawn_generation: 1,
+        enabled_by_policy: true,
+        opted_in: true,
+        approved_declaration: true,
+        reserved: true,
+        channel_registered: true,
+        program_admitted: true,
+        active_registration: true,
+    });
+    let order = owner.next_settings_request_order();
+    let challenge = owner
+        .begin_approval_inner(&view.digest, &facts, None, Some(order))
+        .unwrap();
+    assert!(matches!(
+        challenge,
+        crate::config_gate::ApplyChallenge::Interactive(ApprovalChallenge::Phone { .. })
+    ));
+}

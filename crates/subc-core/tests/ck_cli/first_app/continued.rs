@@ -178,16 +178,18 @@ fn continued_setup_adds_the_app_to_an_installation_from_the_terminal() {
     install.assert_small_app_can_open();
 }
 
-/// Setup keeps an older service. A part that needs a newer one is left out, and
-/// the person reads what to do about it.
+/// A part needs a newer service than the installed one. The person sees the
+/// update in the plan and agrees to both. This release can't be downloaded, so
+/// setup ends with the reason and hasn't begun.
 #[cfg(not(windows))]
 #[test]
-fn continued_setup_says_which_parts_wait_for_an_update() {
+fn continued_setup_updates_an_older_service_before_it_adds_the_parts() {
     let mc = fixture_archive(Path::new("."), "ck-mc", "ck-mc-alpha.22464bf2", 0);
     let mut install = FirstInstall::new("continued-old-service");
     // Setup asks the installed service for its version.
     write_fixture_daemon(&install.root().join("bin"), "0.17.9");
     let archive = install.archive.clone();
+    let digest = sha256_hex(&fs::read(&install.ck).unwrap());
     install.index = serve_signed_index(|base| {
         let (mut document, mut assets) = setup_index(base, Some(&mc));
         add_app(&mut document, &mut assets, base, &archive);
@@ -195,16 +197,25 @@ fn continued_setup_says_which_parts_wait_for_an_update() {
         let core = &mut document["components"]["core"];
         core["version"] = json!("9999.0.0");
         core["release"] = json!("subc-core-v9999.0.0");
+        core["assets"][host_target()]["ck"] = json!({
+            "url": format!("{base}/ck.zip"), "sha256": CK_ARCHIVE,
+            "executable_sha256": digest, "bytes": 1,
+        });
         (document, assets)
     });
-    let events = install.continue_setup();
-    let note = events
+    let (code, events) = stream(install.small_app());
+    assert_ne!(code, 0, "{events:?}");
+    let question = events
         .iter()
-        .find(|event| event["type"] == "summary_note" && event["kind"] == "text")
+        .find(|event| event["type"] == "question")
         .unwrap_or_else(|| panic!("{events:?}"));
     assert_eq!(
-        note["text"],
-        "Left out because they need a newer CortexKit: Context and Memory Manager. Update CortexKit, then try setup again."
+        question["body"][0],
+        "This computer has CortexKit 0.17.9. Setup updates it to 9999.0.0 first, then goes on."
+    );
+    assert!(
+        events.iter().any(|event| event["type"] == "error"),
+        "{events:?}"
     );
     assert!(!install.root().join("bin/ck-mc").exists());
 }

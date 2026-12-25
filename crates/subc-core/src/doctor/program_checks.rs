@@ -604,6 +604,8 @@ fn record(
                 )
                 .for_module(&id);
                 row.fix = Some(finding.fix().clone());
+                row.setup_command = crate::setup::setup_steps::is_offered(&id, finding)
+                    .then_some(subc_control::operator_prompt::SETUP_COMMAND);
                 pass.findings.push(row);
             }
             pass.modules.push(ModuleCheck {

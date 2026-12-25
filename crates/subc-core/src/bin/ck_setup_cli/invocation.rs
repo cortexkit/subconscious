@@ -175,6 +175,8 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             connection: None,
             level,
             expected_archive: options.expected_archive.as_deref(),
+            updated: None,
+            chosen: None,
         },
     )
     .await
@@ -187,14 +189,18 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             if let Err(error) = stream.enable_log() {
                 eprintln!("could not create the setup log: {error}");
             }
-            presentation::log(error.to_string());
+            let error = error.to_string();
+            presentation::log(&error);
+            let proxy = subc_core::setup::proxy::explained(&error);
+            let notice = |advice: &str| SetupEvent::Notice {
+                line: format!(
+                    "Setup could not continue. {}",
+                    proxy.as_deref().unwrap_or(advice)
+                ),
+            };
             presentation::emit_with_stream(
-                SetupEvent::Notice {
-                    line: "Setup could not continue. See the log, then run ck setup again.".into(),
-                },
-                SetupEvent::Notice {
-                    line: "Setup could not continue. See the log, then try again.".into(),
-                },
+                notice("See the log, then run ck setup again."),
+                notice("See the log, then try again."),
             );
             1
         }

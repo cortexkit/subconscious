@@ -295,6 +295,68 @@ pub(super) fn restore_copy(
     result
 }
 
+/// Replace the bundle at `target` with a copy of `source` in one step, and keep
+/// the replaced one at `aside`. A link that leads into the bundle works at every
+/// moment.
+#[cfg(unix)]
+pub(super) fn exchange_bundle(
+    source: &Path,
+    target: &Path,
+    sha: &str,
+    expected: &Reading,
+    aside: &Path,
+) -> Result<(), String> {
+    let kind = Kind::Bundle;
+    let replaced = expected
+        .digest
+        .as_deref()
+        .ok_or_else(|| error_at(target, "no bundle to replace"))?;
+    let parent = check_parent(target)?;
+    let parent_id = parent_identity(target)?;
+    let scratch = scratch_directory(parent)?;
+    let stage = scratch.join("restore.partial");
+    let result = (|| {
+        durable::parent(&scratch)?;
+        kind.copy(source, &stage, sha, None)?;
+        require_parent(target, &parent_id)?;
+        require_reading(kind, target, expected)?;
+        crate::setup::exchange(&stage, target).map_err(|error| error_at(target, error))?;
+        durable::parent(target)?;
+        durable::parent(&stage)?;
+        set_aside(kind, &stage, aside, replaced)
+    })();
+    let _ = durable::remove_artifact(&scratch);
+    result
+}
+
+/// Replace the link at `target`, which says `link`, with a copy of a plain file
+/// in one step.
+#[cfg(unix)]
+pub(super) fn replace_link(
+    source: &Path,
+    target: &Path,
+    sha: &str,
+    mode: Option<u32>,
+    link: &Path,
+) -> Result<(), String> {
+    let parent = check_parent(target)?;
+    let parent_id = parent_identity(target)?;
+    let scratch = scratch_directory(parent)?;
+    let stage = scratch.join("restore.partial");
+    let result = (|| {
+        durable::parent(&scratch)?;
+        Kind::File.copy(source, &stage, sha, mode)?;
+        require_parent(target, &parent_id)?;
+        if !fs::read_link(target).is_ok_and(|text| text == link) {
+            return Err(error_at(target, "link changed since the revert check"));
+        }
+        subc_os::durable_replace(&stage, target).map_err(|error| error_at(target, error))?;
+        durable::parent(target)
+    })();
+    let _ = durable::remove_artifact(&scratch);
+    result
+}
+
 pub(super) fn scratch_directory(parent: &Path) -> Result<PathBuf, String> {
     for _ in 0..=u16::MAX {
         let name = format!(".ck-window-{:04x}", super::journal::id::suffix());

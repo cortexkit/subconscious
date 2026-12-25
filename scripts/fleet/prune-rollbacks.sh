@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Keep the newest N placement rollbacks per name in the staging directory and
-# unlink the rest, with their .sha256 and .format-versions.json siblings.
+# unlink the rest, with their .sha256 and .format-versions.json siblings. The
+# rollback of a module's macOS app is a folder that holds the app.
 #
 # A rollback is `<name>.rollback-<YYYYMMDD>T<HHMMSS>[Z]` (older placements wrote
 # the stamp without the Z). Stamps sort lexically in time order, so "newest" is
@@ -79,6 +80,11 @@ manifest="$STAGING/rollback-prune-$(date -u +%Y%m%dT%H%M%SZ).manifest"
   echo "# rollback prune $(date -u +%FT%TZ); keep $KEEP newest per name; apply=$APPLY"
   while read -r f; do
     for g in "$f" "$f.sha256" "$f.format-versions.json"; do
+      if [ -d "$g" ]; then
+        # The program's checksum stands for the app; its sidecar names it.
+        echo "$(cut -d' ' -f1 "$f.sha256" 2>/dev/null || echo unknown)  $(($(du -sk "$g" | cut -f1) * 1024))  $g"
+        continue
+      fi
       [ -e "$g" ] && echo "$(shasum -a 256 "$g" | cut -d' ' -f1)  $(stat -f %z "$g" 2>/dev/null || stat -c %s "$g")  $g"
     done
   done < "$list"
@@ -91,6 +97,6 @@ if [ "$APPLY" -ne 1 ]; then
   finished=1
   exit 0
 fi
-while read -r f; do rm -f "$f" "$f.sha256" "$f.format-versions.json"; done < "$list"
+while read -r f; do rm -rf "./$f"; rm -f "$f.sha256" "$f.format-versions.json"; done < "$list"
 echo "unlinked $count rollback(s) and their sidecars"
 finished=1

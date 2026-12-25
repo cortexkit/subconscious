@@ -647,6 +647,8 @@ impl RuntimeOwner {
             settings_users: None,
             programs: Default::default(),
             module_names: Default::default(),
+            standard: None,
+            evidence: None,
             candidate,
             bases,
             base_schemas,

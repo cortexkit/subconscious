@@ -441,6 +441,18 @@ has the whole rule.
 Two files are the same program when their path, length, SHA-256 and, on macOS,
 signature are the same. A copy with the same bytes needs nothing.
 
+On macOS there is one path that may change. `ck` can put a module's program into
+a small app of the module, so that macOS asks for permissions under a readable
+name. `<data home>/cortexkit/bin/<program>`, the path in `subc.jsonc`, is then a
+relative link to `../apps/<module id>/<Name>.app/Contents/MacOS/<program>`. A
+program that moves from the first place to the second or back counts as staying at
+the same path, if it is a release and everything above holds for it. This gives
+nobody a new way in: whoever can write into `apps/` can write into `bin/`, and
+only a file that CortexKit released passes in either place. Any other link needs
+an approval, for example one to a file elsewhere, into another module's folder or
+through another link, and so does a file that no list names. A development
+placement record doesn't cover such a move either.
+
 Any other program is refused. `supervisor.list` and `supervisor.health` carry
 the reason in `stopped`, with a code and a sentence, and `ck health`, `ck module
 list`, `ck module status`, `ck config status` and `ck doctor` show it. The
@@ -664,8 +676,8 @@ wait until the next daemon start.
 In `store_missing` or `store_unverified`, supervised modules do not start.
 Recovery uses default listener and authorization settings. The phone surface
 is unavailable because its supervised relay cannot start; recover by an
-approved re-stamp through the desktop app, or an OS-approved unstamp described
-as “Make the config files authoritative again”. Restore denied key access before
+approved re-stamp through the desktop app, or an OS-approved unstamp, which asks
+to turn off Settings protection. Restore denied key access before
 either exit can write a sealed store.
 
 The keys and their limits are in [`daemon-config.md`](daemon-config.md).

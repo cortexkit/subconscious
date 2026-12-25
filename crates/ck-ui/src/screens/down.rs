@@ -1,6 +1,6 @@
 //! The screen shown instead of an error when the daemon isn't running.
 
-use crate::draw::{footer, pad_right, trunc, Canvas};
+use crate::draw::{footer, pad_right, trunc, width, Canvas};
 use crate::model::{DaemonDown, ServiceStatus};
 use crate::theme::{Bg, Fg, St};
 
@@ -13,15 +13,10 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
     }
     header(c, v, "service not running");
 
-    let (service, button, shortcut, extra_width) = match &d.service {
+    let (service, button, shortcut) = match &d.service {
         ServiceStatus::NotInstalled => unreachable!(),
-        ServiceStatus::NotLoaded => (
-            "installed, not loaded",
-            " ⏎  Repair with setup ",
-            "repair",
-            9,
-        ),
-        ServiceStatus::Other(summary) => (summary.as_str(), " ⏎  Start it ", "start", 0),
+        ServiceStatus::NotLoaded => ("installed, not loaded", " ⏎  Repair with setup ", "repair"),
+        ServiceStatus::Other(summary) => (summary.as_str(), " ⏎  Start it ", "start"),
     };
 
     // The message is an 18-row block centered between the top bar and the
@@ -66,14 +61,9 @@ pub fn draw(c: &mut Canvas, v: &View, d: &DaemonDown) {
     }
 
     let by = top + 13;
-    c.put(x, by, button, St::fg(Fg::OnAcc).on(Bg::Acc).bold());
-    c.put(
-        x + 16 + extra_width,
-        by,
-        " l  Show the log ",
-        St::bg(Bg::Key),
-    );
-    c.put(x + 36 + extra_width, by, " q  Quit ", St::bg(Bg::Key));
+    let end = c.put(x, by, button, St::fg(Fg::OnAcc).on(Bg::Acc).bold());
+    let end = c.put(end + 3, by, " l  Show the log ", St::bg(Bg::Key));
+    c.put(end + 3, by, " q  Quit ", St::bg(Bg::Key));
     if let Some(note) = &d.note {
         c.center(
             0,
@@ -127,14 +117,12 @@ fn draw_setup(c: &mut Canvas, v: &View) {
         St::D,
     );
 
-    let x = ((c.w - 27) / 2).max(0);
-    c.put(
-        x,
-        top + 7,
-        " ⏎  Set up now ",
-        St::fg(Fg::OnAcc).on(Bg::Acc).bold(),
-    );
-    c.put(x + 18, top + 7, " q  Quit ", St::bg(Bg::Key));
+    const SET_UP: &str = " ⏎  Set up now ";
+    const QUIT: &str = " q  Quit ";
+    let buttons = (width(SET_UP) + 3 + width(QUIT)) as i32;
+    let x = ((c.w - buttons) / 2).max(0);
+    let end = c.put(x, top + 7, SET_UP, St::fg(Fg::OnAcc).on(Bg::Acc).bold());
+    c.put(end + 3, top + 7, QUIT, St::bg(Bg::Key));
     c.hline(0, c.h - 2, c.w);
     footer(c, &[("⏎", "set up"), ("q", "quit")], "", St::D);
 }

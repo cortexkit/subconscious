@@ -227,9 +227,13 @@ def _():
     # Earlier versions of the rule asked only at the computer's own screen.
     terminal = Terminal()
     terminal.run(f"{CK} setup operator-prompt")
+    terminal.wait("Choose an answer")
+    terminal.send("1\n")
+    # The page itself speaks about the password, too.
+    terminal.wait("Linux asks for your password")
     terminal.wait("assword")
     terminal.send(PASSWORD + "\n")
-    assert "policy installed" in terminal.ends()
+    assert "Verify it's you: set up" in terminal.ends()
     current = POLICY.read_text()
     POLICY.write_text(re.sub(r"(<allow_(?:any|inactive)>)auth_self<", r"\1no<", current))
     time.sleep(2)  # polkit watches the folder
@@ -239,9 +243,12 @@ def _():
     text = terminal.ends()
     assert QUESTION not in text and "ck setup operator-prompt" in text, text
     terminal.run(f"sudo -k; {CK} setup operator-prompt")
+    terminal.wait("Choose an answer")
+    terminal.send("1\n")
+    terminal.wait("Linux asks for your password")
     terminal.wait("assword")
     terminal.send(PASSWORD + "\n")
-    assert "replaced" in terminal.ends()
+    assert "Verify it's you: set up" in terminal.ends()
     assert POLICY.read_text() == current
     time.sleep(2)
     assert prompt_state()["state"] == "ready"

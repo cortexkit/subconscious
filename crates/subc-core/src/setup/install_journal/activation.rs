@@ -29,6 +29,11 @@ impl Prior {
         }
     }
 
+    /// The service had no such module.
+    pub fn is_unconfigured(&self) -> bool {
+        self.intent.is_none() && self.live.is_none()
+    }
+
     pub fn module_enabled(&self) -> bool {
         self.intent == Some(Intent::Module { enabled: true })
     }

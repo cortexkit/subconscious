@@ -1,4 +1,5 @@
 use ck_ui::{
+    glyphs::{use_on_this_thread, Glyphs},
     setup::{
         ask_safety_on_terminal, KeyOutcome, Question, SafetyChoice, SafetyHighlight, SafetyStatus,
         SetupView,
@@ -126,6 +127,18 @@ fn safety_level_two_pane_and_fallback_golden_frames() {
         assert_eq!(locked.key(press(KeyCode::Down)), KeyOutcome::Moved);
     }
     compare(&locked, 120, 32, "safety-locked-120x32.txt");
+}
+
+/// The page as the older Windows console shows it. At 80 columns the hints
+/// take two rows, because "Enter" needs more room than its sign.
+#[test]
+fn safety_level_golden_frames_in_the_plain_set() {
+    let balanced = view(&choices(), CUSTOM);
+    let _plain = use_on_this_thread(Glyphs::Plain);
+    compare(&balanced, 120, 32, "plain-safety-120x32.txt");
+    compare(&balanced, 80, 30, "plain-safety-80x30.txt");
+    // Too narrow for two panes, the page stacks them.
+    compare(&balanced, 70, 30, "plain-safety-70x30.txt");
 }
 
 #[test]

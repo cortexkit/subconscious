@@ -11,6 +11,7 @@ use super::{unchanged_reason, Phase, UpdateRun};
 use crate::setup::{
     model::{Component, UpgradeOperation},
     needs_approval::{NeedsApproval, NEEDS_APPROVAL},
+    proxy,
     upgrade_executor::{KEEP_APP_STAGE, LOCAL_MCP_STAGE},
     upgrade_preview::{part_of, UpgradePreview},
     waiting_app, SystemUpgradeBackend, UpgradeExecutionBackend as _, UpgradeExecutionFailure,
@@ -324,7 +325,7 @@ impl Recorder {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
                 self.unchanged()
             }
-            Ok(report) => self.succeeded(app.as_ref(), report.app_failure().is_some()),
+            Ok(report) => self.succeeded(app.as_ref(), report.app_failure()),
             Err(failure) => {
                 let what = failure_of(failure, backend);
                 self.failed(failure.target.label(), what, &failure.to_string())
@@ -400,12 +401,16 @@ impl Recorder {
     }
 
     /// The engine has done everything. `app` is what became of the app's own new
-    /// version, and `app_failed` tells that it couldn't be downloaded.
+    /// version, and `app_failure` is why it couldn't be downloaded.
     pub(super) fn succeeded(
         &mut self,
         app: Option<&AppState>,
-        app_failed: bool,
+        app_failure: Option<&str>,
     ) -> UpdateRunResult {
+        let app_failed = app_failure.map(|reason| match proxy::explained(reason) {
+            Some(proxy) => format!("The download failed. {proxy}"),
+            None => "The download failed. The next update tries again.".to_owned(),
+        });
         self.leave_app();
         self.leave_out();
         for part in 0..self.rows.len() {
@@ -418,9 +423,9 @@ impl Recorder {
             }
             let row = &mut self.rows[part];
             let (state, text, progress) = match app {
-                _ if app_failed => (
+                _ if app_failed.is_some() => (
                     "failed",
-                    "The download failed. The next update tries again.",
+                    app_failed.as_deref().unwrap_or_default(),
                     Progress::Settled,
                 ),
                 Some(AppState {
@@ -435,7 +440,7 @@ impl Recorder {
             row.progress = progress;
             self.run.part(&row.component, state, text);
         }
-        if app_failed {
+        if app_failed.is_some() {
             self.unfinished(None, None)
         } else {
             UpdateRunResult::Updated
@@ -472,9 +477,11 @@ impl Recorder {
         }
         let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. }));
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
+            let advice = proxy::explained(detail)
+                .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
             self.run.error(
                 "download_failed",
-                "The download failed, so nothing was changed. Check the network connection, then try again.",
+                &format!("The download failed, so nothing was changed. {advice}"),
                 true,
                 Some(detail),
             );

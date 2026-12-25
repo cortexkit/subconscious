@@ -207,3 +207,71 @@ fn synapse_backend_probe_failure_leaves_nothing_installed() {
 fn synapse_backend_unavailable_check_leaves_nothing_installed() {
     assert_skipped(3, super::super::SynapseBackendCheck::Uncertain);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn synapse_setup_fetches_the_nvidia_part_only_with_the_driver_and_adds_it_later() {
+    use crate::setup::synapse::{cuda_bundle::WORKER, nvidia_driver};
+
+    let component = Component::Synapse;
+    let root = ScratchDir::new("setup-synapse-nvidia");
+    // The release always has the part.
+    let mut backend = nvidia_driver::with(true, || backend(&root, 0));
+    let index = backend.artifacts.cloned_index().unwrap();
+    let assets = &index.components["synapse"].assets[host_alpha_target().label()];
+    let all: u64 = assets.values().map(|asset| asset.bytes).sum();
+    let part = assets[WORKER].bytes;
+    assert_eq!(
+        nvidia_driver::with(true, || backend.install_download_bytes(component)),
+        Some(all)
+    );
+    assert_eq!(backend.install_download_bytes(component), Some(all - part));
+
+    apply(&mut backend, false);
+    let home = backend.paths.binary_home.clone();
+    assert!(home.join("ck-synapse").is_file());
+    assert!(!home.join(WORKER).exists());
+    let partial = |backend: &SetupBackend, index: &ReleaseIndex| {
+        components::partial_install(
+            component,
+            &home,
+            &backend.inventory,
+            index,
+            host_alpha_target(),
+        )
+    };
+    assert_eq!(partial(&backend, &index), None);
+
+    // The person has installed the driver since.
+    nvidia_driver::with(true, || {
+        assert!(components::is_installed(
+            component,
+            &home,
+            &backend.inventory
+        ));
+        assert_eq!(partial(&backend, &index), Some((vec![WORKER], true)));
+        // A part of another version never joins the installed engine.
+        let mut newer = index.clone();
+        newer
+            .components
+            .get_mut("synapse")
+            .unwrap()
+            .assets
+            .get_mut(host_alpha_target().label())
+            .unwrap()
+            .get_mut("ck-synapse")
+            .unwrap()
+            .sha256 = "00".repeat(32);
+        assert_eq!(partial(&backend, &newer), Some((vec![WORKER], false)));
+
+        assert_eq!(backend.install_download_bytes(component), Some(part));
+        apply(&mut backend, false);
+        assert!(home.join(WORKER).is_file());
+        assert_eq!(partial(&backend, &index), None);
+    });
+    // Setup takes nothing away, also when the driver is gone again.
+    apply(&mut backend, false);
+    assert!(home.join(WORKER).is_file());
+    let removal = components::removal_binary_paths(component, &home, &backend.inventory).unwrap();
+    assert!(removal.contains(&home.join(WORKER)));
+}

@@ -1,11 +1,8 @@
 use super::Inventory;
 use std::{fs, io, path::Path};
+use subc_daemon::config_gate::standard;
 
 const RECEIPT: &str = "settings-receipt";
-/// What a new install writes on every platform: the agent browser in its
-/// automatic mode. The module finds and verifies Chrome itself and reports a
-/// missing Chrome in its own browser status, so setup checks nothing first.
-const CEREBELLUM_SETTINGS: &str = "{\"browser\":{\"mode\":\"automatic\"}}\n";
 
 pub(super) fn present(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
@@ -57,9 +54,10 @@ pub(super) fn ensure_cerebellum(path: &Path, inventory: &mut Inventory) -> Resul
     if present(path)? {
         return Ok(left_as_is(path));
     }
+    let settings = standard::settings_file("cerebellum").expect("setup writes this file");
     Ok(write_report(
         path,
-        write(path, CEREBELLUM_SETTINGS.as_bytes(), inventory)?,
+        write(path, settings.as_bytes(), inventory)?,
     ))
 }
 

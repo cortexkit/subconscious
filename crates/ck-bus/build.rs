@@ -41,6 +41,11 @@ fn main() {
         .unwrap_or_else(|| "unavailable".to_owned());
     println!("cargo:rustc-env=CK_BUILD_REV={rev}");
     println!("cargo:rustc-env=CK_BUILD_LOCK_DIGEST={digest}");
+    windows_program_info::embed(&windows_program_info::Program {
+        file: "ck-bus",
+        description: windows_program_info::module_name("ckbus"),
+        version: env!("CARGO_PKG_VERSION"),
+    });
 }
 
 // Keep this helper identical in the four build scripts; sharing it needs a build-dependency crate.

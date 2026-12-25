@@ -105,9 +105,16 @@ impl admission::AdmissionCache {
                 let approved = self.approved_programs(module);
                 let current = current_programs(&approved, self.has_proposed_program(module))?;
                 let lists = lists.get_or_insert_with(release_rule::kept_lists);
-                release_rule::judge(lists, self.releases(), module, &approved, &current)
-                    .err()
-                    .map(|reason| ConfigWaitingProgram::new(module, reason))
+                release_rule::judge(
+                    lists,
+                    self.releases(),
+                    module,
+                    &approved,
+                    &current,
+                    crate::program_place::Files::Installed,
+                )
+                .err()
+                .map(|reason| ConfigWaitingProgram::new(module, reason))
             })
             .collect()
     }

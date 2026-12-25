@@ -37,6 +37,9 @@ The [install home](data-model.md) is `<data home>/cortexkit` on those platforms
 and `%LOCALAPPDATA%\cortexkit` on Windows. Only its `cmd/` directory is added
 to PATH; the daemon and modules live in its `bin/` directory and are reached
 through `ck`. Existing `bin` PATH entries are left intact.
+On macOS a module's program can lie in a small app, `apps/<module id>/<Name>.app`
+in the install home, because macOS shows the app's name when it asks for a
+permission. `bin/<program>` is then a link to the program in that app.
 The installer retires only the old layout's `<install home>/bin/ck` (`ck.exe`
 on Windows) by moving it to a unique `ck[.exe].retired-*` name beside the
 original. Setup records the original path, backup path and digest in
@@ -156,15 +159,23 @@ ck setup --with aft,insula --dry-run
 The components `ck setup` knows are `aft`, `mc`, `insula`, `claustrum`,
 `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
 `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
-`occipital`, `colliculus`, and `engram`. A module that declares a minimum daemon
-version is refused before anything is downloaded when the installed daemon is
-older; run `ck upgrade` first.
+`occipital`, `colliculus`, and `engram`.
+
+You never have to run `ck upgrade` before `ck setup`. If the installed vault or
+daemon is too old for what setup is about to do, setup says so, for example "This
+computer has CortexKit 0.24.99. Setup updates it to 0.25.33 first, then goes on.",
+and offers **Update** and **Cancel**. The update is `ck upgrade` itself, with its
+backup and its questions. Then setup looks at the computer again and shows its
+normal first page. With `--yes`, or without a terminal, both happen without a
+question, and the update takes a backup or doesn't start. If the update fails,
+setup ends with its reason and hasn't changed anything itself. A newer version
+alone is no reason for an update.
 
 Bare `ck setup` selects all components and explains any optional ones it leaves
 out. It does not prompt to select modules. The vault is not optional: setup
 refuses before installing anything if it needs to place the vault but no
-complete, compatible release is available, or if the installed vault it would
-keep is too old. You cannot remove the vault while keeping CortexKit installed.
+complete, compatible release is available. You cannot remove the vault while
+keeping CortexKit installed.
 Insula's file/API providers do not read browser stores; cookies come only from
 vault deposits on every OS.
 

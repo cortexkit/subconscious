@@ -44,6 +44,8 @@ impl Source {
         deadline: Duration,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, BootstrapError> {
+        // `ureq` must not read the proxy variables itself: a test source stays on
+        // this computer, and `internet::agent` finds the proxy for the real one.
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .timeout_global(Some(deadline))
@@ -93,7 +95,7 @@ impl Source {
         Ok(Self {
             url: http_uri(DEFAULT_RELEASE_INDEX_URL).map_err(BootstrapError::unavailable)?,
             key: RELEASE_INDEX_PUBKEY,
-            agent: ureq::Agent::new_with_config(config),
+            agent: internet::agent(config),
             isolated: false,
         })
     }
@@ -162,6 +164,9 @@ impl Source {
 
 fn source_error(error: ureq::Error) -> BootstrapError {
     use ureq::Error;
+    if let Some(proxy) = internet::proxy_failure(&error) {
+        return BootstrapError::new(BootstrapErrorClass::DownloadFailed, proxy.to_string());
+    }
     let class = match &error {
         error if is_unknown_issuer(error) => BootstrapErrorClass::UnknownCertificate,
         Error::StatusCode(status) => status_class(*status),
@@ -260,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn production_source_is_fixed_and_uses_the_embedded_key_and_direct_transport() {
+    fn production_source_is_fixed_and_uses_the_embedded_key() {
         let source = Source::select(false, INSTALL_INDEX_DEADLINE, |name| {
             panic!("production consulted {name}")
         })

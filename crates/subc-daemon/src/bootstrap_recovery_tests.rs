@@ -1189,7 +1189,7 @@ async fn config_recovery_spawned_defaults_and_os_unstamp_write_a_fresh_store() {
         assert_eq!(body["body"]["generations"].as_object().unwrap().len(), 1);
         assert!(std::fs::read_to_string(rig.dir.join("operator-events"))
             .unwrap()
-            .contains("Make the config files authoritative again"));
+            .contains("Turn off Settings protection, so that any program"));
         drop(daemon);
     }
 }

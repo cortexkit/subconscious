@@ -10,6 +10,7 @@ use super::{
     release_index::{ReleaseIndex, ReleaseIndexStores},
     release_stores::installed_named_formats,
     store_snapshot,
+    synapse::{cuda_bundle, nvidia_driver},
     upgrade::{self, ManagedUpgradeTarget},
     PlanOutcome, UpgradeOperation, UpgradePlan,
 };
@@ -55,6 +56,9 @@ pub struct UpgradeBackupPlan {
     /// The size of a new version of the desktop app that is kept until the app
     /// is closed. It isn't part of the backup but needs space too.
     kept_app_bytes: u64,
+    /// What a new program for NVIDIA cards takes while it is installed. Every
+    /// other program fits into the space that stays free anyway.
+    nvidia_part_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -101,9 +105,11 @@ impl UpgradeBackupPlan {
         self.capture_error.as_deref()
     }
 
-    /// Everything the upgrade adds to the disk and keeps there.
+    /// The space that the upgrade needs besides what has to stay free.
     pub fn needed_bytes(&self) -> u64 {
-        self.bytes.saturating_add(self.kept_app_bytes)
+        self.bytes
+            .saturating_add(self.kept_app_bytes)
+            .saturating_add(self.nvidia_part_bytes)
     }
 
     pub fn protection(&self, connection: Option<&Path>) -> Result<(), String> {
@@ -312,6 +318,7 @@ pub(super) fn plan_backup_at(
         data_changes: BTreeMap::new(),
         bytes: 0,
         kept_app_bytes: 0,
+        nvidia_part_bytes: 0,
         names: BTreeSet::new(),
         capture_error: None,
     };
@@ -349,6 +356,9 @@ pub(super) fn plan_backup_at(
             false,
             false,
         );
+        if target.component == super::model::Component::Synapse {
+            backup.plan_nvidia_part(found, inventory, index, platform);
+        }
         if target.is_local_mcp() {
             // The adapter keeps no stores, and its settings entry may be added.
             backup.file(config.clone(), false, false);
@@ -465,17 +475,63 @@ impl UpgradeBackupPlan {
                 return Ok(());
             }
         }
-        self.file(found.destination.clone(), false, true);
-        self.files
-            .get_mut(&found.destination)
-            .expect("planned binary")
-            .module = if found.target.is_local_mcp() {
-            found.target.module_id()
-        } else {
-            found.target.component.module_id()
-        }
-        .map(str::to_owned);
+        // The link says only which app it leads to. The app is what is replaced.
+        let binary = match super::app_bundle::linked_app(&found.destination) {
+            Some(installed) => installed.bundle,
+            None => found.destination.clone(),
+        };
+        let bundle = binary != found.destination;
+        self.file(binary.clone(), bundle, true);
+        self.files.get_mut(&binary).expect("planned binary").module =
+            if found.target.is_local_mcp() {
+                found.target.module_id()
+            } else {
+                found.target.component.module_id()
+            }
+            .map(str::to_owned);
         Ok(())
+    }
+
+    /// The engine's program for NVIDIA cards has side files of hundreds of
+    /// megabytes. They change with it, or go when the engine is replaced on a
+    /// computer without the driver.
+    fn plan_nvidia_part(
+        &mut self,
+        found: &ManagedUpgradeTarget,
+        inventory: &Inventory,
+        index: &ReleaseIndex,
+        platform: super::model::AlphaTarget,
+    ) {
+        let target = found.target;
+        let worker = cuda_bundle::is_worker(target.component, target.binary);
+        if worker {
+            let archive = index
+                .components
+                .get(target.component.label())
+                .and_then(|entry| entry.assets.get(platform.label())?.get(target.label()))
+                .map_or(0, |asset| asset.bytes);
+            // The download, the unpacked files and their placed copies are on
+            // the disk at the same time.
+            self.nvidia_part_bytes = archive.saturating_add(2 * cuda_bundle::UNPACKED_BYTES);
+        } else if target.module_id().is_none() || nvidia_driver::present() {
+            return;
+        }
+        let Some(home) = found.destination.parent() else {
+            return;
+        };
+        // Files that aren't known stay as they are, so they need no backup.
+        let files = cuda_bundle::installed_files(home, platform, inventory).unwrap_or_default();
+        if files.is_empty() {
+            return;
+        }
+        for path in files {
+            self.file(path, false, false);
+        }
+        if let Ok(notices) =
+            super::release_notices::path(&self.root, target.component, cuda_bundle::WORKER)
+        {
+            self.file(notices, false, false);
+        }
     }
 
     fn file(&mut self, path: PathBuf, bundle: bool, binary: bool) {

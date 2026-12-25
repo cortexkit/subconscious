@@ -427,6 +427,25 @@ pub struct ConfigPlanView {
     /// display only, and not part of the approval digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_changes: Vec<ConfigProgramChange>,
+    /// Only in a plan that turns Settings protection on: whether this computer
+    /// holds exactly what `ck setup` installs. Then `config.apply` of this plan
+    /// needs no check from any local program. The service judges again when the
+    /// plan is applied. Not part of the approval digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<bool>,
+    /// What differs when `standard` is `false`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_standard: Vec<ConfigDifference>,
+    /// The safety level that the settings match, in a plan that turns Settings
+    /// protection on. Absent when they match none. For display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_level: Option<SafetyLevel>,
+    /// Set when the plan only adds standard modules from CortexKit releases or
+    /// brings entries back to the standard one, or only removes modules. Then
+    /// one "Verify it's you" at this computer can approve it. Not part of the
+    /// approval digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_set: Option<ConfigModuleSet>,
     pub base_revision: u64,
     pub plan: Plan,
     /// Every entry prevents applying the plan.
@@ -467,8 +486,12 @@ impl ConfigFieldDirection {
 pub enum FieldDirection {
     Tightens,
     Loosens,
+    /// The approved declaration says that changing this setting can't let
+    /// anything do more (`x-ck-guards: false`). Its discriminant keeps
+    /// `Unknown` at the number it had before.
+    Ordinary = 3,
     #[serde(other)]
-    Unknown,
+    Unknown = 2,
 }
 
 /// A module's approval card carries the same rows in `subc-config`'s types.
@@ -477,6 +500,7 @@ impl From<&ConfigFieldDirection> for subc_config::ConfigFieldDirection {
         let direction = match row.direction {
             FieldDirection::Tightens => subc_config::FieldDirection::Tightens,
             FieldDirection::Loosens => subc_config::FieldDirection::Loosens,
+            FieldDirection::Ordinary => subc_config::FieldDirection::Ordinary,
             FieldDirection::Unknown => subc_config::FieldDirection::Unknown,
         };
         Self::of(
@@ -518,6 +542,10 @@ impl ConfigPlanView {
             field_texts: Vec::new(),
             programs: Vec::new(),
             program_changes: Vec::new(),
+            standard: None,
+            not_standard: Vec::new(),
+            safety_level: None,
+            module_set: None,
         })
     }
 }

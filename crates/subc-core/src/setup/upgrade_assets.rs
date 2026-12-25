@@ -25,7 +25,7 @@ pub struct UpgradeAssetNames {
 pub fn convention_asset_names(target: UpgradeTarget, platform: AlphaTarget) -> UpgradeAssetNames {
     let binary = if super::synapse::cuda_bundle::applies(target.component, platform, target.binary)
     {
-        super::synapse::cuda_bundle::EXE.into()
+        super::synapse::cuda_bundle::worker_file(platform).into()
     } else if target.component == super::model::Component::AlfonsoDesktop {
         super::desktop::PROGRAM.into()
     } else {
@@ -98,6 +98,9 @@ pub struct PreparedUpgradeAsset {
     /// Digest of the verified zip. Currency records this, not the extracted binary.
     pub archive_sha256: String,
     pub(super) replacement_step: Option<usize>,
+    /// The staged steps for a program that lies in an app now or will after this.
+    #[cfg(unix)]
+    pub(super) app_placement: Option<super::install_journal::program::Placement>,
     pub(super) cuda_bundle: Option<super::synapse::cuda_bundle::Bundle>,
     pub(super) notices: Option<String>,
     workspace: PathBuf,
@@ -112,9 +115,20 @@ impl PreparedUpgradeAsset {
             candidate,
             archive_sha256: "00".into(),
             replacement_step: None,
+            #[cfg(unix)]
+            app_placement: None,
             cuda_bundle: None,
             notices: None,
         }
+    }
+
+    /// Whether everything that this download replaces is kept already.
+    pub(super) fn is_staged(&self) -> bool {
+        #[cfg(unix)]
+        if self.app_placement.is_some() {
+            return true;
+        }
+        self.replacement_step.is_some()
     }
 
     /// The verified download itself.
@@ -266,9 +280,14 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     }
 
     let extracted = workspace.0.join("extracted");
-    let bundle = AppBundle::for_release(platform, target.binary);
+    let bundle = AppBundle::in_package(platform, target.binary, &archive).map_err(|reason| {
+        UpgradeAssetError::Extraction {
+            asset: names.archive.clone(),
+            reason,
+        }
+    })?;
     let mut cuda_bundle = None;
-    let extraction = if let Some(bundle) = bundle {
+    let extraction = if let Some(bundle) = &bundle {
         #[cfg(unix)]
         file_modes::create_private_directory(&extracted).map_err(|reason| {
             UpgradeAssetError::Io {
@@ -279,7 +298,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         app_bundle::extract(&archive, &extracted, runner)
             .and_then(|()| bundle.read_notices(&extracted))
     } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
-        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted).map(
+        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted, platform).map(
             |(prepared, notices)| {
                 cuda_bundle = Some(prepared);
                 notices
@@ -292,7 +311,7 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         asset: names.archive.clone(),
         reason,
     })?;
-    let candidate = if let Some(bundle) = bundle {
+    let candidate = if let Some(bundle) = &bundle {
         bundle.archive_executable(&extracted)
     } else {
         extracted.join(&names.binary)
@@ -325,6 +344,8 @@ pub(super) fn prepare_upgrade_asset_with_runner<
         candidate,
         archive_sha256: expected,
         replacement_step: None,
+        #[cfg(unix)]
+        app_placement: None,
         cuda_bundle,
         notices,
         workspace: workspace.hand_off(),
@@ -352,12 +373,19 @@ impl Drop for WorkspaceGuard {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    // In pieces, because a release archive can have hundreds of megabytes.
+    let mut hash = Sha256::new();
+    fs::File::open(path)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetError> {
+    // Two threads can read the same clock value, so the counter keeps their
+    // folders apart.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| UpgradeAssetError::Io {
@@ -366,7 +394,7 @@ fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetErr
         })?
         .as_nanos();
     let workspace = std::env::temp_dir().join(format!(
-        "ck-upgrade-{}-{}-{nonce}",
+        "ck-upgrade-{}-{}-{nonce}-{sequence}",
         target.label(),
         process::id()
     ));
@@ -707,6 +735,34 @@ mod tests {
             }
         );
         assert_eq!(fetcher.calls, vec![names.archive]);
+    }
+
+    /// Whoever finishes first deletes its folder, so a shared one would take the
+    /// files of the other away.
+    #[test]
+    fn preparations_at_the_same_moment_never_share_a_workspace() {
+        let target = upgrade_target("ck-aft");
+        let folders = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..500)
+                            .map(|_| temporary_workspace(target).unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let distinct: std::collections::BTreeSet<_> = folders.iter().collect();
+        let (made, distinct) = (folders.len(), distinct.len());
+        for folder in &folders {
+            let _ = fs::remove_dir_all(folder);
+        }
+        assert_eq!(made, distinct);
     }
 
     /// A failed preparation must not leave its temporary workspace behind:

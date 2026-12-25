@@ -162,6 +162,24 @@ impl Undo {
                 durable::parent(&aside)?;
             }
         }
+        #[cfg(unix)]
+        if let (Kind::Bundle, Some(sha), true) = (
+            *kind,
+            &prior.digest,
+            expected != prior
+                && expected.digest.is_some()
+                && crate::setup::is_module_app(target)
+                && paths::info(&aside(dir, *index))?.is_none(),
+        ) {
+            // The program at `bin/` is a link into this app.
+            let source = saved(dir, *index);
+            files::check_parent(&source)?;
+            let dest = aside(dir, *index);
+            durable::ensure_dir(dir, dest.parent().expect("aside parent"))?;
+            files::exchange_bundle(&source, target, sha, expected, &dest)?;
+            files::require_parent(target, parent)?;
+            return files::require_reading(*kind, target, prior);
+        }
         if expected != prior {
             let mut current = expected.clone();
             if let Some(sha) = &current.digest {
@@ -193,6 +211,46 @@ impl Undo {
         files::require_parent(target, parent)?;
         files::require_reading(*kind, target, prior)
     }
+}
+
+/// The folder of a module's app goes with the last app in it. Before the undo of
+/// an update that took an app away, make it again.
+pub(super) fn prepare_module_homes(snapshot: &Snapshot) -> Result<(), String> {
+    for entry in snapshot.steps.iter().filter(|entry| !entry.undone) {
+        let target = &entry.step.target;
+        let returns = matches!(
+            entry.step.action,
+            Action::Bundle {
+                before: Some(_),
+                ..
+            }
+        );
+        if returns && crate::setup::is_module_app(target) {
+            let home = target.parent().expect("a module's app has a folder");
+            crate::setup::file_modes::ensure_private_parents(home)?;
+        }
+    }
+    Ok(())
+}
+
+/// Take away folders that hold no app.
+pub(super) fn remove_empty_homes(snapshot: &Snapshot) {
+    for entry in &snapshot.steps {
+        crate::setup::remove_empty_home(&entry.step.target);
+    }
+}
+
+/// After a complete undo: take away what it kept of a module's app only for
+/// itself, and the app's folder if no app is left in it.
+pub(super) fn forget_module_apps(dir: &Path, snapshot: &Snapshot) {
+    for (i, entry) in snapshot.steps.iter().enumerate() {
+        let target = &entry.step.target;
+        if matches!(entry.step.action, Action::Bundle { .. }) && crate::setup::is_module_app(target)
+        {
+            let _ = durable::remove_artifact(&aside(dir, i + 1));
+        }
+    }
+    remove_empty_homes(snapshot);
 }
 
 pub(super) fn final_targets(snapshot: &Snapshot) -> Vec<RestoredTarget> {

@@ -18,9 +18,9 @@ pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 #[cfg(unix)]
 pub use screen::signal_setup_group;
 pub use screen::{
-    confirm_question, full_screen_wanted, model_download_question, search_unavailable_question,
-    terminal_for_question, QuestionLender, ScreenRenderer, ScreenSession, SearchModelChoice,
-    SetupSession,
+    app_question, confirm_question, full_screen_wanted, model_download_question,
+    search_unavailable_question, terminal_for_question, QuestionLender, ScreenRenderer,
+    ScreenSession, SearchModelChoice, SetupSession,
 };
 pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};
 pub(in crate::setup) use stream::{sorted, technical_detail};
@@ -140,6 +140,13 @@ pub enum SetupEvent {
         line: String,
         /// Further sentences under the note. The terminal and the log don't show them.
         lines: Vec<String>,
+    },
+    /// Whether settings protection is on at the end, and why if it isn't. The
+    /// terminal shows `line` in its closing summary.
+    SettingsProtection {
+        on: bool,
+        reason: Option<String>,
+        line: Option<String>,
     },
     /// Detailed diagnostics. Normal terminal mode writes these only to the log.
     Log { line: String },
@@ -422,6 +429,13 @@ pub fn failed(component: Component, detail: &str) {
 fn plain_failure(detail: &str) -> (String, String) {
     if let Some(hint) = super::runtime::macos_bootstrap_hint(detail) {
         return hint;
+    }
+    if let Some(sentences) = super::vault_key_file::sentences(detail) {
+        return sentences;
+    }
+    if let Some(proxy) = super::proxy::explained(detail) {
+        let reason = format!("This part could not be downloaded. {proxy}");
+        return (reason.clone(), reason);
     }
     if let Some(hint) = password_hint(detail) {
         return hint;

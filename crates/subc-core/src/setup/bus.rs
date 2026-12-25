@@ -12,6 +12,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use subc_daemon::config_gate::standard;
 
 use super::{
     apply::vault::{Auth, Credential},
@@ -43,11 +44,11 @@ const LEGACY_OPERATOR_ROOT: &str = "signing:ck-bus-operator-root:1";
 const MALFORMED_ROW: &str = "setup's message-bus record is malformed; nothing was changed";
 const UNEXPECTED_PLAN: &str = "ck-bus install-plan returned an unexpected plan; nothing was signed";
 const TRUST_FILES: [&str; 3] = ["server.conf", "operator.jwt", "system_account"];
-const PORT_STEP: u16 = 10;
+const PORT_STEP: u16 = standard::BUS_PORT_STEP;
 /// How many pairs setup can choose from. The last one is 15212 and 19212. The pairs stay
 /// below every system's range of ephemeral ports, and clear of the hub's ports (from 7422
 /// and 17422, see ck-bus).
-const PORT_PAIRS: u16 = 100;
+const PORT_PAIRS: u16 = standard::BUS_PORTS;
 
 /// The loopback ports of the Message Bus Server. All accounts on a computer share
 /// them, so another account's CortexKit may have the usual ones.
@@ -59,7 +60,7 @@ struct Ports {
 
 impl Ports {
     const USUAL: Self = Self {
-        client: 14222,
+        client: standard::BUS_PORT,
         monitor: 18222,
     };
 
@@ -282,8 +283,77 @@ pub(super) fn configure(
         inventory,
         control,
         prepared,
+        [false; 2],
     )
     .map(BusOutcome::Configured)
+}
+
+/// The message bus with its keys and trust files in place, before its entries
+/// are written. With settings protection on, the entries are approved together
+/// with those of the modules that the same run adds.
+pub(super) enum Staged {
+    HandMade(String),
+    Prepared {
+        prepared: BusPrepared,
+        written: [bool; 2],
+    },
+}
+
+pub(super) fn prepare_staged(
+    paths: &BusPaths<'_>,
+    inventory: &mut Inventory,
+    runner: &mut dyn CommandRunner,
+    control: &mut dyn BusControl,
+    wait_for_lease: fn(Duration),
+) -> Result<Staged, String> {
+    Ok(
+        match prepare(paths, inventory, runner, control, wait_for_lease)? {
+            PrepareOutcome::HandMade(message) => Staged::HandMade(message),
+            PrepareOutcome::Prepared(prepared) => Staged::Prepared {
+                prepared,
+                written: [false; 2],
+            },
+        },
+    )
+}
+
+impl Staged {
+    pub(super) fn write_entries(
+        &mut self,
+        paths: &BusPaths<'_>,
+        ck_nats_server: &Path,
+        connection: &Path,
+        inventory: &mut Inventory,
+    ) -> Result<(), String> {
+        if let Self::Prepared { prepared, written } = self {
+            *written =
+                activation::stage_entries(paths, ck_nats_server, connection, inventory, prepared)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn activate(
+        self,
+        paths: &BusPaths<'_>,
+        ck_nats_server: &Path,
+        connection: &Path,
+        inventory: &mut Inventory,
+        control: &mut dyn BusControl,
+    ) -> Result<BusOutcome, String> {
+        match self {
+            Self::HandMade(message) => Ok(BusOutcome::HandMade(message)),
+            Self::Prepared { prepared, written } => activation::activate(
+                paths,
+                ck_nats_server,
+                connection,
+                inventory,
+                control,
+                prepared,
+                written,
+            )
+            .map(BusOutcome::Configured),
+        }
+    }
 }
 
 fn owned_binary(inventory: &Inventory, path: &Path) -> bool {

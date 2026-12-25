@@ -3151,6 +3151,67 @@ pub(crate) mod tests {
             assert_eq!(read_record(&path).unwrap(), Vec::new());
         }
 
+        /// An update replaced the app's folder under a running module, and the
+        /// service ended without stopping it. Linux still knows the file that
+        /// the process runs, so the next service ends the process. macOS gives
+        /// only a path for a running process, and that path is gone. Then
+        /// nobody may signal the process, and the module waits until it has
+        /// ended: two copies would work on the same data.
+        #[tokio::test]
+        async fn a_recorded_child_in_an_app_is_never_taken_for_another_program() {
+            use crate::program_place::tests::{copy, put_into_app};
+
+            let dir = ScratchDir::new("sweep-app");
+            let path = record_path(&dir);
+            std::fs::create_dir(dir.join("bin")).unwrap();
+            let program = dir.join("bin/ck-widget");
+            let fixture = crate::config_gate::program::native_fixture_for_test();
+            copy(&fixture, &program);
+            put_into_app(&dir, "widget", "Widget", "ck-widget");
+            let (mut child, entry) = spawn_recorded(&program, &["60"]);
+            let app = dir.join("apps/widget/Widget.app");
+            std::fs::rename(&app, dir.join("old.app")).unwrap();
+            std::fs::remove_file(&program).unwrap();
+            copy(&fixture, &program);
+            put_into_app(&dir, "widget", "Widget", "ck-widget");
+            std::fs::remove_dir_all(dir.join("old.app")).unwrap();
+            assert_ne!(
+                subc_os::file_identity(&program).map(ExecutableIdentity::from),
+                entry.executable
+            );
+            assert!(!recorded_process_gone(&entry));
+            write_record(&path, std::slice::from_ref(&entry)).unwrap();
+
+            let decisions = sweep_orphans(
+                &RunDirLock::acquire(&path).unwrap(),
+                &AdoptedPids::none(),
+                quick(),
+            )
+            .await;
+            let [(_, decision)] = &decisions[..] else {
+                panic!("{decisions:?}")
+            };
+            if cfg!(target_os = "linux") {
+                assert_eq!(decision, &SweepDecision::Terminated);
+                assert_eq!(child.wait().unwrap().signal(), Some(15));
+            } else {
+                let reason = decision.retained_reason().unwrap();
+                assert_eq!(reason, RetainedReason::Unverifiable);
+                assert!(reason.blocks_fresh_copy());
+                assert_eq!(
+                    reason.waiting_message(entry.pid),
+                    format!(
+                        "waiting: previous instance (pid {}) is still running but could not be verified",
+                        entry.pid
+                    )
+                );
+                assert!(still_running(&mut child), "it must not be signalled");
+                child.kill().unwrap();
+                child.wait().unwrap();
+                assert!(recorded_process_gone(&entry), "the wait is over");
+            }
+        }
+
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn linux_child_with_other_executable_read_failure_is_not_signalled() {

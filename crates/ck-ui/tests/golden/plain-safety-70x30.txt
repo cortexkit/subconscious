@@ -1,0 +1,30 @@
+ ♦ CortexKit setup
+──────────────────────────────────────────────────────────────────────
+
+
+
+
+  ┌─ How careful should CortexKit be on this computer? ────────────┐
+  │                                                                │
+  │    1  Open       You watch your Fonsos yourself and want       │
+  │                  almost no questions.                          │
+  │  ► 2  Balanced   Fonsos work freely in their own projects.     │
+  │                  Anything that widens what they can do asks    │
+  │                  you.  (recommended)                           │
+  │    3  Careful    You approve more of what Fonsos start.        │
+  │    4  Locked     Fonsos stay inside the project folder.        │
+  │                  Almost every change asks you.                 │
+  │                                                                │
+  └────────────────────────────────────────────────────────────────┘
+
+     CortexKit service
+       Restarting or stopping a module doesn't ask
+       Undoing an update doesn't ask
+     Automations
+       Personality automations can start without asking you, up …
+       Automations that report only to their creator can start w…
+     Voice and Media
+       Fonso names go with the audio for better transcripts
+──────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ?  every setting
+  Enter  apply    esc/q  keep current settings

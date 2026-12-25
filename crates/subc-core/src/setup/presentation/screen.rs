@@ -54,6 +54,19 @@ pub fn confirm_question(removing: bool) -> Question {
     }
 }
 
+/// Asked before the plan in a setup that didn't name the app.
+#[doc(hidden)]
+pub fn app_question(download_bytes: u64) -> Question {
+    Question::new(
+        "Install the Alfonso app, too?",
+        &[
+            "In Alfonso you talk to your Fonsos and answer their questions.",
+            &format!("The download is about {}.", rough_size(download_bytes)),
+        ],
+        &["Yes", "No"],
+    )
+}
+
 fn confirm_choice_question(parts: &[SetupPart]) -> (Question, bool) {
     let removing = parts.iter().any(|part| part.action == "remove");
     let mut question = Question::new("Change modules?", &[], &["Apply", "Cancel"]);
@@ -281,6 +294,13 @@ impl ScreenRenderer {
             }
             SetupEvent::Unfinished => {
                 self.unfinished = true;
+                Ok(())
+            }
+            SetupEvent::SettingsProtection { line, .. } => {
+                if let Some(line) = line {
+                    self.log.line(&line)?;
+                    self.summary_notes.push(line);
+                }
                 Ok(())
             }
             SetupEvent::Log { line } => {
@@ -784,9 +804,15 @@ impl SetupSession {
         Ok(None)
     }
 
+    /// `first` says what happens before the changes to `parts`.
     #[doc(hidden)]
-    pub fn confirm_choices(&self, parts: &[SetupPart]) -> Result<bool, String> {
-        let (question, removing) = confirm_choice_question(parts);
+    pub fn confirm_choices(
+        &self,
+        parts: &[SetupPart],
+        first: Option<String>,
+    ) -> Result<bool, String> {
+        let (mut question, removing) = confirm_choice_question(parts);
+        question.body.splice(0..0, first);
         match self {
             Self::Stream(stream) => {
                 let mut meta = super::StreamQuestion::new("confirm_plan", "Cancel setup");
@@ -926,6 +952,16 @@ impl SetupSession {
             Self::Screen(session) => session.shared.screen.with_terminal(run),
             Self::Stream(_) => Err(io::Error::other("setup stream has no terminal")),
         }
+    }
+
+    /// Take a full screen off the terminal until the returned value is dropped.
+    /// Other presentations leave the terminal as it is.
+    #[doc(hidden)]
+    pub fn release_terminal(&self) -> Result<Option<ck_ui::setup::ReleasedTerminal>, String> {
+        self.screen()
+            .map(|session| session.shared.screen.release_terminal())
+            .transpose()
+            .map_err(|error| format!("could not leave the setup screen: {error}"))
     }
 
     /// Let "Verify it's you" ask in the terminal while this run shows a full

@@ -10,6 +10,7 @@ mod module_log;
 mod placement_checks;
 mod program_checks;
 mod program_fixes;
+mod protection_checks;
 mod report;
 pub mod rescue;
 mod run;
@@ -32,6 +33,8 @@ pub use report::*;
 pub use run::{apply_stream_fix, check_with_progress, CheckProgress, StreamFix};
 pub use run::{run, run_with_programs, run_with_programs_and_summary, ProgramRun};
 
+#[doc(hidden)]
+pub use host::safety_level_is_in_force;
 pub(crate) use host::{DescribeOutcome, DoctorHost};
 pub(crate) use stack_checks::{classify_service_and_daemon, ProcessEntry};
 

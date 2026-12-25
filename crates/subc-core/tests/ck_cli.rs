@@ -63,16 +63,23 @@ mod key_list_off;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[cfg(unix)]
+#[path = "ck_cli/setup_app_offer.rs"]
+mod setup_app_offer;
 #[path = "ck_cli/setup_desktop_app.rs"]
 mod setup_desktop_app;
 #[path = "ck_cli/setup_desktop_bootstrap.rs"]
 mod setup_desktop_bootstrap;
+#[path = "ck_cli/setup_over_old.rs"]
+mod setup_over_old;
 #[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/stack_vectors.rs"]
 mod stack_vectors;
+#[path = "common/stand_in_proxy/mod.rs"]
+mod stand_in_proxy;
 #[cfg(unix)]
 #[path = "ck_cli/store_formats.rs"]
 mod store_formats;
@@ -83,6 +90,8 @@ mod upgrade_contract;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/upgrade_in_place.rs"]
 mod upgrade_in_place;
+#[path = "ck_cli/upgrade_proxy.rs"]
+mod upgrade_proxy;
 #[path = "ck_cli/upgrade_record.rs"]
 mod upgrade_record;
 #[path = "ck_cli/upgrade_report.rs"]
@@ -2355,6 +2364,9 @@ impl SetupFixture {
             // Copied launchers skip the usual CLI isolation. Most fixture
             // releases omit the menu; desktop tests opt in explicitly.
             .env("CK_TEST_NO_DESKTOP_SESSION", "1")
+            // Whether the computer that runs the tests has the driver must not
+            // change what setup downloads here.
+            .env("CK_TEST_NVIDIA_DRIVER", "absent")
             .env("CK_TEST_SETUP_CONTROL_OK", "1")
             .env("CK_TEST_SETUP_MODULES", "aft,claustrum,insula");
         if args.first() == Some(&"setup")
@@ -6384,38 +6396,44 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         Some(&LocalEndpoint::Unix { path: owner_path }),
     )
     .unwrap();
-    let authorize = tokio::spawn(async move {
-        let (mut stream, _) = owner.accept().await.unwrap();
-        subc_transport::authenticate_server(
-            &mut stream,
-            &connection.key,
-            &connection.daemon_id,
-            &connection.daemon_ver,
-            READ_TIMEOUT,
-        )
-        .await
-        .unwrap();
-        // `ck` first asks whether there will be a prompt. This service knows
-        // neither request.
-        for op in ["config.show", "supervisor.authorize_module_control"] {
-            let request = read_frame(&mut stream).await.unwrap().unwrap();
-            assert_eq!(request.header.ty, FrameType::Request);
-            assert_eq!(request.header.channel, 0);
-            let asked: Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(asked["op"], op);
-            let response = Frame::build_with_version(
-                request.header.ver,
-                FrameType::Error,
-                Flags::new(false, Priority::Passive, false).with_daemon_origin(),
-                0,
-                0,
-                request.header.corr,
-                serde_json::to_vec(&json!({"code":"unknown_control_op","message":"not supported"}))
-                    .unwrap(),
+    // This service knows none of the requests that `ck` sends to it here.
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = asked.clone();
+    let _service = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = owner.accept().await {
+            subc_transport::authenticate_server(
+                &mut stream,
+                &connection.key,
+                &connection.daemon_id,
+                &connection.daemon_ver,
+                READ_TIMEOUT,
             )
+            .await
             .unwrap();
-            write_frame(&mut stream, &response).await.unwrap();
-            stream.flush().await.unwrap();
+            while let Ok(Some(request)) = read_frame(&mut stream).await {
+                assert_eq!(request.header.ty, FrameType::Request);
+                assert_eq!(request.header.channel, 0);
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let op = body["op"].as_str().unwrap().to_owned();
+                requests.lock().unwrap().push(op);
+                let response = Frame::build_with_version(
+                    request.header.ver,
+                    FrameType::Error,
+                    Flags::new(false, Priority::Passive, false).with_daemon_origin(),
+                    0,
+                    0,
+                    request.header.corr,
+                    serde_json::to_vec(
+                        &json!({"code":"unknown_control_op","message":"not supported"}),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                if write_frame(&mut stream, &response).await.is_err() {
+                    break;
+                }
+                let _ = stream.flush().await;
+            }
         }
     });
     let tools = fixture._root.join("tools");
@@ -6441,10 +6459,13 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
         .unwrap();
 
     assert_exit(&output, 0);
-    timeout(READ_TIMEOUT, authorize)
-        .await
-        .expect("upgrade checks the restarted daemon for module-control authorization")
-        .unwrap();
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked
+            .iter()
+            .any(|op| op == "supervisor.authorize_module_control"),
+        "the restarted service wasn't asked for module control: {asked:?}"
+    );
     let stdout = text(&output.stdout);
     assert!(stdout.contains("Configured the message bus"), "{stdout}");
     assert_eq!(

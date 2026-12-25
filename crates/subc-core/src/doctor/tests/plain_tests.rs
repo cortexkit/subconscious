@@ -84,6 +84,33 @@ fn doctor_plain_healthy_golden() {
     );
 }
 
+/// The command is `ck`'s own. What the module writes as its command only stands
+/// beside it.
+#[test]
+fn doctor_names_the_command_that_offers_a_step() {
+    let mut finding = Finding::new(
+        "sandbox.bubblewrap_unavailable",
+        Layer::ModuleProgram,
+        Severity::Warning,
+        "Commands can't be kept within their limits",
+        json!([{"kind": "ref", "name": "command", "value": "ck setup operator-prompt"}]),
+    )
+    .for_module("aft");
+    finding.fix = Some(cortexkit_doctor::Fix::none(false));
+    let count = |finding: &Finding| {
+        let report = report(true, vec![finding.clone()], &[]);
+        let text = String::from_utf8(render(&report, None, false)).unwrap();
+        text.matches("Run: ck setup operator-prompt").count()
+    };
+    assert_eq!(count(&finding), 1);
+    finding.setup_command = Some("ck setup operator-prompt");
+    assert_eq!(count(&finding), 1);
+    finding.evidence = json!([]);
+    assert_eq!(count(&finding), 1);
+    finding.setup_command = None;
+    assert_eq!(count(&finding), 0);
+}
+
 #[test]
 fn doctor_plain_warnings_golden() {
     let id = cortexkit_doctor::FindingId::new("auth.sign_in_needed").unwrap();

@@ -538,6 +538,10 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     }
     cases.insert("plan-edit-new-sessions.json", new_sessions_edit().await);
     cases.insert("plan-edit-field-directions.json", directions);
+    cases.insert(
+        "plan-edit-ordinary.json",
+        plan_with_an_ordinary_setting().await,
+    );
     cases.extend(titled_value_edits().await);
     cases.insert("plan-refused-schedule.json", schedule_refusal().await);
     cases.extend(opaque_json_edits().await);
@@ -558,7 +562,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
     let mut sums = String::new();
     for (name, mut sample) in cases {
         // Keep the original reply samples as examples for pre-direction readers.
-        if name != "plan-edit-field-directions.json" {
+        if !["plan-edit-field-directions.json", "plan-edit-ordinary.json"].contains(&name) {
             for pointer in ["/reply/view", "/plan_get_view"] {
                 if let Some(view) = sample.pointer_mut(pointer).and_then(Value::as_object_mut) {
                     view.remove("field_directions");
@@ -675,6 +679,44 @@ async fn plan_with_field_directions() -> Value {
     assert_eq!(get["view"], *view);
     let normalized = normalized_view(
         serde_json::from_value(view.clone()).unwrap(),
+        root.to_str().unwrap(),
+    );
+    json!({"request":request, "reply":{"op":"config.plan", "view":normalized}})
+}
+
+/// A setting that the module calls ordinary (`x-ck-guards: false`).
+async fn plan_with_an_ordinary_setting() -> Value {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-ordinary");
+    let (mut handler, ctx, _rx) = edit_plan_handler(
+        &root,
+        br#"{"color": "blue"}"#,
+        json!({
+            "color": {"type":"string", "description":"Color of the list", "default":"blue",
+                "x-ck-guards": false}
+        }),
+    );
+    let mut field = subc_config::FieldChange::new(
+        "demo",
+        "/color",
+        subc_config::RecordedValue::new(json!("blue")),
+        subc_config::RecordedValue::new(json!("green")),
+        subc_config::ApplyKind::Live,
+    );
+    field.old_source = subc_config::Layer::User;
+    field.new_source = subc_config::Layer::User;
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![field], vec![]));
+    let request = json!({
+        "op": "config.plan", "base_generations": {"demo": 0}, "edits": [
+            {"module_id":"demo", "layer":"user", "path":"/color", "set":"green"}
+        ]
+    });
+    let reply = call(&handler, &ctx, request.clone()).await;
+    assert_eq!(
+        reply["view"]["field_directions"],
+        json!([{"module_id":"demo", "path":"/color", "direction":"ordinary"}])
+    );
+    let normalized = normalized_view(
+        serde_json::from_value(reply["view"].clone()).unwrap(),
         root.to_str().unwrap(),
     );
     json!({"request":request, "reply":{"op":"config.plan", "view":normalized}})

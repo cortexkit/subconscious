@@ -11,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
+use crate::glyphs::{self, Glyphs};
 use crate::model::{Status, Tab, TabSet};
 use crate::theme::{Bg, Fg, St, Theme};
 
@@ -19,13 +20,17 @@ pub use details::{
     detail_rows, details_view, value_rows, DetailLine, DetailRow, DetailsView, DETAIL_KEY_MAX,
 };
 
-/// Display width of a string in terminal columns.
+/// Display width of a string in terminal columns, as the set of characters in
+/// use draws it (see [`crate::glyphs`]).
 pub fn width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+    UnicodeWidthStr::width(glyphs::text(s).as_ref())
 }
 
 fn char_width(ch: char) -> usize {
-    UnicodeWidthChar::width(ch).unwrap_or(0)
+    match glyphs::replacement(ch) {
+        Some(instead) => UnicodeWidthStr::width(instead),
+        None => UnicodeWidthChar::width(ch).unwrap_or(0),
+    }
 }
 
 /// Cuts `s` to at most `n` columns, ending in an ellipsis when cut. A cut
@@ -170,7 +175,7 @@ impl<'a> Canvas<'a> {
     pub fn put(&mut self, x: i32, y: i32, text: &str, st: St) -> i32 {
         let style = self.theme.style(st);
         let mut x = x;
-        for ch in text.chars() {
+        for ch in glyphs::text(text).chars() {
             let w = char_width(ch).max(1) as i32;
             if let Some(cell) = self.cell_mut(x, y) {
                 cell.reset();
@@ -339,11 +344,19 @@ pub fn bar_fill(w: i32, frac: f64) -> (i32, i32) {
 pub fn bar(c: &mut Canvas, x: i32, y: i32, w: i32, frac: f64, fill: Fg) {
     let (full, rem) = bar_fill(w, frac);
     const PARTS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    // The plain set draws "▏" as the text cursor's line, in the middle of its
+    // cell; a gauge fills from the left, so it takes the next step up.
+    let first = usize::from(glyphs::current() == Glyphs::Plain) + 1;
     for i in 0..w {
         if i < full {
             c.put(x + i, y, "█", St::fg(fill));
         } else if i == full && rem != 0 {
-            c.put(x + i, y, PARTS[rem as usize], St::fg(fill).on(Bg::Track));
+            c.put(
+                x + i,
+                y,
+                PARTS[(rem as usize).max(first)],
+                St::fg(fill).on(Bg::Track),
+            );
         } else {
             c.put(x + i, y, "█", St::fg(Fg::Track));
         }

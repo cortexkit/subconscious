@@ -9,7 +9,7 @@ use subc_client_rs::terminal_confirm::{self, TerminalConfirm};
 use subc_control::config::ConfigControlRequest;
 use subc_control::operator_prompt::{self, OperatorPrompt, OperatorPromptState};
 
-use super::{app_cli, ck_hub, ck_setup_cli, policy_root_cli, safety_cli, stack_cli};
+use super::{app_cli, ck_hub, ck_setup_cli, config_cli, policy_root_cli, safety_cli, stack_cli};
 use super::{Command, ModuleCommand};
 
 /// Module commands (`ck <name>`) that `ck` hands its process over to with the
@@ -57,7 +57,8 @@ fn may_ask(command: &Command) -> bool {
                 | ModuleCommand::Rescan { preview: false }
                 | ModuleCommand::ReleaseReserved { .. }
         ),
-        Command::Config(request) => matches!(
+        Command::Config(config_cli::Action::Protect { .. }) => true,
+        Command::Config(config_cli::Action::Ask(request)) => matches!(
             request,
             ConfigControlRequest::Apply { .. }
                 | ConfigControlRequest::Revert { .. }
@@ -121,6 +122,13 @@ pub(super) fn prepare_for_request() {
         return;
     }
     *active() = Some(terminal_confirm::enable());
+}
+
+/// The same, unless the terminal is ready already.
+pub(super) fn ensure_ready() {
+    if active().is_none() {
+        prepare_for_request();
+    }
 }
 
 /// The question is over, or there was none. The terminal shows typing again, and

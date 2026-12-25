@@ -27,7 +27,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     let mut text = format!("{}\n", super::status::name(&module_id));
     if !stamped {
         text.push_str(
-            "Settings approval is off, so these come from the settings files as they are.\n",
+            "Settings protection is off, so these come from the settings files as they are.\n",
         );
     }
     let mut line = |indent: &str, content: &str| {

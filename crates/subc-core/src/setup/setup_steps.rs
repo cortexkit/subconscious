@@ -1,0 +1,425 @@
+//! What Setup can do on Linux about a finding of a module's own doctor.
+//!
+//! Such a finding names the step that solves it, and nothing else: an id. What the
+//! step is called, which packages it installs and which commands run as
+//! administrator is written here. An id that isn't in [`STEPS`] only informs, so a
+//! module, or a program that exchanged one, can't make an administrator run
+//! anything.
+
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::{fs, path::PathBuf};
+
+use cortexkit_doctor::{runner, CheckOutput, Finding, Mode};
+use subc_control::ModuleProtocol;
+use subc_daemon::daemon_config;
+
+/// The program from the packages. Only for a guess, before the module that knows
+/// it better is installed.
+const BUBBLEWRAP: &str = "/usr/bin/bwrap";
+const RULES: &str = "/etc/apparmor.d";
+const RULES_TO_COPY: &str = "/usr/share/apparmor/extra-profiles";
+/// Which module is asked. No other module's finding has a step here.
+const MODULE: &str = "aft";
+/// What Setup itself put on this computer, in the folder of setup's logs.
+#[cfg(target_os = "linux")]
+const RECORD: &str = "installed-by-administrator";
+
+/// Linux systems for which the same packages do the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum System {
+    /// 24.04 and newer: programs without a rule can't make user namespaces, which
+    /// bubblewrap needs.
+    Ubuntu,
+    OlderUbuntu,
+    Debian,
+    /// Also Fedora and the systems made from Red Hat.
+    RedHat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PackageManager {
+    Apt,
+    Dnf,
+}
+
+/// One row: what a step does on one kind of system.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step {
+    id: &'static str,
+    module: &'static str,
+    system: System,
+    manager: PackageManager,
+    packages: &'static [&'static str],
+    /// A rule for AppArmor that the packages bring but don't switch on.
+    rule: Option<&'static str>,
+}
+
+static STEPS: [Step; 4] = [
+    Step {
+        id: "aft.bubblewrap",
+        module: MODULE,
+        system: System::Ubuntu,
+        manager: PackageManager::Apt,
+        packages: &["bubblewrap", "apparmor-profiles"],
+        rule: Some("bwrap-userns-restrict"),
+    },
+    Step {
+        id: "aft.bubblewrap",
+        module: MODULE,
+        system: System::OlderUbuntu,
+        manager: PackageManager::Apt,
+        packages: &["bubblewrap"],
+        rule: None,
+    },
+    Step {
+        id: "aft.bubblewrap",
+        module: MODULE,
+        system: System::Debian,
+        manager: PackageManager::Apt,
+        packages: &["bubblewrap"],
+        rule: None,
+    },
+    Step {
+        id: "aft.bubblewrap",
+        module: MODULE,
+        system: System::RedHat,
+        manager: PackageManager::Dnf,
+        packages: &["bubblewrap"],
+        rule: None,
+    },
+];
+
+fn step(module: &str, id: &str, system: System) -> Option<&'static Step> {
+    STEPS
+        .iter()
+        .find(|step| step.module == module && step.id == id && step.system == system)
+}
+
+impl Step {
+    /// Whether the package needs a rule on this system, which Setup copies.
+    pub fn has_rule(&self) -> bool {
+        self.rule.is_some()
+    }
+
+    /// The arguments of the administrator's script for this step, from its sixth on.
+    #[cfg(target_os = "linux")]
+    pub(super) fn arguments(&self, root: &Path) -> Vec<std::ffi::OsString> {
+        // Unattended updates of a system can take minutes. After that, somebody
+        // should look, and the person shouldn't wait for it.
+        let (patience, pause) = (180, 5);
+        #[cfg(feature = "test-support")]
+        let (patience, pause) = match std::env::var("CK_TEST_PACKAGE_PATIENCE") {
+            Ok(seconds) => (seconds.parse().expect("a number of seconds"), 1),
+            Err(_) => (patience, pause),
+        };
+        let manager = match self.manager {
+            PackageManager::Apt => "apt",
+            PackageManager::Dnf => "dnf",
+        };
+        let root = if root == Path::new("/") {
+            Path::new("")
+        } else {
+            root
+        };
+        [
+            manager.into(),
+            root.into(),
+            patience.to_string().into(),
+            pause.to_string().into(),
+            self.rule.unwrap_or_default().into(),
+            self.packages.join(" ").into(),
+        ]
+        .into()
+    }
+
+    /// The same for a person or a script to paste, one command per line. `-n`
+    /// leaves a rule that an administrator wrote.
+    pub fn administrator_commands(&self) -> Vec<String> {
+        let packages = self.packages.join(" ");
+        let install = match self.manager {
+            PackageManager::Apt => format!("sudo apt-get install -y {packages}"),
+            PackageManager::Dnf => format!("sudo dnf install -y {packages}"),
+        };
+        let rule = self.rule.map(|rule| {
+            [
+                format!("sudo cp -n {RULES_TO_COPY}/{rule} {RULES}/"),
+                format!("sudo apparmor_parser -r {RULES}/{rule}"),
+            ]
+        });
+        std::iter::once(install)
+            .chain(rule.into_iter().flatten())
+            .collect()
+    }
+}
+
+/// A step that a module asks for and that this computer's Linux has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Needed {
+    pub step: &'static Step,
+    /// The finding that must be gone afterwards.
+    finding: String,
+    /// The system as a person knows it, or `None` for one that is made from
+    /// another, such as Linux Mint.
+    pub system_name: Option<&'static str>,
+}
+
+/// A finding, and the step that its module names for it.
+type Asked = (String, String);
+
+/// Which steps a module's answer asks for. Only the ids are read. The commands that a
+/// finding can carry are for a person to read and never run from here.
+fn asked_for(answer: &CheckOutput) -> Vec<Asked> {
+    answer
+        .findings()
+        .iter()
+        .filter_map(|finding| {
+            let step = finding.setup_step()?;
+            Some((finding.id().to_string(), step.to_string()))
+        })
+        .collect()
+}
+
+fn needed(module: &str, asked: Vec<Asked>, os_release: &str) -> Option<Needed> {
+    let (system, system_name) = system(os_release)?;
+    asked.into_iter().find_map(|(finding, id)| {
+        Some(Needed {
+            step: step(module, &id, system)?,
+            finding,
+            system_name,
+        })
+    })
+}
+
+/// Ask the module what is missing. This can take some seconds; nobody is asked.
+/// `None` when nothing is missing, when Setup can't change it here, and when the
+/// module isn't installed.
+pub fn find() -> Option<Needed> {
+    let os_release = os_release()?;
+    let answer = module_answer()?;
+    needed(MODULE, asked_for(&answer), &os_release)
+}
+
+/// Whether `ck setup operator-prompt` offers something about this finding.
+pub fn is_offered(module: &str, finding: &Finding) -> bool {
+    finding.setup_step().is_some_and(|id| {
+        os_release()
+            .and_then(|text| system(&text))
+            .is_some_and(|(system, _)| step(module, id.as_str(), system).is_some())
+    })
+}
+
+/// Whether the step may be needed once the module is installed. An app has to
+/// hear of it before.
+pub fn may_be_needed() -> bool {
+    let Some(root) = root() else { return false };
+    let there = |path: &str| root.join(path.trim_start_matches('/')).exists();
+    os_release()
+        .and_then(|text| system(&text))
+        .is_some_and(|(system, _)| {
+            let rule_missing = STEPS
+                .iter()
+                .filter(|step| step.system == system)
+                .filter_map(|step| step.rule)
+                .any(|rule| !there(&format!("{RULES}/{rule}")));
+            rule_missing || !there(BUBBLEWRAP)
+        })
+}
+
+/// What the module says after the step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// The finding is gone.
+    Works,
+    StillMissing,
+    /// The module didn't answer.
+    Unknown,
+}
+
+impl Needed {
+    /// The step for bubblewrap on the system that this `/etc/os-release` describes.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn sample(os_release: &str) -> Self {
+        let asked = vec![("sample".into(), "aft.bubblewrap".into())];
+        needed(MODULE, asked, os_release).expect("a system from the table")
+    }
+
+    /// Ask the module again. Only its answer counts: a package manager's success
+    /// doesn't show that the program can do its work on this computer.
+    pub fn proof(&self) -> Proof {
+        let Some(answer) = module_answer() else {
+            return Proof::Unknown;
+        };
+        // The finding can come back without a step, which means that Setup can't
+        // solve it. It is there all the same.
+        let there = |finding: &Finding| finding.id().as_str() == self.finding;
+        if answer.findings().iter().any(there) {
+            Proof::StillMissing
+        } else {
+            Proof::Works
+        }
+    }
+}
+
+fn module_answer() -> Option<CheckOutput> {
+    let program = module_program()?;
+    match runner::check(program, Mode::Quick, &runner::Options::new()) {
+        Ok(answer) => Some(answer),
+        Err(error) => {
+            super::presentation::log(format!("the doctor of {MODULE}: {}", error.as_str()));
+            None
+        }
+    }
+}
+
+/// The module's program from this computer's settings, as `ck doctor` finds it.
+fn module_program() -> Option<PathBuf> {
+    let config = daemon_config::load(daemon_config::default_config_path()).ok()??;
+    config
+        .modules
+        .into_iter()
+        .find(|module| module.module_id == MODULE)
+        .filter(|module| module.script.is_none() && module.protocol != ModuleProtocol::None)
+        .map(|module| module.program)
+        .filter(|program| program.is_absolute())
+}
+
+pub fn module_is_installed() -> bool {
+    module_program().is_some()
+}
+
+/// The folder that holds `/etc` and `/usr`. `None` where Setup offers nothing.
+fn root() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return super::app_protection::root();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+fn os_release() -> Option<String> {
+    let root = root()?;
+    ["etc/os-release", "usr/lib/os-release"]
+        .iter()
+        .find_map(|file| fs::read_to_string(root.join(file)).ok())
+}
+
+/// Which kind of system this is, by what it says about itself. The tools that
+/// happen to be installed say nothing: `apt-get` also exists for Fedora.
+fn system(os_release: &str) -> Option<(System, Option<&'static str>)> {
+    let value = |key: &str| {
+        os_release.lines().find_map(|line| {
+            let (name, value) = line.trim().split_once('=')?;
+            (name == key).then(|| value.trim_matches(['"', '\'']))
+        })
+    };
+    let id = value("ID")?;
+    let like = value("ID_LIKE").unwrap_or_default();
+    let family = std::iter::once(id)
+        .chain(like.split_whitespace())
+        .find(|name| ["ubuntu", "debian", "fedora", "rhel"].contains(name))?;
+    let (system, name) = match family {
+        "ubuntu" => (ubuntu(id, value)?, "Ubuntu"),
+        "debian" => (System::Debian, "Debian"),
+        "fedora" => (System::RedHat, "Fedora"),
+        _ => (System::RedHat, "Red Hat"),
+    };
+    Some((system, (id == family).then_some(name)))
+}
+
+/// `None` when the system doesn't say which Ubuntu it is or is made from.
+fn ubuntu<'a>(id: &str, value: impl Fn(&str) -> Option<&'a str>) -> Option<System> {
+    let newer = if id == "ubuntu" {
+        let (year, month) = value("VERSION_ID")?.split_once('.')?;
+        (year.parse::<u32>().ok()?, month.parse::<u32>().ok()?) >= (24, 4)
+    } else {
+        // Its own version number says nothing about Ubuntu's.
+        ![
+            "trusty", "xenial", "bionic", "focal", "jammy", "kinetic", "lunar", "mantic",
+        ]
+        .contains(&value("UBUNTU_CODENAME")?)
+    };
+    Some(if newer {
+        System::Ubuntu
+    } else {
+        System::OlderUbuntu
+    })
+}
+
+/// How the step ended, as the administrator's script reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Complete,
+    /// Another program installed something the whole time.
+    Locked,
+    /// The system's package sources don't have the package.
+    NotFound,
+    Offline,
+    DiskFull,
+    /// The package manager couldn't do it for another reason, or never said how
+    /// it ended.
+    Failed,
+    RuleFailed,
+    /// An administrator has a file of their own where the rule goes.
+    ForeignRule,
+}
+
+#[cfg(target_os = "linux")]
+impl Outcome {
+    pub(super) fn from_script(word: &str) -> Self {
+        match word {
+            "complete" => Self::Complete,
+            "locked" => Self::Locked,
+            "not_found" => Self::NotFound,
+            "offline" => Self::Offline,
+            "disk_full" => Self::DiskFull,
+            "rule_failed" => Self::RuleFailed,
+            "foreign_rule" => Self::ForeignRule,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// Remember that Setup put a package or a rule on this computer, so that removing
+/// CortexKit names only what came with it.
+#[cfg(target_os = "linux")]
+pub(super) fn remember(what: &str) {
+    let write = || -> Result<(), String> {
+        let folder = super::presentation::SetupLog::directory()?;
+        super::file_modes::create_private_directory(&folder)?;
+        let mut kept = fs::read_to_string(folder.join(RECORD)).unwrap_or_default();
+        if !kept.lines().any(|line| line == what) {
+            kept.push_str(what);
+            kept.push('\n');
+            fs::write(folder.join(RECORD), kept).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        super::presentation::log(format!("could not remember the installed {what}: {error}"));
+    }
+}
+
+/// What Setup installed and removing CortexKit leaves, because other programs may
+/// use it by now.
+#[cfg(target_os = "linux")]
+pub(super) fn left_behind() -> Option<String> {
+    let folder = super::presentation::SetupLog::directory().ok()?;
+    let kept = fs::read_to_string(folder.join(RECORD)).ok()?;
+    let has = |what: &str| kept.lines().any(|line| line == what);
+    let package = (has("package") && super::app_protection::is_there(BUBBLEWRAP))
+        .then(|| "the program bubblewrap".to_owned());
+    let rule = STEPS
+        .iter()
+        .find_map(|step| step.rule)
+        .map(|rule| format!("{RULES}/{rule}"))
+        .filter(|rule| has("rule") && super::app_protection::is_there(rule));
+    match (package, rule) {
+        (Some(package), Some(rule)) => Some(format!("{package} and its rule {rule}")),
+        (package, rule) => package.or_else(|| rule.map(|rule| format!("bubblewrap's rule {rule}"))),
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_steps_tests.rs"]
+mod tests;

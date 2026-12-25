@@ -325,8 +325,16 @@ mod samples {
 
     fn write_samples(samples: BTreeMap<String, serde_json::Value>, home: &str) {
         let update = std::env::var_os("UPDATE_GOLDEN").is_some();
-        let directory =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/config-program-check-v1");
+        // A copy of the samples to record in; see `vector_root` in
+        // `stamp_vectors_tests.rs`.
+        let root = update
+            .then(|| std::env::var_os("CONFIG_VECTOR_ROOT"))
+            .flatten()
+            .map_or_else(
+                || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors"),
+                PathBuf::from,
+            );
+        let directory = root.join("config-program-check-v1");
         let mut sums = String::new();
         for (name, sample) in samples {
             let canonical = subc_config::canonical_json(&sample).unwrap();

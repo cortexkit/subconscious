@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![forbid(unsafe_code)]
 
 //! What updating CortexKit does on a computer where a person approved its
@@ -8,8 +8,8 @@
 //! Every test starts the real service, runs the real `ck` against a private
 //! release index and prints a transcript of what a person would see. A genuine
 //! release needs no approval, and an update leaves running what the service
-//! wouldn't start again. Some results aren't wanted yet, and their tests say
-//! so: `ck setup` can't add or repair a module.
+//! wouldn't start again. `ck setup` asks one question for everything it changes,
+//! and turns settings protection on at the end of a standard installation.
 //!
 //! The tests need a service that accepts an unattested local program as the
 //! desktop app, so they are ignored by default:
@@ -29,8 +29,8 @@
 //! Build from a clean checkout, untracked files included: a service built from
 //! a changed one reports no usable commit, and `ck upgrade` refuses it.
 //!
-//! Three stand-ins remain. A shell script plays `systemctl --user` and starts
-//! the installed service, under the name `ckdev-subc` because the service
+//! Three stand-ins remain. A shell script plays `systemctl --user`, or
+//! `launchctl` on macOS, and starts the installed service, under the name `ckdev-subc` because the service
 //! accepts scripted "Verify it's you" answers only under such a name. The
 //! modules, the message bus and its server are `updates-module-fixture`. And
 //! `ck stack stop` and `ck stack start` run without their own prompt, which
@@ -56,12 +56,17 @@ use subc_core::{
     stack::{LoginStartPolicy, Stack, StopIntent},
     window::Windows,
 };
+use subc_daemon::config_gate::standard;
 use subc_protocol::{BindIdentity, Flags, Frame, FrameType, Priority, RouteTarget};
 use subc_transport::{
     authenticate_client_with_role, connection_file::read_with_local_endpoint, read_frame,
     write_frame, LocalEndpoint,
 };
 use tokio::net::UnixStream;
+
+#[cfg(target_os = "macos")]
+#[path = "updates_with_settings_approval/macos.rs"]
+mod macos;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const CORE: &str = env!("CARGO_PKG_VERSION");
@@ -107,15 +112,15 @@ fn installed(module: &str) -> &'static str {
 }
 
 fn module_release(name: &str, version: &str, settings: &str) -> Vec<u8> {
-    let mut program = fs::read(env!("CARGO_BIN_EXE_updates-module-fixture")).unwrap();
-    program.extend_from_slice(
-        format!(
-            "\n#updates-module {}\n",
-            json!({"name": name, "version": version, "settings": settings})
-        )
-        .as_bytes(),
-    );
-    program
+    let release = json!({"name": name, "version": version, "settings": settings});
+    #[cfg(target_os = "macos")]
+    return macos::module_release(&release);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut program = fs::read(env!("CARGO_BIN_EXE_updates-module-fixture")).unwrap();
+        program.extend_from_slice(format!("\n#updates-module {release}\n").as_bytes());
+        program
+    }
 }
 
 /// The release a module program carries, read from its file.
@@ -123,10 +128,15 @@ fn release_of(path: &Path) -> Value {
     let Ok(bytes) = fs::read(path) else {
         return Value::Null;
     };
-    let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]).into_owned();
-    tail.rsplit_once("\n#updates-module ")
-        .and_then(|(_, release)| serde_json::from_str::<Value>(release.trim()).ok())
-        .map_or(Value::Null, |release| release["version"].clone())
+    #[cfg(target_os = "macos")]
+    let release = macos::release_in(&bytes);
+    #[cfg(not(target_os = "macos"))]
+    let release = {
+        let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]).into_owned();
+        tail.rsplit_once("\n#updates-module ")
+            .and_then(|(_, release)| serde_json::from_str::<Value>(release.trim()).ok())
+    };
+    release.map_or(Value::Null, |release| release["version"].clone())
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -136,6 +146,8 @@ fn sha256(bytes: &[u8]) -> String {
 fn executable(path: &Path, bytes: &[u8]) {
     // A child writes the program, so no other thread of this process can hold
     // it open for writing while it is started.
+    // macOS remembers the signature of a file that ran, also for new content.
+    let _ = fs::remove_file(path);
     let mut child = Command::new("/bin/sh")
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
@@ -172,6 +184,7 @@ fn unchecked(binary: &'static str, version: &str) -> Release {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn release(binary: &'static str, version: &str, program: Vec<u8>) -> Release {
     Release {
         binary,
@@ -187,11 +200,13 @@ struct Rig {
     /// The checksum of every program as it was installed first.
     installed: BTreeMap<&'static str, String>,
     prompts_seen: std::cell::Cell<usize>,
+    /// `ready`, or what `CK_TEST_OPERATOR_PROMPT` calls the thing that's missing.
+    can_ask: std::cell::RefCell<String>,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = self.systemctl(&["--user", "stop", UNIT]);
+        let _ = self.stop_service();
         if std::thread::panicking() {
             println!("--- service log\n{}", self.service_log());
         } else {
@@ -213,7 +228,14 @@ impl Rig {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
-        let root = PathBuf::from(format!("/tmp/upd-{:x}-{unique:x}", std::process::id()));
+        let tmp = if cfg!(target_os = "macos") {
+            // `/tmp` is a link there, and the service names files by their
+            // real place.
+            "/private/tmp"
+        } else {
+            "/tmp"
+        };
+        let root = PathBuf::from(format!("{tmp}/upd-{:x}-{unique:x}", std::process::id()));
         for folder in [
             "home",
             "run",
@@ -235,6 +257,7 @@ impl Rig {
             index: Default::default(),
             installed: BTreeMap::new(),
             prompts_seen: Default::default(),
+            can_ask: std::cell::RefCell::new("ready".into()),
         };
         rig.write_programs();
         rig.installed = PROGRAMS
@@ -253,6 +276,10 @@ impl Rig {
     }
 
     fn bin(&self, name: &str) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        if name == "ck-subc" {
+            return macos::service_program(&self.data());
+        }
         self.data().join("bin").join(name)
     }
 
@@ -262,6 +289,9 @@ impl Rig {
             let path = self.bin(binary);
             match binary {
                 "ck" => executable(&path, &stripped(env!("CARGO_BIN_EXE_ck-under-test"))),
+                #[cfg(target_os = "macos")]
+                "ck-subc" => macos::write_service(&self.root, &self.data()),
+                #[cfg(not(target_os = "macos"))]
                 "ck-subc" => executable(&path, &stripped(env!("CARGO_BIN_EXE_ck-subc"))),
                 "ck-auth" => executable(
                     &path,
@@ -286,19 +316,14 @@ impl Rig {
             }
             mutations.push(
                 json!({"kind": "managed-binary", "path": path, "component": component,
+                "sha256": sha256(&fs::read(&path).unwrap()),
                 "archive_sha256": installed_archive(binary)}),
             );
         }
-        let unit = self.root.join("config/systemd/user").join(UNIT);
-        fs::write(
-            &unit,
-            format!(
-                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
-                self.bin("ck-subc").display(),
-                self.data().join("config-store").display()
-            ),
-        )
-        .unwrap();
+        #[cfg(target_os = "macos")]
+        let unit = macos::definition(&self.root);
+        #[cfg(not(target_os = "macos"))]
+        let unit = self.write_unit();
         mutations.push(json!({"kind": "runtime-definition", "path": unit}));
         // A server.conf that setup didn't write makes setup and upgrade leave
         // the message bus settings alone.
@@ -310,24 +335,52 @@ impl Rig {
         .unwrap();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn write_unit(&self) -> PathBuf {
+        let unit = self.root.join("config/systemd/user").join(UNIT);
+        fs::write(
+            &unit,
+            format!(
+                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
+                self.bin("ck-subc").display(),
+                self.data().join("config-store").display()
+            ),
+        )
+        .unwrap();
+        unit
+    }
+
     fn write_settings(&self, extra: &Extra) {
+        // The entries `ck setup` writes, from the same table.
         let mut modules = serde_json::Map::new();
-        for (id, component, binary) in MODULES {
-            // The entries `ck setup` writes; it refuses to go on with others.
-            let mut entry = json!({
-                "program": self.bin(binary), "registration_channel": true, "reserved": true,
-            });
-            match id {
-                "subc-mcp" => entry["args"] = json!(["module"]),
-                "nats-hub" => {
-                    entry["args"] = json!(["-c", self.data().join("nats-hub/server.conf")]);
+        let programs = self.data().join("bin");
+        for (id, _, binary) in MODULES {
+            let program = self.bin(binary);
+            let server = |folder: &str| {
+                let settings = self.data().join(folder).join("server.conf");
+                standard::bus_server_entry(&program, &settings, &self.connection())
+            };
+            let entry = match id {
+                standard::BUS => standard::bus_entry(
+                    &program,
+                    &json!({
+                        "CKBUS_NATS_URL": "nats://127.0.0.1:14222",
+                        "CKBUS_OPERATOR_JWT": self.data().join("nats/operator.jwt"),
+                        "CKBUS_SYSTEM_ACCOUNT": format!("A{}", "B".repeat(55)),
+                    }),
+                ),
+                standard::BUS_SERVER => {
+                    let mut entry = server("nats");
+                    entry["health"] = standard::bus_server_health();
+                    entry
                 }
-                _ => {}
-            }
-            if component == "core" && id != "subc-mcp" {
-                entry["protocol"] = json!("subc");
-                entry["enabled"] = json!(true);
-            }
+                standard::BUS_HUB => server("nats-hub"),
+                _ => Value::Object(
+                    standard::module(id)
+                        .unwrap()
+                        .entry(standard::System::current(), &programs),
+                ),
+            };
             modules.insert(id.into(), entry);
         }
         if extra.script_module {
@@ -362,33 +415,40 @@ impl Rig {
         }
         fs::write(
             self.settings(),
-            serde_json::to_vec_pretty(&json!({"version": 1, "port": 0,
+            serde_json::to_vec_pretty(&json!({"version": 1,
                 "storage": {"backend": "sqlite"}, "modules": modules}))
             .unwrap(),
         )
         .unwrap();
-        fs::write(
-            self.root.join("config/cortexkit/magic-context.jsonc"),
-            r#"{"limit": 5}"#,
-        )
-        .unwrap();
+        fs::write(self.own_settings(), r#"{"limit": 5}"#).unwrap();
     }
 
     fn settings(&self) -> PathBuf {
         self.root.join("config/cortexkit/subc.jsonc")
     }
 
+    /// A person's own settings of Context and Memory Manager.
+    fn own_settings(&self) -> PathBuf {
+        self.root.join("config/cortexkit/magic-context.jsonc")
+    }
+
+    /// Leaves only what `ck setup` installs.
+    fn make_standard(&self) {
+        fs::remove_file(self.own_settings()).unwrap();
+    }
+
     fn write_service_manager(&self) {
-        executable(
-            &self.root.join("tools/loginctl"),
-            b"#!/bin/sh\necho 'Linger=yes'\n",
-        );
-        executable(
-            &self.root.join("tools/systemctl"),
-            SERVICE_MANAGER
-                .replace("@ROOT@", self.root.to_str().unwrap())
-                .as_bytes(),
-        );
+        let place = |name: &str, script: &str| {
+            let script = script.replace("@ROOT@", self.root.to_str().unwrap());
+            executable(&self.root.join("tools").join(name), script.as_bytes());
+        };
+        #[cfg(target_os = "macos")]
+        place("launchctl", macos::SERVICE_MANAGER);
+        #[cfg(not(target_os = "macos"))]
+        {
+            place("loginctl", "#!/bin/sh\necho 'Linger=yes'\n");
+            place("systemctl", SERVICE_MANAGER);
+        }
     }
 
     fn isolate(&self, command: &mut Command) {
@@ -397,7 +457,10 @@ impl Rig {
             .env_clear()
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", self.root.join("tools").display()),
+                format!(
+                    "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    self.root.join("tools").display()
+                ),
             )
             .env("HOME", self.root.join("home"))
             .env("TMPDIR", self.root.join("tmp"))
@@ -405,6 +468,9 @@ impl Rig {
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .env("SUBC_CONNECTION_FILE", self.connection())
+            // Several services run at a time. A line in `subc.jsonc` wouldn't
+            // be one of Setup's.
+            .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .env("SUBC_TEST_CONFIG_GATE", "1")
             .env("SUBC_TEST_OPERATOR_SCRIPT", self.root.join("operator"))
@@ -416,6 +482,8 @@ impl Rig {
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", key)
             .env("CK_UPDATE_CACHE_PATH", self.root.join("update-cache.json"))
             .env("CK_TEST_NO_DESKTOP_SESSION", "1")
+            // Whether this computer can ask "Verify it's you" at all.
+            .env("CK_TEST_OPERATOR_PROMPT", &*self.can_ask.borrow())
             // `ck upgrade --undo` asks for its own "Verify it's you".
             .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
             .stdin(Stdio::null());
@@ -425,10 +493,32 @@ impl Rig {
         self.root.join("run/subc-connection.json")
     }
 
-    fn systemctl(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(self.root.join("tools/systemctl"));
+    fn service_manager(&self, args: &[&str]) -> Output {
+        let program = if cfg!(target_os = "macos") {
+            "launchctl"
+        } else {
+            "systemctl"
+        };
+        let mut command = Command::new(self.root.join("tools").join(program));
         self.isolate(&mut command);
         command.args(args).output().unwrap()
+    }
+
+    fn start_service(&self) {
+        let output = self.service_manager(if cfg!(target_os = "macos") {
+            &["bootstrap", "gui/0", "definition"]
+        } else {
+            &["--user", "enable", "--now", UNIT]
+        });
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn stop_service(&self) -> Output {
+        self.service_manager(if cfg!(target_os = "macos") {
+            &["bootout", "gui/0/cortexkit.subc"]
+        } else {
+            &["--user", "stop", UNIT]
+        })
     }
 
     /// Serves a new release index, and returns it with its signature.
@@ -555,10 +645,20 @@ impl Rig {
         let row = self.row(module);
         let pid = self.pid(module);
         let answer = self.call(module, b"who").await;
+        #[cfg(target_os = "macos")]
+        // macOS has no path to the image of a process whose file was replaced.
+        // The module read its release when it started.
+        let running = pid.map(|_| {
+            answer
+                .as_ref()
+                .map_or(Value::Null, |who| who["version"].clone())
+        });
+        #[cfg(not(target_os = "macos"))]
+        let running = pid.map(|pid| release_of(Path::new(&format!("/proc/{pid}/exe"))));
         let facts = json!({
             "module": module,
             "on_disk": release_of(&self.bin(binary)),
-            "running": pid.map(|pid| release_of(Path::new(&format!("/proc/{pid}/exe")))),
+            "running": running,
             "state": row["state"], "live": row["live"], "enabled": row["enabled"],
             "answer": answer.clone().unwrap_or(Value::Null),
             "error": answer.err(),
@@ -592,8 +692,7 @@ impl Rig {
     }
 
     async fn start(&self) {
-        let output = self.systemctl(&["--user", "enable", "--now", UNIT]);
-        assert!(output.status.success(), "{output:?}");
+        self.start_service();
         self.wait_service().await;
         for (module, ..) in MODULES {
             self.wait_serving(module, installed(module)).await;
@@ -743,6 +842,7 @@ impl Rig {
         );
     }
 
+    #[cfg(target_os = "linux")]
     fn pid_of_service(&self) -> u64 {
         read_with_local_endpoint(self.connection())
             .unwrap()
@@ -776,6 +876,7 @@ impl Rig {
 
     /// Prepares a plan with `ck` and asks for its approval with `ck`. The plan
     /// itself is about a thousand lines of JSON, so it isn't printed.
+    #[cfg(target_os = "linux")]
     fn apply_from_terminal(&self, plan: &[&str]) {
         let text = String::from_utf8(self.quiet(plan).stdout).unwrap();
         println!(
@@ -884,10 +985,19 @@ fn target() -> String {
     } else {
         "x64"
     };
-    format!("linux-{arch}")
+    let system = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    format!("{system}-{arch}")
 }
 
 fn stripped(program: &str) -> Vec<u8> {
+    if cfg!(target_os = "macos") {
+        // Without its symbols the program's signature would be wrong.
+        return fs::read(program).unwrap();
+    }
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_at_a_time = LOCK.lock().unwrap();
     let copy = std::env::temp_dir().join(format!("upd-strip-{}", std::process::id()));
@@ -1013,6 +1123,7 @@ fn serve_index(
     )
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Plays the `systemctl --user` commands `ck` uses, for the one CortexKit unit.
 const SERVICE_MANAGER: &str = r#"#!/bin/sh
 root='@ROOT@'; state="$root/systemd"; bin="$root/data/cortexkit/bin"
@@ -1269,7 +1380,7 @@ async fn an_update_that_the_service_cant_check() {
 
 /// What the terminal says about the module that an update leaves alone.
 fn left_out(verb: &str) -> String {
-    format!("Agent Foundational Toolkit {verb} updated. Settings approval is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again.")
+    format!("Agent Foundational Toolkit {verb} updated. Settings protection is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again.")
 }
 
 fn assert_waits(answer: &Value, module: &str, words: &str) {
@@ -1286,6 +1397,7 @@ fn assert_waits(answer: &Value, module: &str, words: &str) {
 
 /// The message bus server can only be updated together with the service. If the
 /// service can't check the new server, both keep running as they are.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn a_message_bus_server_that_the_service_cant_check() {
@@ -1390,7 +1502,7 @@ async fn a_module_update_that_adds_a_setting() {
     rig.stamp().await;
     let before = json!({"limit": 5, "pace": 60});
     let after = json!({"limit": 5, "pace": 60, "added": "fresh"});
-    let user_file = rig.root.join("config/cortexkit/magic-context.jsonc");
+    let user_file = rig.own_settings();
     let file = fs::read(&user_file).unwrap();
     rig.publish(vec![update("ck-mc", "1.1.0", "new")]);
     step("before the update");
@@ -1456,6 +1568,7 @@ async fn a_module_update_that_adds_a_setting() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn updates_of_the_message_bus_and_ck() {
@@ -1510,6 +1623,7 @@ async fn updates_of_the_message_bus_and_ck() {
     assert!(fs::read(rig.bin("ck")).unwrap().ends_with(b"\nnew ck\n"));
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn an_update_of_the_service_alone() {
@@ -1672,85 +1786,471 @@ async fn a_crash_and_a_restart_after_a_program_was_replaced() {
     look(&rig);
 }
 
+/// The modules that these tests take out and let setup add again.
+const ADDED: [(&str, &str, &str); 3] = [
+    ("aft", "aft", "ck-aft"),
+    ("magic-context", "mc", "ck-mc"),
+    ("insula", "insula", "ck-insula"),
+];
+
+impl Rig {
+    /// Makes the installation one that never had these modules, and starts it.
+    async fn start_without(&self, modules: &[&str]) {
+        self.edit_settings(|entries| {
+            for module in modules {
+                entries.remove(*module);
+            }
+        });
+        if modules.contains(&"magic-context") {
+            self.make_standard();
+        }
+        for (module, _, binary) in ADDED {
+            if modules.contains(&module) {
+                self.forget_program(binary);
+            }
+        }
+        self.start_service();
+        self.wait_service().await;
+        for (module, ..) in MODULES {
+            if !modules.contains(&module) {
+                self.wait_serving(module, installed(module)).await;
+            }
+        }
+    }
+
+    async fn stamp_without(&self, modules: &[&str]) {
+        let reply = self.desktop(json!({"op": "config.stamp"})).await;
+        assert_eq!(reply["generation"], 1, "{reply}");
+        for (module, ..) in MODULES {
+            if !modules.contains(&module) {
+                self.wait_serving(module, installed(module)).await;
+            }
+        }
+    }
+
+    /// The person's answers, in the order of the questions. The service reads
+    /// them when it starts, and after these the answer is always yes.
+    fn answers(&self, first: &[&str]) {
+        let rest = std::iter::repeat_n("approve", 400);
+        let lines: Vec<_> = first.iter().copied().chain(rest).collect();
+        fs::write(self.root.join("operator"), lines.join("\n") + "\n").unwrap();
+    }
+
+    /// Runs `ck` like [`Rig::ck`] and returns the questions it led to, too.
+    fn asked(&self, args: &[&str]) -> (i32, String, Vec<String>) {
+        self.new_prompts();
+        let output = self.quiet(args);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .replace(self.root.to_str().unwrap(), "~");
+        let prompts = self.new_prompts();
+        println!(
+            "\n$ ck {}\n{}\n{prompts:?}",
+            args.join(" "),
+            text.trim_end()
+        );
+        (output.status.code().unwrap_or(-1), text, prompts)
+    }
+
+    /// Fails if a settings file holds something that isn't approved. This asks
+    /// for a new plan, which compares the files with the approved settings,
+    /// because `config.status` can still count a change that setup has put back.
+    async fn nothing_waits(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let plan = self.json(&["config", "plan"]);
+            let changes = &plan["view"]["plan"]["changeset"];
+            let same = |member: &str| match &changes[member] {
+                Value::Array(rows) => rows.is_empty(),
+                Value::Object(rows) => rows.is_empty(),
+                _ => false,
+            };
+            if same("fields") && same("launch_manifests") && same("policy_changes") {
+                let (_, text) = self.ck(&["config", "status"]);
+                assert!(text.contains("Nothing waits for an approval"), "{text}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "still waiting: {plan:#}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    fn protection(&self) -> Value {
+        self.json(&["config", "status"])["status"]["approval"]["on"].clone()
+    }
+
+    fn pids(&self) -> BTreeMap<&'static str, Option<u64>> {
+        MODULES
+            .iter()
+            .map(|(module, ..)| (*module, self.pid(module)))
+            .collect()
+    }
+
+    /// Unticks parts in the checklist that Alfonso shows, and confirms.
+    fn choose_without(&self, parts: &[&str]) -> (i32, String) {
+        let mut child = self
+            .command(&["setup", "--choose", "--stream"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut text = String::new();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        for line in std::io::BufRead::lines(output) {
+            let line = line.unwrap();
+            let event: Value = serde_json::from_str(&line).unwrap();
+            text += &format!("{line}\n");
+            let answer = match event["kind"].as_str() {
+                Some("components") => {
+                    let kept: Vec<_> = event["choices"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, part)| {
+                            part["ticked"] == true
+                                && !parts.contains(&part["component"].as_str().unwrap())
+                        })
+                        .map(|(at, _)| at)
+                        .collect();
+                    json!({"type": "answer", "id": event["id"], "choices": kept})
+                }
+                Some("confirm_plan") => {
+                    json!({"type": "answer", "id": event["id"], "choice": 0})
+                }
+                _ => continue,
+            };
+            writeln!(input, "{answer}").unwrap();
+        }
+        println!("\n$ ck setup --choose --stream   (without {parts:?})\n{text}");
+        (child.wait().unwrap().code().unwrap_or(-1), text)
+    }
+}
+
+/// Running setup again changes nothing, and when an entry got lost it puts that
+/// back without stopping the module, which is approved and works.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn setup_again() {
     let rig = Rig::new(&Extra::default());
+    // The answers to turning protection on, to the first repair of aft's entry
+    // and to its second repair.
+    rig.answers(&["approve", "approve", "decline"]);
     rig.start().await;
-    step("setup before settings approval");
-    rig.ck(&["setup", "--first-computer"]);
-    let reply = rig.desktop(json!({"op": "config.stamp"})).await;
-    assert_eq!(reply["generation"], 1, "{reply}");
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    rig.stamp().await;
     step("setup run again");
     let settings = fs::read(rig.settings()).unwrap();
-    rig.ck(&["setup", "--first-computer"]);
-    println!(
-        "[subc.jsonc changed: {}]",
-        fs::read(rig.settings()).unwrap() != settings
-    );
-    look(&rig);
+    let running = rig.pids();
+    let (exit, text, prompts) = rig.asked(&["setup"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert_eq!(fs::read(rig.settings()).unwrap(), settings);
+    assert_eq!(rig.pids(), running);
     step("setup run again when it has a module entry to repair");
     rig.edit_settings(|modules| {
         modules.remove("aft");
     });
-    rig.ck(&["setup", "--first-computer"]);
-    println!(
-        "[aft named in subc.jsonc: {}]",
-        fs::read_to_string(rig.settings())
-            .unwrap()
-            .contains("\"aft\"")
-    );
-    // Setup stopped the approved, running module when it undid its own step.
-    assert_down(&rig.facts("aft").await, "1.0.0");
-    look(&rig);
+    let (exit, text, prompts) = rig.asked(&["setup"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(prompts.len() <= 1, "{prompts:?}");
+    assert!(fs::read_to_string(rig.settings())
+        .unwrap()
+        .contains("\"aft\""));
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+    assert_eq!(rig.pids(), running, "nothing stopped");
+    rig.nothing_waits().await;
+    step("the same again, and the person says no");
+    rig.edit_settings(|modules| {
+        modules.remove("aft");
+    });
+    let without = fs::read(rig.settings()).unwrap();
+    let (exit, text, prompts) = rig.asked(&["setup"]);
+    if prompts.is_empty() {
+        assert_eq!(exit, 0, "{text}");
+    } else {
+        assert_eq!(exit, 1, "{text}");
+        assert!(text.contains("Nothing was changed."), "{text}");
+        assert_eq!(fs::read(rig.settings()).unwrap(), without);
+    }
+    assert_eq!(rig.pids(), running, "a no stops nothing");
+    assert_serves(&rig.facts("aft").await, "1.0.0");
 }
 
+/// One question for one module.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn setup_adding_a_component() {
     let rig = Rig::new(&Extra::default());
-    // Magic Context is the component setup adds.
-    rig.edit_settings(|modules| {
-        modules.remove("magic-context");
-    });
-    rig.forget_program("ck-mc");
-    let output = rig.systemctl(&["--user", "enable", "--now", UNIT]);
-    assert!(output.status.success());
-    rig.wait_service().await;
-    for (module, ..) in MODULES {
-        if module != "magic-context" {
-            rig.wait_serving(module, installed(module)).await;
-        }
-    }
-    let reply = rig.desktop(json!({"op": "config.stamp"})).await;
-    assert_eq!(reply["generation"], 1, "{reply}");
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    step("adding a component");
+    let missing = ["magic-context"];
+    // Turning settings protection on needs no answer here, because nothing in
+    // this installation differs from what setup writes.
+    rig.answers(&["decline", "unavailable", "approve"]);
+    rig.start_without(&missing).await;
+    rig.stamp_without(&missing).await;
     rig.publish(vec![update("ck-mc", "1.0.0", "old")]);
-    let (exit, text) = rig.ck(&["setup", "mc", "--first-computer"]);
+    step("the person says no");
+    let before = fs::read(rig.settings()).unwrap();
+    let running = rig.pids();
+    let (exit, text, prompts) = rig.asked(&["setup", "mc"]);
+    assert_eq!((exit, prompts.len()), (1, 1), "{text}");
+    assert!(text.contains("Nothing was changed."), "{text}");
+    assert!(!rig.bin("ck-mc").exists());
+    assert_eq!(fs::read(rig.settings()).unwrap(), before);
+    assert_eq!(rig.pids(), running, "a no stops nothing");
+    rig.nothing_waits().await;
+    step("nobody can be asked just then");
+    let (exit, text, _) = rig.asked(&["setup", "mc"]);
     assert_eq!(exit, 1, "{text}");
+    assert!(!rig.bin("ck-mc").exists());
+    assert_eq!(fs::read(rig.settings()).unwrap(), before);
+    step("the person says yes");
+    let (exit, text, prompts) = rig.asked(&["setup", "mc"]);
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
     assert!(
-        text.contains("stamped configuration changes require plan and apply, not rescan"),
+        text.contains("Verify it's you to add Context and Memory Manager to CortexKit."),
         "{text}"
     );
-    assert!(!rig.bin("ck-mc").exists());
+    rig.wait_serving("magic-context", "1.0.0").await;
+    for (module, pid) in running {
+        assert!(
+            module == "magic-context" || rig.pid(module) == pid,
+            "{module}"
+        );
+    }
+    rig.nothing_waits().await;
+    look(&rig);
+}
+
+/// One question for all of them. One doesn't work: it keeps its entry and its
+/// program, stays off, and the next setup needs no question for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn setup_adding_three_components_of_which_one_fails() {
+    let rig = Rig::new(&Extra::default());
+    let missing = ["aft", "magic-context", "insula"];
+    rig.start_without(&missing).await;
+    rig.stamp_without(&missing).await;
+    rig.publish(vec![
+        update("ck-aft", "1.0.0", "none"),
+        update("ck-mc", "1.0.0", "old"),
+        update("ck-insula", "1.0.0", "broken"),
+    ]);
+    let args = ["setup", "--with", "aft,mc,insula"];
+    let (exit, text, prompts) = rig.asked(&args);
+    assert_eq!((exit, prompts.len()), (1, 1), "{text}");
+    assert!(
+        text.contains("Not finished:") && text.contains("switched off for now"),
+        "{text}"
+    );
+    rig.wait_serving("aft", "1.0.0").await;
+    rig.wait_serving("magic-context", "1.0.0").await;
+    assert!(rig.bin("ck-insula").exists());
+    assert!(fs::read_to_string(rig.settings())
+        .unwrap()
+        .contains("\"insula\""));
+    assert_eq!(rig.row("insula")["enabled"], false);
+    assert_eq!(rig.pid("insula"), None);
+    rig.nothing_waits().await;
+    step("the next setup tries it again without a question");
+    let (exit, text, prompts) = rig.asked(&args);
+    assert_eq!((exit, prompts.len()), (1, 0), "{text}");
+    assert_eq!(rig.row("insula")["enabled"], false);
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+}
+
+/// A settings file from an earlier installation. The module that setup adds
+/// starts with its built-in settings, and the old line waits for the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn setup_adding_a_component_with_an_old_settings_file() {
+    let rig = Rig::new(&Extra::default());
+    let missing = ["magic-context"];
+    rig.start_without(&missing).await;
+    rig.stamp_without(&missing).await;
+    fs::write(rig.own_settings(), r#"{"limit": 5}"#).unwrap();
+    rig.publish(vec![update("ck-mc", "1.0.0", "old")]);
+    let (exit, text, prompts) = rig.asked(&["setup", "mc"]);
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
+    rig.wait_serving("magic-context", "1.0.0").await;
+    let facts = rig.facts("magic-context").await;
+    assert_eq!(
+        facts["answer"]["first_settings"],
+        json!({"limit": 1, "pace": 60}),
+        "{facts}"
+    );
+    let (_, status) = rig.ck(&["config", "status"]);
+    assert!(status.contains("1 change waits"), "{status}");
+    assert_eq!(
+        fs::read_to_string(rig.own_settings()).unwrap(),
+        r#"{"limit": 5}"#,
+        "setup leaves the person's file alone"
+    );
+}
+
+/// Taking a module out asks once, removes the entry first and the program
+/// after it, and a "no" leaves everything as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn setup_removing_a_component() {
+    let rig = Rig::new(&Extra::default());
+    rig.answers(&["approve", "decline", "approve"]);
+    rig.start().await;
+    rig.stamp().await;
+    let before = fs::read(rig.settings()).unwrap();
+    let running = rig.pids();
+    step("the person says no");
+    rig.new_prompts();
+    let (exit, text) = rig.choose_without(&["insula"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_eq!(rig.new_prompts().len(), 1);
+    assert_eq!(fs::read(rig.settings()).unwrap(), before);
+    assert_eq!(rig.pids(), running, "a no stops nothing");
+    step("the person says yes");
+    let (exit, text) = rig.choose_without(&["insula"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_eq!(rig.new_prompts().len(), 1);
+    assert!(!rig.bin("ck-insula").exists());
     assert!(!fs::read_to_string(rig.settings())
         .unwrap()
-        .contains("magic-context"));
-    rig.facts("magic-context").await;
-    look(&rig);
+        .contains("\"insula\""));
+    assert_eq!(rig.row("insula"), Value::Null);
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+    rig.nothing_waits().await;
+}
+
+/// An update adds a line to an entry. That's part of the release, so nobody is
+/// asked and nothing waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn an_update_that_adds_a_line_to_an_entry() {
+    let rig = Rig::new(&Extra::default());
+    rig.edit_settings(|modules| {
+        modules["aft"].as_object_mut().unwrap().remove("reserved");
+    });
+    rig.start().await;
+    rig.stamp().await;
+    rig.publish(vec![update("ck-aft", "1.1.0", "none")]);
+    let (exit, text, prompts) = rig.asked(&["upgrade"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+    let settings: Value = serde_json::from_slice(&fs::read(rig.settings()).unwrap()).unwrap();
+    assert_eq!(settings["modules"]["aft"]["reserved"], true);
+    rig.nothing_waits().await;
+    step("the undo");
+    let (exit, text, _) = rig.asked(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_serves(&rig.facts("aft").await, "1.0.0");
+}
+
+const PROTECTED: &str = "Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.";
+
+/// The end of a setup turns protection on, without a question. A person who
+/// turns it off keeps it off, whatever runs later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn a_standard_installation_ends_with_protection_on() {
+    let rig = Rig::new(&Extra::default());
+    rig.make_standard();
+    rig.start().await;
+    step("nobody can be asked on this computer");
+    *rig.can_ask.borrow_mut() = "polkit".into();
+    let (exit, text, _) = rig.asked(&["setup"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(
+        text.contains(
+            "Settings protection is off, because nobody can be asked on this computer yet."
+        ),
+        "{text}"
+    );
+    assert_eq!(rig.protection(), false);
+    step("setup");
+    *rig.can_ask.borrow_mut() = "ready".into();
+    let (exit, text, prompts) = rig.asked(&["setup"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert!(text.contains(PROTECTED), "{text}");
+    assert_eq!(rig.protection(), true);
+    for (module, ..) in MODULES {
+        rig.wait_serving(module, installed(module)).await;
+    }
+    rig.nothing_waits().await;
+    step("the person turns it off");
+    let (exit, text, prompts) = rig.asked(&["config", "protect", "off"]);
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
+    assert_eq!(rig.protection(), false);
+    for args in [&["setup"][..], &["upgrade"]] {
+        let (exit, text, _) = rig.asked(args);
+        assert_eq!(exit, 0, "{text}");
+        assert!(!text.contains("Settings protection"), "{text}");
+        assert_eq!(rig.protection(), false, "it stays off after {args:?}");
+    }
+    let (_, text) = rig.ck(&["doctor", "--verbose"]);
+    assert!(!text.contains("Settings protection"), "{text}");
+}
+
+/// A line that somebody added by hand keeps protection off, and every place
+/// that says so names the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn an_installation_that_is_not_standard_stays_unprotected() {
+    let rig = Rig::new(&Extra::default());
+    rig.make_standard();
+    rig.edit_settings(|modules| {
+        modules["insula"]["args"] = json!(["--by-hand"]);
+    });
+    rig.start().await;
+    let (exit, text, prompts) = rig.asked(&["setup"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert!(
+        text.contains(
+            "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Usage Limits starts with other options than Setup writes.\n"
+        ),
+        "{text}"
+    );
+    assert_eq!(rig.protection(), false);
+    step("an update says nothing about it");
+    rig.publish(vec![update("ck-aft", "1.1.0", "none")]);
+    let (exit, text, _) = rig.asked(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains("Settings protection"), "{text}");
+    step("the doctor does");
+    let (_, text) = rig.ck(&["doctor", "--verbose"]);
+    assert!(text.contains("Settings protection is off."), "{text}");
+}
+
+/// An installation from before this feature: the first update that ends well
+/// turns protection on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn an_update_turns_protection_on() {
+    let rig = Rig::new(&Extra::default());
+    rig.make_standard();
+    rig.start().await;
+    rig.publish(vec![update("ck-aft", "1.1.0", "none")]);
+    let (exit, text, prompts) = rig.asked(&["upgrade"]);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert_eq!(text.matches(PROTECTED).count(), 1, "{text}");
+    assert_eq!(rig.protection(), true);
+    rig.wait_serving("aft", "1.1.0").await;
+    rig.nothing_waits().await;
+    step("the next one says nothing");
+    let (exit, text, _) = rig.asked(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains(PROTECTED), "{text}");
 }
 
 /// Which approvals work without the desktop app. The approved settings come
 /// from the service that accepts one; the service here doesn't.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn the_way_out_without_a_desktop_app() {
     let rig = Rig::new(&Extra::default());
     rig.start().await;
     rig.stamp().await;
-    let output = rig.systemctl(&["--user", "stop", UNIT]);
+    let output = rig.stop_service();
     assert!(output.status.success());
     let service = std::env::var("UPDATES_WITHOUT_DESKTOP").expect("UPDATES_WITHOUT_DESKTOP");
     let next = rig.bin("ck-subc.new");
@@ -1759,7 +2259,7 @@ async fn the_way_out_without_a_desktop_app() {
     rig.start().await;
     rig.ck(&["config", "status"]);
     step("one setting alone is a small change");
-    let user_file = rig.root.join("config/cortexkit/magic-context.jsonc");
+    let user_file = rig.own_settings();
     fs::write(&user_file, r#"{"limit": 7}"#).unwrap();
     rig.apply_from_terminal(&["config", "plan"]);
     rig.facts("magic-context").await;

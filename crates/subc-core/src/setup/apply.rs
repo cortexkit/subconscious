@@ -30,6 +30,8 @@ use super::{
 
 type RescanPreview = fn() -> Result<Vec<String>, String>;
 
+pub(super) mod app_offer;
+mod approved;
 mod bootstrap_expectation;
 mod broca;
 pub(in crate::setup) mod extension;
@@ -86,6 +88,10 @@ pub struct SetupBackend {
     created_vault_key: bool,
     /// The person chose or entered the vault's password in the vault's step.
     vault_has_password: bool,
+    /// Something of this run didn't work, even if setup itself succeeds.
+    unfinished: bool,
+    /// The person has read already why this run stopped.
+    told: bool,
 }
 
 #[derive(Debug)]
@@ -217,12 +223,12 @@ struct BootstrapHandoff<'a> {
 /// Setup downloads with the system's program. That can succeed also where the
 /// modules it has just installed can't connect, so its last page says which of
 /// the two it is.
-fn note_inspected_network() {
+fn note_network() {
     use super::{inspected_network, presentation};
 
-    if let Some(inspected) = inspected_network::find() {
-        presentation::log(inspected.reason.clone());
-        let (sentence, hint) = inspected.message();
+    if let Some(obstacle) = inspected_network::find() {
+        presentation::log(obstacle.reason());
+        let (sentence, hint) = obstacle.message();
         presentation::summary_note(format!("{sentence} {hint}"));
     }
 }
@@ -574,6 +580,8 @@ impl SetupBackend {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         })
     }
 
@@ -1000,7 +1008,9 @@ impl SetupBackend {
                         .paths
                         .binary_home
                         .join(components::platform_binary(binary));
-                    let kept = components::is_new_component_module(component, binary)
+                    // An installed engine gets only its program for NVIDIA cards.
+                    let kept = (component == Component::Synapse
+                        || components::is_new_component_module(component, binary))
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
                     (!kept).then_some(bytes)
@@ -1021,6 +1031,11 @@ impl SetupBackend {
             }
         }
         emit_with_stream(event, app);
+        self.show_kept_key_notice();
+    }
+
+    #[doc(hidden)]
+    pub fn show_kept_key_notice(&mut self) {
         if let Some(notice) = self.kept_vault_key_notice.take() {
             super::presentation::emit_with_stream(
                 super::presentation::SetupEvent::Notice { line: notice },
@@ -1118,7 +1133,8 @@ impl SetupBackend {
                         } else {
                             binary.to_string()
                         });
-                        if components::is_new_component_module(*component, binary)
+                        if (*component == Component::Synapse
+                            || components::is_new_component_module(*component, binary))
                             && destination.is_file()
                             && components::OWNED_BINARY_KINDS
                                 .iter()
@@ -1398,7 +1414,7 @@ impl SetupBackend {
             self.active_part = None;
             return Err(SetupApplyError::Interrupted);
         }
-        if let Err(error) = &applied {
+        if let Some(error) = applied.as_ref().err().filter(|_| !self.told) {
             let active = self.active_part.take();
             let component = active.unwrap_or(Component::Core);
             if active.is_none() {
@@ -1507,7 +1523,7 @@ impl SetupBackend {
             super::presentation::summary_note(hint.into());
         }
         if changed {
-            note_inspected_network();
+            note_network();
         }
         Ok(())
     }
@@ -1653,7 +1669,12 @@ impl SetupBackend {
             &mut *self.bus_control,
             std::thread::sleep,
         )?;
-        match changed {
+        self.note_bus_outcome(changed);
+        Ok(())
+    }
+
+    fn note_bus_outcome(&mut self, outcome: bus::BusOutcome) {
+        match outcome {
             bus::BusOutcome::Configured(changed) => {
                 self.component_steps
                     .entry(Component::Core)
@@ -1664,7 +1685,6 @@ impl SetupBackend {
                 println!("  {message}");
             }
         }
-        Ok(())
     }
 
     fn observed_core_version(&self) -> Option<String> {
@@ -1916,6 +1936,7 @@ impl SetupBackend {
         key_path: Option<&Path>,
     ) -> Result<(), (Option<i32>, String)> {
         let mut code = None;
+        let mut said = String::new();
         run_auth_bootstrap(auth, key_path, &self.paths.data_dir, |mut command| {
             // The vault creates its key in the system key store without asking
             // on the terminal, so the bootstrap's own lines go to the setup log
@@ -1930,6 +1951,7 @@ impl SetupBackend {
                     &["bootstrap".into()],
                     &output,
                 );
+                said = String::from_utf8_lossy(&output.stderr).into_owned();
                 output.status
             } else {
                 command
@@ -1939,7 +1961,13 @@ impl SetupBackend {
             code = status.code();
             bootstrap_result(status)
         })
-        .map_err(|error| (code, error))
+        .map_err(|error| match key_path {
+            Some(key_path) => (
+                code,
+                super::vault_key_file::refusal(key_path, code, &said, error),
+            ),
+            None => (code, error),
+        })
     }
 
     /// Lets the person choose the vault's password and creates the vault with it.
@@ -3597,6 +3625,8 @@ mod tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         }
     }
 
@@ -3723,6 +3753,8 @@ mod adoption_tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();
@@ -3806,6 +3838,8 @@ mod adoption_tests {
             password_prompt: None,
             created_vault_key: false,
             vault_has_password: false,
+            unfinished: false,
+            told: false,
         };
 
         backend.adopt_running_ck(&executable).unwrap();

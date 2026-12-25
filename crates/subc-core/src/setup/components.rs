@@ -16,17 +16,18 @@ use super::{
     config,
     desktop_session::{self, DesktopSession},
     file_modes,
-    inspected_network::{self, Inspected},
+    inspected_network::{self, Obstacle},
     inventory::Inventory,
     local_mcp,
     model::{
         AlphaTarget, Component, CoreVersion, PlatformObservation, ReleaseAvailability,
         UnownedBinary,
     },
+    proxy,
     release_index::{
         self, IndexAsset, IndexRefusal, ReleaseIndex, ReleaseIndexStores, SignedIndex,
     },
-    synapse::cuda_bundle,
+    synapse::{cuda_bundle, nvidia_driver},
 };
 
 /// Digests of the two files involved in a managed placement.
@@ -118,7 +119,7 @@ pub struct ReleaseArtifactSource {
     index_url: String,
     index: Option<Result<SignedIndex, IndexRefusal>>,
     /// Looked for only after the index couldn't be downloaded.
-    inspected: Option<Inspected>,
+    obstacle: Option<Obstacle>,
     expected_bootstrap_archive: Option<String>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
@@ -138,7 +139,7 @@ impl ReleaseArtifactSource {
             target: host_alpha_target(),
             index_url: release_index::index_url(),
             index: None,
-            inspected: None,
+            obstacle: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -157,7 +158,7 @@ impl ReleaseArtifactSource {
             target,
             index_url: String::new(),
             index: Some(Ok(index)),
-            inspected: None,
+            obstacle: None,
             expected_bootstrap_archive: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
@@ -308,8 +309,11 @@ impl ReleaseArtifactSource {
         if self.index.is_none() {
             let index =
                 release_index::fetch_index(&self.index_url, release_index::INSTALL_INDEX_DEADLINE);
-            if matches!(index, Err(IndexRefusal::Unreachable { .. })) {
-                self.inspected = inspected_network::find();
+            if let Err(IndexRefusal::Unreachable { reason, .. }) = &index {
+                // Nothing more to find out if the download names the proxy already.
+                if proxy::named_in(reason).is_none() {
+                    self.obstacle = inspected_network::find();
+                }
             }
             self.index = Some(index);
         }
@@ -329,13 +333,13 @@ impl ReleaseArtifactSource {
 
     fn network_index_error(&self, raw: &str) -> String {
         let retry = self.retry_component.label();
-        let cause = match &self.inspected {
-            Some(inspected) if !inspected.accepted => {
-                let (sentence, hint) = inspected.message();
-                format!("{sentence} {hint} ")
-            }
-            _ => String::new(),
-        };
+        let cause = proxy::explained(raw)
+            .or_else(|| {
+                let obstacle = self.obstacle.as_ref().filter(|found| found.stops())?;
+                let (sentence, hint) = obstacle.message();
+                Some(format!("{sentence} {hint}"))
+            })
+            .map_or_else(String::new, |cause| cause + " ");
         let message = format!(
             "could not reach CortexKit to download the release index (network error); nothing was installed. {cause}Retry: ck setup {retry}"
         );
@@ -348,8 +352,9 @@ impl ReleaseArtifactSource {
 
     fn network_download_error(&self, binary: &str, raw: &str) -> String {
         let retry = self.retry_component.label();
+        let cause = proxy::explained(raw).map_or_else(String::new, |cause| cause + " ");
         let message = format!(
-            "could not reach GitHub to download {binary} (network error); nothing was installed. Retry: ck setup {retry}"
+            "could not reach GitHub to download {binary} (network error); nothing was installed. {cause}Retry: ck setup {retry}"
         );
         if self.verbose {
             format!("{message}\n{raw}")
@@ -596,7 +601,8 @@ impl ReleaseArtifactSource {
         binary: &str,
         fetched: &mut FetchedCandidate,
     ) -> Result<(), String> {
-        let bundle = AppBundle::for_release(self.target, binary);
+        let bundle = AppBundle::in_package(self.target, binary, &fetched.archive)
+            .map_err(|error| format!("{binary}-{}.zip: {error}", self.target.label()))?;
         let binary_name = if component == Component::AlfonsoDesktop {
             super::desktop::PROGRAM.to_owned()
         } else {
@@ -605,18 +611,19 @@ impl ReleaseArtifactSource {
         let archive_name = format!("{}-{}.zip", binary, self.target.label());
         let archive = fetched.archive.clone();
         let extracted = fetched.temp.join("extracted");
-        let candidate = if let Some(bundle) = bundle {
+        let candidate = if let Some(bundle) = &bundle {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
             super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
             fetched.notices = bundle.read_notices(&extracted)?;
             bundle.archive_executable(&extracted)
         } else if cuda_bundle::applies(component, self.target, binary) {
-            let (cuda, notices) = cuda_bundle::Bundle::extract(&archive, &extracted)
-                .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
+            let (cuda, notices) =
+                cuda_bundle::Bundle::extract(&archive, &extracted, self.target)
+                    .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
             fetched.cuda_bundle = Some(cuda);
             fetched.notices = notices;
-            extracted.join(cuda_bundle::EXE)
+            extracted.join(cuda_bundle::worker_file(self.target))
         } else {
             fetched.notices = super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;
@@ -727,11 +734,20 @@ impl ArtifactSource for ReleaseArtifactSource {
     ) -> Result<Option<PlacementDigests>, String> {
         let fetched = self.take_candidate(component, binary)?;
         // Matching the worker alone does not establish ownership of its bundle.
-        if fetched.cuda_bundle.is_some() {
+        if fetched
+            .cuda_bundle
+            .as_ref()
+            .is_some_and(cuda_bundle::Bundle::has_side_files)
+        {
             return Err(super::text::unowned_binary_refusal(destination));
         }
         let on_disk = digest_file(destination)?;
         if digest_file(&fetched.candidate)? != on_disk {
+            return Ok(None);
+        }
+        // The same program in another form isn't the release: macOS refuses a
+        // program that was taken out of its app.
+        if !super::app_bundle::same_form(destination, &fetched.candidate, binary)? {
             return Ok(None);
         }
         Ok(Some(PlacementDigests {
@@ -785,8 +801,12 @@ impl ReleaseArtifactSource {
             component,
             binary,
         )?;
-        if let Some(transaction) = inventory.transaction() {
+        if inventory.transaction_is_open() {
             let fetched = self.take_candidate(component, binary)?;
+            super::app_bundle::check_place(destination, &fetched.candidate, binary, inventory)?;
+            let transaction = inventory
+                .transaction()
+                .ok_or("release placement requires an install transaction")?;
             #[cfg(unix)]
             if let Some(kind) = AppBundle::for_release(self.target, binary) {
                 let staged = kind
@@ -811,7 +831,19 @@ impl ReleaseArtifactSource {
                     archive_sha256: fetched.archive_sha256.clone(),
                 });
             }
-            transaction.replace(destination, &fetched.candidate)?;
+            #[cfg(unix)]
+            let app = transaction.prepare_module_app(
+                destination,
+                &fetched.candidate,
+                &mut self.runner,
+            )?;
+            #[cfg(not(unix))]
+            let app: Option<()> = None;
+            match app {
+                #[cfg(unix)]
+                Some(app) => transaction.place_module_app(&app, &mut self.runner)?,
+                _ => transaction.replace(destination, &fetched.candidate)?,
+            }
             #[cfg(feature = "test-support")]
             super::install_journal::crash_hook("program-placed-before-notices");
             super::release_notices::place(transaction, &notices_path, fetched.notices.as_deref())?;
@@ -957,8 +989,8 @@ fn predates_synapse_arm_workers(entry: &IndexComponent) -> bool {
 }
 
 pub(super) const NATIVE_HOST: &str = "ck-cerebellum-native-host";
-const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
-const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
+pub(super) const CEREBELLUM_PIM: &str = "ck-cerebellum-pim";
+pub(super) const CEREBELLUM_FDA: &str = "ck-cerebellum-fda";
 const DESKTOP_BINARIES: &[&str] = &[Component::AlfonsoDesktop.label()];
 pub(super) const MENU_BINARY: &str = "ck-menu";
 const CORE_WITH_MENU: &[&str] = &[
@@ -1042,6 +1074,10 @@ fn component_release_binaries_for_target(
 
 /// Release asset sets are data, not filesystem discovery, so setup never loses
 /// a synapse worker merely because a different worker happens to be installed.
+///
+/// The one exception is the Local AI Engine's program for NVIDIA cards, which
+/// belongs to the set only on a computer with NVIDIA's driver. Everything that
+/// counts, downloads or misses programs reads this set and so agrees on it.
 pub fn component_binaries_for_target(
     component: Component,
     target: AlphaTarget,
@@ -1068,17 +1104,19 @@ pub fn component_binaries_for_target(
             "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
         ],
-        (
-            Component::Synapse,
-            AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 | AlphaTarget::WindowsX64,
-        ) => &[
-            "ck-synapse",
-            "ck-synapse-worker-llama",
-            "ck-synapse-worker-cuda",
-            "ck-synapse-worker-vulkan",
-        ],
-        // Windows Arm ships Vulkan but not CUDA.
-        (Component::Synapse, AlphaTarget::WindowsArm64) => &[
+        (Component::Synapse, _)
+            if cuda_bundle::applies(component, target, cuda_bundle::WORKER)
+                && nvidia_driver::present() =>
+        {
+            &[
+                "ck-synapse",
+                "ck-synapse-worker-llama",
+                cuda_bundle::WORKER,
+                "ck-synapse-worker-vulkan",
+            ]
+        }
+        // Windows Arm releases have no program for NVIDIA cards at all.
+        (Component::Synapse, _) => &[
             "ck-synapse",
             "ck-synapse-worker-llama",
             "ck-synapse-worker-vulkan",
@@ -1164,11 +1202,14 @@ pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf
 /// to be installed; setup can add it separately. A binary `ck upgrade` placed
 /// (`binary-placement`) is as installed as one setup placed; the two writers
 /// disagreeing here made `ck setup claustrum` on an upgraded machine plan a
-/// core reinstall it then refused.
+/// core reinstall it then refused. The Local AI Engine likewise counts as
+/// installed without its program for NVIDIA cards, because the driver can
+/// arrive long after the engine; `partial_install` finds what to add.
 pub fn is_installed(component: Component, binary_home: &Path, inventory: &Inventory) -> bool {
     component_is_owned(component, binary_home, inventory)
         && component_binaries(component)
             .iter()
+            .filter(|binary| !cuda_bundle::is_worker(component, binary))
             .all(|binary| desired_binary_is_owned(binary_home, binary, inventory))
 }
 
@@ -1228,7 +1269,14 @@ pub(super) fn removal_binary_paths(
         .map(|binary| desired_binary_path(binary_home, binary))
         .collect();
     if component == Component::Synapse {
-        paths.extend(cuda_bundle::owned_paths(binary_home, inventory)?);
+        // Also without the driver: it may have been there when setup ran.
+        paths.extend(cuda_bundle::installed_files(
+            binary_home,
+            host_alpha_target(),
+            inventory,
+        )?);
+        let mut seen = BTreeSet::new();
+        paths.retain(|path| seen.insert(path.clone()));
     }
     if component == Component::Plexus {
         paths.extend(local_mcp::paths(binary_home, host_alpha_target()));
@@ -1250,7 +1298,13 @@ pub(super) fn partial_install(
             | Component::Broca
             | Component::Cerebellum
             | Component::Plexus
+            | Component::Synapse
     ) {
+        return None;
+    }
+    // Only the program for NVIDIA cards can be added to an installed engine.
+    // One that lacks anything else is installed anew.
+    if component == Component::Synapse && !is_installed(component, binary_home, inventory) {
         return None;
     }
     let binaries = component_release_binaries_for_target(component, target, index);
@@ -1268,7 +1322,7 @@ pub(super) fn partial_install(
         .filter(|binary| component != Component::Core || is_later_companion(component, binary))
         .filter(|binary| {
             let path = installed_binary_path(binary_home, binary);
-            (component == Component::Core && !path.is_file())
+            (matches!(component, Component::Core | Component::Synapse) && !path.is_file())
                 || !OWNED_BINARY_KINDS
                     .iter()
                     .any(|kind| inventory.owns_path(kind, &path))
@@ -1431,6 +1485,7 @@ pub(super) fn is_later_companion(component: Component, binary: &str) -> bool {
                 | MENU_BINARY
         ))
         || is_optional_companion(component, binary)
+        || cuda_bundle::is_worker(component, binary)
         || local_mcp::is_program(component, binary)
 }
 
@@ -1765,6 +1820,9 @@ pub(super) fn record_placement(
         Value::String(component.label().to_string()),
     );
     fields.insert("sha256".to_string(), Value::String(digests.binary_sha256));
+    if let Some(tree) = super::app_bundle::placed_tree(destination)? {
+        fields.insert(super::app_bundle::TREE_DIGEST.into(), Value::String(tree));
+    }
     fields.insert(
         "archive_sha256".to_string(),
         Value::String(digests.archive_sha256),
@@ -2112,9 +2170,12 @@ fn check_reported(reported: &str, acceptance: &Acceptance) -> Result<(), String>
 }
 
 pub fn digest_file(path: &Path) -> Result<String, String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("could not hash {}: {error}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    // In pieces, because a release archive can have hundreds of megabytes.
+    let mut hash = Sha256::new();
+    fs::File::open(path)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .map_err(|error| format!("could not hash {}: {error}", path.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// The host tuple the artifact source fetches for. Derived from the SAME
@@ -3198,18 +3259,28 @@ mod tests {
             AlphaTarget::LinuxArm64,
             AlphaTarget::WindowsX64,
         ] {
-            assert_eq!(
-                component_binaries_for_target(Component::Synapse, target),
-                [
+            for driver in [true, false] {
+                let mut expected = vec![
                     "ck-synapse",
                     "ck-synapse-worker-llama",
                     "ck-synapse-worker-cuda",
                     "ck-synapse-worker-vulkan",
-                ]
-            );
+                ];
+                expected.retain(|binary| driver || *binary != "ck-synapse-worker-cuda");
+                assert_eq!(
+                    nvidia_driver::with(driver, || component_binaries_for_target(
+                        Component::Synapse,
+                        target
+                    )),
+                    expected
+                );
+            }
         }
         assert_eq!(
-            component_binaries_for_target(Component::Synapse, AlphaTarget::WindowsArm64),
+            nvidia_driver::with(true, || component_binaries_for_target(
+                Component::Synapse,
+                AlphaTarget::WindowsArm64
+            )),
             [
                 "ck-synapse",
                 "ck-synapse-worker-llama",
@@ -3279,16 +3350,19 @@ mod tests {
                 source.release_availability(Component::Synapse).unwrap(),
                 ReleaseAvailability::Available
             );
-            let summary = source.release_summary(Component::Synapse).unwrap();
-            assert_eq!(
-                summary.assets,
-                [
+            // The size that setup announces is the sum of these.
+            for driver in [true, false] {
+                let mut expected = vec![
                     ("ck-synapse", 12_345),
                     ("ck-synapse-worker-llama", 12_345),
                     ("ck-synapse-worker-cuda", 12_345),
                     ("ck-synapse-worker-vulkan", 12_345),
-                ]
-            );
+                ];
+                expected.retain(|(binary, _)| driver || *binary != "ck-synapse-worker-cuda");
+                let summary =
+                    nvidia_driver::with(driver, || source.release_summary(Component::Synapse));
+                assert_eq!(summary.unwrap().assets, expected);
+            }
         }
     }
 
@@ -3693,10 +3767,10 @@ mod tests {
         source.set_download_context(Component::Mc, false);
         let plain = source.network_index_error("");
         for accepted in [true, false] {
-            source.inspected = Some(Inspected {
+            source.obstacle = Some(Obstacle::Inspected(inspected_network::Inspected {
                 accepted,
                 reason: String::new(),
-            });
+            }));
             let message = source.network_index_error("");
             assert_eq!(message == plain, accepted, "{message}");
             assert_eq!(

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.90
+
+- On Windows, add `runs_on_visible_desktop()`: whether the program belongs to a session that shows windows. It is false for services and for logins over SSH.
+
 ## 0.1.89
 
 - On Windows, add `HeldImage::open_with_any_names()` and `HeldImage::names()`: a program file with several names (hard links) can be held, and all its names compared with a folder. `HeldImage::open()` and `require_single_link()` still refuse such a file.

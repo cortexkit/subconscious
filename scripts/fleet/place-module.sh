@@ -79,6 +79,13 @@
 #   <ask_id> is the id (ask_<hex>) of the approval request in which the operator
 #   approved this debuggable placement; it is recorded with the agent's asks.
 #
+# --staged also takes a signed macOS app, `<Name>.app`, that holds the program at
+# Contents/MacOS/<program>. Its sidecar is `<Name>.app.sha256` beside it and names that
+# program (`shasum -a 256 "<Name>.app/Contents/MacOS/<program>"`); a format-versions map lies
+# beside it as `<program>.format-versions.json`. The app goes to apps/<module>/ beside bin/,
+# and then bin/<program> becomes a link to the program in it (lib/module_app.py). A rollback
+# snapshot of an app is a folder that holds the app.
+#
 # Refuses (exit 2) before touching the destination if any pre-arm fails.
 # A placement is recorded only while a fleet driver has an update open. The driver calls
 # `ck upgrade --record-begin <title> --owner-pid <pid>` before the first command
@@ -391,12 +398,83 @@ if [ "$RESTART" -eq 1 ] && ! ck module status "$MODULE" >/dev/null 2>&1; then
   exit 2
 fi
 DEST="${DEST:-$BIN_DIR/ck-$MODULE}"
+module_app() { python3 -B "$(dirname "$0")/lib/module_app.py" "$@"; }
+# The app that bin/<program> leads to now, empty for a plain program. A link to anywhere
+# else is refused: this script would replace a file that it doesn't know.
+LIVE_APP=""
+if [ -L "$DEST" ]; then
+  LIVE_APP=$(module_app installed "$DEST" "$MODULE") || refuse "$DEST is not a program of '$MODULE'; nothing placed"
+fi
+# STAGED_ITEM is what --staged names, a program or an app. For an app, STAGED is the program inside it, which
+# every arm below reads. MAP_BASE is where a format-versions map lies beside the staged item.
+STAGED_ITEM="${STAGED%/}"
+STAGED_APP=""
+MAP_BASE="$STAGED"
+if [ -z "$ROLLBACK" ] && [ -d "$STAGED_ITEM" ]; then
+  STAGED_APP="$STAGED_ITEM"
+  module_app check "$STAGED_APP" "$(basename "$DEST")" "$MODULE" || refuse "the staged app can't be placed: $STAGED_APP"
+  STAGED="$STAGED_APP/Contents/MacOS/$(basename "$DEST")"
+  MAP_BASE="$(dirname "$STAGED_APP")/$(basename "$DEST")"
+fi
+# An update's record holds files; it can't take an app back.
+if [ -n "$UPDATE" ] && [ -n "$STAGED_APP$LIVE_APP" ]; then
+  refuse "placing a module's app is not supported in update $UPDATE; use ck upgrade"
+fi
+
+# Puts a plain program or an app at $DEST. An app that the link led to before is removed
+# only when nothing leads to it any more.
+put_program() {
+  local source="$1"
+  if [ -d "$source" ]; then
+    module_app place "$source" "$DEST" "$MODULE" || refuse "could not place the app"
+  else
+    { cp "$source" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"; } || refuse "could not place the program at $DEST"
+    [ -z "$LIVE_APP" ] || module_app remove "$LIVE_APP" || refuse "the program is placed, but the old app could not be removed: $LIVE_APP"
+  fi
+}
+
+# Copies the live program to a snapshot. A program taken out of its app no longer starts,
+# because its signature covers the whole app, so an app's snapshot is a folder with the app.
+save_program() {
+  local snapshot="$1"
+  if [ -n "$LIVE_APP" ]; then
+    mkdir "$snapshot" && cp -pR "$LIVE_APP" "$snapshot/" && diff -r "$LIVE_APP" "$snapshot/$(basename "$LIVE_APP")" >/dev/null
+  else
+    cp "$DEST" "$snapshot"
+  fi
+}
+
+# The program in a snapshot: the snapshot itself, or the one in the folder's only app.
+snapshot_program() {
+  if [ -d "$1" ]; then
+    local app
+    app=$(snapshot_app "$1") || return 1
+    printf '%s\n' "$app/Contents/MacOS/$(basename "$DEST")"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+snapshot_app() {
+  local apps=("$1"/*.app)
+  [ "${#apps[@]}" -eq 1 ] && [ "$(find "$1" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ] || return 1
+  module_app check "${apps[0]}" "$(basename "$DEST")" "$MODULE" || return 1
+  printf '%s\n' "${apps[0]}"
+}
+
+# The checksum file of a snapshot names the program in it.
+write_snapshot_sidecar() {
+  local program
+  program=$(snapshot_program "$1") || return 1
+  (cd "$STAGING" && shasum -a 256 "${program#"$STAGING/"}" > "$(basename "$1").sha256")
+}
+
 if [ -n "$ROLLBACK" ]; then
   [ -f "$DEST" ] || { echo "REFUSED: destination does not exist: $DEST" >&2; exit 2; }
 else
   [ -f "$STAGED" ] || { echo "REFUSED: staged artifact not found: $STAGED" >&2; exit 2; }
   if [ "$INSTALL" -eq 1 ]; then
-    [ ! -e "$DEST" ] || { echo "REFUSED: --install but $DEST already exists, so this is a placement; drop --install" >&2; exit 2; }
+    [ ! -e "$DEST" ] && [ ! -L "$DEST" ] || { echo "REFUSED: --install but $DEST already exists, so this is a placement; drop --install" >&2; exit 2; }
     [ -z "$MIGRATES" ] || { echo "REFUSED: --migrates with --install: a module installed for the first time has no store to snapshot" >&2; exit 2; }
     [ "$MARKER" != "none" ] || { echo "REFUSED: --install needs a real --marker: with no running image, a string found in the staged binary is the check that the instrument read this build" >&2; exit 2; }
   else
@@ -560,6 +638,8 @@ prepare_cli_face_plan() {
 
   for link in "$BIN_DIR"/ck-*; do
     [ -L "$link" ] || continue
+    # The program itself is a link when it lies in an app, and it is no face.
+    [ "${link##*/}" != "${DEST##*/}" ] || continue
     face=${link##*/ck-}
     face_is_declared "$face" && continue
     if face_link_resolves_to_dest "$link"; then
@@ -765,12 +845,20 @@ print(pid)
 }
 
 rollback_mode() {
-  local rollback_file rollback_sidecar rollback_digest sidecar_digest current_backup backup_tmp
+  local rollback_source rollback_program live_program rollback_file rollback_sidecar rollback_digest sidecar_digest current_backup backup_tmp
   local current_digest backup_digest store_snapshot store_saved_dir suffix restore_suffix source_path saved_path
   local integrity_output integrity_status placed_digest placed_version restart_out restart_verb
   rollback_file="$STAGING/$(basename "$DEST").rollback-$ROLLBACK"
   rollback_sidecar="$rollback_file.sha256"
-  [ -f "$rollback_file" ] || refuse "rollback snapshot not found: $rollback_file"
+  [ -f "$rollback_file" ] || [ -d "$rollback_file" ] || refuse "rollback snapshot not found: $rollback_file"
+  rollback_program=$(snapshot_program "$rollback_file") || refuse "rollback snapshot doesn't hold exactly one app with $(basename "$DEST"): $rollback_file"
+  rollback_source="$rollback_file"
+  if [ -d "$rollback_file" ]; then
+    rollback_source=$(snapshot_app "$rollback_file")
+    if [ "$(uname)" = Darwin ]; then
+      codesign --verify --strict "$rollback_source" >/dev/null 2>&1 || refuse "the app in the rollback snapshot was changed: $rollback_source"
+    fi
+  fi
   [ -f "$rollback_sidecar" ] || refuse "rollback sidecar not found: $rollback_sidecar"
   (cd "$STAGING" && shasum -c "$(basename "$rollback_sidecar")" >/dev/null 2>&1) \
     || refuse "rollback sidecar does not verify its artifact: $(basename "$rollback_sidecar")"
@@ -779,7 +867,7 @@ rollback_mode() {
   if [ "$(cat "$rollback_file.placement" 2>/dev/null)" = terminal ] && [ "$TERMINAL" -ne 1 ]; then
     refuse "$(basename "$rollback_file") was taken by a terminal placement, so rolling back to it must be terminal too; pass --terminal"
   fi
-  rollback_digest=$(shasum -a 256 "$rollback_file" | awk '{print $1}')
+  rollback_digest=$(shasum -a 256 "$rollback_program" | awk '{print $1}')
   sidecar_digest=$(awk 'NR==1{print $1}' "$rollback_sidecar")
   [ -n "$sidecar_digest" ] && [ "$rollback_digest" = "$sidecar_digest" ] \
     || refuse "rollback sidecar digest does not describe its named snapshot"
@@ -796,7 +884,7 @@ rollback_mode() {
   # module; restoring an older image does not make newer on-disk data readable.
   floor_check="$(dirname "$0")/check-format-floors.sh"
   "$floor_check" "$MODULE" "$rollback_file" || exit 2
-  probe_cli_faces "$rollback_file"
+  probe_cli_faces "$rollback_program"
   prepare_cli_face_plan
 
   if [ "$PLACE" != "1" ]; then
@@ -814,15 +902,16 @@ rollback_mode() {
   current_backup="$STAGING/$(basename "$DEST").rollback-$(date -u +%Y%m%dT%H%M%SZ)"
   [ ! -e "$current_backup" ] || refuse "a rollback snapshot already exists for this UTC second: $current_backup"
   backup_tmp="$current_backup.tmp.$$"
-  cp "$DEST" "$backup_tmp" || { rm -f "$backup_tmp"; refuse "could not save the current binary before rollback"; }
+  save_program "$backup_tmp" || { rm -rf "$backup_tmp"; refuse "could not save the current binary before rollback"; }
   current_digest=$(shasum -a 256 "$DEST" | awk '{print $1}')
-  backup_digest=$(shasum -a 256 "$backup_tmp" | awk '{print $1}')
+  live_program=$(snapshot_program "$backup_tmp") || refuse "the copy of the current app is not whole: $backup_tmp"
+  backup_digest=$(shasum -a 256 "$live_program" | awk '{print $1}')
   if [ -z "$current_digest" ] || [ "$current_digest" != "$backup_digest" ]; then
-    rm -f "$backup_tmp"
+    rm -rf "$backup_tmp"
     refuse "current binary rollback copy differs from its source; nothing has been placed"
   fi
   mv "$backup_tmp" "$current_backup" || refuse "could not publish the current binary rollback copy"
-  (cd "$STAGING" && shasum -a 256 "$(basename "$current_backup")" > "$(basename "$current_backup").sha256") \
+  write_snapshot_sidecar "$current_backup" \
     || refuse "could not write the current binary rollback sidecar"
   if [ -f "$DEST.format-versions.json" ]; then
     cp "$DEST.format-versions.json" "$current_backup.format-versions.json"
@@ -874,7 +963,7 @@ rollback_mode() {
 
   say "=== place"
   invalidate_dev_origin_companions
-  cp "$rollback_file" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"
+  put_program "$rollback_source"
   if [ -f "$rollback_file.format-versions.json" ]; then
     cp "$rollback_file.format-versions.json" "$DEST.format-versions.json.tmp" \
       && mv "$DEST.format-versions.json.tmp" "$DEST.format-versions.json"
@@ -957,19 +1046,42 @@ fi
 say "=== gate"
 
 # Staged sidecar, verified the way a consumer verifies it.
-staged_dir=$(cd "$(dirname "$STAGED")" && pwd); staged_base=$(basename "$STAGED")
+staged_dir=$(cd "$(dirname "$STAGED_ITEM")" && pwd); staged_base=$(basename "$STAGED_ITEM")
 sidecar=""
 for cand in "$staged_base.sha256.postsign" "$staged_base.sha256"; do
   [ -f "$staged_dir/$cand" ] && { sidecar="$cand"; break; }
 done
 [ -n "$sidecar" ] || refuse "no sidecar beside the staged artifact (bare-binary staging directories are refused)"
 companion_digests=""
+# What the sidecar names: the staged file, or the program in the staged app.
+staged_name="$staged_base"
+[ -z "$STAGED_APP" ] || staged_name="$staged_base/Contents/MacOS/$(basename "$DEST")"
 if [ "$MODULE" = cerebellum ]; then
   companion_digests=$(python3 "$(dirname "$0")/lib/dev_origin_record.py" \
-    --verify-companions "$staged_dir" "$sidecar" "$staged_base") \
+    --verify-companions "$staged_dir" "$sidecar" "$staged_name") \
     || refuse "staged sidecar does not verify its own artifact: $sidecar"
 else
   (cd "$staged_dir" && shasum -c "$sidecar" >/dev/null 2>&1) || refuse "staged sidecar does not verify its own artifact: $sidecar"
+fi
+if [ -n "$STAGED_APP" ]; then
+  # `shasum -c` accepts a sidecar about any file; for an app it must be the program in it.
+  # Only the checksum file of a cerebellum build also names its two helpers.
+  staged_line=$(cd "$staged_dir" && shasum -a 256 "$staged_name")
+  if [ "$MODULE" = cerebellum ]; then
+    named=$(grep -Fx -- "$staged_line" "$staged_dir/$sidecar" || true)
+  else
+    named=$(cat "$staged_dir/$sidecar")
+  fi
+  [ "$named" = "$staged_line" ] || refuse "staged sidecar $sidecar must name exactly $staged_name"
+  # The checksum covers the program and the signature covers everything else in the app.
+  if command -v codesign >/dev/null; then
+    codesign --verify --strict "$STAGED_APP" >/dev/null 2>&1 || refuse "the staged app's signature does not verify: $STAGED_APP"
+    staged_identifier=$(codesign -dvv "$STAGED_APP" 2>&1 | sed -n 's/^Identifier=//p' | head -1)
+    case "$staged_identifier" in
+      io.cortexkit.?*) say "app: $staged_base, signed as $staged_identifier" ;;
+      *) refuse "the staged app's identifier must start with io.cortexkit., not [$staged_identifier]" ;;
+    esac
+  fi
 fi
 
 # BOTH FILES MUST BE THE SAME KIND OF THING, and this is a separate question
@@ -994,7 +1106,7 @@ kind_ref="$DEST"
 # A first install has no running binary, so the daemon's own binary stands in:
 # a module must be the same kind of executable the host already runs.
 [ "$INSTALL" -eq 1 ] && kind_ref="$DAEMON_BIN"
-live_kind=$(file -b "$kind_ref" 2>/dev/null | cut -d, -f1)
+live_kind=$(file -bL "$kind_ref" 2>/dev/null | cut -d, -f1)
 case "$staged_kind" in
   *"Mach-O"*|*"ELF"*|*"PE32"*) : ;;
   *) refuse "staged artifact is not an executable image: $STAGED reads as \"$staged_kind\". strings and nm answer for text files too, so the marker and control arms below would be satisfied by a file that cannot run; nothing has been placed" ;;
@@ -1117,7 +1229,7 @@ for cand in "$(dirname "$staged_dir")/$CUR.current" \
       /*) ;;
       *) decl_stage="$(cd "$(dirname "$cand")" && pwd)/$decl_stage" ;;
     esac
-    if [ "$staged_dir" = "$decl_stage" ] || [ "$STAGED" = "$decl_stage" ]; then
+    if [ "$staged_dir" = "$decl_stage" ] || [ "$STAGED_ITEM" = "$decl_stage" ]; then
       yes_decls="$yes_decls $cand"
     else
       no_decls="$no_decls $cand"
@@ -1132,13 +1244,13 @@ for cand in "$(dirname "$staged_dir")/$CUR.current" \
 done
 if [ -n "$yes_decls" ] && [ -n "$no_decls" ]; then
   echo "REFUSED: currency declarations for $CUR disagree about which artifact is live" >&2
-  echo "         name $(basename "$STAGED"):$yes_decls" >&2
+  echo "         name $(basename "$STAGED_ITEM"):$yes_decls" >&2
   echo "         name something else:$no_decls" >&2
   echo "         Remove the stale one (record its content first), then retry." >&2
   exit 2
 fi
 manifest="$staged_dir/ck-$CUR.current"
-staged_base=$(basename "$STAGED")
+staged_base=$(basename "$STAGED_ITEM")
 older_stage=0
 if [ -n "$root_manifest" ]; then
   want_stage=$(awk -F= '$1=="stage"{print $2}' "$root_manifest")
@@ -1173,7 +1285,7 @@ if [ -n "$root_manifest" ]; then
       exit 2
       ;;
   esac
-  if [ "$staged_dir" = "$want_stage" ] || [ "$STAGED" = "$want_stage" ]; then
+  if [ "$staged_dir" = "$want_stage" ] || [ "$STAGED_ITEM" = "$want_stage" ]; then
     say "currency: matches $CUR.current (owner-declared stage), rev ${want_rev:0:12}"
   elif [ "$OLDER" -eq 1 ]; then
     older_stage=1
@@ -1391,7 +1503,7 @@ if [ "$INSTALL" -eq 1 ] && command -v codesign >/dev/null; then
   staged_sig=$(signing_posture "$STAGED")
   staged_cd=$(codesign -dvv "$STAGED" 2>&1 || true)
   staged_id=$(printf '%s\n' "$staged_cd" | sed -n 's/^Identifier=//p' | head -1)
-  [ "$staged_id" = "$(basename "$DEST")" ] \
+  [ -n "$STAGED_APP" ] || [ "$staged_id" = "$(basename "$DEST")" ] \
     || refuse "staged identifier is [$staged_id], not the destination's name [$(basename "$DEST")]; sign with --identifier $(basename "$DEST")"
   has_runtime "$STAGED" || refuse "a first install must be hardened (codesign --options runtime): without it any same-user process can attach and read the module's launch nonce"
   ents=$(codesign -d --entitlements - "$STAGED" 2>/dev/null || true)
@@ -1697,7 +1809,7 @@ fi
 # the arm that stops a binary-only rollback onto data only newer builds can read,
 # and it runs for rollback images too, whose maps are carried below.
 floor_check="$(dirname "$0")/check-format-floors.sh"
-if ! "$floor_check" "$MODULE" "$STAGED"; then
+if ! "$floor_check" "$MODULE" "$MAP_BASE"; then
   exit 2
 fi
 
@@ -1756,7 +1868,8 @@ ts=$(date -u +%Y%m%dT%H%M%SZ)
 # placed a second apart must not produce rollbacks only a timestamp tells apart.
 rb="$STAGING/$(basename "$DEST").rollback-$ts"
 mkdir -p "$STAGING"
-cp "$DEST" "$rb"
+save_program "$rb" || refuse "could not copy the live program to $rb; nothing has been placed"
+rb_program=$(snapshot_program "$rb") || refuse "the copy of the live app is not whole: $rb; nothing has been placed"
 # THE SNAPSHOT IS COMPARED AGAINST ITS SOURCE, not against a hash taken from
 # itself. Writing the sidecar from the copy and then running `shasum -c` is
 # SELF-CONFIRMING: a truncated or corrupt `cp` is hashed as truncated and
@@ -1770,11 +1883,11 @@ cp "$DEST" "$rb"
 # because it is what a later operator uses to check the file has not rotted on
 # disk since -- a different question, answered at a different time.
 live_digest=$(shasum -a 256 "$DEST" | awk '{print $1}')
-rb_digest=$(shasum -a 256 "$rb" | awk '{print $1}')
+rb_digest=$(shasum -a 256 "$rb_program" | awk '{print $1}')
 [ -n "$live_digest" ] && [ "$live_digest" = "$rb_digest" ] \
   || refuse "rollback snapshot does not match the live binary it was copied from (live $live_digest, snapshot $rb_digest); nothing has been placed"
-(cd "$STAGING" && shasum -a 256 "$(basename "$rb")" > "$(basename "$rb").sha256")
-say "rollback $(basename "$rb") matches live (${live_digest%"${live_digest#????????}"}), holds: $("$rb" --version 2>&1 | head -1)"
+write_snapshot_sidecar "$rb"
+say "rollback $(basename "$rb") matches live (${live_digest%"${live_digest#????????}"}), holds: $("$rb_program" --version 2>&1 | head -1)"
 # Record that this snapshot was taken by a terminal placement, so a rollback to
 # it is refused unless it is terminal as well.
 if [ "$TERMINAL" -eq 1 ]; then
@@ -1821,8 +1934,8 @@ fi
 find_staged_map() {
   local m
   staged_map=""
-  for m in "$STAGED.format-versions.json" \
-           "$(dirname "$STAGED")/$(basename "$STAGED" | sed 's/^SIGNED\.//').format-versions.json"; do
+  for m in "$MAP_BASE.format-versions.json" \
+           "$(dirname "$MAP_BASE")/$(basename "$MAP_BASE" | sed 's/^SIGNED\.//').format-versions.json"; do
     if [ -f "$m" ]; then staged_map="$m"; break; fi
   done
 }
@@ -1835,7 +1948,7 @@ if [ -n "$UPDATE" ]; then
 fi
 say "=== place"
 invalidate_dev_origin_companions
-cp "$STAGED" "$DEST.tmp" && mv "$DEST.tmp" "$DEST"
+put_program "${STAGED_APP:-$STAGED}"
 if [ -z "$UPDATE" ]; then
   find_staged_map
 elif [ "$map_step" -eq 1 ] || [ "$RESTART" -eq 0 ]; then

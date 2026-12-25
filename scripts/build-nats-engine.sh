@@ -41,6 +41,14 @@ else
     OUTPUT=${1:-$ROOT/target/nats-engine/$GOOS-$GOARCH/ck-nats-engine$EXT}
     case "$OUTPUT" in /*) ;; *) OUTPUT="$CALLER/$OUTPUT" ;; esac
     mkdir -p "$(dirname "$OUTPUT")"
+    if [ "$GOOS" = windows ]; then
+        # Windows shows a program by the name and icon inside its file. Go links
+        # every .syso file for the target that lies beside the sources.
+        VERSION=$(sed -n 's/^const version = "\(.*\)"$/\1/p' main.go)
+        cargo run --quiet --locked --manifest-path "$ROOT/Cargo.toml" \
+            -p windows-program-info --example object -- \
+            ck-nats-engine "Message Bus Engine" "$VERSION" "$GOARCH" "program_info_windows_$GOARCH.syso"
+    fi
     GOOS=$GOOS GOARCH=$GOARCH go build -mod=readonly \
         -trimpath -buildvcs=false -ldflags '-s -w' -o "$OUTPUT" .
     printf 'Built %s (%s bytes)\n' "$OUTPUT" "$(wc -c < "$OUTPUT" | tr -d ' ')"

@@ -54,10 +54,19 @@ impl PendingPlan {
     }
 
     pub(super) fn tightening_only(&self, store: &mut ConfigStore) -> bool {
-        self.check_tightening_only(store) == Some(true)
+        self.check_tightening_only(store, Ordinary::AsksToo) == Some(true)
     }
 
-    fn check_tightening_only(&self, store: &mut ConfigStore) -> Option<bool> {
+    /// Whether every setting that this plan changes is ordinary by the
+    /// approved declaration (`x-ck-guards: false`), or only tightens. A new
+    /// declaration can't call its own settings ordinary: it has to be approved
+    /// first, and then this plan's declaration is the approved one.
+    pub(super) fn ordinary_or_tightening(&self, store: &mut ConfigStore) -> bool {
+        self.user_layer_only()
+            && self.check_tightening_only(store, Ordinary::NeedsNothing) == Some(true)
+    }
+
+    fn check_tightening_only(&self, store: &mut ConfigStore, ordinary: Ordinary) -> Option<bool> {
         let changes = &self.view.plan.changeset;
         if self.kind != PlanKind::Change
             || self.recovery
@@ -108,7 +117,7 @@ impl PendingPlan {
                     .ok()?
                     .effective;
                 let after = &delivery.modules.get(module)?.effective;
-                if !schema.permits_tightening(&before, after) {
+                if !schema.permits_tightening(&before, &ordinary.guarding(schema, &before, after)) {
                     return Some(false);
                 }
                 effective_change |= before != *after;
@@ -150,8 +159,11 @@ impl PendingPlan {
             let before = tuple_view(approved, &tuple)?;
             let current = tuple_view(active, &tuple)?;
             let candidate = tuple_view(delivery, &tuple)?;
-            if !permits_layer_changes(&schema, before, candidate)?
-                || !schema.permits_tightening(&current.effective, &candidate.effective)
+            if !permits_layer_changes(&schema, before, candidate, ordinary)?
+                || !schema.permits_tightening(
+                    &current.effective,
+                    &ordinary.guarding(&schema, &current.effective, &candidate.effective),
+                )
             {
                 return Some(false);
             }
@@ -197,8 +209,13 @@ pub(super) fn value_direction(
     old: &Value,
     new: &Value,
 ) -> Option<FieldDirection> {
-    if old == new
-        || old.is_null()
+    if old == new {
+        return None;
+    }
+    if schema.is_ordinary(path) {
+        return Some(FieldDirection::Ordinary);
+    }
+    if old.is_null()
         || new.is_null()
         || !super::review::has_directional_bound(schema, context, path)
     {
@@ -243,12 +260,37 @@ fn permitted(
         && schema.permits_tightening(&active.effective, &candidate.effective)
 }
 
+/// What a changed ordinary setting means for a check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ordinary {
+    AsksToo,
+    NeedsNothing,
+}
+
+impl Ordinary {
+    /// The part of `after` that this check has to look at.
+    fn guarding<'a>(
+        self,
+        schema: &Schema,
+        before: &Value,
+        after: &'a Value,
+    ) -> std::borrow::Cow<'a, Value> {
+        use std::borrow::Cow;
+        match self {
+            Self::AsksToo => Cow::Borrowed(after),
+            Self::NeedsNothing => Cow::Owned(schema.without_ordinary_changes(before, after)),
+        }
+    }
+}
+
 fn permits_layer_changes(
     schema: &Schema,
     before: &ConfigView,
     candidate: &ConfigView,
+    ordinary: Ordinary,
 ) -> Option<bool> {
-    if !schema.permits_tightening(&before.effective, &candidate.effective) {
+    let effective = ordinary.guarding(schema, &before.effective, &candidate.effective);
+    if !schema.permits_tightening(&before.effective, &effective) {
         return Some(false);
     }
     if before.layers.len() != candidate.layers.len() {
@@ -261,15 +303,11 @@ fn permits_layer_changes(
         if old.bytes != new.bytes {
             let old = parse_layer(old.bytes.as_deref().unwrap_or(b"{}")).ok()?;
             let new = parse_layer(new.bytes.as_deref().unwrap_or(b"{}")).ok()?;
+            let new = ordinary.guarding(schema, &old, &new);
             // Defaults and overlays can hide raw edits, so require any added key
             // to be new under an existing effective object. The comparison above
             // proves that object's schema allows the addition.
-            if !keys_tighten(
-                &old,
-                &new,
-                Some(&before.effective),
-                Some(&candidate.effective),
-            ) {
+            if !keys_tighten(&old, &new, Some(&before.effective), Some(&effective)) {
                 return Some(false);
             }
         }
@@ -377,7 +415,10 @@ mod tests {
             let new = view(&schema, json!({"limits": {"team": 20, "tools": 8}}), None);
             assert!(old.effective.pointer("/limits/tools").is_none());
             assert_eq!(new.effective["limits"]["tools"], 8);
-            assert_eq!(permits_layer_changes(&schema, &old, &new), Some(marked));
+            assert_eq!(
+                permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+                Some(marked)
+            );
         }
     }
 
@@ -392,7 +433,10 @@ mod tests {
         for (old, new) in [(&old, &added), (&added, &removed)] {
             assert_ne!(old.effective, new.effective);
             assert!(schema.permits_tightening(&old.effective, &new.effective));
-            assert_eq!(permits_layer_changes(&schema, old, new), Some(false));
+            assert_eq!(
+                permits_layer_changes(&schema, old, new, Ordinary::AsksToo),
+                Some(false)
+            );
         }
     }
 
@@ -413,7 +457,10 @@ mod tests {
         assert_eq!(old.effective["limits"]["tools"], 8);
         assert_eq!(new.effective["limits"]["tools"], 8);
         assert!(schema.permits_tightening(&old.effective, &new.effective));
-        assert_eq!(permits_layer_changes(&schema, &old, &new), Some(false));
+        assert_eq!(
+            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+            Some(false)
+        );
     }
 
     #[test]
@@ -440,6 +487,9 @@ mod tests {
         );
         assert_eq!(old.effective["policy"]["mode"], "a");
         assert_eq!(new.effective["policy"]["mode"], "b");
-        assert_eq!(permits_layer_changes(&schema, &old, &new), Some(false));
+        assert_eq!(
+            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+            Some(false)
+        );
     }
 }

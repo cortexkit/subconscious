@@ -249,6 +249,11 @@ mod tests {
             (revert.as_str(), PlainOutput::PipedText, JsonForm::Exempt),
             ("config stamp", PlainOutput::PipedText, JsonForm::Exempt),
             ("config unstamp", PlainOutput::PipedText, JsonForm::Exempt),
+            (
+                "config protect off",
+                PlainOutput::PipedText,
+                JsonForm::Exempt,
+            ),
             ("config history", PlainOutput::PipedText, JsonForm::Exempt),
             (
                 "config rollback 4",
@@ -528,7 +533,9 @@ mod tests {
                     "duplicate module variant: {text}"
                 );
             }
-            if let Command::Config(config) = &args.command {
+            if let Command::Config(super::super::super::config_cli::Action::Ask(config)) =
+                &args.command
+            {
                 assert!(
                     configs.insert(discriminant(config)),
                     "duplicate config variant: {text}"

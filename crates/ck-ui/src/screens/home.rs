@@ -478,7 +478,9 @@ fn attention_list(c: &mut Canvas, v: &View, lay: Layout) {
                 }
             }
             Layout::Large => {
-                let r = c.w - 2;
+                // The selected row ends in the key that opens it; the text
+                // before it leaves that key's columns free.
+                let r = c.w - 1 - width("⏎") as i32;
                 c.put(5, y, &pad_right(&m.id, 18), St::B);
                 c.put(24, y, &trunc(&text, (r - 24 - 30).max(0) as usize), text_st);
                 if let Some(t) = m.status_since {

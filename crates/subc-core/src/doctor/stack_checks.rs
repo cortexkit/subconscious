@@ -10,7 +10,10 @@ use serde::Serialize;
 use serde_json::json;
 use subc_os::{MemoryKind, ResourceUsage};
 
-use crate::stack::{manager::Job, ManagerState, MarkerState};
+use crate::{
+    setup::{inspected_network::Obstacle, proxy::Place, AppDamage, DamagedApp},
+    stack::{manager::Job, ManagerState, MarkerState},
+};
 
 use super::{
     host::{DescribeOutcome, DoctorHost, SafetyLevelState},
@@ -272,10 +275,14 @@ pub(super) fn install(
                 Layer::Install,
                 Severity::Error,
                 format!("The installed {} {state} {path}", program.binary),
-                json!({"binary": program.binary, "path": path, "component": "plexus"}),
+                json!({"binary": program.binary, "path": path, "component": program.component.label()}),
             )
             .for_subject(path)
         })),
+        Err(error) => findings.push(check_failed(Layer::Install, "inventory", error)),
+    }
+    match host.damaged_apps() {
+        Ok(apps) => findings.extend(apps.into_iter().map(app_finding)),
         Err(error) => findings.push(check_failed(Layer::Install, "inventory", error)),
     }
     let versions = match host.versions() {
@@ -312,6 +319,35 @@ pub(super) fn install(
         }
     }
     findings
+}
+
+fn app_finding(app: DamagedApp) -> Finding {
+    let path = app.path.to_string_lossy().into_owned();
+    let name = app.name;
+    let (id, summary) = match app.damage {
+        AppDamage::Missing => (
+            "install.app_missing",
+            format!("The app of {name} is missing, so {path} leads nowhere"),
+        ),
+        AppDamage::Changed => (
+            "install.app_changed",
+            format!(
+                "The app of {name} was changed after installation, so macOS can refuse to start it"
+            ),
+        ),
+        AppDamage::LinkedElsewhere => (
+            "install.app_link",
+            format!("{path} is a link that setup didn't make, so {name} may run another program"),
+        ),
+    };
+    Finding::new(
+        id,
+        Layer::Install,
+        Severity::Error,
+        summary,
+        json!({"name": name, "path": path, "component": app.component}),
+    )
+    .for_subject(path)
 }
 
 pub(super) fn versions_finding(versions: &BTreeMap<String, String>) -> Finding {
@@ -375,20 +411,26 @@ pub(super) fn safety_level(state: SafetyLevelState) -> Option<Finding> {
     ))
 }
 
-pub(super) fn inspected_network(host: &dyn DoctorHost) -> Option<Finding> {
-    host.inspected_network().map(|inspected| {
-        let (sentence, hint) = inspected.message();
-        Finding::new(
-            "network.inspected",
-            Layer::Service,
-            if inspected.accepted {
-                Severity::Info
-            } else {
-                Severity::Warning
-            },
-            sentence,
-            json!({"hint": hint, "reason": inspected.reason}),
-        )
+pub(super) fn network(host: &dyn DoctorHost) -> Option<Finding> {
+    host.network().map(|obstacle| {
+        let (sentence, hint) = obstacle.message();
+        let mut evidence = json!({"hint": hint, "reason": obstacle.reason()});
+        let (id, severity) = match &obstacle {
+            Obstacle::Inspected(inspected) if inspected.accepted => {
+                ("network.inspected", Severity::Info)
+            }
+            Obstacle::Inspected(_) => ("network.inspected", Severity::Warning),
+            Obstacle::Proxy(failure) => {
+                evidence["proxy"] = json!(failure.address.to_string());
+                evidence["set_in"] = json!(match failure.place {
+                    Place::Variable(name) => name,
+                    Place::ComputerSettings => "computer_settings",
+                });
+                ("network.proxy_failed", Severity::Error)
+            }
+            Obstacle::Script { .. } => ("network.proxy_script", Severity::Warning),
+        };
+        Finding::new(id, Layer::Service, severity, sentence, evidence)
     })
 }
 

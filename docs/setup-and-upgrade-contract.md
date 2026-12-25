@@ -243,9 +243,11 @@ release by the owner's rule — `latest` non-draft for every component except
 mc, whose current release is the newest by `created_at` among
 `ck-mc-*`-prefixed prereleases (owner-ruled; the repo's Latest surface
 belongs to its npm product) — downloads each listed archive and sidecar,
-verifies, derives `reports`, canonicalizes (stable key order, no
+verifies, reads the checksum of the program (`executable_sha256`) from the
+archive's root or, on macOS, from its only app, derives `reports`, canonicalizes (stable key order, no
 whitespace), signs, and writes `index.json` + `index.json.sig` to KV in one
-put. A release that fails verification is **refused**: the previous good
+put. A macOS archive with an app but without its program there is refused as
+`program_missing`. A release that fails verification is **refused**: the previous good
 entry for that component stays, the refusal is logged with the asset and
 the reason, and the owner is notified (a GitHub issue on the component's
 repository, opened once per offending tag). The serving path is
@@ -346,6 +348,10 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
 
+On macOS a module's main program can come in an app, `<Name>.app`, because macOS asks for permissions with the name of the app's folder. Then the ZIP holds exactly that app and nothing beside it, with the program at `Contents/MacOS/<program>`; the name has only letters and single spaces. `ck` refuses any other form in words, also links that lead out of the app. Before it places the app it checks the whole signature (`codesign --verify --strict`), the release team, an identifier that starts with `io.cortexkit.`, and that the app names this program. Two helpers can come the same way, each in a package and an app of its own, because macOS asks a person separately for each: `ck-cerebellum-pim` and `ck-cerebellum-fda`. Their apps lie beside the module's in `apps/cerebellum/`. The one program in `Contents/MacOS` tells whose app it is, so an app holds no second program there, and none of the three replaces or removes another's app. This is a closed list, `infra/cortexkit-io-worker/src/module-apps.json`: commands, every other helper such as `ck-basal-worker`, and core's own programs stay plain programs in `bin/`.
+
+The app lies at `<data home>/cortexkit/apps/<module id>/<Name>.app`, and `bin/<program>` is the relative link `../apps/<module id>/<Name>.app/Contents/MacOS/<program>`. The settings and the inventory go on naming the path in `bin/`. The new app is complete before the link leads to it, and the old one goes only when nothing leads to it any more. A new version under the same name takes the old one's place in one step. So `bin/<program>` leads to a whole program at every moment. After an interruption, the install journal brings the app and the link back together or forward together. `ck upgrade --undo` puts back what was there before, a plain program or an app, and removes what the update brought. Wherever `ck` reads, compares, saves or removes a module's program, it accepts a link only if it says exactly the text above and no folder on the way is a link; any other link is refused. `ck doctor` reports an app that is missing or changed and a link that leads nowhere, and `ck setup` repairs them.
+
 The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. So does a release list without a checksum for the app's main program: the service recognises the app by that checksum on Windows and Linux. `ck upgrade` never changes the app's files itself.
 
 On Linux, setup reads from the downloaded app's programs which glibc they need, before it puts them in place: the newest `GLIBC_` version they ask for, whether or not it is marked as weak. If this computer's glibc is older, or if it has none, a first install leaves the app out, says so and finishes everything else successfully; there is no app folder and no menu entry. An update leaves the installed version, says so and finishes everything else. The version is noted with the reason `app_needs_newer_system` and isn't downloaded again until this computer has the glibc it needs; another version is looked at again. If a program or the computer's version can't be read, setup goes on and writes that to its log.
@@ -393,11 +399,10 @@ The command surface is:
   configures the local message bus, even on a component-specific setup. The
   planner refuses to remove Claustrum while CortexKit remains installed. When
   placing the vault, it requires a complete release for the host at or above
-  `BUS_VAULT_FLOOR`, the first version with `ck auth public-key`. If setup
-  keeps an owned `ck-auth`, it checks that binary's version instead; an older
-  or unreadable version refuses with `the vault is older than this setup needs;
-  run ck upgrade, then ck setup`. These are plan-time refusals, not optional
-  omissions.
+  `SETUP_VAULT_FLOOR`; without one, the plan refuses. If setup keeps an owned
+  `ck-auth`, it checks that binary's version instead, and an older or unreadable
+  version is [updated first](#an-older-installation-is-updated-first). The
+  message bus needs `ck auth public-key`, which every vault above the floor has.
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
   as `ck setup --with striatum --key-path <file>`. The key is in plain text in
@@ -540,6 +545,28 @@ The command surface is:
   Engram creates its own data directory and catalog.
   It creates its backup and device keys when the operator enables backup and
   opens the bus seal only during a move; setup leaves cloud backup off.
+- <a id="an-older-installation-is-updated-first"></a>**An older installation is
+  updated first.** Setup installs what is missing and never replaces a program that
+  is there. Two things that it installed earlier can therefore be too old for it: the
+  vault below `SETUP_VAULT_FLOOR`, and the daemon below the `requires_core` of a
+  part that this run would install. If a complete update would remove everything that
+  is in the way, setup runs one first and then starts over with a fresh look.
+  Otherwise the plan refuses, or leaves the part out, as described here. A program
+  that setup doesn't own never leads to an update, and neither does a newer version
+  that nothing in this run needs.
+  - In a terminal, one question names both versions and offers Update and Cancel.
+    Cancel changes nothing and exits 0. Update runs the code of `ck upgrade` in the
+    same process, so the lock, the run file, the backup question and "Verify it's
+    you" are the same. If the update doesn't succeed, setup exits with its reason and
+    code and hasn't begun.
+  - Without a terminal and with `--yes`, setup says the same sentence and doesn't
+    ask. The update then takes its backup; if no backup is possible, it doesn't
+    start. `ckni` still refuses where it would have to ask.
+  - In `ck setup --stream`, one plan and one confirmation cover both; see
+    [An update before setup](ck-json.md#an-update-before-setup).
+  - `--dry-run` says that an update would come first and shows the plan with it.
+  - Setup runs at most one update. If a part is still too old afterwards, for
+    example because the release needs an approval first, the plan refuses.
 - `ck setup --dry-run` is strictly read-only: it prints the full setup plan,
   including observations, proposed mutations, and refusals, without creating,
   replacing, registering, starting, or changing anything. Its plan must be
@@ -726,6 +753,43 @@ projects or Fonsos, the registry stays off and the output names
 `ck projects log enable`. A registry whose state can't be read is left alone.
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
+
+### Settings protection
+
+Settings protection (on the wire: a stamped configuration store) makes the
+daemon use only approved settings and programs. `supervisor.rescan` then answers
+`config_gated`, so whatever setup writes to a settings file counts only after
+`config.plan` and `config.apply`.
+
+While it is on, setup works in this order:
+
+1. Fetch and check all programs. Set up what isn't in a settings file, such as
+   vault grants, if the vault runs already.
+2. In one journaled transaction, place the programs and write every entry.
+3. Plan the files and apply the plan. That is the one question of the run. If
+   the answer isn't a yes, undo the transaction. No module has been stopped or
+   started by then.
+4. Start one module after the other, each in a transaction of its own. A module
+   that doesn't become healthy keeps its entry and program and is switched off.
+   The others go on. The run ends with exit 1 and "Not finished", and the next
+   one needs no question for that module.
+
+If a process of one of the daemon's modules started setup, the daemon asks
+nobody and answers that the change waits. The person gets a card in Alfonso that
+shows what differs between the files and the approved settings. So setup leaves
+the files as it wrote them; putting them back would empty that card.
+
+Removing modules goes through the same single plan. The programs are deleted only
+after it was applied.
+
+At its end, a complete run turns protection on when it has never been on. It asks
+for `config.stamp` and applies the plan only if the daemon marks it `standard`:
+nothing differs from what setup installs and writes (see
+[control-plane.md](control-plane.md#turning-settings-protection-on-without-a-question)).
+Setup doesn't judge that itself. It leaves protection off when a person has
+turned it off, when the plan isn't standard, and when "Verify it's you" doesn't
+work on this computer. None of these makes the run a failure. A successful
+`ck upgrade` does the same.
 
 ## AFT conversion
 
@@ -944,7 +1008,7 @@ version once more, and commits the transaction whether or not that works.
 
 The command prints evidence for each completed stage.
 
-With settings approval on, the daemon starts only programs that it accepts. So
+With settings protection on, the daemon starts only programs that it accepts. So
 after the downloads, and before anything is backed up, stopped or replaced, `ck`
 keeps the new release list beside the current one and asks the daemon about
 every new program
@@ -986,9 +1050,11 @@ never by the executor:
   the order cannot fix, an index whose CortexKit release is behind a module's floor.
 - `ck setup <module>` compares `requires_core` with the **installed CortexKit**
   version (`"${XDG_DATA_HOME:-$HOME/.local/share}/cortexkit/bin/ck-subc" --version`; the catalog build when the daemon is live).
-  Below the floor it refuses before downloading anything — "needs CortexKit
-  X or later; CortexKit Y is installed. Run `ck upgrade` first." — because setup must not
-  silently replace the daemon to satisfy a module. When setup installs
+  Below the floor, setup [updates the installation
+  first](#an-older-installation-is-updated-first) and says so before, because it must
+  not silently replace the daemon to satisfy a module. If an update wouldn't help, it
+  refuses before downloading anything: "needs CortexKit X or later; CortexKit Y is
+  installed. Run `ck upgrade` first." When setup installs
   CortexKit from the index, it compares the module's floor with that
   indexed CortexKit version instead.
 - Comparison is numeric on `MAJOR.MINOR.PATCH`; a `requires_core` that does

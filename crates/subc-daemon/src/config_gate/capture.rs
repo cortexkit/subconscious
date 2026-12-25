@@ -638,6 +638,22 @@ impl ConfigCapturer {
         self.capture_layers(daemon, declarations, selected, true, CapturedFile::open)
     }
 
+    /// The entries that `subc.jsonc` holds in this version, and the program
+    /// files of `modules`.
+    pub(super) fn capture_service_file(
+        &self,
+        file: CapturedFile,
+        modules: &BTreeSet<String>,
+    ) -> Result<CapturedConfiguration> {
+        self.capture_layers(
+            file,
+            &BTreeMap::new(),
+            Some(modules),
+            true,
+            CapturedFile::open,
+        )
+    }
+
     pub(super) fn capture_with_retained_user(
         &self,
         declarations: &BTreeMap<String, ConfigDeclareRequest>,

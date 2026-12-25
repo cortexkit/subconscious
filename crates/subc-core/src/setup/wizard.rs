@@ -7,6 +7,7 @@
 //! engine. A wrapping backend reports each stage's start and result to the
 //! wizard as it happens.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -78,19 +79,23 @@ struct CheckDetails {
 #[derive(Debug)]
 struct CheckError {
     detail: String,
-    body: &'static str,
+    body: Cow<'static, str>,
 }
 
 impl CheckError {
     fn installation(detail: String) -> Self {
         Self {
             detail,
-            body: "Couldn't read the installation records. Run ck setup to check the installation.",
+            body: "Couldn't read the installation records. Run ck setup to check the installation."
+                .into(),
         }
     }
 
     fn index(error: super::UpdateCheckError) -> Self {
         use super::UpdateCheckError;
+        let detail = error.to_string();
+        let proxy = super::proxy::explained(&detail)
+            .filter(|_| matches!(error, UpdateCheckError::IndexUnreachable { .. }));
         let body = match &error {
             UpdateCheckError::IndexUnreachable { .. } => {
                 "Couldn't reach the update source. Check your connection and try again."
@@ -115,8 +120,11 @@ impl CheckError {
             UpdateCheckError::KeyList(_) => super::key_list::INSTALL_REFUSAL,
         };
         Self {
-            detail: error.to_string(),
-            body,
+            detail,
+            body: match proxy {
+                Some(proxy) => format!("Couldn't reach the update source. {proxy}").into(),
+                None => body.into(),
+            },
         }
     }
 }
@@ -193,7 +201,7 @@ impl SetupUpgradeService {
                 };
                 let index = source.cloned_index().map_err(|error| CheckError {
                     detail: error.to_string(),
-                    body: "Couldn't verify the list of available updates. Try again later.",
+                    body: "Couldn't verify the list of available updates. Try again later.".into(),
                 })?;
                 Ok((metadata, index))
             },
@@ -536,15 +544,32 @@ impl SetupUpgradeService {
             Err(error) => Some(error.to_string()),
         };
         backend.finish_menu_upgrade(&ready.plan, &result);
+        if let Some(line) = backend.removed_nvidia_part() {
+            super::messages::notice(line.into());
+        }
         if let Ok(report) = &result {
             let app = report.app_failure().map(app_download_failed);
             let refused = report.app_needs_newer_system().map(str::to_owned);
+            let settings = backend.approve_settings_lines();
             let left_out = report.needs_approval().iter();
+            let protection =
+                (error.is_none() && !decision.person_stopped() && report.app_failure().is_none())
+                    .then(|| {
+                        super::settings_protection::turn_on_after_update(
+                            self.daemon.connection_path().as_deref(),
+                        )
+                    })
+                    .flatten();
+            if let Some(run) = run.filter(|_| protection.is_some()) {
+                run.turned_protection_on();
+            }
             for line in left_out
                 .map(|left| left.sentence.clone())
                 .chain(app)
                 .chain(refused)
                 .chain(super::waiting_app::place_after_upgrade())
+                .chain(settings)
+                .chain(protection)
             {
                 super::messages::notice(line);
             }
@@ -718,7 +743,7 @@ pub fn plan_rows(
                             };
                             (from, to, what)
                         }
-                        _ if item.is_menu_first_placement() => {
+                        _ if item.is_first_placement() => {
                             (String::new(), String::new(), "not installed".to_string())
                         }
                         _ => (

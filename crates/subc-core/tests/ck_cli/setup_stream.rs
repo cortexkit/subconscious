@@ -16,6 +16,10 @@ mod choose;
 mod inspected_network;
 #[path = "setup_stream/operator_prompt.rs"]
 mod operator_prompt;
+#[path = "setup_stream/protection.rs"]
+mod protection;
+#[path = "setup_stream/proxy.rs"]
+mod proxy;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -698,6 +702,34 @@ fn synapse_index(
     (document, assets)
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_review_lists_the_part_for_nvidia_cards_only_with_the_driver() {
+    let fixture = installed("setup-review-nvidia");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+    for (driver, listed) in [("present", true), ("absent", false)] {
+        let output = fixture
+            .command(
+                &index,
+                &["setup", "--with", "synapse", "--dry-run", "--verbose"],
+            )
+            .env("CK_TEST_NVIDIA_DRIVER", driver)
+            .output()
+            .unwrap();
+        let review = text(&output.stdout);
+        assert!(
+            review.contains("would download and verify ck-synapse-worker-llama"),
+            "{review}{}",
+            text(&output.stderr)
+        );
+        assert_eq!(
+            review.contains("would download and verify ck-synapse-worker-cuda"),
+            listed,
+            "{driver}: {review}"
+        );
+    }
+}
+
 #[cfg(all(unix, any(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn setup_choose_plain_ctrl_c_at_search_followup_exits_130_after_cleanup() {
@@ -836,7 +868,7 @@ fn safety_plan(module: &str, path: &str, old: Value, new: Value) -> Value {
 
 // Some setup operations must use the owner-local endpoint even though the
 // same daemon serves module calls over its scripted TCP endpoint.
-async fn script_local(
+pub(super) async fn script_local(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<(Value, Value)>>,
 ) -> tokio::task::JoinHandle<()> {
@@ -1101,7 +1133,7 @@ async fn setup_stream_pending_recovery_import_reports_the_unfinished_change() {
     recovery_word_fixture(false, true).await;
 }
 
-fn no_module_approval() -> (Value, Value) {
+pub(super) fn no_module_approval() -> (Value, Value) {
     (
         json!({"op":"supervisor.authorize_module_control"}),
         json!({"op":"supervisor.authorize_module_control","required":false}),

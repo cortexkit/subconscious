@@ -988,7 +988,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
 #[cfg(unix)]
 #[test]
 fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
-    use crate::setup::{callosum, test_exec::write_executable};
+    use crate::setup::test_exec::write_executable;
     struct UnchangedVault;
     impl CommandRunner for UnchangedVault {
         fn run(
@@ -1058,7 +1058,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
         let file = root.join(name);
         assert!(settings::write(&file, b"{}\n", &mut backend.inventory).unwrap());
     }
-    let profile = callosum::profile_path(&backend.paths.binary_home);
+    let profile = subc_daemon::config_gate::standard::device_profile(&backend.paths.binary_home);
     assert!(settings::write(&profile, b"{}\n", &mut backend.inventory).unwrap());
     backend
         .inventory

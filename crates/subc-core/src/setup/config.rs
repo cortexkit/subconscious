@@ -12,6 +12,7 @@ use subc_jsonc::{
 };
 
 use super::{file_modes, model::Component};
+use subc_daemon::config_gate::standard::{self, NARROWING_DECLARATIONS as DECLARATIONS};
 
 const VAULT_ENV: &str = "modules.claustrum.env";
 const VAULT_KEY_PATH: &str = "modules.claustrum.env.CK_MASTER_KEY_PATH";
@@ -261,11 +262,6 @@ fn read_component_config(path: &Path) -> Result<(String, Value), ConfigConflict>
     Ok((before, document))
 }
 
-/// The two declarations that every module of an installed release has: the daemon hands
-/// it a private channel to register over, and accepts only the process that it started
-/// under this id.
-const DECLARATIONS: [&str; 2] = ["registration_channel", "reserved"];
-
 /// Whether `key` is `modules.<id>.<declaration>`.
 pub(super) fn is_module_declaration(key: &str) -> bool {
     key.strip_prefix("modules.")
@@ -509,9 +505,9 @@ fn pending_values_against(
                 // An entry from before setup wrote this variable works without it.
                 if component == Component::Engram
                     && !managed.contains_key("env")
-                    && desired.get("env") == Some(&engram_memory_env())
+                    && desired.get("env") == Some(&standard::backup_environment())
                 {
-                    managed.insert("env".to_string(), engram_memory_env());
+                    managed.insert("env".to_string(), standard::backup_environment());
                 }
                 let declared = desired.as_object_mut().map_or(Vec::new(), |entry| {
                     DECLARATIONS
@@ -752,140 +748,45 @@ fn inserted_values(before: &Value, after: &Value) -> Vec<(String, Value)> {
     result
 }
 
-/// macOS's allocator keeps most of the memory that a large backup used, about 900 MB. This
-/// variable makes it give the memory back, and only counts when it is set before the program
-/// starts.
-fn engram_memory_env() -> Value {
-    serde_json::json!({"MallocSpaceEfficient": "1"})
-}
-
+/// Everything setup writes into `subc.jsonc` for this component on this system,
+/// by dotted key. The service judges an installation by the same table.
 fn desired_values_with_key(
     component: Component,
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
 ) -> BTreeMap<String, Value> {
+    let system = standard::System::current();
     let mut values = BTreeMap::new();
-    match component {
+    let module_id = match component {
+        Component::Account | Component::AlfonsoDesktop => return values,
         Component::Core => {
-            values.insert("version".to_string(), Value::from(1));
-            // Without a storage section the daemon delivers no storage
-            // descriptor in HELLO_ACK. Modules that open their store from the
-            // descriptor (claustrum does; it is the honest shape) then refuse
-            // to start with "HELLO_ACK carried no storage descriptor", while
-            // modules that self-key from the environment run regardless — so
-            // the omission passed every drive until the first descriptor-
-            // honouring module was installed. `data_home` is left to the
-            // daemon's platform default so a config written on one machine
-            // carries no other machine's home directory. Keyed on the leaf,
-            // not the object: an operator config that already carries an
-            // explicit `data_home` matches on the backend and keeps its home,
-            // instead of conflicting on a whole-object comparison.
-            values.insert(
-                "storage.backend".to_string(),
-                Value::String("sqlite".to_string()),
-            );
+            // Keyed on the leaf, not the object: an operator config that already
+            // carries an explicit `data_home` matches on the backend and keeps its
+            // home, instead of conflicting on a whole-object comparison.
+            for (key, value) in standard::service_settings() {
+                values.insert(key.to_string(), value);
+            }
             // The shim connects to this supervised gateway's connection file;
             // installing its binary alone leaves agent connections unavailable.
-            // `reserved` makes the daemon accept this registration only with the
-            // one-time launch nonce it gave the process it spawned, so no other
-            // local program can register as the gateway.
-            values.insert(
-                "modules.subc-mcp".to_string(),
-                serde_json::json!({
-                    "program": binary_home.join(platform_binary("ck-subc-mcp")).to_string_lossy(),
-                    "args": ["module"],
-                    "reserved": true,
-                    "registration_channel": true,
-                }),
-            );
+            "subc-mcp"
         }
-        Component::Aft
-        | Component::Mc
-        | Component::Insula
-        | Component::Synapse
-        | Component::Fusiform
-        | Component::Cingulate
-        | Component::Entorhinal
-        | Component::Astrocyte
-        | Component::Striatum
-        | Component::Broca
-        | Component::Cerebellum => {
-            let module_id = component.module_id().expect("non-core modules have an id");
-            values.insert(
-                format!("modules.{module_id}"),
-                serde_json::json!({
-                    "program": binary_home
-                        .join(platform_binary(daemon_binary(component)))
-                        .to_string_lossy(),
-                    "reserved": true,
-                    "registration_channel": true,
-                }),
-            );
-        }
-        Component::Account | Component::AlfonsoDesktop => {}
-        Component::Claustrum
-        | Component::Plexus
-        | Component::Basal
-        | Component::Callosum
-        | Component::Thalamus
-        | Component::Prefrontal
-        | Component::Occipital
-        | Component::Colliculus
-        | Component::Engram => {
-            let mut entry = Map::new();
-            entry.insert(
-                "program".to_string(),
-                Value::String(
-                    binary_home
-                        .join(platform_binary(daemon_binary(component)))
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-            );
-            entry.insert("reserved".to_string(), Value::Bool(true));
-            entry.insert("registration_channel".to_string(), Value::Bool(true));
-            if component == Component::Callosum {
-                entry.insert("reserved_prefixes".to_string(), serde_json::json!(["fed:"]));
-                entry.insert(
-                    "env".to_string(),
-                    serde_json::json!({
-                        "FED_PROFILE": super::callosum::profile_path(binary_home).to_string_lossy(),
-                    }),
-                );
-            }
-            if component == Component::Thalamus {
-                entry.insert("carry_containment".to_string(), Value::Bool(true));
-            }
-            if component == Component::Engram && cfg!(target_os = "macos") {
-                entry.insert("env".to_string(), engram_memory_env());
-            }
-            if component == Component::Prefrontal {
-                entry.insert(
-                    "health".to_string(),
-                    serde_json::json!({"on_degraded": "report", "critical": true}),
-                );
-            }
-            if let Some(key_path) = claustrum_key_path.filter(|_| component == Component::Claustrum)
-            {
-                entry.insert(
-                    "env".to_string(),
-                    serde_json::json!({
-                        "CK_MASTER_KEY_PATH": key_path.to_string_lossy(),
-                    }),
-                );
-            }
-            let module_id = component.module_id().expect("non-core modules have an id");
-            values.insert(format!("modules.{module_id}"), Value::Object(entry));
-            if component == Component::Occipital {
-                // Bind the app and tool-display surfaces to the supervised module.
-                for capability in ["app-server/v1", "tool-display/v1"] {
-                    values.insert(
-                        format!("reserved_capabilities.{capability}"),
-                        Value::from(module_id),
-                    );
-                }
-            }
-        }
+        _ => component.module_id().expect("non-core modules have an id"),
+    };
+    let mut entry = standard::module(module_id)
+        .expect("setup writes only modules of the table")
+        .entry(system, binary_home);
+    if let Some(key_path) = claustrum_key_path.filter(|_| component == Component::Claustrum) {
+        entry.insert(
+            "env".to_string(),
+            serde_json::json!({standard::VAULT_KEY_PATH: key_path.to_string_lossy()}),
+        );
+    }
+    values.insert(format!("modules.{module_id}"), Value::Object(entry));
+    for capability in standard::reserved_capabilities(module_id) {
+        values.insert(
+            format!("reserved_capabilities.{capability}"),
+            Value::from(module_id),
+        );
     }
     values
 }
@@ -926,24 +827,9 @@ fn insert_textual_value(
     .map_err(|_| dotted_key.to_string())
 }
 
-/// The binary the daemon spawns for a module, read from the components
-/// table rather than restated here: a second copy of the names once
-/// pointed the config at `bin/aft` after the archive was corrected to
-/// install `ck-aft`, and the daemon failed to spawn a path that no longer
-/// existed. The name is target-independent (only the sidecar set varies),
-/// so writing a module's configuration never depends on the host — the
-/// per-target availability gate is the planner's, upstream of this.
-fn daemon_binary(component: Component) -> &'static str {
-    super::components::module_program(component)
-        .expect("only modules the daemon spawns are written into the configuration")
-}
-
+#[cfg(test)]
 fn platform_binary(name: &str) -> String {
-    if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    }
+    standard::System::current().program(name)
 }
 
 /// Plans adding `value` at `dotted_key` in an existing configuration, keeping
@@ -994,6 +880,8 @@ fn insert_value(document: &mut Value, dotted_key: &str, desired: Value) -> Resul
 
 #[cfg(test)]
 mod byte_pins;
+#[cfg(test)]
+mod standard_table;
 
 #[cfg(test)]
 mod tests {

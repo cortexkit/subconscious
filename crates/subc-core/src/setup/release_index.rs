@@ -17,7 +17,13 @@ pub(super) use cortexkit_release_index::{IndexAsset, ReleaseIndex};
 use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
 use std::collections::BTreeMap;
 
-use super::{file_modes, model::Component, release_stores, runtime::powershell_command};
+use super::{
+    file_modes,
+    model::Component,
+    proxy::{self, HandOver},
+    release_stores,
+    runtime::powershell_command,
+};
 
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 pub(super) mod key_list_http;
@@ -380,18 +386,22 @@ fn download_index(
     } else {
         unix_index_download_command(url, &body, &headers, deadline, follow_redirects)
     };
-    run_download(command, url)?;
+    run_download(command, url, deadline)?;
     let header_text = fs::read_to_string(header_path).unwrap_or_default();
     Ok(signature_from_dump_header(&header_text))
 }
 
-/// Runs a downloader and collects its output. On Windows the child ends with
-/// this process: `powershell.exe` can need a minute just to start, before the
-/// deadline it was given counts, and a child that outlives `ck` keeps whoever
-/// reads `ck`'s output waiting.
-fn downloader_output(command: &mut Command) -> std::io::Result<process::Output> {
+/// Runs a downloader and collects its output. `input` goes to its standard input.
+/// On Windows the child ends with this process: `powershell.exe` can need a minute
+/// just to start, before the deadline it was given counts, and a child that
+/// outlives `ck` keeps whoever reads `ck`'s output waiting.
+fn downloader_output(
+    command: &mut Command,
+    input: Option<&str>,
+) -> std::io::Result<process::Output> {
     #[cfg(windows)]
     {
+        debug_assert!(input.is_none());
         command
             .stdout(process::Stdio::piped())
             .stderr(process::Stdio::piped());
@@ -404,17 +414,93 @@ fn downloader_output(command: &mut Command) -> std::io::Result<process::Output> 
         output
     }
     #[cfg(not(windows))]
-    command.output()
+    {
+        use std::io::Write as _;
+
+        let Some(input) = input else {
+            return command.output();
+        };
+        let mut child = command
+            .stdin(process::Stdio::piped())
+            .stdout(process::Stdio::piped())
+            .stderr(process::Stdio::piped())
+            .spawn()?;
+        // A child that has ended already says itself why.
+        let _ = child
+            .stdin
+            .take()
+            .map(|mut to| to.write_all(input.as_bytes()));
+        child.wait_with_output()
+    }
 }
 
-fn run_download(mut command: Command, url: &str) -> Result<(), String> {
-    let output = downloader_output(&mut command)
-        .map_err(|error| format!("could not download {url}: {error}"))?;
+/// How long a failed download may still ask the proxy for the reason.
+const PROXY_QUESTION: Duration = Duration::from_secs(10);
+/// A shorter deadline belongs to a screen that shows no reason and can't wait for it.
+const SHORTEST_ATTENDED: Duration = Duration::from_secs(5);
+
+/// Runs the download program for `url` through the proxy that is set, if any. The
+/// error names the proxy if that was the cause.
+fn run_download(mut command: Command, url: &str, deadline: Duration) -> Result<(), String> {
+    let failed = |reason: &str| format!("could not download {url}: {reason}");
+    let through_proxy = if cfg!(windows) {
+        tell_powershell(&mut command, url).map(|()| None)
+    } else {
+        tell_curl(&mut command, url)
+    }
+    .map_err(|refused| failed(&refused.to_string()))?;
+    let mut output = downloader_output(&mut command, through_proxy.as_deref())
+        .map_err(|error| failed(&error.to_string()))?;
+    // The address that `curl` asked last. It can hold a short-lived key in its
+    // query, so it stays out of the log and of the error.
+    let last = through_proxy
+        .map(|_| std::mem::take(&mut output.stdout))
+        .and_then(|address| String::from_utf8(address).ok())
+        .filter(|address| !address.is_empty());
     log_command_output(&command, &output);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Err(format!("could not download {url}: {stderr} {stdout}"));
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let said = format!("{stderr} {stdout}");
+    if deadline < SHORTEST_ATTENDED {
+        return Err(failed(&said));
+    }
+    let limit = deadline.min(PROXY_QUESTION);
+    match proxy::failure_for(last.as_deref().unwrap_or(url), limit) {
+        Some(proxy) => Err(failed(&format!("{proxy} {said}"))),
+        None => Err(failed(&said)),
+    }
+}
+
+/// Gives `curl` the proxy, if one is set, and returns what it has to get on its
+/// standard input.
+fn tell_curl(command: &mut Command, url: &str) -> Result<Option<String>, proxy::ProxyFailure> {
+    let Some(proxy) = HandOver::of(url) else {
+        return Ok(None);
+    };
+    let settings = proxy.for_curl()?;
+    command.args(["--config", "-"]);
+    for variable in HandOver::variables() {
+        command.env_remove(variable);
+    }
+    Ok(Some(settings))
+}
+
+/// Gives PowerShell the proxy where it wouldn't find the right one by itself.
+fn tell_powershell(command: &mut Command, url: &str) -> Result<(), proxy::ProxyFailure> {
+    command
+        .env_remove("CK_PROXY")
+        .env_remove("CK_PROXY_NOT_FOR");
+    match HandOver::of(url) {
+        Some(proxy) => {
+            command.envs(proxy.for_powershell()?);
+        }
+        None if proxy::is_switched_off() => {
+            command.env("CK_PROXY", "direct");
+        }
+        None => {}
     }
     Ok(())
 }
@@ -426,9 +512,38 @@ fn run_download(mut command: Command, url: &str) -> Result<(), String> {
 /// a `'...'` segment early, and a value containing `'; ...` would run as
 /// PowerShell.
 #[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-const INDEX_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; $opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
+const INDEX_DOWNLOAD_SCRIPT: &str = "$opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
 
-const ASSET_DOWNLOAD_SCRIPT: &str = "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
+const ASSET_DOWNLOAD_SCRIPT: &str =
+    "Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
+
+/// Runs before every download script. Without `CK_PROXY` PowerShell takes the proxy
+/// from the settings of Windows. It never uses the name and password in the address
+/// of a proxy, so they are taken out and handed over beside it. An error there ends
+/// the script, because without the proxy the download would go direct.
+const PROXY_SCRIPT: &str = r#"$ProgressPreference = 'SilentlyContinue'
+if ($env:CK_PROXY) {
+    $ErrorActionPreference = 'Stop'
+    $proxy = New-Object Net.WebProxy
+    if ($env:CK_PROXY -ne 'direct') {
+        $address = [Uri]$env:CK_PROXY
+        $proxy.Address = [Uri]('http://{0}:{1}' -f $address.Host, $address.Port)
+        if ($address.UserInfo) {
+            $name, $password = $address.UserInfo.Split([char[]]':', 2)
+            $proxy.Credentials = New-Object Net.NetworkCredential ([Uri]::UnescapeDataString($name), [Uri]::UnescapeDataString([string]$password))
+        }
+        if ($env:CK_PROXY_NOT_FOR) { $proxy.BypassList = @([regex]::Escape($env:CK_PROXY_NOT_FOR)) }
+    }
+    [Net.WebRequest]::DefaultWebProxy = $proxy
+}
+"#;
+
+fn powershell_download(script: &str) -> Command {
+    let mut command = powershell_command();
+    command.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    command.arg(format!("{PROXY_SCRIPT}{script}"));
+    command
+}
 
 #[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn windows_index_download_command(
@@ -457,9 +572,8 @@ fn windows_header_download_command(
     // Invoke-WebRequest takes whole seconds and treats 0 as infinite, so the
     // floor is one second.
     let timeout_seconds = deadline.as_secs().max(1).to_string();
-    let mut command = powershell_command();
+    let mut command = powershell_download(script);
     command
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("CK_URL", url)
         .env("CK_BODY", body)
         .env("CK_HEADERS", headers)
@@ -563,17 +677,8 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
         return Ok(());
     }
     let destination = destination.to_string_lossy().into_owned();
-    let mut command = download_command(url, &destination);
-    let output = downloader_output(&mut command)
-        .map_err(|error| format!("could not download {url}: {error}"))?;
-    log_command_output(&command, &output);
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Err(format!("could not download {url}: {stderr} {stdout}"))
-    }
+    // No limit for the download itself: it can be large and the connection slow.
+    run_download(download_command(url, &destination), url, PROXY_QUESTION)
 }
 
 fn log_command_output(command: &Command, output: &std::process::Output) {
@@ -593,16 +698,8 @@ fn download_command(url: &str, destination: &str) -> Command {
 }
 
 fn windows_download_command(url: &str, destination: &str) -> Command {
-    let mut command = powershell_command();
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            ASSET_DOWNLOAD_SCRIPT,
-        ])
-        .env("CK_URL", url)
-        .env("CK_OUT", destination);
+    let mut command = powershell_download(ASSET_DOWNLOAD_SCRIPT);
+    command.env("CK_URL", url).env("CK_OUT", destination);
     command
 }
 
@@ -1209,7 +1306,7 @@ mod tests {
         ] {
             let (script, _) = script_and_env(&command);
             assert!(
-                script.starts_with("$ProgressPreference = 'SilentlyContinue'; "),
+                script.starts_with("$ProgressPreference = 'SilentlyContinue'\n"),
                 "the script must suppress progress before Invoke-WebRequest: {script}"
             );
         }

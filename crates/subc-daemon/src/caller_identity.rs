@@ -1,6 +1,7 @@
 //! Caller descriptions from daemon-owned connection endpoints, never client
 //! claims. A missing OS lookup is an ordinary unidentified caller, not a refusal.
 
+use crate::program_place::{data_folder, known_path};
 use std::net::SocketAddr;
 use std::path::Path;
 use subc_os::local_peer::DiagnosticProcess;
@@ -48,9 +49,15 @@ impl CallerIdentity {
         )
     }
 
+    /// The program keeps the path that people know it by, also when it lies
+    /// inside an app. So a question names it in the same words as before, and
+    /// an update that brings the app doesn't end a pause after three refusals.
     pub(crate) fn from_lookup_result(resolved: Option<SocketPeer>) -> Self {
         Self {
-            resolved,
+            resolved: resolved.map(|caller| SocketPeer {
+                executable: known_path(data_folder().as_deref(), caller.executable),
+                ..caller
+            }),
             daemon_settings: false,
         }
     }
@@ -142,6 +149,37 @@ mod tests {
             CallerIdentity::lookup_opener(&opener),
             CallerIdentity::default()
         );
+    }
+
+    /// The system names the file inside the app. People and earlier refusals
+    /// know the program by its path in `bin/`.
+    #[cfg(unix)]
+    #[test]
+    fn a_caller_in_an_app_is_named_by_its_path_in_bin() {
+        let scratch = cortexkit_test_support::ScratchDir::new("caller-in-app");
+        let data = scratch.canonicalize().unwrap();
+        std::fs::create_dir(data.join("bin")).unwrap();
+        let program = data.join("bin/ck-widget");
+        crate::program_place::tests::copy(&std::env::current_exe().unwrap(), &program);
+        let in_app =
+            crate::program_place::tests::put_into_app(&data, "widget", "Widget", "ck-widget");
+        let mut child = std::process::Command::new(&program)
+            .args([
+                "--ignored",
+                "--exact",
+                "caller_identity::tests::waits_for_input",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let seen = DiagnosticProcess::capture(child.id()).executable();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+
+        let seen = seen.unwrap().canonicalize().unwrap();
+        assert_eq!(seen, in_app);
+        assert_eq!(known_path(Some(&data), seen), program);
     }
 
     #[test]

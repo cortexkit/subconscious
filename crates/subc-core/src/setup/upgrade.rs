@@ -24,6 +24,7 @@ use super::{
         AlphaTarget, Component, ReleaseAvailability, UpgradeObserved, UpgradeState, UpgradeTarget,
     },
     release_index::{ReleaseIndex, ReleaseIndexStores, SignedIndex},
+    synapse::{cuda_bundle, nvidia_driver},
     update_cache::UpdateMetadata,
     update_check::{observed_from_metadata, InstalledBinary},
     upgrade_assets::{
@@ -43,6 +44,9 @@ mod health;
 mod in_place;
 pub use in_place::replaces_service_in_place;
 mod journal;
+#[cfg(all(test, unix))]
+mod module_app_tests;
+mod settings_lines;
 pub(super) use journal::stop_module_and_wait;
 #[cfg(all(test, unix))]
 #[path = "upgrade/approval_tests.rs"]
@@ -50,6 +54,9 @@ mod approval_tests;
 #[cfg(all(test, unix))]
 #[path = "upgrade/health_tests.rs"]
 mod health_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "upgrade/nvidia_tests.rs"]
+mod nvidia_tests;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
@@ -89,8 +96,11 @@ impl ManagedUpgradeTarget {
         self.installed_version == VERSION_UNKNOWN
     }
 
-    pub(super) fn is_menu_first_placement(&self) -> bool {
-        self.target.binary == MENU_BINARY && self.installed_version.is_empty()
+    /// A program that isn't there yet and that an update may place.
+    pub(super) fn is_first_placement(&self) -> bool {
+        self.installed_version.is_empty()
+            && (self.target.binary == MENU_BINARY
+                || cuda_bundle::is_worker(self.target.component, self.target.binary))
     }
 
     /// Whether setup still needs to prepare the installed module's Chrome extension.
@@ -990,12 +1000,12 @@ pub fn observed_upgrade_targets(
 ) -> UpgradeObserved {
     let first_placements = discovered
         .iter()
-        .filter(|item| item.is_menu_first_placement())
+        .filter(|item| item.is_first_placement())
         .map(|item| item.target)
         .collect();
     let installed = discovered
         .iter()
-        .filter(|item| !item.is_menu_first_placement())
+        .filter(|item| !item.is_first_placement())
         .map(|item| {
             (
                 item.target.label().to_string(),
@@ -1219,6 +1229,26 @@ pub fn observed_upgrade_targets(
             }
         }
     }
+    // A missing program for NVIDIA cards comes with a new version of the engine
+    // and is never an update of its own; until then, `ck setup synapse` adds it.
+    let engine_changes = observed.roster.iter().any(|target| {
+        target.module_id() == Some("synapse")
+            && matches!(
+                observed.target_state(*target),
+                UpgradeState::UpdateAvailable { .. }
+            )
+    });
+    if !engine_changes {
+        for item in discovered.iter().filter(|item| {
+            item.is_first_placement()
+                && cuda_bundle::is_worker(item.target.component, item.target.binary)
+        }) {
+            observed.roster.retain(|target| *target != item.target);
+            observed.targets.remove(item.target.label());
+            observed.releases.remove(item.target.label());
+            observed.skipped_for_unknown_version.remove(&item.target);
+        }
+    }
     match roster {
         Ok(modules) => {
             observed.supervised_modules = modules;
@@ -1280,9 +1310,13 @@ pub struct SystemUpgradeBackend {
     approval: approval::Approval,
     rollback: RollbackRule,
     in_place: in_place::InPlace,
+    /// Whether this update took the program for NVIDIA cards away.
+    nvidia_part_removed: bool,
     /// Where the backend's own lines go, fixed when it is built.
     lines: Lines,
 }
+
+const NVIDIA_PART_REMOVED: &str = "Local AI Engine: the part for NVIDIA cards was removed, because this computer has no NVIDIA driver.";
 
 /// What decides whether a part that doesn't work goes back to its old version.
 #[derive(Default)]
@@ -1547,6 +1581,7 @@ impl SystemUpgradeBackend {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: in_place::InPlace::default(),
+            nvidia_part_removed: false,
             lines,
         }
     }
@@ -1724,6 +1759,12 @@ impl SystemUpgradeBackend {
         std::mem::take(&mut self.lines.kept)
     }
 
+    /// What the person reads when this update took the program for NVIDIA cards
+    /// away. A terminal has shown it already.
+    pub fn removed_nvidia_part(&self) -> Option<&'static str> {
+        self.nvidia_part_removed.then_some(NVIDIA_PART_REMOVED)
+    }
+
     pub fn set_supervised_modules(&mut self, modules: BTreeSet<String>) {
         self.supervised_modules = modules;
     }
@@ -1784,7 +1825,8 @@ impl SystemUpgradeBackend {
     }
 
     fn prepare_download(&mut self, target: UpgradeTarget) -> Result<PreparedUpgradeAsset, String> {
-        if super::app_bundle::AppBundle::for_release(self.platform, target.binary).is_some() {
+        // On macOS an app needs system tools, and every program can come in one.
+        if self.platform == AlphaTarget::DarwinArm64 {
             super::upgrade_assets::prepare_upgrade_asset_with_runner(
                 &mut self.assets,
                 target,
@@ -1950,6 +1992,7 @@ impl SystemUpgradeBackend {
         archive_sha256: Option<&str>,
     ) -> Result<(), String> {
         let digest = sha256_file(destination)?;
+        let tree = super::app_bundle::placed_tree(destination)?.map(Value::String);
         let declarations = self
             .assets
             .data_formats(target.component)
@@ -1983,6 +2026,9 @@ impl SystemUpgradeBackend {
                     Value::String(target.component.label().into()),
                 );
                 fields.insert("sha256".into(), Value::String(digest));
+                if let Some(tree) = tree {
+                    fields.insert(super::app_bundle::TREE_DIGEST.into(), tree);
+                }
                 if let Some(archive) = archive_sha256 {
                     fields.insert("archive_sha256".into(), Value::String(archive.into()));
                 }
@@ -2011,6 +2057,14 @@ impl SystemUpgradeBackend {
                 .update_owned_field(kind, destination, "formats", formats.clone())?;
             self.inventory
                 .update_owned_string(kind, destination, "sha256", digest.clone())?;
+            if target.component != Component::AlfonsoDesktop {
+                self.inventory.update_owned_field(
+                    kind,
+                    destination,
+                    super::app_bundle::TREE_DIGEST,
+                    tree.clone(),
+                )?;
+            }
             match archive_sha256 {
                 Some(archive) => self.inventory.update_owned_string(
                     kind,
@@ -2180,6 +2234,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.core_cut.nats = None;
         } else if target.component == Component::Synapse {
             self.retire_owned_bin_file("ck-synapse-opctl", Component::Synapse)?;
+            if target.module_id().is_some() && self.retire_nvidia_part(target)? {
+                self.close_upgrade_journal(true)?;
+                self.nvidia_part_removed = true;
+                self.lines.completed(NVIDIA_PART_REMOVED.into());
+                return Ok(());
+            }
         } else if target.component == Component::Cerebellum {
             self.retire_unlisted_optional_companions(target.component)?;
         }
@@ -2253,6 +2313,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             super::message_plane::plan_hub(&self.config_path, &home, data_dir, &connection)?
         {
             let repaired = change.had_module("nats-hub")?;
+            self.before_settings_line();
             let independent = self.inventory.transaction().is_none()
                 && super::install_lock::InstallHold::is_held(self.inventory.manifest());
             if independent {
@@ -2293,6 +2354,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 format!("{module_id}: no declaration is missing in a matching entry"),
             ));
         };
+        self.before_settings_line();
         let independent = self.inventory.transaction().is_none();
         if independent {
             self.inventory.start_transaction()?;
@@ -2462,12 +2524,28 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 .prepared
                 .get_mut(target.label())
                 .ok_or("no verified candidate")?;
+            super::app_bundle::check_place(
+                &destination,
+                &prepared.candidate,
+                target.binary,
+                &self.inventory,
+            )?;
             let transaction = self
                 .inventory
                 .transaction()
                 .ok_or("no install transaction")?;
-            prepared.replacement_step =
-                Some(transaction.prepare_replacement(&destination, &prepared.candidate)?);
+            #[cfg(unix)]
+            {
+                prepared.app_placement = transaction.prepare_module_app(
+                    &destination,
+                    &prepared.candidate,
+                    &mut self.runner,
+                )?;
+            }
+            if !prepared.is_staged() {
+                prepared.replacement_step =
+                    Some(transaction.prepare_replacement(&destination, &prepared.candidate)?);
+            }
             return Ok("previous image retained before stopping the module".into());
         }
         Ok("previous image retained by the install journal at replacement".into())
@@ -3797,6 +3875,7 @@ pub(super) mod tests {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4047,6 +4126,7 @@ pub(super) mod tests {
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         }
     }
@@ -4499,6 +4579,7 @@ exit 1
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 
@@ -4568,6 +4649,7 @@ exit 1
             approval: approval::Approval::default(),
             rollback: RollbackRule::default(),
             in_place: Default::default(),
+            nvidia_part_removed: false,
             lines: Lines::new(UpgradeOutput::Terminal),
         };
 

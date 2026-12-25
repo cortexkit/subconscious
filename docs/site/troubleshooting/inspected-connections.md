@@ -1,6 +1,6 @@
 ---
 title: Company networks and antivirus programs
-description: What happens when a program inspects your encrypted connections, and what it can read of CortexKit.
+description: What happens when a program inspects your encrypted connections, what it can read of CortexKit, and how CortexKit uses a proxy.
 ---
 
 Some antivirus programs, and many companies, open every encrypted connection, look inside, and close it again with a certificate of their own. CortexKit works there, as your browser does, when that certificate is on your computer's own list. The administrator or the antivirus program puts it there.
@@ -40,6 +40,29 @@ If CortexKit says that the certificate can't be found on your computer's list, a
 On Linux, the Fonsos' browser is Google Chrome, and Chrome has a list of its own there, in `~/.pki/nssdb`. For websites, the certificate has to be on that list, too.
 
 You don't need to restart anything: a certificate that's added while CortexKit runs counts within about a minute. When a certificate is taken off the list, run `ck stack restart`, so that no part accepts it any longer.
+
+## Networks with a proxy
+
+Some company networks let programs reach the internet only through a proxy. `ck setup`, `ck upgrade` and `ck doctor` use the one that is set on your computer:
+
+1. The variables `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`. `NO_PROXY` names the servers that go direct.
+2. On macOS and Windows, the proxy in the system's network settings.
+
+Connections to this computer and to private addresses always go direct. HTTP and SOCKS5 proxies work; on Windows, the downloads of setup and updates need an HTTP proxy. When a proxy is set and doesn't answer, CortexKit doesn't go around it. It says which proxy that is and where it is set.
+
+CortexKit doesn't use:
+
+- **A script that chooses the proxy** (often called PAC) or automatic detection. Ask your administrator for the proxy's address and set `HTTPS_PROXY`.
+- **A sign-in with your Windows account** (NTLM or Kerberos). Ask for a proxy that takes a name and password or needs no sign-in. Name and password go into the variable: `HTTPS_PROXY=http://name:password@proxy.example:8080`. Write special characters in them with a percent sign, for example `%40` for `@`.
+
+On macOS and Linux, set the variable in the terminal before the first command. The installer's own `curl` reads only the variables, so this also counts on macOS when the proxy is in the network settings already:
+
+```sh
+export HTTPS_PROXY=http://proxy.example:8080
+curl -fsSL https://cortexkit.io/install | bash
+```
+
+`ck doctor` says when a proxy doesn't let CortexKit through.
 
 ## Exclude CortexKit from the inspection
 

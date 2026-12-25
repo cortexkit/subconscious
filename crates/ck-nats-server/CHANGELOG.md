@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.27
+
+- Built with cortexkit-doctor 0.7.0. Nothing else changes.
+- Windows shows this program as "Message Bus Server", with CortexKit's icon, in Task Manager and in firewall questions. It showed the file name.
+
 ## 0.1.24
 
 - No change in behaviour: its dependencies are newer.

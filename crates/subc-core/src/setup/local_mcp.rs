@@ -13,7 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{json, Value};
+use serde_json::Value;
+use subc_daemon::config_gate::standard;
 
 use super::{
     components::{self, ArtifactSource, ReleaseArtifactSource, OWNED_BINARY_KINDS},
@@ -29,6 +30,7 @@ use super::{
     release_index::{ReleaseIndex, SignedIndex},
     release_stores::ReleaseFormats,
     runtime::CommandRunner,
+    synapse::cuda_bundle,
     upgrade::stop_module_and_wait,
     upgrade_executor::RESTART_COMPLETION_TIMEOUT,
 };
@@ -137,14 +139,11 @@ pub(super) fn plan_entry(
 ) -> Result<Option<config::ConfigChange>, String> {
     // Reserved: the daemon accepts this id only from the process it started, so
     // no other local program can pose as the one that runs a person's servers.
+    let adapter = standard::module(MODULE).expect("the adapter is a standard module");
     config::plan_missing_value(
         config_path,
         ENTRY,
-        json!({
-            "program": adapter_path(binary_home).to_string_lossy(),
-            "reserved": true,
-            "registration_channel": true,
-        }),
+        Value::Object(adapter.entry(standard::System::current(), binary_home)),
     )
 }
 
@@ -201,17 +200,35 @@ fn matches_record(inventory: &Inventory, path: &Path) -> Result<bool, String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DamagedProgram {
     pub binary: &'static str,
+    /// The part whose setup puts it back.
+    pub component: Component,
     pub path: PathBuf,
     pub missing: bool,
 }
 
-/// The damaged local MCP programs of this computer's installation, for
-/// `ck doctor`.
+/// What `ck doctor` finds damaged in this computer's installation: the programs
+/// for local MCP servers, and the engine's program for NVIDIA cards.
 pub fn damaged_programs() -> Result<Vec<DamagedProgram>, String> {
-    damaged(
-        &super::upgrade::load_current_inventory_root()?.join("bin"),
-        components::host_alpha_target(),
-        &super::upgrade::load_current_inventory()?,
+    let binary_home = super::upgrade::load_current_inventory_root()?.join("bin");
+    let target = components::host_alpha_target();
+    let inventory = super::upgrade::load_current_inventory()?;
+    let mut programs = damaged(&binary_home, target, &inventory)?;
+    programs.extend(missing_nvidia_part(&binary_home, target, &inventory)?);
+    Ok(programs)
+}
+
+pub(super) fn missing_nvidia_part(
+    binary_home: &Path,
+    target: AlphaTarget,
+    inventory: &Inventory,
+) -> Result<Option<DamagedProgram>, String> {
+    Ok(
+        cuda_bundle::missing_file(binary_home, target, inventory)?.map(|path| DamagedProgram {
+            binary: cuda_bundle::WORKER,
+            component: Component::Synapse,
+            path,
+            missing: true,
+        }),
     )
 }
 
@@ -226,6 +243,7 @@ pub(super) fn damaged(
         if row(inventory, &path).is_some() && !matches_record(inventory, &path)? {
             damaged.push(DamagedProgram {
                 binary,
+                component: Component::Plexus,
                 missing: !path.is_file(),
                 path,
             });
@@ -323,23 +341,8 @@ pub(super) fn apply<R: CommandRunner>(
     if matches!(entry, Entry::Other) {
         return Ok(false);
     }
-    if let Some(path) = unowned(install.binary_home, install.target, inventory).first() {
-        return Err(super::text::unowned_binary_refusal(path));
-    }
     // Both archives are verified before anything stops.
-    let mut source =
-        ReleaseArtifactSource::from_signed_index(install.index.clone(), install.target);
-    source.set_download_context(OWNER, false);
-    let mut build = None;
-    for binary in programs(install.target) {
-        let candidate = source.prefetch_program(OWNER, binary, false)?;
-        if *binary == ADAPTER {
-            build = Some(Build::Image {
-                sha256: components::digest_file(&candidate.candidate)?,
-            });
-        }
-    }
-    let build = build.ok_or("the release has no local MCP adapter")?;
+    let Fetched { mut source, build } = fetch(install, inventory)?;
 
     inventory.start_transaction()?;
     let mut rescanned = false;
@@ -369,6 +372,90 @@ pub(super) fn apply<R: CommandRunner>(
                     ));
                 }
             }
+            Err(error)
+        }
+    }
+}
+
+/// Both programs, downloaded and verified.
+pub(super) struct Fetched {
+    source: ReleaseArtifactSource,
+    build: Build,
+}
+
+pub(super) fn fetch(install: &Install<'_>, inventory: &Inventory) -> Result<Fetched, String> {
+    if let Some(path) = unowned(install.binary_home, install.target, inventory).first() {
+        return Err(super::text::unowned_binary_refusal(path));
+    }
+    let mut source =
+        ReleaseArtifactSource::from_signed_index(install.index.clone(), install.target);
+    source.set_download_context(OWNER, false);
+    let mut build = None;
+    for binary in programs(install.target) {
+        let candidate = source.prefetch_program(OWNER, binary, false)?;
+        if *binary == ADAPTER {
+            build = Some(Build::Image {
+                sha256: components::digest_file(&candidate.candidate)?,
+            });
+        }
+    }
+    let build = build.ok_or("the release has no local MCP adapter")?;
+    Ok(Fetched { source, build })
+}
+
+/// Whether the settings lack the adapter, so that its entry has to be approved
+/// before it can run.
+pub(super) fn needs_entry(config_path: &Path, binary_home: &Path) -> Result<bool, String> {
+    entry(config_path, &adapter_path(binary_home)).map(|entry| matches!(entry, Entry::Missing))
+}
+
+/// Place both programs and write the entry, in the transaction that the caller
+/// has open. Nothing starts: that is [`start_staged`], after the approval.
+pub(super) fn stage(
+    install: &Install<'_>,
+    fetched: &mut Fetched,
+    inventory: &mut Inventory,
+) -> Result<(), String> {
+    for binary in programs(install.target) {
+        place(&mut fetched.source, install.binary_home, binary, inventory)?;
+    }
+    if let Some(change) = plan_entry(install.config_path, install.binary_home)? {
+        config::apply_recorded(&change, inventory)?;
+    }
+    Ok(())
+}
+
+/// Start the adapter whose entry the service uses now, and wait until it is
+/// healthy. If it isn't in time, it's switched off and its files stay.
+pub(super) fn start_staged<R: CommandRunner>(
+    install: &Install<'_>,
+    fetched: Fetched,
+    inventory: &mut Inventory,
+    recovery: &mut SystemRecovery<'_, R>,
+) -> Result<(), String> {
+    let adapter = adapter_path(install.binary_home);
+    inventory.start_transaction()?;
+    let started = (|| {
+        let step = activation::prepare_with_before(
+            journal(inventory)?,
+            &adapter,
+            Some(MODULE),
+            Prior::unconfigured_module(),
+            Some(fetched.build),
+        )?;
+        let journal = journal(inventory)?;
+        let mut control = recovery.control(&adapter, None);
+        activation::wait_verified(journal.step(step), &mut control)?;
+        let reported = control.reported_module_build(MODULE);
+        wait_healthy(recovery, install.health_deadline)?;
+        journal.done_with_build(step, reported)
+    })();
+    match started {
+        Ok(()) => inventory.commit_transaction(recovery),
+        Err(error) => {
+            inventory
+                .undo_transaction(recovery)
+                .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
             Err(error)
         }
     }
@@ -509,7 +596,7 @@ fn place(
 fn rescan<R: CommandRunner>(recovery: &mut SystemRecovery<'_, R>) -> Result<(), String> {
     if let Some(control) = &recovery.module_control {
         return control
-            .rescan()
+            .rescan_for(&[MODULE])
             .map(|_| ())
             .map_err(|error| error.failed("module rescan"));
     }

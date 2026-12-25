@@ -32,6 +32,8 @@ pub(crate) struct KeptLists {
     lists: Vec<ReleaseIndex>,
     /// The folder and the digest of the newest list.
     newest: Option<(std::path::PathBuf, [u8; 32])>,
+    /// The folder that has the lists, and beside them the installed programs.
+    data: Option<std::path::PathBuf>,
     /// The first list that couldn't be read just now. It may be a good one.
     unread: Option<ReadError>,
     /// How many of them, from the start, are dated further ahead than
@@ -109,6 +111,7 @@ impl KeptLists {
         Self {
             newest,
             unread,
+            data: root.parent().map(Path::to_owned),
             ..Self::of(pairs.into_iter().map(|pair| pair.index).collect())
         }
     }
@@ -118,7 +121,10 @@ impl KeptLists {
     pub(crate) fn with(self, list: ReleaseIndex) -> Self {
         let mut lists = self.lists;
         lists.push(list);
-        Self::of(lists)
+        Self {
+            data: self.data,
+            ..Self::of(lists)
+        }
     }
 
     fn of(mut lists: Vec<ReleaseIndex>) -> Self {
@@ -134,8 +140,15 @@ impl KeptLists {
             lists,
             newest: None,
             unread: None,
+            data: None,
             ahead,
         }
+    }
+
+    /// The folder that has `bin/` and `apps/`. `None` without a folder for the
+    /// lists.
+    pub(crate) fn data(&self) -> Option<&Path> {
+        self.data.as_deref()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -165,6 +178,21 @@ impl KeptLists {
             .filter(|(_, index)| index.generated_at_ms >= seen_ms)
             .collect();
         (!current.is_empty()).then_some(CurrentLists(current))
+    }
+
+    /// Whether a list gives a checksum for the program with the name of
+    /// `path` on this kind of computer, whatever the file holds now.
+    pub(crate) fn can_check(&self, path: &Path) -> bool {
+        let binary = super::unstamped::binary_name(path);
+        let Some((target, binary)) = current_target().zip(binary) else {
+            return false;
+        };
+        self.lists.iter().any(|list| {
+            !matches!(
+                listed_component(list, target, binary, |_| true),
+                Listed::None
+            )
+        })
     }
 
     /// What our lists say about the file at `path` with this SHA-256 (in

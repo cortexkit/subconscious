@@ -1,4 +1,4 @@
-//! With settings approval on, the service refuses some program files. This says
+//! With settings protection on, the service refuses some program files. This says
 //! which parts an update leaves out for that, and why, before anything stops.
 
 use std::{
@@ -59,14 +59,14 @@ impl When {
 pub(crate) fn why(code: &str, file: &str) -> Option<String> {
     Some(match code {
         codes::NEEDS_APPROVAL => format!(
-            "Settings approval is on, and {file} isn't a CortexKit release this computer can check."
+            "Settings protection is on, and {file} isn't a CortexKit release this computer can check."
         ),
         codes::OLDER_VERSION => format!(
-            "Settings approval is on, and {file} is older than a version this computer already had."
+            "Settings protection is on, and {file} is older than a version this computer already had."
         ),
         codes::WITHDRAWN_VERSION => format!("CortexKit withdrew {file}."),
         codes::RELEASE_LIST_MISSING => format!(
-            "Settings approval is on, and this computer has no current list of CortexKit releases to check {file} with."
+            "Settings protection is on, and this computer has no current list of CortexKit releases to check {file} with."
         ),
         _ => return None,
     })
@@ -280,7 +280,7 @@ pub(super) fn counts(reason: &StoppedReason, module: &str, supervised: &BTreeSet
     reason.code != codes::SETTINGS_NOT_APPROVED || supervised.contains(module)
 }
 
-/// The approved settings on this computer's disk, if settings approval is on.
+/// The approved settings on this computer's disk, if settings protection is on.
 pub(crate) fn approved_store(install: &Path) -> Result<Option<StoreBody>, String> {
     let platform = runtime::RuntimePlatform::current();
     let store = runtime::runtime_paths(platform, &install.join("bin"), install).config_store_root;

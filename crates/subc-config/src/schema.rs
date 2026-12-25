@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 mod carried;
 mod fleet;
+mod guards;
 mod opaque;
 mod project_fit;
 mod safety;
@@ -143,6 +144,7 @@ impl Schema {
         )?;
         validate_table_groups(&normalized, "", &mut BTreeMap::new())?;
         fleet::check_independent_marks(&normalized, "", false, false)?;
+        guards::check(&normalized)?;
         let result = Self {
             normalized,
             ignored: Vec::new(),

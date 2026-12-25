@@ -40,6 +40,7 @@ data home is refused instead of being resolved against the working directory
 | `run/logs/<module>.stderr.log` | Captured stray stderr and stdout of each module. | The daemon. | Yes, rotated by size. |
 | `<data home>/cortexkit/machine-id` | This machine's id (section 6). | The daemon, once; `ck machine adopt`. | Yes. |
 | `<data home>/cortexkit/<module>/store.db` | A module's store, when central storage is configured. | The module. | Yes. The daemon only names the path. |
+| `<install home>/apps/<module id>/<Name>.app` (macOS) | The app of a module's program or of one of its two helpers with an app; `bin/<program>` links to the program in it. See the [setup contract](setup-and-upgrade-contract.md). | `ck setup`, `ck upgrade`. | Yes. |
 | `<install home>/installer-manifest.json` | What setup installed (section 7). | The installer, `ck setup`, `ck upgrade`. | Yes. |
 | `<install home>/setup/first-app/` | The app download that a first install keeps until the person opens the app; see the [setup contract](setup-and-upgrade-contract.md). | `ck setup`, `ck app open --after-setup`. | Yes. |
 | `<install home>/setup/app-next/` | A downloaded and verified new version of the app that waits until the app is closed; see the [setup contract](setup-and-upgrade-contract.md). | `ck upgrade`; every `ck` that places it. | Yes. |

@@ -696,6 +696,8 @@ uses the following fields (`?` here denotes an optional key):
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `network.inspected` | `hint:string` (what the person should know or can do), `reason:string` (the technical reason): a program on this computer or in its network inspects encrypted connections. Present only when `ck`'s own request to `cortexkit.io` fails because nobody on the built-in list signed the certificate. `ck` then asks once more with this computer's own certificate list. If that request gets an answer, `severity` is `info`: CortexKit works there. If the issuer isn't on that list either, or the system didn't give the list within three seconds, `severity` is `warning`: CortexKit can't connect. `layer` is `service` and `owner` is `ck`. A missing or slow network, or any other failure, adds nothing. The stream puts the hint after the finding's `sentence` |
+| `network.proxy_failed` | `hint:string` (what the person can do), `reason:string` (the technical reason, with a code such as `proxy_no_answer`, `proxy_refused` or `proxy_sign_in_required`), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name, such as `HTTPS_PROXY`, or `computer_settings` for the network settings of macOS or Windows): a proxy is set, and `ck`'s own request to `cortexkit.io` couldn't get through it. `severity` is `error`, `layer` is `service` and `owner` is `ck`. A proxy that works adds nothing, and so does a failure behind it. The stream puts the hint after the finding's `sentence` |
+| `network.proxy_script` | `hint:string`, `reason:string` (the technical reason): the network settings of macOS or Windows have no proxy, only a script (PAC) or automatic detection that would choose one, and `ck`'s own direct request to `cortexkit.io` failed. CortexKit doesn't run such scripts. `severity` is `warning`, `layer` is `service` and `owner` is `ck`. Windows has the automatic detection switched on from the start, so there it can also mean that there is no network. If the direct request works, nothing is added |
 | `daemon.not_running`, `daemon.unreachable` | `manager:Manager`, `manager_error:string\|null`, `recorded_pid:number\|null`, `process_entry:{pid:number,start_time_ms:number\|null}\|null`, `connection_pid_hint:number\|null`, `override_path:string\|null`; the connection pid is a hint, not an identity |
 | `daemon.resources`, `daemon.cpu_high` | `cpu_ms:number\|null`, `elapsed_ms:number\|null`, `cores:number\|null`, `memory_bytes:number\|null`, `memory_kind:MemoryKind\|null`, `reason:string\|null`; `reason` is set when resources were not measured |
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
@@ -1021,7 +1023,7 @@ older `ck` without the stream.
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
-| `summary` | `settings_path` and `log_path`. |
+| `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. |
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
@@ -1064,19 +1066,30 @@ setup fail:
 
 The same part changes the one Linux setting that Alfonso needs,
 `kernel.yama.ptrace_scope`, when it is 0 and Alfonso is installed. The person
-types one password for both. The row, the question's kind and the states are the
-same, whether one of the two is missing or both; only the texts differ.
+types one password for everything on the page. The row, the question's kind and the
+states are the same, whatever is missing; only the texts differ. With more than one
+thing, `body` has a numbered heading as an entry of its own before each thing's text.
+
+It also installs the packages that a module's own doctor asks for with a
+`setup_step`. The only one now is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
+Fedora, Red Hat and systems made from them. The commands are `ck`'s own; the module
+names only the id, and an unknown id changes nothing. When the module itself is still
+to be installed, the row is there if the step may be needed, and ends as `done` when it
+turns out not to be.
 
 1. A `question` of kind `operator_prompt` with one choice, "Do it now". Leaving it
    means "Not now" and gives the state `not_now`. The question is missing when there
    is nothing an administrator could install; then the row goes straight to
    `limited`.
 2. `prompt`, while the system's own window asks for the administrator's password, then
-   `prompt_end`. Closing that window also gives `not_now`.
+   `prompt_end`. Closing that window also gives `not_now`. Installing packages can
+   take some minutes after that. The state stays `working`, and its `text` says what
+   setup does or waits for.
 3. `done`, or `limited` with a sentence: the administrator's password was refused,
    the account has no password that CortexKit could ask for, another file on the
-   computer turns the setting off again at the next start, or the kernel has no such
-   setting.
+   computer turns the setting off again at the next start, the kernel has no such
+   setting, or the packages couldn't be installed. After the packages, setup asks the
+   module's doctor again, and only its answer counts.
 
 A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
 In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it
@@ -1102,11 +1115,13 @@ or confirmation and checking for changes when it takes the lock again.
 
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
 uses these error codes. The technical cause is in `detail`; the person-facing
-sentence is exactly the text below. A code can have more than one sentence.
+sentence is exactly the text below, with the values for what stands in `<…>`. A
+code can have more than one sentence.
 
 | Code | Retry | When | Sentence |
 |---|---|---|---|
 | `download_failed` | true | The connection, name resolution, timeout or TLS fails, except as in the next row; HTTP 408, 429 or 5xx; or a transfer ends early. | CortexKit couldn't be downloaded. Check the internet connection and try again. |
+| `download_failed` | true | A proxy is set on this computer and doesn't let the connection through. `<address>` has no name or password. `<place>` is `this computer's network settings` or the variable's name, such as `HTTPS_PROXY`. `<what>` is, for example, `didn't answer`, `refused the connection (status 403)`, `wants a sign-in` or `didn't accept the name and password`. | CortexKit couldn't be downloaded. The proxy `<address>` from `<place>` `<what>`. Check the proxy or ask your network's administrator, then try again. |
 | `download_failed` | true | Neither the built-in certificate list nor this computer's own has the authority that signed the server's certificate, or the system didn't give its list within three seconds. | CortexKit couldn't be downloaded. A program on this computer or in its network inspects encrypted connections, but its certificate can't be found on this computer's list. Ask the administrator to add it there, then try again. |
 | `list_unusable` | true | Another HTTP answer, an absent or bad signature, a stale or malformed list, a tag/version mismatch, or a missing or malformed system entry, digest or size. | CortexKit's download list can't be used right now. Try again later. |
 | `setup_too_new` | true | The listed core is older than this bootstrap. | This Alfonso Setup is newer than the CortexKit it can download. Try again later. |
@@ -1124,6 +1139,40 @@ Failures after the installed `ck` takes over use that program's own events. Its
 `start` and `summary` name the log with the exact cause in `log_path`. In `start`
 that is null only when setup refused before it opened a log.
 
+#### An update before setup
+
+If the installed Credential Vault or service is too old for what setup is about to
+do, the same run first updates CortexKit and then goes on. The stream has no new
+lines for that:
+
+- `plan` comes once and covers both. A row that the update changes has the action
+  `update`, with `from_version` and `version`, also when setup itself wouldn't
+  touch that part. The programs for local MCP servers belong to the row `plexus`.
+- The first sentence in the `body` of `confirm_plan` names the versions, for example
+  "This computer has CortexKit 0.24.99. Setup updates it to 0.25.33 first, then goes
+  on." One yes is for the whole run. The update takes a backup without asking.
+- While the update runs, its rows are `working`. Sentences about the update as a
+  whole, such as "CortexKit restarts now. Your chats wait until it's back.", are the
+  `text` of the row `core`, or of the first updated row if `core` isn't one. After
+  that one, nothing may come for minutes. `prompt` and `prompt_end` announce "Verify
+  it's you".
+- An updated row stays `working` until setup is through with that part too. Then it
+  gets its one final state.
+- If the update doesn't succeed, an `error` line has one of the codes for
+  [updates](#updates), a `notice` says that setup itself hasn't changed anything, and
+  `end` has the exit code of the update. If the person declines "Verify it's you", a
+  `notice` says so, `nothing_changed` follows, and the exit code is 0.
+- `plan_changed` also comes when the update leaves an installation for which setup
+  would have to install something else than the confirmed plan says.
+- In a `--choose` run the checklist comes first and isn't asked again after the
+  update.
+- A dry run says "Setup would update it to 0.25.33 first, then go on." in a `notice`,
+  and the plan has the same rows.
+
+The update is a process of its own, as with `ck upgrade --stream`. A `stop` ends
+setup; the update goes on by itself. Setup runs at most one update. A part that is
+still left out afterwards because of an older service is named in a `summary_note`.
+
 #### Continuing on an existing installation
 
 `ck setup --stream --bootstrap-desktop` can be repeated. It continues an
@@ -1140,8 +1189,9 @@ and that `ck` must be a regular file of the person, or missing.
   newest copy replaces the one before it, and the log names its path.
 
 The new `ck` stays when the person then cancels at the plan. Services and modules
-that are already installed keep their versions, as after the terminal installer.
-A part that needs a newer service is left out, and a `summary_note` says so.
+that are already installed keep their versions, as after the terminal installer,
+unless one of them is too old for this setup; then an
+[update comes first](#an-update-before-setup).
 
 The small app's `ck` starts the installed one as `ck setup --stream
 --continue-desktop-setup`, on the same pipes, with `--parent-window` on Windows,
@@ -1190,7 +1240,9 @@ and any later step that needs no answer.
 Secrets are never written to stdout or the log. Detailed diagnostics and
 non-secret child output go to the log. The app can offer actions such as opening
 the log or trying again. When setup cannot continue, the final notice says
-“Setup could not continue. See the log, then try again.” A first computer creates
+“Setup could not continue. See the log, then try again.” If a proxy stopped the
+download, the notice, and the `text` of a part that failed for it, name the proxy
+and where it is set instead. A first computer creates
 its recovery key in the app, not through the stream. Choosing to add a computer
 to the others leaves sign-in and pairing to the app.
 
@@ -1238,7 +1290,7 @@ codes and phases can come later; ignore what you don't know.
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
@@ -1264,7 +1316,7 @@ repaired release can replace it.
 | `backup_not_possible` | Nothing was changed. The `sentence` is the `reason` from the review where that is known. |
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
-| `download_failed` | Nothing was changed. |
+| `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
 | `cannot_verify` | The service couldn't ask "Verify it's you", so nobody answered. |
@@ -1511,7 +1563,7 @@ updated modules that were left off. It is empty when there are none or when
 you run `--check`. A temporary stop does not survive a daemon restart.
 
 `needs_approval` names modules whose new version the service won't start.
-Settings approval is on then, and the new file isn't a CortexKit release that
+Settings protection is on then, and the new file isn't a CortexKit release that
 this computer can check, or it is an older or withdrawn one. Such a module keeps
 running its old version, the others are updated, and the exit status stays 0.
 `sentence` is for the person. `code` is that of `stopped` in `supervisor.list`,

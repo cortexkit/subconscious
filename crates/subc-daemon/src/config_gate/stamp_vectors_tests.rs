@@ -381,8 +381,25 @@ fn insert_plan(
     request: Value,
     reply: &Value,
 ) {
-    samples.insert(name.into(), plan_exchange(&rig.capture, request, reply));
+    let mut sample = plan_exchange(&rig.capture, request, reply);
+    if !SHOW_JUDGEMENT.contains(&name) {
+        // The other samples are older than these members, so they show the
+        // reply of a service without them.
+        let view = sample["reply"]["view"].as_object_mut().unwrap();
+        for member in ["standard", "not_standard", "safety_level", "module_set"] {
+            view.remove(member);
+        }
+    }
+    samples.insert(name.into(), sample);
 }
+
+/// The samples that show whether an installation is a standard one, and which
+/// modules a plan adds.
+const SHOW_JUDGEMENT: [&str; 3] = [
+    "stamp-plan.standard.json",
+    "stamp-plan.not-standard.json",
+    "plan.module-set.json",
+];
 
 fn insert_apply(
     samples: &mut BTreeMap<String, Value>,
@@ -645,11 +662,21 @@ fn write_samples(samples: BTreeMap<String, Value>) {
 
 /// Compare the samples with those in this folder of `vectors`, or write them
 /// with UPDATE_GOLDEN=1. Other tests' samples in the folder stay as they are.
+/// The folder with all samples. `CONFIG_VECTOR_ROOT` names a copy of it to
+/// record in where the checkout can't be written, as on a build server.
+fn vector_root(update: bool) -> PathBuf {
+    update
+        .then(|| std::env::var_os("CONFIG_VECTOR_ROOT"))
+        .flatten()
+        .map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors"),
+            PathBuf::from,
+        )
+}
+
 fn write_samples_in(folder: &str, samples: BTreeMap<String, Value>) {
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vectors")
-        .join(folder);
+    let directory = vector_root(update).join(folder);
     let sums_file = directory.join("SHA256SUMS");
     let read_sums = || -> BTreeMap<String, String> {
         std::fs::read_to_string(&sums_file)

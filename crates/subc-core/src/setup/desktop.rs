@@ -534,6 +534,12 @@ pub(super) fn install(
                     unmet,
                 )
             } else {
+                super::apply::app_offer::note_too_old(
+                    inventory,
+                    &place.app,
+                    &unmet,
+                    &fetched.archive_sha256,
+                );
                 unmet.left_out()
             };
             return Ok(Installed::NeedsNewerSystem(sentence));
@@ -599,6 +605,7 @@ fn record(
     let acceptance = source.acceptance(component, APP_ID)?;
     source.verify(&place.app, &acceptance)?;
     let version = version(source.loaded_index()?)?;
+    super::apply::app_offer::forget(inventory, app);
     // A missing file can leave an ownership row behind. Replace that
     // receipt with the digests of the image that was actually restored.
     for kind in OWNED_BINARY_KINDS {

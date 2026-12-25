@@ -476,6 +476,75 @@ describe("rebuild", () => {
     expect(await verifyIndex(TEST_ED25519_PKCS8_PEM, new TextEncoder().encode(body), sig)).toBe(true);
   });
 
+  describe("a program on macOS", () => {
+    const repository = "cortexkit/callosum";
+    const program = "Connected Devices.app/Contents/MacOS/ck-callosum";
+    const resources = "Connected Devices.app/Contents/Resources/THIRD-PARTY-NOTICES.md";
+    const mac = "ck-callosum-darwin-arm64.zip";
+    const release = (zip: string, names: readonly string[]): ReleaseFixture => ({
+      repository, tag: "v1.0.0", zips: [zip],
+      zipBodies: { [zip]: zipFixture(names.map((name) => ({
+        name, contents: name.endsWith("ck-callosum") ? "abc" as const : "xyz" as const,
+      }))) },
+    });
+
+    it.each([
+      { layout: "in an app", names: ["Connected Devices.app/", resources, program] },
+      { layout: "at the root", names: ["ck-callosum", "README"] },
+    ])("gets the checksum of its program $layout", async ({ names }) => {
+      const { doc, refusals } = await rebuildFixtures([release(mac, names)]);
+      expect(refusals).toEqual([]);
+      expect(doc.components.callosum.assets["darwin-arm64"]["ck-callosum"].executable_sha256).toBe(ABC_SHA256);
+    });
+
+    it.each([
+      { layout: "another program in the app", names: ["Connected Devices.app/Contents/MacOS/other", resources] },
+      { layout: "a second program in the app", names: [program, "Connected Devices.app/Contents/MacOS/other"] },
+      { layout: "two apps", names: [program, "Other.app/Contents/MacOS/ck-callosum"] },
+      { layout: "an app that setup wouldn't place", names: ["App 2.app/Contents/MacOS/ck-callosum"] },
+      { layout: "a file beside the app", names: [program, "README"] },
+      { layout: "the plain program beside the app", names: ["ck-callosum", resources] },
+      { layout: "a second app without the program", names: [program, "Other.app/Contents/Info.plist"] },
+    ])("isn't listed without its checksum ($layout)", async ({ names }) => {
+      const { doc, refusals } = await rebuildFixtures([release(mac, names)]);
+      expect(doc.components.callosum).toBeUndefined();
+      expect(refusals).toMatchObject([{ component: "callosum", asset: mac, reason: "program_missing" }]);
+    });
+
+    it.each([
+      { binary: "ck-cerebellum-pim", listed: true },
+      { binary: "ck-cerebellum-native-host", listed: false },
+    ])("can lie in an app only if it's on the list ($binary)", async ({ binary, listed }) => {
+      const zip = `${binary}-darwin-arm64.zip`;
+      const { doc, refusals } = await rebuildFixtures([{
+        repository: "cortexkit/cerebellum", tag: "v1.0.0", zips: [zip],
+        zipBodies: { [zip]: zipFixture([{ name: `Calendar Access.app/Contents/MacOS/${binary}` }]) },
+      }]);
+      expect(doc.components.cerebellum?.assets["darwin-arm64"][binary].executable_sha256)
+        .toBe(listed ? ABC_SHA256 : undefined);
+      expect(refusals.map(({ reason }) => reason)).toEqual(listed ? [] : ["program_missing"]);
+    });
+
+    it("is looked for in an app only there", async () => {
+      const zip = "ck-callosum-linux-x64.zip";
+      const { doc, refusals } = await rebuildFixtures([release(zip, [program])]);
+      expect(refusals).toEqual([]);
+      expect(doc.components.callosum.assets["linux-x64"]["ck-callosum"]).not.toHaveProperty("executable_sha256");
+    });
+
+    it("is read once more if its archive was remembered before apps were known", async () => {
+      const storage = new MemoryStorage();
+      const fixture = release(mac, [program]);
+      await rebuildFixtures([fixture], { storage });
+      for (const key of storage.keys()) {
+        const { executableSha256: _, appsRead: __, ...rest } = await storage.get(key) as Record<string, unknown>;
+        await storage.put(key, rest);
+      }
+      const { doc } = await rebuildFixtures([fixture], { storage });
+      expect(doc.components.callosum.assets["darwin-arm64"]["ck-callosum"].executable_sha256).toBe(ABC_SHA256);
+    });
+  });
+
   describe("the Alfonso app", () => {
     const repository = "cortexkit/alfonso-desktop";
     const app = "alfonso-desktop";

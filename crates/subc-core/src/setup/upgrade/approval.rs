@@ -24,6 +24,7 @@ type Ask = dyn Fn(
 /// What the service said about the new programs of this update.
 pub(super) struct Approval {
     groups: Vec<Asked>,
+    pub(super) own_lines: settings_lines::OwnLines,
     /// Replaced in tests that have no service.
     pub(super) ask: Box<Ask>,
 }
@@ -39,6 +40,7 @@ impl Default for Approval {
     fn default() -> Self {
         Self {
             groups: Vec::new(),
+            own_lines: Default::default(),
             ask: Box::new(owner_control::program_check),
         }
     }
@@ -184,7 +186,7 @@ impl SystemUpgradeBackend {
             return Ok(());
         };
         let connection = self.subc.clone();
-        // Without settings approval, nothing has to be unpacked before its turn.
+        // Without settings protection, nothing has to be unpacked before its turn.
         let from_disk = match (self.approval.ask)(connection.as_deref(), Vec::new()) {
             Ok((true, _)) => None,
             Ok((false, _)) | Err(ProgramCheckError::Unknown) => {

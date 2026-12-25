@@ -57,6 +57,8 @@ struct Fake {
     fail_after_start: Cell<bool>,
     fail_integrity: Cell<bool>,
     fail_store_at: Cell<Option<&'static str>>,
+    /// How often `fail_store_at` is passed before it fails.
+    skip_failures: Cell<usize>,
     data: PathBuf,
     /// What the hand-over to the earlier service ends with, where the service
     /// can take it.
@@ -183,7 +185,9 @@ impl Environment for Fake {
         Ok(self.data.clone())
     }
     fn checkpoint(&self, point: &str) -> Result<(), String> {
-        if self.fail_store_at.get() == Some(point) {
+        if self.fail_store_at.get() == Some(point) && self.skip_failures.get() > 0 {
+            self.skip_failures.set(self.skip_failures.get() - 1);
+        } else if self.fail_store_at.get() == Some(point) {
             self.fail_store_at.set(None);
             return Err(format!("interrupted at {point}"));
         }

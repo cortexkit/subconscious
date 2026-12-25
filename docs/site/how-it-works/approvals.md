@@ -10,10 +10,11 @@ Some actions change what CortexKit is allowed to do, or touch data you care abou
 Fonsos (your long-lived AI partners) and modules run as your user, so they can do much of what you can do. An approval makes sure that a person, not a program, decided on an important change. CortexKit asks before, for example:
 
 - a module makes a change that it has asked you to confirm first;
-- a settings change needs approval on a stamped install (see [Settings and how they are approved](./settings.md));
+- a program or a Fonso has changed CortexKit's settings (see [Settings protection](./settings.md#settings-protection));
+- `ck setup` adds or removes modules. It asks once for all of them;
 - a new computer joins your other computers, or the hub moves to another computer (see [The message bus and connected computers](./message-bus.md)).
 
-Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config apply <digest>` requests approval for a settings plan; running the command doesn't approve it.
+Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config protect off` asks whether it's you before it turns settings protection off. When a Fonso types such a command, CortexKit doesn't put a question in front of you: the change waits, and you get a card.
 
 Some `ck` commands also ask a plain question in the terminal, such as `Continue? [y/N]` in `ck setup` or `Apply this fix? [y/N]` in `ck doctor --fix`. Those questions only confirm that you want the command to go ahead. They don't grant any new permission.
 
@@ -73,7 +74,7 @@ The full-screen `ck` app leaves the screen while you type the password to pair a
 
 ### Prompts for service actions
 
-The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running CortexKit service.
+The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running CortexKit service, so with settings protection on, adding modules asks once more.
 
 If the installation is stopped, setup or upgrade may need to start the CortexKit service and the modules it normally runs before it can ask. If it cannot start the installed service early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers Verify it's you.
 
@@ -89,12 +90,16 @@ The CortexKit service reads `privileged_operator_prompt` only when it starts. Th
 
 ## Approving from the apps
 
-The Verify it's you prompt has room for a short summary only. When a settings plan needs approval, larger requests need a full review in the desktop app or on your phone:
+The Verify it's you prompt has room for a short summary only. Whatever needs a closer look comes as a card in Alfonso, on your computer or on your phone.
 
-- A plan with a single field and a single changed input can be approved with Verify it's you if its complete description fits.
-- Other settings changes need a review in the desktop app or on your phone.
-- Turning on settings approval for the first time (a "stamp") can be approved only in the desktop app.
+### The card for changed settings
 
-The request appears in the app with what will change. Approve or decline it there. If nobody answers, or you decline, nothing changes.
+With [settings protection](./settings.md#settings-protection) on, changes that a program or a Fonso makes to CortexKit's settings wait for you. You get one card for all of them, about half a minute after the last change, so that a Fonso that changes several things doesn't ask you several times.
 
-If no app that can review the request is available, the command reports `approval_surface_unavailable` and nothing changes. To set up the apps, see [Use Alfonso on your computer](../getting-started/alfonso.md) and [Add a phone](../getting-started/phone.md).
+- **Approve**, and the changes count.
+- **Decline**, and CortexKit puts the approved settings back into the files.
+- **Leave it**, and the changes keep waiting. The settings from before stay in use, and the card doesn't run out.
+
+If the files change again while the card is open, a new card with everything replaces it.
+
+Some decisions need Alfonso on this computer, such as turning settings protection on where something isn't as CortexKit sets it up. If no app that can show the request is there, the command says so and nothing changes. To set up the apps, see [Use Alfonso on your computer](../getting-started/alfonso.md) and [Add a phone](../getting-started/phone.md).

@@ -94,12 +94,14 @@ impl RuntimeOwner {
         if store != StoreState::Stamped {
             return Ok(());
         }
-        let Some(due) = body
+        let due = body
             .releases
             .modules
             .get(module)
-            .and_then(|releases| releases.settings_due.clone())
-        else {
+            .and_then(|releases| releases.settings_due.clone());
+        let first = first_settings_due(state, connection, module);
+        let is_first = first.is_some();
+        let Some(due) = first.or(due) else {
             return Ok(());
         };
         let Some((_, declaration)) = state
@@ -131,7 +133,7 @@ impl RuntimeOwner {
             }
             return Ok(state.store.record_releases(records)?);
         }
-        let adoption = Update::new(self, body, module, &declaration, &due)?.adopt()?;
+        let adoption = Update::new(self, body, module, &declaration, &due, is_first)?.adopt()?;
         let source = adoption.entry.approval_id.clone();
         let committed = state.store.commit_admitted_programs(
             adoption.entry,
@@ -144,6 +146,71 @@ impl RuntimeOwner {
         let generation = committed?;
         tracing::info!(module_id = module, %source, generation, "a new version starts with its new settings");
         Ok(())
+    }
+}
+
+/// A module that was just added says which settings it has when it runs for the
+/// first time, and that is after its entry was approved. If a release of ours
+/// says it, that needs no question: the module starts with its built-in values.
+/// Once a declaration is approved, another one waits like any change.
+fn first_settings_due(
+    state: &OwnerState,
+    connection: ConnectionId,
+    module: &str,
+) -> Option<DueSettings> {
+    let (_, body) = state.store.loaded_admission_state();
+    let has_declaration = approved_delivery(body)?.declarations.contains_key(module)
+        || GateSnapshot::from_store(&body.approved)
+            .ok()?
+            .inputs
+            .contains_key(&InputKey::Declaration(module.into()));
+    (!has_declaration && state.delivery.is_release(connection)).then(|| DueSettings {
+        source: format!(
+            "CortexKit release: {}",
+            crate::config_gate::standard::plain_name(module)
+        ),
+        version: None,
+        restored: false,
+    })
+}
+
+/// What counts of a settings file that lay here before its module was added,
+/// for example from an earlier installation: only what Setup writes itself. The
+/// other lines are a change of the file that waits for an approval.
+fn standard_lines(file: CapturedFile, module: &str) -> Result<CapturedFile> {
+    let written = crate::config_gate::standard::settings_file(module)
+        .map(|text| document(Some(text.as_bytes())))
+        .transpose()?;
+    let found = document(file.bytes.as_deref()).ok();
+    if file.bytes.is_none() || found.is_some() && found == written {
+        return Ok(file);
+    }
+    let mut kept = json!({});
+    if let Some((written, found)) = written.zip(found) {
+        keep_common(&mut kept, &written, &found);
+    }
+    let bytes = (kept != json!({})).then(|| kept.to_string().into_bytes());
+    let state = bytes
+        .as_deref()
+        .map_or(InputState::Absent, |bytes| InputState::Present {
+            digest: subc_config::raw_digest(bytes),
+        });
+    Ok(CapturedFile::retained(file.path.clone(), bytes, state))
+}
+
+/// Copy into `kept` what two documents have in common.
+fn keep_common(kept: &mut Value, written: &Value, found: &Value) {
+    for (key, value) in written.as_object().into_iter().flatten() {
+        let other = &found[key];
+        if value == other {
+            kept[key] = value.clone();
+        } else if value.is_object() && other.is_object() {
+            let mut inside = json!({});
+            keep_common(&mut inside, value, other);
+            if inside != json!({}) {
+                kept[key] = inside;
+            }
+        }
     }
 }
 
@@ -191,6 +258,8 @@ struct Update<'a> {
     record: ReleaseSettings,
     /// The version the last update replaced came back, with what it kept then.
     restored: bool,
+    /// These are the first settings of a module that was just added.
+    first: bool,
     /// Places whose built-in value from before the new version doesn't accept.
     dropped: BTreeSet<String>,
     /// By project: pieces of its file that the version before didn't use.
@@ -221,6 +290,7 @@ impl<'a> Update<'a> {
         module: &'a str,
         declaration: &'a ConfigDeclareRequest,
         due: &'a DueSettings,
+        first: bool,
     ) -> Result<Self> {
         let base = body
             .generations
@@ -265,12 +335,15 @@ impl<'a> Update<'a> {
                 // there could hold values that some version used, and nobody
                 // approved them.
                 let file = CapturedFile::open(&path)?;
-                if file.bytes.is_some() {
+                if first {
+                    (None, standard_lines(file, module)?)
+                } else if file.bytes.is_some() {
                     return Err(waits(
                         "the module's first approved settings have a settings file",
                     ));
+                } else {
+                    (None, CapturedFile::retained(path, None, InputState::Absent))
                 }
-                (None, CapturedFile::retained(path, None, InputState::Absent))
             }
         };
         let earlier = body
@@ -302,6 +375,7 @@ impl<'a> Update<'a> {
             before,
             record,
             restored,
+            first,
             dropped: BTreeSet::new(),
             never_used: BTreeMap::new(),
         })
@@ -322,6 +396,10 @@ impl<'a> Update<'a> {
         }
         if !self.restored {
             self.check(&fields, &views)?;
+        }
+        if self.first {
+            // Every setting is new. Saying so of each would tell nothing.
+            self.record.added.clear();
         }
         self.commit(fields, views)
     }
@@ -813,7 +891,10 @@ impl<'a> Update<'a> {
             let refuse = |why: &str| Err(waits(format!("{path} {why}")));
             match (old, new) {
                 (None, Some(value)) if is_new => {
+                    // The first values of a module widen nothing: before it was
+                    // added, it did nothing at all.
                     if stricter(self.module)
+                        && !self.first
                         && !place
                             .and_then(|place| views.schema.normalized().pointer(place))
                             .is_some_and(|node| tightest(node, value))

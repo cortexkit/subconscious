@@ -11,6 +11,7 @@
 pub mod app;
 pub mod computer;
 pub mod draw;
+pub mod glyphs;
 pub mod live;
 pub mod metrics;
 pub mod model;

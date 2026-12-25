@@ -4,8 +4,13 @@ use subc_config::{Digest, RecordedValue};
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
 use super::{
-    daemon_settings, ConfigGate, GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result,
+    daemon_settings, runtime::module_set, ConfigGate, GateError, GateSnapshot, InputKey,
+    PendingPlan, PlanKind, Result,
 };
+
+/// The question before Settings protection goes off.
+const TURN_OFF: &str =
+    "Turn off Settings protection, so that any program you run can change CortexKit's settings";
 
 /// One phone card may wait for five minutes, including its outbound write.
 pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -172,11 +177,18 @@ impl From<ApprovalReply> for ApplyReply {
 
 pub(super) enum Surface {
     DesktopTighteningOnly,
+    /// Every changed setting is ordinary by the approved declaration, or only
+    /// tightens.
+    DesktopOrdinary,
+    /// Settings protection goes on for a standard installation.
+    StandardInstallation,
     NoCheckBySetting,
     Desktop {
         channel: subc_config::ApprovalChannel,
     },
     Os,
+    /// "Verify it's you" for modules that are added, repaired or removed.
+    Modules,
     Phone {
         facts: PhoneSurface,
         request: Box<ConsentRequest>,
@@ -200,6 +212,12 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
+    /// Whether this plan turns Settings protection on for a standard
+    /// installation. In recovery nobody knows what was approved before.
+    pub(super) fn is_standard(&self) -> bool {
+        self.kind == PlanKind::Stamp && !self.recovery && self.view.standard == Some(true)
+    }
+
     fn governed(&self) -> bool {
         let changes = &self.view.plan.changeset;
         self.kind == PlanKind::Change
@@ -221,7 +239,7 @@ impl PendingPlan {
             })
     }
 
-    fn user_layer_only(&self) -> bool {
+    pub(super) fn user_layer_only(&self) -> bool {
         self.view.plan.changeset.affected_projects.is_empty()
             && self
                 .changed
@@ -244,8 +262,16 @@ impl PendingPlan {
             || self.view.plan.changeset.apply_plan["level_plan"].is_string()
     }
 
+    /// Unlike a tightening, an ordinary change asks whenever the person wants
+    /// every change to ask.
+    fn allows_ordinary_skip(&self, setting: daemon_settings::SettingsChanges) -> bool {
+        setting != daemon_settings::SettingsChanges::PromptAlways
+    }
+
     fn desktop_only(&self) -> bool {
-        if self.recovery && self.kind == PlanKind::Unstamp {
+        // Turning protection off always fits one question at this computer.
+        // Otherwise nobody could turn it off without a working Alfonso.
+        if self.kind == PlanKind::Unstamp {
             return false;
         }
         self.kind == PlanKind::Stamp
@@ -270,14 +296,8 @@ impl PendingPlan {
     }
 
     fn small_question(&self, caller: &CallerIdentity, details: bool) -> Option<Question> {
-        if self.recovery && self.kind == PlanKind::Unstamp {
-            return gate_question(
-                "Make the config files authoritative again",
-                None,
-                &[],
-                caller,
-                details,
-            );
+        if self.kind == PlanKind::Unstamp {
+            return gate_question(TURN_OFF, None, &[], caller, details);
         }
         let changes = &self.view.plan.changeset;
         if self.kind != PlanKind::Change
@@ -445,6 +465,14 @@ impl ConfigGate {
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let details = daemon_settings::question_details(self.daemon_view.as_ref());
         let (surface, challenge) = if wire_apply
+            && plan.is_standard()
+            && !facts.caller.is_daemon_settings()
+        {
+            (
+                Surface::StandardInstallation,
+                ApplyChallenge::WithoutPresence { attempt: id },
+            )
+        } else if wire_apply
             && plan.governed()
             && plan.user_layer_only()
             && settings == daemon_settings::SettingsChanges::NoPrompt
@@ -464,6 +492,15 @@ impl ConfigGate {
             {
                 (
                     Surface::DesktopTighteningOnly,
+                    ApplyChallenge::WithoutPresence { attempt: id },
+                )
+            } else if wire_apply
+                && channel == subc_config::ApprovalChannel::AttestedDesktop
+                && plan.allows_ordinary_skip(settings)
+                && plan.ordinary_or_tightening(store)
+            {
+                (
+                    Surface::DesktopOrdinary,
                     ApplyChallenge::WithoutPresence { attempt: id },
                 )
             } else {
@@ -497,6 +534,31 @@ impl ConfigGate {
                     }),
                 )
             }
+        } else if let Some(set) = plan
+            .view
+            .module_set
+            .as_ref()
+            .filter(|_| wire_apply && !facts.caller.is_daemon_settings())
+        {
+            if let Some(parts) = module_set::always_installed(set) {
+                return Err(GateError::new(
+                    "always_installed",
+                    format!("These parts are always installed: {parts}"),
+                ));
+            }
+            if !facts.os_prompt_available {
+                return Err(unavailable());
+            }
+            let question =
+                module_set::question(set, &facts.caller, details).ok_or_else(unavailable)?;
+            (
+                Surface::Modules,
+                ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
+                    attempt: id,
+                    prompt: question.shown,
+                    record: question.record,
+                }),
+            )
         } else if plan.desktop_only() {
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
@@ -518,7 +580,8 @@ impl ConfigGate {
             let phone = facts
                 .phone
                 .as_ref()
-                .filter(|phone| !plan.recovery && phone.trusted())
+                // Turning protection off is a decision at this computer.
+                .filter(|phone| !plan.recovery && plan.kind != PlanKind::Unstamp && phone.trusted())
                 .ok_or_else(unavailable)?;
             let request = Box::new(super::plan_texts::consent_request(&plan.view)?);
             (
@@ -625,15 +688,23 @@ impl ConfigGate {
             return Err(unavailable());
         }
         let (channel, presence_skipped) = match (&pending.surface, reply) {
-            (Surface::DesktopTighteningOnly, ApplyReply::WithoutPresence) => {
+            (
+                surface @ (Surface::DesktopTighteningOnly | Surface::DesktopOrdinary),
+                ApplyReply::WithoutPresence,
+            ) => {
                 if facts.desktop_channel() != Some(subc_config::ApprovalChannel::AttestedDesktop) {
                     return Err(unavailable());
                 }
-                (
-                    subc_config::ApprovalChannel::AttestedDesktop,
-                    Some("tightening_only"),
-                )
+                let reason = match surface {
+                    Surface::DesktopOrdinary => "ordinary_settings",
+                    _ => "tightening_only",
+                };
+                (subc_config::ApprovalChannel::AttestedDesktop, Some(reason))
             }
+            (Surface::StandardInstallation, ApplyReply::WithoutPresence) => (
+                subc_config::ApprovalChannel::StandardInstallation,
+                Some("standard_installation"),
+            ),
             (Surface::NoCheckBySetting, ApplyReply::WithoutPresence) => (
                 subc_config::ApprovalChannel::NoCheckBySetting,
                 Some("settings_no_prompt"),
@@ -648,7 +719,10 @@ impl ConfigGate {
                 presence(decision)?;
                 (*channel, None)
             }
-            (Surface::Os, ApplyReply::Interactive(ApprovalReply::Presence(decision))) => {
+            (
+                Surface::Os | Surface::Modules,
+                ApplyReply::Interactive(ApprovalReply::Presence(decision)),
+            ) => {
                 presence(decision)?;
                 (subc_config::ApprovalChannel::OsPrompt, None)
             }
@@ -692,11 +766,15 @@ impl ConfigGate {
         match (channel, presence_skipped) {
             (subc_config::ApprovalChannel::AttestedDesktop, Some("tightening_only"))
                 if plan.allows_tightening_skip(settings) && plan.tightening_only(store) => {}
+            (subc_config::ApprovalChannel::AttestedDesktop, Some("ordinary_settings"))
+                if plan.allows_ordinary_skip(settings) && plan.ordinary_or_tightening(store) => {}
             (subc_config::ApprovalChannel::NoCheckBySetting, Some("settings_no_prompt"))
                 if settings == daemon_settings::SettingsChanges::NoPrompt
                     && plan.governed()
                     && plan.user_layer_only()
                     && plan.allows_settings_skip(facts) => {}
+            (subc_config::ApprovalChannel::StandardInstallation, Some("standard_installation"))
+                if plan.is_standard() => {}
             (_, None) => {}
             _ => return Err(GateError::stale()),
         }
@@ -731,6 +809,14 @@ impl ConfigGate {
             }
             _ => Err(unavailable()),
         }
+    }
+
+    /// Whether this approval asks only which modules are added, repaired or
+    /// removed.
+    pub(super) fn asks_for_modules(&self, attempt: u64) -> bool {
+        self.attempts
+            .get(&attempt)
+            .is_some_and(|attempt| matches!(attempt.surface, Surface::Modules))
     }
 
     pub(crate) fn cancel_approval(&mut self, attempt: u64) {

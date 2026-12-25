@@ -12,6 +12,7 @@ use crate::config_store::{
     RecordedRelease, ReleaseRecords, ReplacedPrograms, Snapshot, StoreBody,
 };
 use crate::program_origin::{kept_lists::KeptLists, unstamped::release_index_root};
+use crate::program_place::{Files, Installed};
 use semver::Version;
 use std::path::Path;
 use subc_control::{config::ConfigProgramOrigin, stopped_codes as codes, StoppedReason};
@@ -55,15 +56,17 @@ pub(super) struct Admitted {
 }
 
 /// Whether `actual` may start where `approved` was approved. `records` must be
-/// up to date with `lists`; see [`updated_records`].
+/// up to date with `lists`; see [`updated_records`]. `files` says whether the
+/// files of `actual` lie in their places already.
 pub(super) fn judge(
     lists: &KeptLists,
     records: &ReleaseRecords,
     module: &str,
     approved: &Programs,
     actual: &Programs,
+    files: Files,
 ) -> std::result::Result<Admitted, StoppedReason> {
-    let changed = changed_files(approved, actual).ok_or_else(needs_approval)?;
+    let changed = changed_files(lists, approved, actual, files).ok_or_else(needs_approval)?;
     let releases = records.modules.get(module).cloned().unwrap_or_default();
     match judge_release(lists, records, &releases, approved, actual, &changed) {
         #[cfg(feature = "dev-placement")]
@@ -191,6 +194,10 @@ fn module_version(mut versions: BTreeMap<String, Option<String>>) -> Option<Stri
 #[cfg(feature = "dev-placement")]
 fn placed_build(module: &str, changed: &[ChangedFile<'_>]) -> Option<String> {
     let [file] = changed else { return None };
+    // Only a release may move between `bin/` and the module's app.
+    if file.moved {
+        return None;
+    }
     let placed = placement_record(module, file.sha256)?;
     Some(format!(
         "development placement record of {}",
@@ -232,17 +239,65 @@ pub(super) fn origin(
     (ConfigProgramOrigin::Other, None)
 }
 
+/// Whether the file at `path` is a release of `module` that our lists haven't
+/// withdrawn, or the build that this development computer placed for it.
+pub(super) fn genuine(
+    lists: &KeptLists,
+    module: &crate::config_gate::standard::StandardModule,
+    path: &Path,
+    sha256: &str,
+) -> Option<ConfigProgramOrigin> {
+    let listed = lists
+        .find(path, sha256)
+        .filter(|listed| listed.component == module.component);
+    if let Some(listed) = listed {
+        let current = lists.current(0)?;
+        let counts = match &listed.version {
+            Some(version) => current.admit(&listed.component, version),
+            None => current.name(&listed),
+        };
+        return counts.then_some(ConfigProgramOrigin::Release);
+    }
+    #[cfg(feature = "dev-placement")]
+    if placement_record(module.id, sha256).is_some() {
+        return Some(ConfigProgramOrigin::Development);
+    }
+    None
+}
+
 struct ChangedFile<'a> {
     /// The input key as the store spells it.
     key: String,
     path: &'a Path,
     /// In hexadecimal, as release lists write it.
     sha256: &'a str,
+    /// `ck` moved the program into the module's app or out of it.
+    #[cfg_attr(not(feature = "dev-placement"), allow(dead_code))]
+    moved: bool,
 }
 
 /// The files whose content differs. `None` when anything but content differs:
 /// another set of files, or a path that now leads somewhere else.
-fn changed_files<'a>(approved: &'a Programs, actual: &'a Programs) -> Option<Vec<ChangedFile<'a>>> {
+///
+/// There is one exception. On macOS a module's program can lie inside a small
+/// app, and `bin/<program>`, by which the module is started, is then a link to
+/// it. When `ck` puts a program into the module's own app or takes it out
+/// again, that counts as the same path.
+///
+/// This opens no way in for anybody. The caller lets a changed file start only
+/// if a signed list names its checksum as a release, or if the store recorded
+/// it as one, and that covers the moved file. So a person who writes into
+/// `apps/` can put nothing there but what CortexKit released, and whoever may
+/// write into `apps/` may write into `bin/` beside it, and could always put a
+/// release there. The exception also names the whole place: this
+/// module's folder, this program's name, and a link straight to it. A link to
+/// another place, or through another link, still needs an approval.
+fn changed_files<'a>(
+    lists: &KeptLists,
+    approved: &'a Programs,
+    actual: &'a Programs,
+    files: Files,
+) -> Option<Vec<ChangedFile<'a>>> {
     if approved.len() != actual.len() {
         return None;
     }
@@ -252,16 +307,48 @@ fn changed_files<'a>(approved: &'a Programs, actual: &'a Programs) -> Option<Vec
         if then.same_program(now) {
             continue;
         }
-        if then.program_member("path")? != now.program_member("path")? {
+        let path = Path::new(now.program_member("path")?);
+        let before = Path::new(then.program_member("path")?);
+        let moved = before != path;
+        if moved
+            && !installed(lists, key)
+                .is_some_and(|installed| installed.moved_by_ck(before, path, files))
+        {
             return None;
         }
         changed.push(ChangedFile {
             key: serde_json::to_string(key).ok()?,
-            path: Path::new(now.program_member("path")?),
+            path,
             sha256: now.program_member("raw")?.strip_prefix("sha256:")?,
+            moved,
         });
     }
     Some(changed)
+}
+
+/// The program that `key` names, beside the folder with the release lists.
+pub(super) fn installed<'a>(lists: &'a KeptLists, key: &'a InputKey) -> Option<Installed<'a>> {
+    let InputKey::Program { module, path } = key else {
+        return None;
+    };
+    Some(Installed {
+        data: lists.data()?,
+        module,
+        started_by: Path::new(path),
+    })
+}
+
+/// Ask about an approved program by where its file is, and then by the path the
+/// module is started by. For a program in an app, a caller may know only one.
+pub(super) fn by_either_path<T>(
+    key: &InputKey,
+    path: &str,
+    find: impl Fn(&Path) -> Option<T>,
+) -> Option<T> {
+    find(Path::new(path)).or_else(|| match key {
+        InputKey::Program { path, .. } => find(Path::new(path)),
+        _ => None,
+    })
 }
 
 fn stored(programs: &Programs) -> Option<Snapshot> {
@@ -390,9 +477,12 @@ pub fn refused_after_restore(
     lists: &Path,
     saved: impl Fn(&Path) -> Option<std::path::PathBuf>,
 ) -> Vec<(String, StoppedReason)> {
-    refused_with(body, &KeptLists::read(lists), |_, path| {
+    let lists = KeptLists::read(lists);
+    refused_with(body, &lists, |key, _, path| {
         Some(super::program_check::new_file(
-            &saved(Path::new(path))?,
+            &lists,
+            key,
+            &by_either_path(key, path, &saved)?,
             path,
         ))
     })
@@ -400,11 +490,15 @@ pub fn refused_after_restore(
 
 /// The modules that the daemon would refuse to start if other files replaced
 /// some of the approved ones, with the reason. `replace` gets an approved
-/// program and its path, and gives what takes its place.
+/// program with its key and its path, and gives what takes its place.
 pub(super) fn refused_with(
     body: &StoreBody,
     lists: &KeptLists,
-    replace: impl Fn(&CapturedInput, &str) -> Option<std::result::Result<CapturedInput, StoppedReason>>,
+    replace: impl Fn(
+        &InputKey,
+        &CapturedInput,
+        &str,
+    ) -> Option<std::result::Result<CapturedInput, StoppedReason>>,
 ) -> Vec<(String, StoppedReason)> {
     let Ok(approved) = GateSnapshot::from_store(&body.approved) else {
         return Vec::new();
@@ -417,18 +511,26 @@ pub(super) fn refused_with(
         }
         let approved = snapshot.programs(module);
         let mut replaced = approved.clone();
-        for input in replaced.values_mut() {
+        for (key, input) in &mut replaced {
             let Some(path) = input.program_member("path").map(str::to_owned) else {
                 continue;
             };
-            if let Some(next) = replace(input, &path) {
+            if let Some(next) = replace(key, input, &path) {
                 *input = next?;
             }
         }
         if unchanged(&approved, &replaced) {
             return Ok(());
         }
-        judge(lists, &records, module, &approved, &replaced).map(|_| ())
+        judge(
+            lists,
+            &records,
+            module,
+            &approved,
+            &replaced,
+            Files::Expected,
+        )
+        .map(|_| ())
     };
     approved
         .modules()
@@ -448,7 +550,7 @@ impl RuntimeOwner {
         let lists = kept_lists();
         let state = self.lock()?;
         let records = updated_records(state.store.loaded_admission_state().1, &lists, Some(module));
-        Ok(judge(&lists, &records, module, approved, actual).err())
+        Ok(judge(&lists, &records, module, approved, actual, Files::Installed).err())
     }
 
     /// Admit the changed programs of `module` and record them, or say why not.
@@ -471,7 +573,7 @@ impl RuntimeOwner {
             ));
         }
         let mut records = updated_records(state.store.body()?, &lists, Some(module));
-        let admitted = match judge(&lists, &records, module, approved, actual) {
+        let admitted = match judge(&lists, &records, module, approved, actual, Files::Installed) {
             Ok(admitted) => admitted,
             Err(refused) => {
                 state.store.record_releases(records)?;
@@ -597,7 +699,7 @@ pub(super) fn unchanged(approved: &Programs, actual: &Programs) -> bool {
 pub(super) fn needs_approval() -> StoppedReason {
     StoppedReason::new(
         codes::NEEDS_APPROVAL,
-        "Settings approval is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page.",
+        "Settings protection is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page.",
     )
 }
 
@@ -608,20 +710,20 @@ fn older_version(floor: Option<&Version>) -> StoppedReason {
     );
     StoppedReason::new(
         codes::OLDER_VERSION,
-        format!("Settings approval is on, and this is an older version. This computer already had {newer}. Run ck upgrade, or approve the older version in Alfonso on the module's Settings page."),
+        format!("Settings protection is on, and this is an older version. This computer already had {newer}. Run ck upgrade, or approve the older version in Alfonso on the module's Settings page."),
     )
 }
 
 fn withdrawn(version: &Version) -> StoppedReason {
     StoppedReason::new(
         codes::WITHDRAWN_VERSION,
-        format!("Settings approval is on, and CortexKit withdrew version {version}. To get a newer one, run ck upgrade."),
+        format!("Settings protection is on, and CortexKit withdrew version {version}. To get a newer one, run ck upgrade."),
     )
 }
 
 fn no_current_list() -> StoppedReason {
     StoppedReason::new(
         codes::RELEASE_LIST_MISSING,
-        "Settings approval is on, and this computer has no current list of CortexKit releases to check the changed program file with. Run ck upgrade to get the list, or approve the file in Alfonso on the module's Settings page.",
+        "Settings protection is on, and this computer has no current list of CortexKit releases to check the changed program file with. Run ck upgrade to get the list, or approve the file in Alfonso on the module's Settings page.",
     )
 }

@@ -23,7 +23,7 @@ use stack::host::{self, ProcessReading};
 const QUERY: Duration = Duration::from_secs(2);
 
 pub(super) trait Host {
-    /// Whether settings approval is on. `None` when no service answers; an
+    /// Whether settings protection is on. `None` when no service answers; an
     /// error when the service can't read its approved settings.
     fn stamped(&mut self) -> Result<Option<bool>, String>;
     fn owner(&self, pid: u32) -> Result<Owner, String>;

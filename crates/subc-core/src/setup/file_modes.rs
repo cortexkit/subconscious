@@ -168,7 +168,7 @@ pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
 
 /// Creates only missing parent directories with owner-only access. Existing
 /// parents belong to the user or the platform and are left unchanged.
-pub(super) fn ensure_private_parents(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_parents(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         create_missing_parents(path)

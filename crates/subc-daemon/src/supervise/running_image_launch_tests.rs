@@ -979,13 +979,26 @@ async fn dev_placement_launch_marks_without_index_and_rollback_uses_only_release
     );
     assert_eq!(origin_and_stop(child).await, CallerOrigin::Development);
 
+    // The same build in an app, started by the link in `bin/`.
+    let data = root.join("data/cortexkit");
+    fs::create_dir_all(data.join("bin")).unwrap();
+    fs::copy(&program, data.join("bin/program")).unwrap();
+    crate::program_place::tests::put_into_app(&data, "release-image", "Widget", "program");
+    let mut in_app = spec.clone();
+    in_app.program = data.join("bin/program");
+    #[allow(unused_mut)]
+    let mut child = launch(&supervisor, &in_app).await;
+    #[cfg(target_os = "macos")]
+    child.confirm_privacy_exec().await;
+    assert_eq!(origin_and_stop(child).await, CallerOrigin::Development);
+
     fs::remove_file(&placement).unwrap();
     #[allow(unused_mut)]
     let mut rolled_back = launch(&supervisor, &spec).await;
     #[cfg(target_os = "macos")]
     rolled_back.confirm_privacy_exec().await;
     assert_eq!(origin_and_stop(rolled_back).await, CallerOrigin::Other);
-    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert_eq!(reads.load(Ordering::Relaxed), 3);
 
     sign(&root, &program);
     for placed in [false, true] {
@@ -1010,7 +1023,7 @@ async fn dev_placement_launch_marks_without_index_and_rollback_uses_only_release
     }
     assert_eq!(
         reads.load(Ordering::Relaxed),
-        2,
+        3,
         "release takes precedence at start"
     );
 }

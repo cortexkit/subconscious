@@ -1,5 +1,6 @@
-//! Whether a program on this computer or in its network opens encrypted
-//! connections and closes them again with a certificate of its own.
+//! What stands between CortexKit and the internet on this computer: a proxy that
+//! doesn't let it through, or a program on this computer or in its network that
+//! opens encrypted connections and closes them again with a certificate of its own.
 //!
 //! CortexKit's programs accept such a program if its certificate is on the
 //! computer's own list, and read that list only when the built-in one doesn't
@@ -8,9 +9,12 @@
 
 use std::{sync::mpsc, thread, time::Duration};
 
-use ureq::{http::Uri, tls::RootCerts, Agent, Proxy};
+use ureq::{http::Uri, tls::RootCerts, Agent};
 
-use super::internet::{is_unknown_issuer, root_certs, tls_config};
+use super::{
+    internet::{self, is_unknown_issuer, root_certs, tls_config},
+    proxy::{self, ProxyFailure},
+};
 
 const ACCEPTED: &str = "A program on this computer or in its network inspects encrypted connections, and CortexKit accepts it because its certificate is on this computer's list.";
 const ACCEPTED_HINT: &str = "Whoever runs that program can read what CortexKit sends to the internet, as with your browser.";
@@ -19,10 +23,16 @@ const UNKNOWN: &str = "A program on this computer or in its network inspects enc
 const UNKNOWN_HINT: &str =
     "Ask the administrator to add the certificate to this computer's list, then try again.";
 
+const SCRIPT: &str = "This computer's network settings leave the choice of a proxy to a script or to automatic detection, which CortexKit doesn't use, and it can't connect to the internet without a proxy.";
+const SCRIPT_HINT: &str = "If your network has a proxy, set HTTPS_PROXY to its address, such as http://proxy.example:8080, then try again.";
+
 /// The limit for each of the two requests. `ck doctor` measures the service's
 /// CPU use for three seconds anyway, so a network that never answers doesn't
 /// make it slower.
 const REQUEST_LIMIT: Duration = Duration::from_secs(3);
+/// A little less for the way to the server, so that a proxy that never answers is
+/// named before the request's own limit ends.
+const CONNECT_LIMIT: Duration = Duration::from_millis(2500);
 /// Both requests, and between them up to three seconds for the computer's list.
 pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 const _: () = assert!(3 * REQUEST_LIMIT.as_secs() < LIMIT.as_secs());
@@ -47,16 +57,51 @@ impl Inspected {
     }
 }
 
+/// Why CortexKit doesn't reach the internet in the ordinary way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Obstacle {
+    Inspected(Inspected),
+    Proxy(ProxyFailure),
+    /// Only a script or automatic detection would choose a proxy, and without one
+    /// the request failed.
+    Script {
+        /// The technical reason, for a log.
+        reason: String,
+    },
+}
+
+impl Obstacle {
+    /// What it means for the person, and what to know or do about it.
+    pub(crate) fn message(&self) -> (String, &str) {
+        match self {
+            Self::Inspected(inspected) => {
+                let (sentence, hint) = inspected.message();
+                (sentence.to_owned(), hint)
+            }
+            Self::Proxy(failure) => (failure.to_string(), &failure.hint),
+            Self::Script { .. } => (SCRIPT.to_owned(), SCRIPT_HINT),
+        }
+    }
+
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Inspected(Inspected { reason, .. })
+            | Self::Proxy(ProxyFailure { reason, .. })
+            | Self::Script { reason } => reason,
+        }
+    }
+
+    /// Whether CortexKit's connections fail because of it.
+    pub(crate) fn stops(&self) -> bool {
+        !matches!(self, Self::Inspected(Inspected { accepted: true, .. }))
+    }
+}
+
 /// `None` also when it can't be told, for example without a network.
-pub(crate) fn find() -> Option<Inspected> {
-    // Setup's `curl` and the modules use a proxy from the environment, so ask
-    // over the same way.
-    probe(
-        address()?,
-        &Proxy::try_from_env(),
-        RootCerts::WebPki,
-        || root_certs(&cortexkit_tls::all_roots()),
-    )
+pub(crate) fn find() -> Option<Obstacle> {
+    probe(address()?, RootCerts::WebPki, || {
+        root_certs(&cortexkit_tls::all_roots())
+    })
 }
 
 #[cfg(not(feature = "test-support"))]
@@ -69,22 +114,34 @@ fn address() -> Option<Uri> {
 #[cfg(feature = "test-support")]
 fn address() -> Option<Uri> {
     let url = std::env::var("CK_TEST_INSPECTED_NETWORK_URL").ok()?;
-    super::bootstrap_index::http_uri(&url)
-        .ok()
-        .filter(|url| super::bootstrap_index::loopback_host(url).is_some())
+    super::bootstrap_index::http_uri(&url).ok().filter(|url| {
+        // A name with this ending is reserved for tests, so only the test's own
+        // proxy can lead anywhere.
+        super::bootstrap_index::loopback_host(url).is_some()
+            || url.host().is_some_and(|host| host.ends_with(".test"))
+    })
 }
 
 fn probe(
     url: Uri,
-    proxy: &Option<Proxy>,
     built_in: RootCerts,
     both_lists: impl FnOnce() -> RootCerts,
-) -> Option<Inspected> {
-    let error = request(url.clone(), proxy, built_in)?.err()?;
-    if !is_unknown_issuer(&error) {
-        return None;
+) -> Option<Obstacle> {
+    let Some(answer) = request(url.clone(), built_in) else {
+        return without_a_proxy(&url, "no answer in time");
+    };
+    let error = answer.err()?;
+    if let Some(failure) = internet::proxy_failure(&error) {
+        let mut failure = failure.clone();
+        failure.reason = format!("{url}: {}", failure.reason);
+        return Some(Obstacle::Proxy(failure));
     }
-    let accepted = match request(url.clone(), proxy, both_lists())? {
+    if !is_unknown_issuer(&error) {
+        return is_unreachable(&error)
+            .then(|| without_a_proxy(&url, &error.to_string()))
+            .flatten();
+    }
+    let accepted = match request(url.clone(), both_lists())? {
         // Every HTTP status proves that the certificate was accepted.
         Ok(()) | Err(ureq::Error::StatusCode(_)) => true,
         Err(error) if is_unknown_issuer(&error) => false,
@@ -95,18 +152,39 @@ fn probe(
     } else {
         "the computer's list doesn't have the issuer either, or couldn't be read in time"
     };
-    Some(Inspected {
+    Some(Obstacle::Inspected(Inspected {
         accepted,
         reason: format!("{url}: {error}; {list}"),
+    }))
+}
+
+/// Whether there was no connection to the server at all.
+fn is_unreachable(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        // The server was there if its certificate was refused.
+        ureq::Error::Io(error) => !error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<rustls::Error>()),
+        _ => false,
+    }
+}
+
+/// A direct request failed. That's only worth a word if the computer's settings
+/// hint at a proxy that CortexKit doesn't find.
+fn without_a_proxy(url: &Uri, reason: &str) -> Option<Obstacle> {
+    (proxy::only_script() && proxy::for_uri(url).is_none()).then(|| Obstacle::Script {
+        reason: format!("{url}: {reason}"),
     })
 }
 
 /// `None` without an answer in time.
-fn request(url: Uri, proxy: &Option<Proxy>, roots: RootCerts) -> Option<Result<(), ureq::Error>> {
-    let agent = Agent::new_with_config(
+fn request(url: Uri, roots: RootCerts) -> Option<Result<(), ureq::Error>> {
+    let agent = internet::agent(
         Agent::config_builder()
-            .proxy(proxy.clone())
+            .proxy(None)
             .max_redirects(0)
+            .timeout_connect(Some(CONNECT_LIMIT))
             .timeout_global(Some(REQUEST_LIMIT))
             .tls_config(tls_config(roots))
             .build(),
@@ -140,9 +218,13 @@ mod tests {
     /// The probe's answer, and whether it read the computer's list.
     fn run(url: &str, built_in: RootCerts, computer: RootCerts) -> (Option<Inspected>, bool) {
         let read = Cell::new(false);
-        let found = probe(url.parse().unwrap(), &None, built_in, || {
+        let found = probe(url.parse().unwrap(), built_in, || {
             read.set(true);
             computer
+        });
+        let found = found.map(|found| match found {
+            Obstacle::Inspected(inspected) => inspected,
+            other => panic!("{other:?}"),
         });
         (found, read.get())
     }

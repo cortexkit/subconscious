@@ -661,8 +661,9 @@ pub(super) fn discard_with(
                 .file_type()
                 .map_err(|error| CleanupRefusal::at(&path, error))?;
             match entry.file_name().to_str() {
-                Some("previous" | "next")
-                    if matches!(step.action, Action::Symlink(_)) && kind.is_symlink() =>
+                Some("previous" | "next" | "undone")
+                    if matches!(step.action, Action::Symlink(_) | Action::Program(_))
+                        && kind.is_symlink() =>
                 {
                     fs::remove_file(&path).map_err(|error| CleanupRefusal::at(&path, error))?;
                 }
@@ -909,6 +910,11 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     }
 }
 
+/// The digest of the program at `path`, also if it lies in a module's app.
+pub(in crate::setup) fn program_digest(path: &Path) -> Result<Option<String>, String> {
+    digest(&crate::setup::app_bundle::program_file(path))
+}
+
 pub(in crate::setup) fn digest(path: &Path) -> Result<Option<String>, String> {
     let Some(mut fd) = file_op(
         path,
@@ -975,7 +981,7 @@ fn create_bytes(
         .map_err(|error| refusal_error(path, error))
 }
 
-fn copy(source: &Path, target: &Path) -> Result<(), BootstrapError> {
+pub(super) fn copy(source: &Path, target: &Path) -> Result<(), BootstrapError> {
     let mut input = file_op(target, "open copy source", || {
         subc_os::open_regular_nofollow(source)
     })?;

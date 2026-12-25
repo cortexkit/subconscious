@@ -7,6 +7,7 @@ use crate::setup::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
+use serde_json::json;
 use std::{fs, io::Write};
 
 const TARGET: AlphaTarget = AlphaTarget::LinuxX64;
@@ -379,11 +380,13 @@ fn local_mcp_missing_or_changed_programs_are_found_and_put_back() {
         [
             DamagedProgram {
                 binary: LAUNCHER,
+                component: Component::Plexus,
                 path: launcher,
                 missing: true
             },
             DamagedProgram {
                 binary: ADAPTER,
+                component: Component::Plexus,
                 path: adapter,
                 missing: false
             },

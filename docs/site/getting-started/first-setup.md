@@ -3,7 +3,7 @@ title: First-time setup with ck setup
 description: The setup choices, what they install, and what to do next.
 ---
 
-`ck setup` installs the CortexKit service and the modules, registers the service to start when you log in, and starts it. The installer runs `ck setup` for you, so you've usually seen it once already. You can run it again at any time. It installs only what's missing, and when everything is in place it prints `CortexKit is set up: service running.` To update programs that are already installed, use `ck upgrade` instead.
+`ck setup` installs the CortexKit service and the modules, registers the service to start when you log in, and starts it. The installer runs `ck setup` for you, so you've usually seen it once already. You can run it again at any time. It installs only what's missing, and when everything is in place it prints `CortexKit is set up: service running.` To update programs that are already installed, use `ck upgrade` instead. If something that is installed is too old for setup, setup updates CortexKit first and then goes on.
 
 ## Before you start
 
@@ -19,21 +19,24 @@ The plan lists each program to install and numbers the steps, such as downloadin
 
 ## What ck setup asks
 
-On a first install, `ck setup` asks two questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.
+On a first install, `ck setup` asks these questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.
 
-1. After it shows the plan: **Install CortexKit?** Choose **Install** to go ahead or **Cancel** to stop without making changes.
-2. After the local message bus is running, setup asks whether this is your first computer or you're adding to computers you already have.
+If this computer has an older CortexKit that setup can't build on, setup starts with one more question: **Update CortexKit first?** Choose **Update** to update it and go on, or **Cancel** to stop without making changes. The update is the one that [`ck upgrade`](../using-ck/update-and-undo.md) does, and you can undo it in the same way.
+
+1. On a computer with a desktop: **Install the Alfonso app, too?** In [Alfonso](./alfonso.md) you talk to your Fonsos and answer their questions. The question names the size of the download. With **Yes**, setup installs the app in the same run. After a **No**, setup doesn't ask again; `ck setup alfonso-desktop` installs the app at any time.
+2. After it shows the plan: **Install CortexKit?** Choose **Install** to go ahead or **Cancel** to stop without making changes.
+3. After the local message bus is running, setup asks whether this is your first computer or you're adding to computers you already have.
    - **This is my first CortexKit computer** makes this computer the hub, the computer that holds the shared records. On success, setup reports `Message-bus hub: this computer is the hub; the shared registry is enabled.`
    - **Add this computer to my other computers** leaves the hub alone and shows the steps to join your other computers. See [Add a second computer](./second-computer.md).
 
-You can answer both questions on the command line instead:
+You can answer them on the command line instead:
 
 ```sh
 ck setup --yes --first-computer
 ck setup --yes --add-computer
 ```
 
-`--yes` (or `-y`) skips the install confirmation. With `--yes`, or when there's no terminal, setup makes this computer its own hub if it has no hub and has never linked to one. Use `--add-computer` to join your other computers instead. Setup leaves existing hubs alone.
+`--yes` (or `-y`) skips the install confirmation and includes the Alfonso app where setup would offer it. Without a terminal and without `--yes`, the app isn't installed. With `--yes`, or when there's no terminal, setup makes this computer its own hub if it has no hub and has never linked to one. Use `--add-computer` to join your other computers instead. Setup leaves existing hubs alone.
 
 ## What each choice installs
 
@@ -44,7 +47,7 @@ Every installation includes these parts of CortexKit:
 - [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp), which lets your Fonsos (your long-lived AI partners) use the modules' tools
 - [Credential Vault](https://docs.cortexkit.io/modules/claustrum), which keeps your secrets
 
-A plain `ck setup` installs these and every module available for your system. It doesn't ask you to pick modules.
+A plain `ck setup` installs these and every module available for your system, and offers the Alfonso app. It doesn't ask you to pick modules.
 
 To install only some modules, name them:
 
@@ -79,6 +82,7 @@ These are the names to use with `ck setup`:
 | `occipital` | [Chat Views](https://docs.cortexkit.io/modules/occipital) |
 | `colliculus` | Voice and Media |
 | `engram` | Backup and Restore |
+| `alfonso-desktop` | The [Alfonso app](./alfonso.md) |
 
 Each module's page explains what it does and its settings.
 
@@ -96,7 +100,12 @@ During setup, this can happen when the first computer becomes the hub, or when a
 
 ## After setup
 
-When setup is done, it prints `Done.` After a first install, it also prints how to connect an agent:
+When setup is done, it prints `Done.` It then names what is still missing:
+
+- `Alfonso isn't installed.` on a computer that can have the app, with the command that installs it.
+- `No safety level is chosen yet.` when nobody could be asked for one. `ck safety set balanced` sets the recommended one.
+
+After a first install, it also prints how to connect an agent:
 
 ```text
 next: connect your agent — Claude Code: claude mcp add ck -- ck subc-mcp shim --harness claude-code

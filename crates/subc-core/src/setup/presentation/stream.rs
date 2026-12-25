@@ -69,6 +69,7 @@ struct State {
     pending: Option<Pending>,
     installed_app: Option<InstalledApp>,
     plans_operator_prompt: bool,
+    settings_protection: Option<Value>,
 }
 
 struct Pending {
@@ -184,6 +185,7 @@ impl SetupStream {
                 pending: None,
                 installed_app: None,
                 plans_operator_prompt: false,
+                settings_protection: None,
             }),
             input: Condvar::new(),
         }))
@@ -278,6 +280,12 @@ impl SetupStream {
     }
 
     pub fn error(&self, code: &'static str, sentence: &str, retry: bool) {
+        self.state().event("error", error(code, sentence, retry));
+    }
+
+    /// The error of an update that setup ran. Its code is one of the update's.
+    #[doc(hidden)]
+    pub fn forward_error(&self, code: &str, sentence: &str, retry: bool) {
         self.state().event("error", error(code, sentence, retry));
     }
 
@@ -733,7 +741,10 @@ impl State {
 
     fn handle(&mut self, event: SetupEvent, display: Option<SetupEvent>) {
         match &event {
-            SetupEvent::Notice { line }
+            SetupEvent::SettingsProtection {
+                line: Some(line), ..
+            }
+            | SetupEvent::Notice { line }
             | SetupEvent::SummaryNote { line }
             | SetupEvent::StreamNote { line, .. }
             | SetupEvent::Log { line } => self.log(line),
@@ -746,7 +757,11 @@ impl State {
             _ => {}
         }
         match display.unwrap_or(event) {
-            SetupEvent::Started { parts, total_download_bytes, .. } => {
+            SetupEvent::Started {
+                parts,
+                total_download_bytes,
+                ..
+            } => {
                 let parts = parts.into_iter().map(|part| json!({
                     // The app shows `name` as given, so it is the plain name; the
                     // terminal's "Name (id)" label stays in `SetupPart::name`.
@@ -762,20 +777,45 @@ impl State {
                     "action": "configure", "version": null, "from_version": null,
                     "planned": "would set up", "download_bytes": 0, "limit": null,
                 }))).collect::<Vec<_>>();
-                self.event("plan", json!({"parts": parts, "total_download_bytes": total_download_bytes}));
+                self.event(
+                    "plan",
+                    json!({"parts": parts, "total_download_bytes": total_download_bytes}),
+                );
             }
             SetupEvent::Part { component, state } => self.part(component, state, None, None),
-            SetupEvent::DownloadProgress { component, state, done_bytes, total_bytes, .. } => self.part(component, state, done_bytes, total_bytes),
-            SetupEvent::Prompt { sentence } => self.event("prompt", json!({"sentence": plain(&sentence, 500)})),
+            SetupEvent::DownloadProgress {
+                component,
+                state,
+                done_bytes,
+                total_bytes,
+                ..
+            } => self.part(component, state, done_bytes, total_bytes),
+            SetupEvent::Prompt { sentence } => {
+                self.event("prompt", json!({"sentence": plain(&sentence, 500)}))
+            }
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
             SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
             SetupEvent::SummaryNote { line } => self.note("text", &line, &[]),
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines),
-            SetupEvent::Log { .. } | SetupEvent::Unfinished => {},
+            SetupEvent::Log { .. } | SetupEvent::Unfinished => {}
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
-            SetupEvent::Summary { settings_path } => self.event("summary", json!({
-                "settings_path": settings_path, "log_path": self.log.as_ref().map(SetupLog::path),
-            })),
+            SetupEvent::SettingsProtection { on, reason, .. } => {
+                let mut member = json!({"state": if on { "on" } else { "off" }});
+                if let Some(reason) = reason {
+                    member["reason"] = json!(plain(&reason, 500));
+                }
+                self.settings_protection = Some(member);
+            }
+            SetupEvent::Summary { settings_path } => {
+                let mut summary = json!({
+                    "settings_path": settings_path,
+                    "log_path": self.log.as_ref().map(SetupLog::path),
+                });
+                if let Some(member) = self.settings_protection.take() {
+                    summary["settings_protection"] = member;
+                }
+                self.event("summary", summary);
+            }
         }
     }
 
@@ -858,7 +898,7 @@ fn sentences(lines: &[String]) -> Vec<String> {
     lines.iter().map(|line| plain(line, 500)).collect()
 }
 
-fn error(code: &'static str, sentence: &str, retry: bool) -> Value {
+fn error(code: &str, sentence: &str, retry: bool) -> Value {
     json!({"code": code, "sentence": plain(sentence, 500), "retry": retry})
 }
 

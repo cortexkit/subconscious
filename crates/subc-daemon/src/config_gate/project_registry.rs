@@ -114,6 +114,14 @@ pub struct RegistryRoot {
     pub identity: Option<RootIdentity>,
 }
 
+/// What the folder of a project says about a module's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RootSettings {
+    None,
+    Present,
+    Unknown,
+}
+
 #[derive(Clone, Debug)]
 enum RootCheckFailure {
     Pool(RootIoError),
@@ -512,6 +520,50 @@ impl RegistryRevision {
             return Err(RootCheckFailure::IdentityMismatch.error(rechecking));
         }
         Ok(opened)
+    }
+
+    /// For the folder of every project and workspace: whether it holds settings
+    /// for this module. A folder that no longer exists holds none.
+    pub(super) fn root_settings(&self) -> Vec<(PathBuf, RootSettings)> {
+        let mut found = Vec::new();
+        for project in &self.projects {
+            for root in project.roots() {
+                let settings = if self.metadata_errors.contains_key(&project.project_id) {
+                    RootSettings::Unknown
+                } else {
+                    self.settings_in(root)
+                };
+                found.push((layer_path(&root.path, &self.module), settings));
+            }
+        }
+        found
+    }
+
+    fn settings_in(&self, root: &RegistryRoot) -> RootSettings {
+        let Some(opened) = self.opened.get(&root.path) else {
+            return RootSettings::Unknown;
+        };
+        match opened.as_ref() {
+            Err(RootCheckFailure::OpenRefused(error))
+                if matches!(error.as_ref(), subc_os::OpenRegularError::Io(error)
+                    if error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                RootSettings::None
+            }
+            Err(_) => RootSettings::Unknown,
+            Ok(opened) => match location(opened) {
+                Err(_) => RootSettings::Unknown,
+                Ok(location) => match &location.file {
+                    None => RootSettings::None,
+                    Some(file) => match super::capture::parse_layer(&file.bytes) {
+                        Ok(serde_json::Value::Object(settings)) if settings.is_empty() => {
+                            RootSettings::None
+                        }
+                        _ => RootSettings::Present,
+                    },
+                },
+            },
+        }
     }
 
     pub(super) fn project(&self, id: &str) -> Result<&RegistryProject> {

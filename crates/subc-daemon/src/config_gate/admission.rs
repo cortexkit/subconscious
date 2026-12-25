@@ -328,7 +328,7 @@ impl AdmissionCache {
         if self.is_recovering() {
             return Some(StoppedReason::new(
                 codes::STORE_UNREADABLE,
-                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings approval off with ck config unstamp.",
+                "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off.",
             ));
         }
         if self.state != StoreState::Stamped {
@@ -342,7 +342,7 @@ impl AdmissionCache {
         {
             return Some(StoppedReason::new(
                 codes::REGISTRATION_CHANNEL_UNSUPPORTED,
-                "Settings approval is on, and this module's entry in the settings doesn't say that the module supports it.",
+                "Settings protection is on, and this module's entry in the settings doesn't say that the module supports it.",
             ));
         }
         authority
@@ -469,7 +469,7 @@ impl AdmissionCache {
 fn settings_not_approved() -> StoppedReason {
     StoppedReason::new(
         codes::SETTINGS_NOT_APPROVED,
-        "Settings approval is on, and nobody has approved this module's settings yet. Approve them in Alfonso on the module's Settings page.",
+        "Settings protection is on, and nobody has approved this module's settings yet. Approve them in Alfonso on the module's Settings page.",
     )
 }
 
@@ -493,7 +493,7 @@ fn unusable_program(detail: &str) -> StoppedReason {
     };
     StoppedReason::new(
         codes::PROGRAM_NOT_USABLE,
-        format!("Settings approval is on, and {why}."),
+        format!("Settings protection is on, and {why}."),
     )
 }
 

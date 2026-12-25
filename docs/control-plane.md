@@ -101,7 +101,7 @@ so over a second, client connection. Test:
 | `app.confirm` | Ask the person at this computer to confirm a desktop action. | Only a trusted `alfonso-desktop` client connection may call it. Always requires interactive presence. |
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
-| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. |
+| `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. See [which file a person drags](#which-file-a-person-drags). |
 | `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error; [`catalog_complete`](#is-the-list-complete) says whether that means the module isn't set up here. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
@@ -544,6 +544,37 @@ The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines th
 `x-ck-safety` marks user-layer preset values on a bounded scalar or scalar
 array setting. See [Declaring a setting for a preset](site/how-it-works/settings.md#declaring-a-setting-for-a-preset).
 
+##### Settings that never ask
+
+`x-ck-guards: false` on a setting says that changing it can't let anything do
+more, reach more, spend more or send data somewhere else, for example a color or
+the length of a list. With Settings protection on, the trusted Alfonso app then
+saves a change of it without "Verify it's you", as long as `settings_changes` is
+`prompt_loosening`. `true` means the same as leaving the word out: the change is
+confirmed. Only the approved declaration counts, so a new version of a module
+can't call its own settings ordinary.
+
+- The word belongs to one setting. It's refused on a group, a map, a variant and
+  the elements of a list. In a map, put it on the setting inside.
+- `false` is refused next to `x-ck-bound` or `x-ck-safety`, on a credential
+  reference, on `x-ck-kind: "path"` and `"json"`, on a text whose `format` is an
+  address (`uri`, `hostname`, `ipv4` and so on), and on a list that holds any of
+  these. It's also refused on a setting that another one names in
+  `x-ck-inherits`, unless that one is `false`, too.
+- No rule can recognise a program name or an address in an ordinary text. The
+  module's author has to leave the word out there.
+- `Schema::settings_without_classification` in `subc-config` lists the settings
+  that have none of `x-ck-guards`, `x-ck-bound` and `x-ck-safety`. A module's own
+  test can demand that the list is empty.
+
+A service that doesn't know the word refuses the module's whole declaration. The
+first CortexKit release after `ck-subc` 0.25.31 knows it. A module that uses the
+word names that release in `requires_core` of its `release-manifest.json`, so
+that `ck setup` and `ck upgrade` never install it beside an older service (see
+[`setup-and-upgrade-contract.md`](setup-and-upgrade-contract.md)).
+
+##### When a change takes effect
+
 `x-ck-apply` names when a change takes effect: `live`, `new_sessions`,
 `route_rebind`, `next_supervision`, `module_restart` or `daemon_restart`.
 `new_sessions` means the module takes the change at once but applies it only to
@@ -802,7 +833,7 @@ grace before its initial resync. Persistent bad files do not close the watch:
 once the file parses again, the next event omits `file_error` and carries the
 current row. Other refusal classes retain their existing behavior.
 
-**Notes after an update.** With settings approval on, a successful
+**Notes after an update.** With Settings protection on, a successful
 `config.show` may carry `notes`: what the module's last update means for its
 settings. Each note has the `path` of the setting (empty for all of them), a
 `code`, a finished sentence in `message`, and optionally `version`, `suggested`,
@@ -828,7 +859,7 @@ A note `new` stays until the module's next update that changes its settings.
 Reading it, changing the setting, approving and restarting don't end it, and
 neither does an update with the same settings. The note names its version, so it
 stays true. A page can rely on that: it shows the note as often as it's opened,
-and needs no memory of its own. Turning settings approval off ends all notes.
+and needs no memory of its own. Turning Settings protection off ends all notes.
 
 **A project's file that doesn't fit completely.** Everybody who works in a
 repository shares its `.cortexkit/<module>.jsonc`, and their computers have
@@ -914,12 +945,12 @@ not new variants of the legacy exhaustive client control enums:
 
 | Op | Result |
 | --- | --- |
-| `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. [`approval`](#since-when-settings-approval-is-on-or-off) says since when settings approval is on or off. |
+| `config.status` | Stamp state, integrity mode, proposals, missing approval surfaces, platform warnings, approved-but-inactive differences, optional settings file diagnostics and optional `root_io` health. [`approval`](#since-when-settings-protection-is-on-or-off) says since when Settings protection is on or off. |
 | `config.program_check` | Whether modules could start with new program files, asked before anything stops for them. See [below](#checking-new-program-files). |
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
 | `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
-| `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. |
+| `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
 | `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). |
@@ -928,7 +959,7 @@ not new variants of the legacy exhaustive client control enums:
 
 #### Checking new program files
 
-With settings approval on, the service refuses some program files at the start.
+With Settings protection on, the service refuses some program files at the start.
 `config.program_check` asks about files that aren't installed yet:
 
 ```json
@@ -943,15 +974,21 @@ replacement lies now. The reply has one row for each module, in the same order:
 ```json
 {"op": "config.program_check", "stamped": true, "modules": [
   {"module_id": "aft", "admitted": false, "stopped": {
-    "code": "needs_approval", "message": "Settings approval is on, and …"}}]}
+    "code": "needs_approval", "message": "Settings protection is on, and …"}}]}
 ```
 
 - `stopped` is what `supervisor.list` would say about the module after a refused
   start. It is absent when the module is admitted.
-- `stamped` is false when settings approval is off. Then everything is admitted
+- `stamped` is false when Settings protection is off. Then everything is admitted
   and no file is read. A request with an empty `modules` only asks for this.
 - Programs of the module that the request doesn't name are checked as they are
   installed. A `path` that isn't one of its programs is ignored.
+- On macOS the program can lie inside a small app of the module. `path` still names
+  the program in `bin/`, which is then a link into the app, and `file` names the new
+  program itself, not the app's folder. When `file` is
+  `<Name>.app/Contents/MacOS/<program>`, the service checks it as the program of the
+  module's app, and otherwise as a plain file in `bin/`. So an update that brings an
+  app and an undo that takes it away get the answer that the start gives.
 - On macOS, a `file` on another disk or in a folder that macOS guards, such as
   Downloads, is not read and not admitted: macOS would ask the person first.
   On Windows, the same holds for a `file` on a network share: Windows would sign
@@ -973,7 +1010,7 @@ running.
 
 #### Which programs a plan approves
 
-Turning settings approval on also approves the programs that are on the computer
+Turning Settings protection on also approves the programs that are on the computer
 at that moment, and `config.plan_program` approves a changed one. For both, the
 plan's view has rows that say what these files are:
 
@@ -983,7 +1020,8 @@ plan's view has rows that say what these files are:
  "signer": {"state": "signed", "name": "Developer ID Application: …", "team": "5R5846NBPW"}}
 ```
 
-- `path` is where the file is, with links followed.
+- `path` is where the file is, with links followed. A program inside the module's own
+  app on macOS has the path in `bin/` that links to it: people know that one.
 - `origin` is `release` when a signed release list that this computer keeps names
   exactly this file. It is `development` when a development record on this
   computer names it; only our own test builds of the service know such records.
@@ -1036,7 +1074,7 @@ Unchanged files aren't listed.
 | Refusal | Meaning |
 | --- | --- |
 | `unknown_module` | No module with this id is approved here. A module that was added to `subc.jsonc` and not approved yet is unknown, too: its start command is a setting, and `config.plan` approves it. |
-| `not_stamped` | Settings approval is off, so there is nothing to approve. |
+| `not_stamped` | Settings protection is off, so there is nothing to approve. |
 | `nothing_to_approve` | The files are the approved ones, or a release that starts without a question. |
 
 If a file can't be read, the code is that of the failed read, for example
@@ -1049,7 +1087,121 @@ Samples are `plan-program.*.json` in
 `stamp-plan.programs.json` in
 [`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
 
-#### Since when settings approval is on or off
+#### Turning Settings protection on without a question
+
+On a computer that holds exactly what `ck setup` installs, there is nothing for a
+person to look at. The view of `config.stamp` then says so, and `config.apply` of
+that plan needs no check, from any local program of the same user:
+
+```json
+"standard": true, "safety_level": "balanced"
+```
+
+- `standard` is only in a plan that turns protection on. An absent member means
+  that the service is older, and the plan needs the review.
+- `safety_level` is the level that the settings match. It's absent when they match
+  none. It's for display.
+- `config.history` and `approval` name the channel `standard_installation`, and
+  history has `presence_skipped: "standard_installation"`. Older readers show the
+  channel as `unrecognized`.
+
+Otherwise the view has `"standard": false` and says what differs. Such a plan
+needs the review in Alfonso:
+
+```json
+"not_standard": [{"code": "arguments", "message": "Automations starts with other options than Setup writes.",
+  "module_id": "basal", "name": "Automations", "file": "/home/example/.config/subc/subc.jsonc",
+  "setting": "/modules/basal/args"}]
+```
+
+`message` is a finished sentence. `module_id`, `name`, `file`, `setting` (a JSON
+pointer in that file) and `program` are present when they apply. A reader shows
+the sentence of a code that it doesn't know.
+
+| Code | What differs |
+| --- | --- |
+| `turned_off_before` | A person turned Settings protection off on this computer before. Only a person turns it on again, for good: a restart or an update doesn't change that. |
+| `already_on` | Settings protection is on already. A change needs its own approval. |
+| `approval_unknown` | The service can't read what was approved before. |
+| `unknown_module` | The module isn't one that `ck setup` installs, or the service doesn't know where CortexKit is installed. |
+| `other_program` | The module starts another file than CortexKit's own. |
+| `not_a_release` | A program file, also one that a module starts itself, isn't a current release for this kind of computer in the signed lists here. A test build of the service also takes a build with a matching development record. |
+| `arguments`, `environment`, `launch_setting` | Another part of the module's entry isn't the one that Setup writes. |
+| `declaration_missing` | A line that keeps other programs out is missing: `reserved`, `registration_channel`, or an entry of `reserved_capabilities`. `ck upgrade` adds it. |
+| `vault_key_path` | The vault's key lies in a file that somebody chose. |
+| `service_setting` | A member of `subc.jsonc` outside `modules` isn't the one that Setup writes. |
+| `setting_changed` | A setting has a value that is neither the built-in one, nor one that Setup writes, nor one of a safety level. |
+| `looser_than_balanced` | A setting has a value that only the safety level Open has, also when it's the built-in one. Without this, a program could set the value that asks nobody and then turn protection on. A computer that was set up at Open therefore needs the review. |
+| `settings_file_refused` | The module doesn't accept its settings file. |
+| `settings_not_declared` | There is a settings file of a module that hasn't run yet, and it isn't the one that Setup writes. |
+| `process_not_checked` | The service hasn't confirmed that the running process, which said what settings the module has, runs the module's program file. After a start this takes a moment, so ask again after a few seconds. If it stays, restart the module. |
+| `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
+
+The members are for display and outside the digest. What decides is the service's
+own judgement: when the plan is applied, it looks at everything again and judges
+exactly the bytes that it then approves. If anything has changed since the plan,
+the answer is `plan_stale`.
+
+The table of standard entries is in `crates/subc-daemon/src/config_gate/standard.rs`.
+`ck setup` writes its entries from the same table.
+
+Samples are `stamp-plan.standard.json` and `stamp-plan.not-standard.json` in
+[`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
+
+#### Turning Settings protection off
+
+"Verify it's you" at this computer approves the plan of `config.unstamp`. The
+question is "Turn off Settings protection, so that any program you run can change
+CortexKit's settings", and it names the program that asks. The
+trusted Alfonso app can approve it as before. A phone and another computer can't.
+
+#### Adding, repairing and removing modules
+
+While Settings protection is on, a changed `subc.jsonc` waits for a review in
+Alfonso. The view of `config.plan` has `module_set` when the change is a simpler
+one:
+
+```json
+"module_set": {"added": ["insula"]}
+```
+
+- `added` and `repaired` name modules whose entry is now the standard one. All
+  their programs are current releases, and nothing else changes.
+- `removed` names modules that are gone from the file, together with their
+  settings. A plan either removes modules or adds and repairs them.
+
+"Verify it's you" at this computer then approves the plan, with one question for
+all modules: "Add Usage Limits and Voice and Media to CortexKit" It names as many
+as fit, and then says "and 3 more". Without a way to ask here, only the review in
+Alfonso is left. The parts that are always installed can't be removed this way;
+`config.apply` answers `always_installed` with a sentence.
+
+A module says which settings it has when it runs, so after its entry was approved.
+When a module without approved settings declares them for the first time, and its
+process was launched from a release in the signed lists, the service approves the
+declaration by itself, with the channel `release`. The module starts with its
+built-in values and with those that Setup writes for it. Any other line that its
+settings file already holds, for example from an earlier installation, isn't in
+force and waits like every change of the file. A program that isn't a release, and
+another declaration later, wait for an approval.
+
+`ck upgrade` also changes entries of modules that are approved already. The
+service takes these changes over by itself, as a new approved generation of the
+channel `release`:
+
+- an entry that was standard for an earlier version and is today's standard one,
+- the entry of a part that belongs to an approved module, such as the hub of the
+  message bus, if it's the standard one and its program is a release,
+- a new line `"reserved": true` or `"registration_channel": true` in an entry that
+  a person changed otherwise. The rest of that entry stays as it was approved.
+
+Everything else in the file keeps waiting. `ck` sees such a generation in
+`config.history`, named "CortexKit release: " with the modules.
+
+The sample is `plan.module-set.json` in
+[`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
+
+#### Since when Settings protection is on or off
 
 ```json
 "approval": {"on": true, "since_ms": 1798099343400, "channel": "attested_desktop"}
@@ -1084,15 +1236,15 @@ array item; discriminated unions can be set or removed as whole values.
 
 `ck config plan` followed by `ck config apply <digest>` replaces edit-and-rescan
 on a stamped daemon. The terminal is not a trusted surface and a client's claim
-to have reviewed a diff grants no authority. Stamp approval is desktop-only.
+to have reviewed a diff grants no authority. A stamp is approved in the desktop app only, or needs no check on a
+standard installation.
 When approval is required for another plan, it needs a trusted desktop or phone
 review unless the entire change fits the Verify it's you prompt. A small plan must have one
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use Verify it's you alone. Stamp, ordinary unstamp, rollback,
-declaration changes and program changes are never small. Recovery unstamp is
-the exception, using the fixed sentence “Make the config files authoritative again”. No legacy
+use Verify it's you alone. Rollback, declaration changes and program changes are
+never small. An unstamp and a plan with `module_set` have questions of their own. No legacy
 `privileged_operator_prompt: "log"` policy or operator-app shortcut approves a
 plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
@@ -1119,11 +1271,18 @@ eligibility again at apply and skips Verify it's you. It records
 in retained history and status. Pruned history does not keep the presence
 reason. No other channel gets the tightening-only exception.
 
+The same channel also skips Verify it's you when every changed setting is
+[ordinary](#settings-that-never-ask) by the approved declaration, or ordinary
+ones change together with tightening ones. History then has `presence_skipped:
+"ordinary_settings"`. One setting that is neither makes the whole plan ask. Under
+`prompt_always` an ordinary change asks, too.
+
 `config.plan`, `config.plan_level` and `config.plan_get` can also return
 `view.field_directions` (on each view in `plans` for `config.plan_level`). The
 array is in `plan.changeset.fields` order and each row repeats the field's
 `module_id`, `path` (JSON pointer) and `project_id` when present. Its `direction`
-is `tightens` if that field alone moves within the schema's tightening bound or
+is `ordinary` if the approved declaration says so with `x-ck-guards: false`,
+`tightens` if that field alone moves within the schema's tightening bound or
 ordering, `loosens` if only the reverse does, and `unknown` otherwise. Unbounded,
 missing, null, credential and opaque values are not classified. An absent or
 empty array means directions were not computed. These labels are outside the
@@ -1273,6 +1432,10 @@ The reply contains `asked`, true if the daemon's per-user data directory
 contains the `safety-level-asked` marker, and `texts`, which maps each level name to a card with
 `sentence` (a short description), `nutshell` (a list of summary lines), and
 `headline` (an ordered list of `{module_id, path}` keys to display first).
+Some lines hold only with Settings protection on, such as "Lowering it asks you
+to verify it's you". While it's off, the service answers with other words there,
+and the lines of `/settings_changes` in `config.safety_levels` begin with "With
+settings protection on". Read the texts again after protection went on or off.
 Newer replies also include `default` (the preset for a new computer, `"balanced"`)
 and `never_changes` (an ordered list of plain sentences about protections that
 hold at every level). Clients may omit this copy when those members are absent.
@@ -1439,7 +1602,7 @@ treat its top-level members according to this table:
 | `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
 | `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
 | `setting_notes` | `Bookkeeping` | What a module's update means for its settings, as in `notes` of `config.show`. Only generations that the daemon recorded itself for a release have it; a card never sees it on a pending plan. |
-| `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches settings approval on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
+| `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches Settings protection on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
 | `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
 | `module_transitions` | `Shown` | Show how each module activates (restart, next start or live), or offer only declining. |
 | `review` | `Shown` | `Shown` as a whole: show it, or offer only declining. Its own members belong to the reviewer and are not classified separately here. |
@@ -1532,7 +1695,8 @@ history and notifies opted-in modules whose served file view changed. See
 for integrity modes, recovery and the stopped-daemon, data-home relocation,
 keychain deletion, old-binary and program-identity platform gaps. In a release
 daemon build, a trusted desktop release can approve both stamp and unstamp;
-development and test desktop builds cannot. The separate development-approval
+development and test desktop builds cannot. "Verify it's you" at the computer
+approves an unstamp from any program of the user. The separate development-approval
 switch does not enable release surfaces.
 
 ### Fleet-wide settings
@@ -2098,7 +2262,7 @@ the executable, and a failure to make it is reported as `launch_copy_failed`.
 The daemon stores up to 64 records in `<data>/app-trust/trusted-builds.json`.
 On Windows `<data>` defaults to `%LOCALAPPDATA%\cortexkit`; on Linux it is
 `$XDG_DATA_HOME/cortexkit` or `$HOME/.local/share/cortexkit`. These platforms
-have no sealing key for the settings approval store, so both stores use
+have no sealing key for the store of approved settings, so both stores use
 digest-only integrity. A program that can rewrite the same user's daemon
 data folder can insert a test approval without a prompt. It still cannot
 change the bytes of a running app through the trust record or forge a release
@@ -2726,7 +2890,7 @@ pending, the daemon withdraws it with `CANCEL` on the original correlation.
 `daemon.upgrade_in_place` asks the daemon to replace itself with the build at
 its own executable path, keeping opted-in modules running (see
 [module-surface.md](module-surface.md), "Daemon upgrade in place"). It is refused
-with `upgrade_busy` while a settings approval or publication, or a module
+with `upgrade_busy` while an approval of settings or their publication, or a module
 spawn, swap, drain or restart, is in progress, so nothing irreversible is left
 half done. During the switch the daemon holds an upgrade fence: it stops
 admitting new client requests and `route.open` calls, refuses them with
@@ -2746,6 +2910,33 @@ fields:
 These fields do not determine whether a request is safe to retry. If a client
 misses its refusal and sees the connection close during cutover, it treats the
 request's outcome as unknown.
+
+### Which file a person drags
+
+On macOS, Alfonso Desktop shows a program that needs a permission, and the person
+drags it into System Settings. The reply of `permission.setup_resolve` names that
+file:
+
+```json
+{"op": "permission.setup_resolve", "install_id": "…", "program": "ck-cerebellum-fda",
+ "path": "/Users/example/.local/share/cortexkit/apps/cerebellum/Browser and Computer Use.app/Contents/MacOS/ck-cerebellum-fda",
+ "sha256": "…", "device": 16777234, "inode": 345, …}
+```
+
+`path` is always a regular file, and `sha256` and the file identity are those of this
+file. When `bin/<program>` is a link to the program in the module's own app, `path` is
+the resolved path inside the app. A link to anywhere else is refused with
+`installation_unverified`.
+
+A reader finds the app from `path`: if it ends in
+`/<Name>.app/Contents/MacOS/<program>`, the app is the folder `<Name>.app`. macOS shows
+the program under that name, so this folder is what the person should drag. Otherwise
+the program is a plain file, and the person drags the file. In Rust,
+`PermissionSetupResolveReply::app_path()` does this. The reply has no member of its own
+for the app, because readers of this reply refuse members that they don't know.
+
+A sample is in
+[`vectors/permission-setup-v1/`](../vectors/permission-setup-v1/README.md).
 
 ### Private staged in-place upgrade (Linux and macOS)
 
@@ -2793,7 +2984,7 @@ line. No shell, command, executable path, key, or token is accepted on stdin.
 
 The service refuses a prepare for everything it would refuse a commit for:
 another upgrade, a shutdown or planned restart, a settings change or open
-settings approval, a module that is starting, stopping or being replaced, and a
+an approval of settings, a module that is starting, stopping or being replaced, and a
 module process it could not yet settle. It checks before asking anyone and again
 before issuing the approval, with the same code and `detail.reason` as a commit.
 Such a refusal changes nothing, so a later prepare can be tried once the cause
@@ -3317,7 +3508,7 @@ password. If the state can't be read, it asks. On Windows without Windows Hello 
 reason comes after the prompt: the person typed nothing, and Windows answered that an
 account without a password can't sign in this way. macOS never sends it. While a
 paired device can still answer an any-device question, the daemon waits for that answer.
-For a settings approval, `approval_surface_unavailable` stands for this reason, too.
+For an approval of settings, `approval_surface_unavailable` stands for this reason, too.
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.

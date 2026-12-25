@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.72.1
+
+- Windows: the service's questions open in the middle of the screen and stay in front of other windows (`subc-presence` 0.2.13).
+- macOS: the service works with a module whose program lies in a small app and is started by a link in `bin/`, so that macOS asks for permissions under a readable name. With settings approval on, a genuine release that `ck` moves into the module's own app, or out of it again, starts without an approval of its own, and an update can bring the app and an undo take it away. Any other link still needs an approval.
+- macOS: questions to a person, and the page that approves a program, name such a program by its path in `bin/` as before, not by its place in the app.
+- macOS: `permission.setup_resolve` finds a program behind that link. Its `path` is the regular file inside the app.
+- Settings protection can go on without a question on a computer that holds exactly what `ck setup` installs: standard entries, genuine releases, and settings that are built in, written by Setup or part of a safety level. The service judges again when the plan is applied. Everything else needs the review in Alfonso, and the plan says what differs. After a person turned protection off, only a person turns it on again.
+- "Verify it's you" at the computer can turn Settings protection off, not only the Alfonso app. A phone still can't.
+- "Verify it's you" can approve added, repaired and removed modules, if their entries are the standard ones and their programs are releases. A new module from a release starts with its built-in settings, also if its entry was approved in the app. Lines that its settings file still holds from before wait for an approval.
+- What `ck upgrade` writes into the entries of approved modules counts as approved with the release. Other changes in the same file keep waiting.
+- In the Alfonso app, a changed setting that the module's approved declaration calls ordinary (`x-ck-guards: false`) is saved without a check, unless every settings change should ask.
+- Settings protection can go on although a module refuses its settings file. The plan leaves that file out, but `config.stamp` answered `plan_stale` every time if the module was installed.
+- The texts of the safety levels no longer promise a question that comes only with Settings protection, while it's off.
+
 ## 0.72.0
 
 - Windows: Browser and Computer Use can open the programs that come with Windows, such as Notepad and Paint. The service refused every program file with more than one name, and those normally have two. Now it reads all names and refuses the program only if one of them lies in a refused folder, or if it can't read them all.

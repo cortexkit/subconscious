@@ -109,7 +109,7 @@ pub fn observe(ck: &Path, inventory: &Inventory, mechanism: Mechanism) -> CkniOb
     let link = link_path(ck);
     let state = match fs::symlink_metadata(&link) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => CkniState::Missing,
-        _ if !inventory.owns_path(CKNI_KIND, &link) => CkniState::Unowned,
+        _ if !is_recorded(&link, inventory) => CkniState::Unowned,
         Err(_) => CkniState::Stale,
         Ok(_) if matches_ck(ck, &link, mechanism) => CkniState::Current,
         Ok(_) => CkniState::Stale,
@@ -119,6 +119,18 @@ pub fn observe(ck: &Path, inventory: &Inventory, mechanism: Mechanism) -> CkniOb
         link,
         state,
     }
+}
+
+/// Whether the manifest lists `link`, also under another path to the same folder.
+/// Setup records it beside the running `ck`, whose own path has no links in it,
+/// while an update finds it through the home folder, which can be one.
+fn is_recorded(link: &Path, inventory: &Inventory) -> bool {
+    let folder = |path: &Path| path.parent().and_then(|folder| folder.canonicalize().ok());
+    inventory.owns_path(CKNI_KIND, link)
+        || inventory.paths_for_kind(CKNI_KIND).iter().any(|recorded| {
+            recorded.file_name() == link.file_name()
+                && folder(recorded).is_some_and(|recorded| Some(recorded) == folder(link))
+        })
 }
 
 fn matches_ck(ck: &Path, link: &Path, mechanism: Mechanism) -> bool {
@@ -483,6 +495,25 @@ mod tests {
         let note = refresh_after_ck_replacement(&f.ck, &mut f.inventory, Mechanism::Copy).unwrap();
         assert!(note.contains("left alone"), "{note}");
         assert_eq!(fs::read(&link).unwrap(), b"someone else's ckni");
+    }
+
+    /// A home folder that is a link, as on some Linux systems, or on another disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_ckni_is_setups_under_every_path_to_its_folder() {
+        let mut f = fixture("ckni-other-path", "ck", b"ck bytes");
+        let home = f.root.join("home");
+        std::os::unix::fs::symlink(f.ck.parent().unwrap(), &home).unwrap();
+        install(&f.ck, &mut f.inventory, Mechanism::Symlink, refusal).unwrap();
+        let state = |ck: &Path| observe(ck, &f.inventory, Mechanism::Symlink).state;
+        assert_eq!(state(&home.join("ck")), CkniState::Current);
+
+        // The same name in another folder is somebody else's.
+        let other = f.root.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("ck"), b"ck bytes").unwrap();
+        std::os::unix::fs::symlink("ck", other.join("ckni")).unwrap();
+        assert_eq!(state(&other.join("ck")), CkniState::Unowned);
     }
 
     #[test]

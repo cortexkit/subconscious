@@ -232,6 +232,7 @@ impl Windows {
                 return Err(error);
             }
         }
+        placement::prepare_module_homes(&current)?;
         let mut placements = Vec::new();
         let metadata = update.and_then(|plan| plan.metadata.as_ref());
         let mut native = update
@@ -239,6 +240,7 @@ impl Windows {
             .filter(|metadata| !metadata.changes.is_empty())
             .map(|metadata| {
                 update::Restore::plan(&self.root, &dir, &current, metadata, env.definition_path())
+                    .inspect_err(|_| placement::remove_empty_homes(&current))
             })
             .transpose()?;
         if current.restored.is_none() {
@@ -369,6 +371,7 @@ impl Windows {
                 append(&mut locked, Record::Undone { index: i + 1 }, result)?;
             }
         }
+        placement::forget_module_apps(&dir, &current);
         append(&mut locked, Record::RevertEnd, result)?;
         result.set_outcome(Outcome::Reverted);
         Ok(())

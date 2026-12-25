@@ -1,0 +1,30 @@
+ ♦ Safety level
+────────────────────────────────────────────────────────────────────────────────
+  How careful should CortexKit be on this computer?
+  Now: Custom, closest to Careful. You can change this later with ck safety.
+
+  ┌─ Level ──────────────┐  ┌─ Balanced ─────────────────────── recommended ─┐
+  │                      │  │ Fonsos work freely in their own projects.      │
+  │    Open              │  │ Anything that widens what they can do asks     │
+  │  ► Balanced          │  │ you.                                           │
+  │    Careful  closest  │  │                                                │
+  │    Locked            │  │ CortexKit service                              │
+  │                      │  │   · Restarting or stopping a module doesn't    │
+  │                      │  │     ask                                        │
+  │                      │  │   · Undoing an update doesn't ask              │
+  │                      │  │ Automations                                    │
+  │                      │  │   · Personality automations can start without  │
+  │                      │  │     asking you, up to a limit                  │
+  │                      │  │   · Automations that report only to their      │
+  │                      │  │     creator can start without asking you       │
+  │                      │  │ Voice and Media                                │
+  │                      │  │   · Fonso names go with the audio for better   │
+  │                      │  │     transcripts                                │
+  │                      │  │   · Voice messages and dictation use cloud     │
+  │                      │  │     speech engines                             │
+  │                      │  │                                                │
+  │                      │  │                                                │
+  └──────────────────────┘  └─────────────────────────────────────── ↓ more ─┘
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    PgUp/PgDn  scroll    ?  every setting
+  Enter  apply    esc/q  keep current settings

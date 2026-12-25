@@ -160,6 +160,10 @@ impl Host for Fake {
     fn platform(&self) -> Platform {
         self.platform
     }
+    fn proxy_variables(&self) -> Vec<(&'static str, String)> {
+        vec![("HTTPS_PROXY", "http://proxy.test:8080".into())]
+    }
+
     fn environment(&self) -> Vec<(OsString, OsString)> {
         [
             ("PATH", "/person/bin"),
@@ -676,6 +680,7 @@ fn fresh_install_and_launch_have_exact_arguments_and_clean_environment() {
                     .map(|(_, value)| value.as_os_str())
             };
             assert_eq!(get("NODE_USE_SYSTEM_CA"), Some("1".as_ref()));
+            assert_eq!(get("HTTPS_PROXY"), Some("http://proxy.test:8080".as_ref()));
             for (key, _) in &child.env {
                 let name = key.to_string_lossy();
                 let name = if platform.windows() {

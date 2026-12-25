@@ -3,12 +3,14 @@
 //! again.
 
 use super::release_rule::{
-    judge, kept_lists, needs_approval, refused_with, unchanged, updated_records, Programs,
+    by_either_path, installed, judge, kept_lists, needs_approval, refused_with, unchanged,
+    updated_records, Programs,
 };
 use super::*;
 use crate::config_gate::{capture::capture_program, CapturedInput, InputKey};
 use crate::config_store::StoreBody;
 use crate::program_origin::kept_lists::KeptLists;
+use crate::program_place::Files;
 use cortexkit_release_index::ReleaseIndex;
 use std::path::Path;
 use subc_control::{
@@ -40,11 +42,19 @@ impl RuntimeOwner {
                 let refused = stamped
                     .then(|| {
                         let approved = admission.programs_to_start(module)?;
-                        let actual = with_new_files(&approved, &check)?;
+                        let actual = with_new_files(&lists, &approved, &check)?;
                         if unchanged(&approved, &actual) {
                             return Ok(());
                         }
-                        judge(&lists, &records, module, &approved, &actual).map(|_| ())
+                        judge(
+                            &lists,
+                            &records,
+                            module,
+                            &approved,
+                            &actual,
+                            Files::Expected,
+                        )
+                        .map(|_| ())
                     })
                     .and_then(std::result::Result::err);
                 ConfigProgramVerdict::new(module, refused)
@@ -56,6 +66,7 @@ impl RuntimeOwner {
 
 /// The programs of a module as they are once the new files are installed.
 fn with_new_files(
+    lists: &KeptLists,
     approved: &Programs,
     check: &ConfigProgramCheck,
 ) -> std::result::Result<Programs, StoppedReason> {
@@ -84,16 +95,21 @@ fn with_new_files(
             resolved == Path::new(&path) || *given == Path::new(&path) || *given == Path::new(named)
         });
         if let Some((_, _, file)) = file {
-            *input = new_file(file, &path)?;
-        } else if let Ok((_, installed)) = capture_program(Path::new(named)) {
-            *input = installed;
+            *input = new_file(lists, key, file, &path)?;
+        } else if let Ok((_, current)) = capture_program(Path::new(named)) {
+            *input = current;
         }
     }
     Ok(actual)
 }
 
-/// The program in `file` as it will be at `path`.
+/// The program in `file` as it will be once it is installed. `path` is where
+/// the program that `key` names is now. An update can bring an app for a plain
+/// program and an undo the plain program for an app, so where the new file will
+/// lie follows from the folder it comes in.
 pub(super) fn new_file(
+    lists: &KeptLists,
+    key: &InputKey,
     file: &Path,
     path: &str,
 ) -> std::result::Result<CapturedInput, StoppedReason> {
@@ -101,7 +117,11 @@ pub(super) fn new_file(
         return Err(needs_approval());
     }
     let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
-    Ok(captured.with_program_path(path))
+    let place = installed(lists, key).map_or_else(
+        || path.to_owned(),
+        |installed| installed.place_of(file, path),
+    );
+    Ok(captured.with_program_path(&place))
 }
 
 /// [`macos_would_ask`] for this service's own user.
@@ -189,8 +209,8 @@ pub fn refused_by_list(
     listed: impl Fn(&Path) -> Option<Option<String>>,
 ) -> Vec<(String, StoppedReason)> {
     let lists = KeptLists::read(lists).with(list.clone());
-    refused_with(body, &lists, |installed, path| {
-        let sha256 = listed(Path::new(path))?.ok_or_else(needs_approval);
+    refused_with(body, &lists, |key, installed, path| {
+        let sha256 = by_either_path(key, path, &listed)?.ok_or_else(needs_approval);
         Some(sha256.map(|sha256| installed.clone().with_listed_content(&sha256)))
     })
 }

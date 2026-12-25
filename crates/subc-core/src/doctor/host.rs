@@ -29,7 +29,7 @@ use tokio::{
 use crate::{
     setup::{
         self,
-        inspected_network::Inspected,
+        inspected_network::Obstacle,
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
     stack::{self, manager::Job, MarkerState},
@@ -93,14 +93,25 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn pending_account_deletion(&self, _deadline: Instant) -> Option<u64> {
         None
     }
-    /// Whether a program inspects encrypted connections here.
-    fn inspected_network(&self) -> Option<Inspected> {
+    /// Whether settings protection is on, or why not. It turns nothing on.
+    fn settings_protection(
+        &self,
+        _connection: Option<&Path>,
+    ) -> setup::settings_protection::Standing {
+        setup::settings_protection::Standing::Unknown
+    }
+    /// What stands between CortexKit and the internet here, if anything.
+    fn network(&self) -> Option<Obstacle> {
         None
     }
     fn sweep_windows(&self) -> Result<SweepReport, String>;
     fn windows(&self) -> WindowScan;
     fn configured_modules(&self) -> Result<Vec<String>, String>;
     /// The program that the settings name for `module`, if they give its full path.
+    /// Installed modules whose app is missing or was changed.
+    fn damaged_apps(&self) -> Result<Vec<setup::DamagedApp>, String> {
+        Ok(Vec::new())
+    }
     fn module_program(&self, _module: &str) -> Option<PathBuf> {
         None
     }
@@ -120,6 +131,13 @@ pub(crate) enum RpcError {
     Failed(String),
     TimedOut,
     ConnectionLost,
+}
+
+/// Whether the settings match a safety level, or the person has approved values
+/// of their own.
+#[doc(hidden)]
+pub fn safety_level_is_in_force(levels: &subc_client_rs::ConfigSafetyLevelsResponse) -> bool {
+    levels.stamped || levels.matches.is_some() || levels.entries.is_empty()
 }
 
 /// What the service says about its safety level.
@@ -242,6 +260,10 @@ impl DoctorHost for SystemHost {
         setup::damaged_programs()
     }
 
+    fn damaged_apps(&self) -> Result<Vec<setup::DamagedApp>, String> {
+        setup::damaged_apps()
+    }
+
     fn manager(&self) -> (Result<Job, String>, MarkerState) {
         match setup::data_directory() {
             Ok(root) => stack::observe_manager_and_marker(
@@ -312,7 +334,14 @@ impl DoctorHost for SystemHost {
         super::account_checks::pending_deletion(deadline)
     }
 
-    fn inspected_network(&self) -> Option<Inspected> {
+    fn settings_protection(
+        &self,
+        connection: Option<&Path>,
+    ) -> setup::settings_protection::Standing {
+        setup::settings_protection::standing(connection)
+    }
+
+    fn network(&self) -> Option<Obstacle> {
         setup::inspected_network::find()
     }
 
@@ -663,11 +692,7 @@ impl DoctorDaemon for SystemDaemon {
     fn safety_level(&self, deadline: Instant) -> RpcResult<SafetyLevelState> {
         self.settings_read(deadline, |local| async move {
             match local.config_safety_levels().await {
-                Ok(levels)
-                    if levels.stamped || levels.matches.is_some() || levels.entries.is_empty() =>
-                {
-                    Ok(SafetyLevelState::InForce)
-                }
+                Ok(levels) if safety_level_is_in_force(&levels) => Ok(SafetyLevelState::InForce),
                 Ok(_) => Ok(SafetyLevelState::NeverSet),
                 Err(subc_client_rs::CallError::Module(body)) if body.code == "owner_required" => {
                     Ok(SafetyLevelState::Refused)

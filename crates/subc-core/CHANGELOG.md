@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.25.36
+
+- Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.
+- `ck upgrade` works when the home folder is a link to another place, as on some Linux systems. It refused with "ck setup did not install these … ckni", because setup had recorded the other path to the same folder.
+- When setup over an older CortexKit can't plan the update, its log says the technical cause.
+- Linux: setup and `ck setup operator-prompt` offer to install bubblewrap when Code Tools misses it. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files. On Ubuntu 24.04 and newer, setup also switches on the rule that bubblewrap needs there. It works on Ubuntu, Debian, Fedora, Red Hat and systems made from them, with the same administrator's password as the other things on that page. Afterwards setup asks Code Tools whether it really works, and says so if it doesn't. Removing CortexKit leaves bubblewrap in place and says so.
+- That page has new words. It names one, two or three things, only those that are missing, and says of each what doesn't work without it.
+- `ck setup operator-prompt` shows the same page in a terminal, with "Do it now" and "Not now".
+- `ck doctor` names `ck setup operator-prompt` when setup can solve what a module found.
+- `ck setup` in the terminal offers the Alfonso app on a computer with a desktop, with the size of the download. With a yes, or with `--yes`, the app is part of the same run. After a No, setup doesn't ask again. Where Linux is too old for the app, setup finds that out with the download once and then says it instead of asking.
+- Setup's last page names `ck setup alfonso-desktop` when Alfonso isn't installed and this computer can have it, and `ck safety set balanced` when nobody was asked for a safety level yet.
+- When the vault can't use the file of `--key-path`, setup says what is wrong with that file and how to make a right one. On Linux it spoke of the computer's keyring instead.
+- Setup, the app and the output of `ck` can be read in the older Windows console, the only one on Windows 10. It showed an empty box for the marker before the chosen safety level, for the key that goes on and for about forty other characters (`ck-ui` 0.9.53).
+- Windows shows `ck` as "CortexKit command line" and the service as "CortexKit service", with CortexKit's icon: in Task Manager, in firewall questions and in its notices. It showed the file names.
+- macOS: a module can come as a small app with a readable name, so that macOS asks for permissions with a name that people know and not with "ck-callosum". `ck setup`, `ck upgrade`, `ck upgrade --undo`, removal and uninstall place it at `apps/<module>/<Name>.app` in the data folder; `bin/<program>` becomes a link to the program in it, so paths in scripts and settings stay valid. Modules that still come as a plain program work as before. Linux and Windows don't change.
+- macOS: the two helpers of Browser and Computer Use that macOS asks about separately, `ck-cerebellum-pim` and `ck-cerebellum-fda`, can come in an app of their own beside the module's.
+- macOS: `ck` accepts such an app only if CortexKit signed it and nothing else lies in the download, and says in words what is wrong otherwise.
+- macOS: `ck doctor` says when a module's app is missing or changed or when its link leads nowhere, and setup repairs it.
+- Setup on a computer with an older CortexKit, such as the public 0.24.99, updates it first and then goes on by itself. It says so before, for example "This computer has CortexKit 0.24.99. Setup updates it to 0.25.33 first, then goes on.", with Update and Cancel; in the app, the update is part of the plan that you agree to. It used to stop and ask for `ck upgrade` and another setup, and in the app there was no way on. The update takes a backup, so `ck upgrade --undo` works. Setup never updates a program that it didn't install, and leaves an older version alone when nothing needs a newer one.
+- Windows and Linux: Setup and `ck upgrade` download the Local AI Engine's part for NVIDIA cards only on a computer that has NVIDIA's driver. It is by far the largest download (392 MB on Windows). If the driver is installed later, `ck setup synapse` adds the part, and so does the next new version of the engine.
+- Without the driver, an update to a new version of the engine removes an installed part for NVIDIA cards and says so. `ck upgrade --undo` brings it back.
+- Linux: Setup and `ck upgrade` place the math libraries from NVIDIA that come with a release beside the program that needs them, so nobody has to install them. Releases without them still install as before.
+- The backup before an update counts the files of the part for NVIDIA cards, and the space that a new one takes while it is installed.
+- `ck doctor` reports a missing file of the installed part for NVIDIA cards and names `ck setup synapse`, but only on a computer with the driver.
+- CortexKit can be installed and updated in networks that let programs out only through a proxy. `ck setup`, `ck upgrade`, the update check and `ck doctor` use the proxy from `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, and without one the proxy in the network settings of macOS or Windows (`cortexkit-tls` 0.1.1). `NO_PROXY` names exceptions; this computer and private addresses always go direct. Scripts that choose a proxy aren't run.
+- A proxy that is set is never bypassed. If it doesn't answer, refuses or wants a sign-in, setup, Alfonso Setup and updates name it and where it is set. Its password isn't shown and isn't on a command line.
+- `ck doctor` reports a proxy that doesn't let CortexKit through (`network.proxy_failed`), and a computer that has only a script or automatic detection for its proxy and can't connect without one (`network.proxy_script`).
+- The rescue agent of `ck doctor` and `gh`, which files a problem report, get the proxy from the network settings of macOS and Windows, too.
+- `ck setup` turns settings protection on at its end, without a question, if everything ended well and the service says that this is a standard installation. When a program or a Fonso changes CortexKit's settings, the change then waits for the person's approval. If it stays off, the last page says why and what turns it on. Once a person has turned it off, Setup and updates leave it off.
+- `ck upgrade` does the same at the end of an update that went well, and says so in one line. If protection stays off, only `ck doctor` says why.
+- With settings protection on, `ck setup` asks one question for all modules that it adds, repairs or removes. It writes everything first and starts the modules one after the other once they are approved. A "no", or no answer, puts back what the run wrote and stops nothing. A module that doesn't work after its approval keeps its entry and program and is switched off, Setup says "Not finished", and the next run tries it again without a question. Setup used to stop at the first rescan, and undoing its own step could stop a module that worked.
+- With settings protection on, the lines that `ck upgrade` adds to `subc.jsonc` go through a plan as well.
+- `ck safety` and every sentence that said "Settings approval" now say "Settings protection", with the command that turns it off.
+- `ck hub join` says after five seconds what it waits for, instead of showing nothing for three minutes.
+- `ck config protect on` and `ck config protect off` turn settings protection on and off. `ck config stamp` and `unstamp` stay. `ck config status` and the help say "Settings protection" in place of "stamped" and "settings approval".
+- `ck doctor` has a note when settings protection is off, with the reason, and a finding when changes wait. It says nothing if the person turned it off.
+- The last lines of `ck setup --stream` and `ck upgrade --stream` can have `settings_protection`. Readers that don't know it can ignore it.
+
 ## 0.25.35
 
 - Windows without Windows Hello: the right password confirms "Verify it's you" also on a newer Windows, where it always counted as a "no" (`subc-presence` 0.2.12).

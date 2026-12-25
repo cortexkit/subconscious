@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.53
+
+- The setup screen and the app can be read in the older Windows console, the only one on Windows 10. Its font lacks about forty of the characters they use, and it showed an empty box for each, for example for the marker before the chosen safety level and for the key that goes on. That console gets a second set of characters that its font has, and the key is called `Enter` there. Every other terminal stays as it was (`glyphs`).
+
 ## 0.9.52
 
 - The safety level page says "Nothing is chosen yet." the first time. It called the settings of a new computer "Custom, closest to Balanced", as if somebody had chosen them (`SafetyStatus::Unanswered`). No level is marked as the closest one there, and the way out is called "decide later" instead of "keep current settings" (`SafetyStatus::leave`).

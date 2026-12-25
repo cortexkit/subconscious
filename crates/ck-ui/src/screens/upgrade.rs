@@ -497,13 +497,13 @@ fn draw_line(c: &mut Canvas, v: &View, x: i32, y: i32, dw: i32, line: &Line) {
             );
         }
         Line::Buttons => {
-            c.put(
+            let end = c.put(
                 x,
                 y,
                 " ⏎  Upgrade now ",
                 St::fg(Fg::OnAcc).on(Bg::Acc).bold(),
             );
-            c.put(x + 19, y, " l  Later ", St::bg(Bg::Key));
+            c.put(end + 3, y, " l  Later ", St::bg(Bg::Key));
         }
         Line::Stage(s) => {
             const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

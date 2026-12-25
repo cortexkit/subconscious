@@ -1,6 +1,6 @@
 [package]
 name = "ck-menu"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -44,3 +44,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.10"
+
+[build-dependencies]
+windows-program-info = { path = "../windows-program-info", version = "0.1.0" }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Asks Windows what it shows for the built program.
+windows-program-info = { path = "../windows-program-info", version = "0.1.0" }

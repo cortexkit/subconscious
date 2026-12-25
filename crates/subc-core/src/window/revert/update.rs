@@ -32,6 +32,23 @@ enum Step {
     Journal(usize, Option<placement::Undo>),
     Sidecar(usize, Sidecar),
     ReleaseIndex(usize),
+    Program(Program),
+}
+
+/// A module's program changed between a plain file and a link into its app. The
+/// update recorded the file and the link as two changes, and between the two the
+/// name would be missing. Undoing them together takes one rename.
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Program {
+    /// The journal step of the file.
+    file: usize,
+    /// The one-based change of the link.
+    link: usize,
+    path: PathBuf,
+    text: PathBuf,
+    /// The file that comes back, or the placed one that goes.
+    reading: Reading,
+    to_file: bool,
 }
 
 enum Sidecar {
@@ -90,6 +107,10 @@ impl FileState {
     fn check(&self, path: &Path) -> Result<(), String> {
         let kind = match self {
             Self::Artifact(kind, _) => *kind,
+            // A module's app folder goes with the last app in it.
+            Self::Absent if path.parent().is_some_and(|parent| !parent.exists()) => {
+                return Ok(());
+            }
             _ => Kind::File,
         };
         if !self.matches(&Self::read(path, kind)?) {
@@ -125,8 +146,20 @@ impl<'a> Restore<'a> {
         };
         let mut referenced = BTreeSet::new();
         let mut expected = BTreeMap::new();
+        let mut paired = false;
         for (i, change) in metadata.changes.iter().enumerate().rev() {
+            if std::mem::take(&mut paired) {
+                continue;
+            }
             let index = i + 1;
+            if i > 0 {
+                if let Some(program) = plan.program(i) {
+                    referenced.insert(program.file);
+                    plan.replace_program(program, &mut expected)?;
+                    paired = true;
+                    continue;
+                }
+            }
             let active = change.state == ChangeState::Done;
             let complete = plan.completed.contains(&index);
             match &change.action {
@@ -218,6 +251,96 @@ impl<'a> Restore<'a> {
             )?;
         }
         Ok(plan)
+    }
+
+    /// The change at `i` and the one before it, if together they replaced a
+    /// module's program and neither is undone yet.
+    fn program(&self, i: usize) -> Option<Program> {
+        let changes = &self.metadata.changes;
+        let (earlier, later) = (&changes[i - 1], &changes[i]);
+        if [earlier, later]
+            .iter()
+            .any(|change| change.state != ChangeState::Done)
+        {
+            return None;
+        }
+        let (file, link, path, text, to_file) = match (&earlier.action, &later.action) {
+            (
+                ChangeAction::Journal { index },
+                ChangeAction::Symlink {
+                    path,
+                    before: None,
+                    after: Some(text),
+                },
+            ) => (*index, i + 1, path, text, true),
+            (
+                ChangeAction::Symlink {
+                    path,
+                    before: Some(text),
+                    after: None,
+                },
+                ChangeAction::Journal { index },
+            ) => (*index, i, path, text, false),
+            _ => return None,
+        };
+        let entry = self.snapshot.steps.get(file.checked_sub(1)?)?;
+        if entry.undone || self.completed.contains(&link) || entry.step.target != *path {
+            return None;
+        }
+        let reading = match &entry.step.action {
+            Action::File {
+                before: Some(before),
+                after: None,
+                mode,
+            } if to_file => Reading {
+                digest: Some(before.clone()),
+                mode: *mode,
+            },
+            Action::File {
+                before: None,
+                after: Some(after),
+                ..
+            } if !to_file => Reading {
+                digest: Some(after.clone()),
+                mode: None,
+            },
+            _ => return None,
+        };
+        Some(Program {
+            file,
+            link,
+            path: path.clone(),
+            text: text.clone(),
+            reading,
+            to_file,
+        })
+    }
+
+    fn replace_program(
+        &mut self,
+        program: Program,
+        expected: &mut BTreeMap<PathBuf, FileState>,
+    ) -> Result<(), String> {
+        let path = &program.path;
+        paths::in_domain(self.root, path)?;
+        let (before, after) = program.states();
+        if program.to_file {
+            placement::verify_copy(self.dir, program.file, Kind::File, &program.reading)?;
+        }
+        let newer = expected.get(path);
+        let live = newer
+            .cloned()
+            .map_or_else(|| FileState::read(path, Kind::File), Ok)?;
+        if !(after.matches(&live) || newer.is_none() && self.resuming() && before.matches(&live)) {
+            return Err(paths::error_at(
+                path,
+                "content changed since the update (expected recorded after-state)",
+            ));
+        }
+        expected.insert(path.clone(), before.clone());
+        self.final_paths.insert(path.clone(), before);
+        self.steps.push(Step::Program(program));
+        Ok(())
     }
 
     fn resuming(&self) -> bool {
@@ -499,6 +622,26 @@ impl<'a> Restore<'a> {
                 self.completed.insert(index);
                 self.persist()?;
             }
+            Step::Program(program) => {
+                program.apply(self.dir)?;
+                env.checkpoint("before-undo-mark")?;
+                // After the first mark alone, a later run sees only the other
+                // change. That must be the one that matches what is there now.
+                let file = Record::Undone {
+                    index: program.file,
+                };
+                if program.to_file {
+                    self.completed.insert(program.link);
+                    self.persist()?;
+                    env.checkpoint("between-undo-marks")?;
+                    append(locked, file, result)?;
+                } else {
+                    append(locked, file, result)?;
+                    env.checkpoint("between-undo-marks")?;
+                    self.completed.insert(program.link);
+                    self.persist()?;
+                }
+            }
             Step::ReleaseIndex(index) => {
                 let ChangeAction::ReleaseIndex {
                     before,
@@ -538,6 +681,53 @@ impl<'a> Restore<'a> {
             prior.check(path)?;
         }
         Ok(())
+    }
+}
+
+impl Program {
+    /// What the undo leaves, and what the update left.
+    fn states(&self) -> (FileState, FileState) {
+        let file = FileState::Artifact(Kind::File, self.reading.clone());
+        let link = FileState::Link(self.text.clone());
+        if self.to_file {
+            (file, link)
+        } else {
+            (link, file)
+        }
+    }
+
+    #[cfg(unix)]
+    fn apply(&self, dir: &Path) -> Result<(), String> {
+        let (prior, placed) = self.states();
+        let parent = files::parent_identity(&self.path)?;
+        let live = FileState::read(&self.path, Kind::File)?;
+        if !prior.matches(&live) {
+            if !placed.matches(&live) {
+                return Err(paths::error_at(&self.path, "changed after undo preflight"));
+            }
+            if self.to_file {
+                files::replace_link(
+                    &placement::saved(dir, self.file),
+                    &self.path,
+                    self.reading.digest.as_deref().expect("saved file digest"),
+                    self.reading.mode,
+                    &self.text,
+                )?;
+            } else {
+                restore_link(&self.path, &self.text, &live, &parent)?;
+            }
+        }
+        durable::parent(&self.path)?;
+        files::require_parent(&self.path, &parent)?;
+        prior.check(&self.path)
+    }
+
+    #[cfg(not(unix))]
+    fn apply(&self, _: &Path) -> Result<(), String> {
+        Err(paths::error_at(
+            &self.path,
+            "a module's app is not supported on this platform",
+        ))
     }
 }
 

@@ -467,6 +467,11 @@ entry of a broken list counts, also not the correct ones.
 has said nothing, and older services drop the member. `catalog.update` can't
 change the list: it stays until the module registers again.
 
+A module that has hooks but no tools still declares the `tool_provider` role,
+with an empty `tools` list. Runners call its hooks over a `tool_provider` route,
+and the service opens that route only to a module that provides the role. An
+empty list is valid, and nothing of the module then shows up among the tools.
+
 In Rust, build the list with `HookEntry` and `ModuleHooks` and pass it to
 `ModuleManifestBuilder::hooks`; the constructors refuse a wrong shape. In
 TypeScript, set `hooks` in the manifest; `SubcProvider.connect()` refuses a wrong
@@ -893,7 +898,10 @@ and `route_closed_crash_at_max_is_terminal` (`crates/subc-core/tests/forwarding.
 
 If the daemon itself dies, its next start ends every child recorded in the
 previous daemon's `live-children.json` that is still the same process before
-spawning new ones ([`data-model.md`](data-model.md) section 3).
+spawning new ones ([`data-model.md`](data-model.md) section 3). A recorded process
+that it can't make sure of isn't ended, and its module waits until it is gone. That
+happens on macOS when an update replaced the module's app meanwhile
+([macOS module privacy identity](macos-privacy-identity.md#signing-and-operator-visibility)).
 
 ## 7. Stopping, draining and swapping
 

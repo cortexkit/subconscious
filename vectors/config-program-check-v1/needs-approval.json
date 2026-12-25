@@ -6,7 +6,7 @@
         "module_id": "a",
         "stopped": {
           "code": "needs_approval",
-          "message": "Settings approval is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page."
+          "message": "Settings protection is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page."
         }
       }
     ],

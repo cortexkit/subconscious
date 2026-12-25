@@ -4,6 +4,8 @@ use super::*;
 mod handoff;
 #[path = "setup_desktop_bootstrap/inspected_network.rs"]
 mod inspected_network;
+#[path = "setup_desktop_bootstrap/proxy.rs"]
+mod proxy;
 
 const ENTRY: [&str; 3] = ["setup", "--stream", "--bootstrap-desktop"];
 

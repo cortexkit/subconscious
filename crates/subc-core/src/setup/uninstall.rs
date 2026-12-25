@@ -92,7 +92,9 @@ pub(super) fn component_retention_notes(
 ) -> Vec<String> {
     let paths = match component {
         Component::Callosum => callosum::owned_profiles(inventory)
-            .chain(std::iter::once(callosum::profile_path(binary_home)))
+            .chain(std::iter::once(
+                subc_daemon::config_gate::standard::device_profile(binary_home),
+            ))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|path| ("Connected Devices profile", path))
@@ -265,6 +267,13 @@ pub fn uninstall<R: CommandRunner>(
                     }
                 }
             }
+            #[cfg(unix)]
+            if remove_module_app(kind, &path, inventory, runner, &mut report)? {
+                if let Some(component) = component.filter(|_| !inventory.owns_path(kind, &path)) {
+                    super::release_notices::remove_for_program(inventory, component, &path)?;
+                }
+                continue;
+            }
             remove_owned_path(kind, &path, inventory, &mut report)?;
             if let Some(component) = component.filter(|_| !inventory.owns_path(kind, &path)) {
                 super::release_notices::remove_for_program(inventory, component, &path)?;
@@ -273,6 +282,7 @@ pub fn uninstall<R: CommandRunner>(
     }
 
     remove_desktop_launchers(inventory, &mut report)?;
+    super::apply::app_offer::forget_all(inventory);
 
     Ok(report)
 }
@@ -447,6 +457,49 @@ fn uninstall_extension(
 fn extension_retention_note(path: &Path) -> Option<String> {
     (!fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
         .then(|| format!("Chrome extension path left in place: {}", path.display()))
+}
+
+/// Remove a module's program that lies in an app: the link and the app. `false`
+/// if the program at `path` isn't in one.
+#[cfg(unix)]
+pub(super) fn remove_module_app(
+    kind: &str,
+    path: &Path,
+    inventory: &mut Inventory,
+    runner: &mut impl CommandRunner,
+    report: &mut UninstallReport,
+) -> Result<bool, String> {
+    let Some(installed) = super::app_bundle::linked_app(path) else {
+        return Ok(false);
+    };
+    if !inventory.owns_path(kind, path) {
+        return Ok(true);
+    }
+    let row = inventory
+        .entry_for_path(kind, path)
+        .cloned()
+        .unwrap_or_default();
+    let actual = install_journal::files::program_digest(path)?;
+    let changed = super::app_bundle::damage(path, &row)?
+        == Some(super::app_bundle::AppDamage::Changed)
+        || actual
+            .as_deref()
+            .zip(row["sha256"].as_str())
+            .is_some_and(|(actual, recorded)| actual != recorded);
+    if changed {
+        report.retained.push(format!(
+            "modified managed destination retained: {}",
+            installed.bundle.display()
+        ));
+        return Ok(true);
+    }
+    let transaction = inventory
+        .transaction()
+        .ok_or("removing a module's app requires an install transaction")?;
+    install_journal::program::remove(transaction.journal(), path, runner)?;
+    inventory.remove_owned_path(kind, path);
+    report.removed.extend([path.to_owned(), installed.bundle]);
+    Ok(true)
 }
 
 fn remove_owned_path(

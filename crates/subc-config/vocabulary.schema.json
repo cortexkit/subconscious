@@ -9,6 +9,7 @@
     "x-ck-layers": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["user", "workspace", "project"] } },
     "x-ck-bound": { "enum": ["raise_only", "lower_only", "subset_only"] },
     "x-ck-absent": { "enum": ["loosest"] },
+    "x-ck-guards": { "type": "boolean" },
     "x-ck-safety": {
       "type": "object",
       "minProperties": 1,

@@ -79,6 +79,33 @@ process can obtain Local Network permission and retain it across reruns. macOS n
 running, so a short-lived probe is never prompted and is not evidence that a
 module can't be granted.
 
+macOS takes the name in its question from the program's file name, or from the
+folder of the app around the program. A module can therefore come in an app with a
+readable name: `bin/<program>` in the data folder is then a relative link to
+`../apps/<module id>/<Name>.app/Contents/MacOS/<program>`. macOS takes the sentence
+in its question from the app's `Info.plist`, and stores the answer under the
+identifier of its signature. The
+[setup contract](setup-and-upgrade-contract.md#installation-destinations-path-and-ownership)
+says what setup checks.
+
+The supervisor starts the path in `bin/` as before, also at a restart, a swap and a
+start after an in-place upgrade. macOS finds the app through the link, and the
+resolved executable above is the file inside the app. A module that looks for a
+helper program in `bin/` looks beside the path it was started by: `argv[0]` or, on
+macOS, `_NSGetExecutablePath` (`std::env::current_exe` in Rust), without resolving
+links. `proc_pidpath` and a resolved path name the folder inside the app. Questions
+of the service to a person go on naming the path in `bin/`.
+
+When an update replaces the app's folder while the module runs,
+`supervisor.provenance` reports a mismatch, as after the replacement of a plain
+program. If the service then ends without stopping the module, for example in a
+crash, the next one doesn't start the module until the old process has ended,
+because two copies would work on the same data. macOS gives only a path for a
+running process, and that path is gone when the folder was replaced, so the service
+can't make sure what the process is and may not end it. `ck module list` and
+`ck module status` then say that the previous instance still runs, with its process
+number.
+
 Each confirmed spawn logs INFO with module_id and pid:
 `module spawned with own privacy identity (responsibility disclaimed)`.
 Refusals log WARN with their cause; the trampoline's stderr also enters the

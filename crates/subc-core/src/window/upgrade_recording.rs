@@ -521,6 +521,17 @@ impl Recording {
             return Ok(());
         }
         let target = paths::placement(&self.root, target)?;
+        self.prepare_placement(transaction, target, before, after, bundle)
+    }
+
+    fn prepare_placement(
+        &mut self,
+        transaction: &str,
+        target: PathBuf,
+        before: Option<&str>,
+        after: Option<&str>,
+        bundle: bool,
+    ) -> Result<(), String> {
         if before.is_none() && self.before.contains_key(&target) {
             return Err(paths::error_at(&target, "disappeared after backup capture"));
         }
@@ -561,7 +572,7 @@ impl Recording {
         let action = if bundle {
             Action::Bundle {
                 before: before.map(str::to_owned),
-                after: after.ok_or("cannot record removal of a bundle")?.into(),
+                after: after.unwrap_or(journal::REMOVED_BUNDLE).into(),
             }
         } else {
             Action::File {
@@ -597,10 +608,7 @@ impl Recording {
         if self.metadata.unbacked {
             return Ok(());
         }
-        let parent = target.parent().ok_or("link has no parent")?;
-        let parent = paths::canonical(parent)?;
-        let path = parent.join(target.file_name().ok_or("link has no name")?);
-        paths::in_domain(&self.root, &path)?;
+        let path = self.link_path(target)?;
         self.add(
             Some(transaction),
             ChangeAction::Symlink {
@@ -609,6 +617,49 @@ impl Recording {
                 after,
             },
         )
+    }
+
+    /// The place of a link itself, without following it.
+    #[cfg(unix)]
+    fn link_path(&self, target: &Path) -> Result<PathBuf, String> {
+        let parent = target.parent().ok_or("link has no parent")?;
+        let parent = paths::canonical(parent)?;
+        let path = parent.join(target.file_name().ok_or("link has no name")?);
+        paths::in_domain(&self.root, &path)?;
+        Ok(path)
+    }
+
+    /// Record the replacement of a module's program at `bin/<program>`, where
+    /// either side is a link to the program in an app or the digest of a plain
+    /// file. A plain file that comes or goes is a file step like any other, and
+    /// the link beside it a link step, so that an older `ck` can read both.
+    /// Undoing the two together never leaves the name empty.
+    #[cfg(unix)]
+    pub(crate) fn prepare_program(
+        &mut self,
+        transaction: &str,
+        target: &Path,
+        (link_before, file_before): (Option<PathBuf>, Option<&str>),
+        (link_after, file_after): (Option<PathBuf>, Option<&str>),
+    ) -> Result<(), String> {
+        if self.metadata.unbacked {
+            return Ok(());
+        }
+        let path = self.link_path(target)?;
+        let file_before = file_before.filter(|_| link_before.is_none());
+        if file_before.is_some() {
+            self.prepare_placement(transaction, path.clone(), file_before, None, false)?;
+        }
+        if link_before.is_some() || link_after.is_some() {
+            self.prepare_symlink(transaction, target, link_before, link_after)?;
+        }
+        if file_after.is_some() {
+            // Without this mark a new file would get no copy-free step, but a
+            // note that only a file step can undo together with a link.
+            self.binaries.insert(path.clone());
+            self.prepare_placement(transaction, path, None, file_after, false)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn complete_transaction(

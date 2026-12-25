@@ -1,4 +1,5 @@
 use super::*;
+use crate::setup::app_bundle;
 use crate::setup::install_journal::{
     activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind,
 };
@@ -6,7 +7,7 @@ use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode, SetupChec
 
 /// A stop seen before entering the durable commit sends the transaction through
 /// undo. A transaction already committing finishes, then the run stops.
-fn check_stop(stopping: &dyn Fn() -> bool) -> Result<(), String> {
+pub(super) fn check_stop(stopping: &dyn Fn() -> bool) -> Result<(), String> {
     if stopping() {
         Err("setup was stopped".into())
     } else {
@@ -89,17 +90,31 @@ impl SetupBackend {
         plan: &SetupPlan,
         request: &SetupRequest,
     ) -> Result<crate::setup::prompt::PromptSnapshot, String> {
-        let snapshot = crate::setup::prompt::PromptSnapshot::capture(
+        let snapshot = self.prompt_snapshot()?;
+        self.print_dry_run(plan)?;
+        self.print_proposed_diffs(plan, request)?;
+        self.inventory.release_lock();
+        Ok(snapshot)
+    }
+
+    /// The files that must stay the same while a question is open.
+    pub(super) fn prompt_snapshot(&self) -> Result<crate::setup::prompt::PromptSnapshot, String> {
+        crate::setup::prompt::PromptSnapshot::capture(
             self.inventory.manifest(),
             [
                 self.paths.config_path.clone(),
                 self.paths.runtime_paths.definition.clone(),
             ],
-        )?;
-        self.print_dry_run(plan)?;
-        self.print_proposed_diffs(plan, request)?;
-        self.inventory.release_lock();
-        Ok(snapshot)
+        )
+    }
+
+    /// Take the install lock again after [`begin_question`](Self::begin_question).
+    #[doc(hidden)]
+    pub fn end_question(
+        &mut self,
+        snapshot: crate::setup::prompt::PromptSnapshot,
+    ) -> Result<(), String> {
+        self.retake_confirmation_lock(Some(snapshot))
     }
 
     #[doc(hidden)]
@@ -217,8 +232,14 @@ impl SetupBackend {
         if removals.is_empty() {
             return None;
         }
+        // With settings protection on there is no rescan to look at. The person
+        // approves exactly this removal, and the service judges its plan.
+        let approved = self.protection_is_on();
         self.check_removal_binaries(&removals)
-            .and_then(|()| self.preview_removal_rescan(&removals))
+            .and_then(|()| match approved {
+                true => Ok(false),
+                false => self.preview_removal_rescan(&removals),
+            })
             .err()
             .map(|reason| PlanOutcome::Refusal { reason })
     }
@@ -237,15 +258,19 @@ impl SetupBackend {
                 if entries.peek().is_none() {
                     continue;
                 }
-                if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                let program = app_bundle::program_file(&path);
+                if !fs::symlink_metadata(&program).is_ok_and(|metadata| metadata.is_file()) {
                     return Err(text::removal_binary_refusal(
                         &path,
                         "it is missing or is not a regular file",
                     ));
                 }
-                let digest = components::digest_file(&path)
+                let digest = components::digest_file(&program)
                     .map_err(|_| text::removal_binary_refusal(&path, "it could not be read"))?;
-                if !entries.all(|entry| entry["sha256"].as_str() == Some(digest.as_str())) {
+                if !entries.all(|entry| {
+                    entry["sha256"].as_str() == Some(digest.as_str())
+                        && matches!(app_bundle::damage(&path, entry), Ok(None))
+                }) {
                     return Err(text::removal_binary_refusal(
                         &path,
                         "it does not match the recorded program file",
@@ -320,6 +345,21 @@ impl SetupBackend {
                 operation.component().unwrap_or(Component::Core)
             };
             groups.entry(component).or_default().push(operation.clone());
+        }
+        if !uninstall && self.protection_is_on() {
+            return self.execute_with_approval(
+                plan,
+                approved::Work {
+                    groups,
+                    removals,
+                    message_plane: message_plane.into_iter().cloned().collect(),
+                    monitor: monitor.cloned(),
+                    local_mcp,
+                },
+                removal_notes,
+                &mut vault_ready,
+                choice,
+            );
         }
         if removals.is_empty() {
             self.prepare_apply(plan)?;
@@ -546,26 +586,9 @@ impl SetupBackend {
                 return Err(error);
             }
             self.inventory.commit_transaction(&mut recovery)?;
-            if let Some(sentence) = self.app_needs_newer_system.take() {
-                // Continue checks the app that the list names, and that one
-                // isn't here.
-                super::super::first_app::discard(&self.paths.data_dir);
-                self.active_part = None;
-                super::super::presentation::app_needs_newer_system(sentence);
-                continue;
-            }
-            self.keep_first_app();
-            let left = component == Component::AlfonsoDesktop && self.finish_continued_app();
-            if let Some(choice) = &mut choice {
-                if installs_program {
-                    choice.installed.insert(component);
-                }
-            }
-            if left {
-                super::super::presentation::done(component, "not changed");
-                self.active_part = None;
-            } else {
-                self.complete_part(component, &subplan.operations);
+            let kept = self.finish_part(component, &subplan.operations);
+            if let Some(choice) = choice.as_mut().filter(|_| kept && installs_program) {
+                choice.installed.insert(component);
             }
         }
         check_stop(stopping)?;
@@ -578,6 +601,73 @@ impl SetupBackend {
             super::super::install_journal::crash_hook("before-bus-monitoring");
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
+        self.check_unchanged(unchanged)?;
+        if local_mcp {
+            check_stop(stopping)?;
+            self.install_local_mcp();
+        }
+        if publication
+            && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
+        {
+            super::super::index_publication::prune(self.inventory.manifest());
+        }
+        if uninstall && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
+        {
+            super::super::index_publication::remove_after_uninstall(self.inventory.manifest())?;
+            self.forget_waiting_app();
+        }
+        Ok(())
+    }
+
+    /// The same work while settings protection is on, with what belongs around
+    /// it in either case.
+    fn execute_with_approval(
+        &mut self,
+        plan: &SetupPlan,
+        work: approved::Work,
+        removal_notes: &mut Vec<String>,
+        vault_ready: &mut dyn FnMut() -> Result<(), String>,
+        choice: Option<&mut ChoiceApply<'_>>,
+    ) -> Result<(), String> {
+        let unchanged = plan
+            .validation
+            .iter()
+            .copied()
+            .filter(|component| !work.groups.contains_key(component))
+            .collect();
+        self.execute_approved(plan, work, unchanged, removal_notes, vault_ready, choice)?;
+        if super::super::install_lock::InstallHold::is_held(self.inventory.manifest()) {
+            super::super::index_publication::prune(self.inventory.manifest());
+        }
+        Ok(())
+    }
+
+    /// Say how a part ended whose transaction has committed. Returns whether it
+    /// is installed.
+    pub(super) fn finish_part(
+        &mut self,
+        component: Component,
+        operations: &[SetupOperation],
+    ) -> bool {
+        if let Some(sentence) = self.app_needs_newer_system.take() {
+            // Continue checks the app that the list names, and that one
+            // isn't here.
+            super::super::first_app::discard(&self.paths.data_dir);
+            self.active_part = None;
+            super::super::presentation::app_needs_newer_system(sentence);
+            return false;
+        }
+        self.keep_first_app();
+        if component == Component::AlfonsoDesktop && self.finish_continued_app() {
+            super::super::presentation::done(component, "not changed");
+            self.active_part = None;
+        } else {
+            self.complete_part(component, operations);
+        }
+        true
+    }
+
+    pub(super) fn check_unchanged(&mut self, unchanged: Vec<Component>) -> Result<(), String> {
         if !unchanged.is_empty() {
             for &component in &unchanged {
                 super::super::presentation::working(component, "checking");
@@ -604,20 +694,6 @@ impl SetupBackend {
             for component in unchanged {
                 self.complete_unchanged_part(component);
             }
-        }
-        if local_mcp {
-            check_stop(stopping)?;
-            self.install_local_mcp();
-        }
-        if publication
-            && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
-        {
-            super::super::index_publication::prune(self.inventory.manifest());
-        }
-        if uninstall && super::super::install_lock::InstallHold::is_held(self.inventory.manifest())
-        {
-            super::super::index_publication::remove_after_uninstall(self.inventory.manifest())?;
-            self.forget_waiting_app();
         }
         Ok(())
     }
@@ -724,7 +800,7 @@ impl SetupBackend {
         }
     }
 
-    fn publish_observed_index(&mut self) -> Result<(), String> {
+    pub(super) fn publish_observed_index(&mut self) -> Result<(), String> {
         if let Some(index) = self.artifacts.observed_index() {
             super::super::index_publication::publish(&mut self.inventory, index)?;
         }
@@ -765,7 +841,7 @@ impl SetupBackend {
         clear_stopped_marker(&self.paths.data_dir)
     }
 
-    fn prefetch_install_transactions(
+    pub(super) fn prefetch_install_transactions(
         &mut self,
         groups: &BTreeMap<Component, Vec<SetupOperation>>,
         stopping: &dyn Fn() -> bool,
@@ -845,6 +921,15 @@ impl SetupBackend {
         self.inventory
             .commit_transaction(&mut recovery)
             .map_err(|error| format!("{error}; rerun `ck setup` to finish or undo the removal"))?;
+        self.note_removals(removals, notes);
+        Ok(())
+    }
+
+    pub(super) fn note_removals(
+        &mut self,
+        removals: &BTreeSet<Component>,
+        notes: &mut Vec<String>,
+    ) {
         for &component in removals {
             self.complete_part(component, &[SetupOperation::RemoveComponent { component }]);
             let name = super::super::presentation::part_name(component);
@@ -859,7 +944,6 @@ impl SetupBackend {
                 &self.inventory,
             ));
         }
-        Ok(())
     }
 
     pub(super) fn observe_local_mcp(
@@ -940,17 +1024,22 @@ impl SetupBackend {
                     line: "Local MCP servers: your existing adapter was left unchanged.".into(),
                 },
             ),
-            Err(reason) => {
-                let line = local_mcp::failure_note(&reason);
-                presentation::emit_with_stream(
-                    presentation::SetupEvent::Notice { line },
-                    presentation::SetupEvent::Notice {
-                        line: "Local MCP servers couldn't be added. See the log, then try again."
-                            .into(),
-                    },
-                );
-            }
+            Err(reason) => self.local_mcp_failed(&reason),
         }
+    }
+
+    pub(super) fn local_mcp_failed(&mut self, reason: &str) {
+        use super::super::{local_mcp, presentation};
+
+        self.unfinished = true;
+        presentation::emit_with_stream(
+            presentation::SetupEvent::Notice {
+                line: local_mcp::failure_note(reason),
+            },
+            presentation::SetupEvent::Notice {
+                line: "Local MCP servers couldn't be added. See the log, then try again.".into(),
+            },
+        );
     }
 
     fn stop_removed_module(
@@ -1022,7 +1111,7 @@ impl SetupBackend {
         journal.done(step)
     }
 
-    fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
+    pub(super) fn remove_component_binaries(&mut self, component: Component) -> Result<(), String> {
         if component == Component::AlfonsoDesktop {
             return super::super::uninstall::remove_desktop(
                 &mut self.inventory,
@@ -1037,10 +1126,21 @@ impl SetupBackend {
             let owned =
                 components::OWNED_BINARY_KINDS.map(|kind| self.inventory.owns_path(kind, &path));
             if owned.iter().any(|&owned| owned) {
-                self.inventory
+                let transaction = self
+                    .inventory
                     .transaction()
-                    .expect("open removal transaction")
-                    .remove(&path)?;
+                    .expect("open removal transaction");
+                #[cfg(unix)]
+                let app = crate::setup::install_journal::program::remove(
+                    transaction.journal(),
+                    &path,
+                    &mut self.runner,
+                )?;
+                #[cfg(not(unix))]
+                let app = false;
+                if !app {
+                    transaction.remove(&path)?;
+                }
                 #[cfg(feature = "test-support")]
                 crate::setup::install_journal::crash_hook("removal-file-removed");
                 super::super::release_notices::remove_for_program(
@@ -1071,7 +1171,7 @@ impl SetupBackend {
         Ok(())
     }
 
-    fn apply_message_plane_step(
+    pub(super) fn apply_message_plane_step(
         &mut self,
         operation: &SetupOperation,
         stopping: &dyn Fn() -> bool,
@@ -1091,7 +1191,7 @@ impl SetupBackend {
         self.inventory.commit_transaction(&mut FileRecovery)
     }
 
-    fn monitor_nats_after_commit(
+    pub(super) fn monitor_nats_after_commit(
         &mut self,
         target: &bus_monitoring::BusTarget,
         tool: &mut impl bus_monitoring::ConfTool,
@@ -1157,7 +1257,7 @@ impl SetupBackend {
         transaction.journal().done(index)
     }
 
-    fn verify_transaction(
+    pub(super) fn verify_transaction(
         &mut self,
         component: Component,
         uninstall: bool,
@@ -1400,7 +1500,11 @@ impl SetupBackend {
         journal.done_with_build(index, reported_build)
     }
 
-    fn module_target(&self, component: Component, module: &str) -> Result<PathBuf, String> {
+    pub(super) fn module_target(
+        &self,
+        component: Component,
+        module: &str,
+    ) -> Result<PathBuf, String> {
         components::component_binary_paths(component, &self.paths.binary_home)
             .into_iter()
             .next()
@@ -1449,9 +1553,9 @@ fn clear_stopped_marker(root: &Path) -> Result<(), String> {
     }
 }
 
-fn module_image_build(target: &Path) -> Result<Build, String> {
+pub(super) fn module_image_build(target: &Path) -> Result<Build, String> {
     Ok(Build::Image {
-        sha256: files::digest(target)?
+        sha256: files::program_digest(target)?
             .ok_or_else(|| format!("module executable {} is missing", target.display()))?,
     })
 }

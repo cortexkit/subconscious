@@ -22,7 +22,9 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
     if is_bare_setup(request) {
         return Component::ALL
             .into_iter()
-            .filter(|component| request.first_install || *component != Component::AlfonsoDesktop)
+            .filter(|component| {
+                request.first_install || request.with_app || *component != Component::AlfonsoDesktop
+            })
             .collect();
     }
     needs_closure(

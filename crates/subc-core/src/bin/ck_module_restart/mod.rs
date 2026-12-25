@@ -121,7 +121,7 @@ mod tests {
         ]});
         assert!(runs(&list, "aft"));
         assert!(!runs(&list, "insula") && !runs(&list, "other"));
-        let why = "Settings approval is on, and the file isn't approved.";
+        let why = "Settings protection is on, and the file isn't approved.";
         assert_eq!(
             sentence("aft", &format!("config_gated — {why}"), true),
             format!(

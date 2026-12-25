@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::setup::release_index;
+use crate::setup::{proxy, release_index};
 
 use super::{
     auth::{Login, WARN_BEFORE_CLAUDE_PLAN},
@@ -90,6 +90,12 @@ pub(super) trait Host {
 
     fn node_dist(&self) -> String {
         NODE_DIST.into()
+    }
+
+    /// The proxy from the computer's network settings, as variables. Empty without
+    /// one, and if the variables name a proxy already.
+    fn proxy_variables(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
     }
 
     fn waiting(&self) {
@@ -207,6 +213,10 @@ impl Host for System {
         )
     }
 
+    fn proxy_variables(&self) -> Vec<(&'static str, String)> {
+        proxy::variables_for_children()
+    }
+
     fn node_dist(&self) -> String {
         #[cfg(feature = "test-support")]
         if let Ok(base) = env::var("CK_NODE_DIST_URL") {
@@ -281,6 +291,13 @@ impl Children {
             .any(|(key, _)| children.matches(key, NODE_COMPUTER_LIST))
         {
             children.base.push((NODE_COMPUTER_LIST.into(), "1".into()));
+        }
+        // npm and the agent read a proxy from the variables only.
+        for (name, value) in host.proxy_variables() {
+            children
+                .base
+                .retain(|(key, _)| !key.eq_ignore_ascii_case(name));
+            children.base.push((name.into(), value.into()));
         }
         children
     }

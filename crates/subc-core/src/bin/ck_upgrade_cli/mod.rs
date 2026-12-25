@@ -92,7 +92,7 @@ async fn upgrade_catalog(
 
 pub(super) fn help() -> String {
     format!(
-        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints the update report that the service reads."
+        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints the update report that the service reads.\n  The service also runs ck upgrade --clean-up. It deletes the old programs of an\n  update once the new version has run well for a day."
     )
 }
 
@@ -138,7 +138,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         return Ok(Command::UpgradeShow(Show::Last));
     }
     if let Some((flag, args)) = tail.split_first() {
-        if flag.as_encoded_bytes().starts_with(b"--record-") {
+        if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
             return record::parse(flag, args).map(Command::UpgradeRecord);
         }
     }

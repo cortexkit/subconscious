@@ -5,7 +5,8 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 
 use super::{
-    journal::{durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    journal::{self, durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    sweep::{closed_by_sweep, EXPIRED},
     update::{ChangeAction, ChangeState, UpdateMetadata},
     RevertResult, Windows,
 };
@@ -258,6 +259,28 @@ impl Windows {
         })
     }
 
+    /// Why the newest update can't be undone any more, if CortexKit itself has
+    /// deleted what an undo would put back.
+    fn copies_deleted(&self) -> Option<String> {
+        let newest = self.ensure_readable().ok()?.into_iter().flatten().next()?;
+        if !matches!(
+            newest.state(Owner::liveness),
+            State::Kept | State::Abandoned
+        ) {
+            return None;
+        }
+        let directory = journal::dir(&self.root, &newest.id).ok()?;
+        let metadata = UpdateMetadata::read(&directory).ok().flatten()?;
+        let since = if metadata.close_reason.as_deref() == Some(EXPIRED) {
+            "it is more than a week old"
+        } else {
+            "the new version has run well for a day"
+        };
+        closed_by_sweep(&metadata).then(|| {
+            format!("The last update can no longer be undone: {since}, so CortexKit has deleted the old programs.")
+        })
+    }
+
     pub(crate) fn undo_offered_update(&self, id: &str) -> RevertResult {
         let candidate = self.undo_candidates().and_then(|candidates| {
             candidates
@@ -345,8 +368,15 @@ impl UndoReport {
                 return self.keep_app_as_it_is(&root, &version, !candidates.is_empty());
             }
         }
-        let (Some(windows), Some(newest)) = (windows, candidates.first()) else {
-            self.refuse("none_open", "No open update.".into());
+        let (Some(windows), Some(newest)) = (&windows, candidates.first()) else {
+            let deleted = windows
+                .as_ref()
+                .filter(|_| matches!(self.action, UndoAction::Undo))
+                .and_then(Windows::copies_deleted);
+            self.refuse(
+                "none_open",
+                deleted.unwrap_or_else(|| "No open update.".into()),
+            );
             return Ok(());
         };
         self.updates.push(newest.summary());
@@ -356,18 +386,17 @@ impl UndoReport {
                 require_installer_idle(windows.root())?;
                 let result = windows.undo_revert(newest, in_place, &mut self.restored);
                 if result.exit() != 0 {
+                    // The clean-up can come first until the undo has its lock.
+                    let message = windows.copies_deleted().or(result.report.message);
                     self.refuse(
                         "refused",
-                        result
-                            .report
-                            .message
-                            .unwrap_or_else(|| "Could not undo the update.".into()),
+                        message.unwrap_or_else(|| "Could not undo the update.".into()),
                     );
                 } else {
                     self.message = result.report.message;
                 }
             }
-            UndoAction::Forget => self.forget(&windows, newest, confirm_forget)?,
+            UndoAction::Forget => self.forget(windows, newest, confirm_forget)?,
             UndoAction::List => unreachable!(),
         }
         Ok(())

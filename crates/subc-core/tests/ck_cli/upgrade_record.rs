@@ -65,6 +65,7 @@ fn upgrade_record_hidden_help_and_usage_errors() {
         &["--check", "--dry-run"],
         &["--record-begin", "Title"],
         &["--record-current", "--check"],
+        &["--clean-up", "--check"],
         &["--record-current", "--record-end"],
         &[
             "--record-step",

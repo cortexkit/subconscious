@@ -17,6 +17,7 @@ use crate::setup::{
     waiting_app, SystemUpgradeBackend, UpgradeExecutionBackend as _, UpgradeExecutionFailure,
     UpgradeExecutionReport, UpgradePlan,
 };
+use crate::window::sweep::DAY_MS;
 
 const APP: &str = Component::AlfonsoDesktop.label();
 
@@ -57,11 +58,12 @@ impl Outcome {
         }
     }
 
-    /// The backup under `update_id` lasts for 24 hours from `finished_ms`.
+    /// The backup under `update_id` stays until the new version has run well for a
+    /// day, so an undo is possible for at least a day after `finished_ms`.
     pub fn with_undo(mut self, update_id: Option<String>, finished_ms: Option<u64>) -> Self {
         self.undo = update_id.zip(finished_ms).map(|(update_id, at)| Undo {
             update_id,
-            available_until_ms: at.saturating_add(24 * 60 * 60 * 1000),
+            available_until_ms: at.saturating_add(DAY_MS),
         });
         self
     }

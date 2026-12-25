@@ -1317,6 +1317,51 @@ async fn a_module_update_and_its_undo() {
     assert_serves(&rig.facts("aft").await, "1.1.0");
 }
 
+/// Nobody runs a command after the update: the service looks how the new version
+/// does and deletes the old one after a day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn the_service_deletes_the_old_programs_of_an_update() {
+    let rig = Rig::new(&Extra::default());
+    rig.start().await;
+    rig.wait_recognised().await;
+    rig.stamp().await;
+    rig.wait_recognised().await;
+    rig.publish(vec![update("ck-aft", "1.1.0", "none")]);
+    let (exit, text) = rig.ck(&["upgrade", "--backup"]);
+    assert_eq!(exit, 0, "{text}");
+    let update = fs::read_dir(rig.data().join("windows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("saved").is_dir())
+        .unwrap();
+    let record = update.join("update.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap();
+    let until = async |done: &dyn Fn() -> bool, what: &str| {
+        let deadline = Instant::now() + LIMIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}: {}", read());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    step("the service starts again, and looks");
+    rig.stack("stop");
+    rig.stack("start");
+    until(&|| read()["seen_running_ms"].is_u64(), "nobody looked").await;
+    assert!(update.join("saved").is_dir());
+    step("the new version has run well for a day");
+    rig.stack("stop");
+    let mut seen = read();
+    seen["health"]["aft"]["healthy_ms"] = json!(24 * 60 * 60 * 1000);
+    fs::write(&record, seen.to_string()).unwrap();
+    rig.stack("start");
+    until(&|| !update.join("saved").exists(), "nobody cleaned up").await;
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 2, "{text}");
+    assert!(text.contains("has run well for a day, so CortexKit has deleted the old programs"));
+}
+
 /// `ck upgrade` asks the service before it stops anything. The module that the
 /// service can't check keeps running, and the other one is updated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

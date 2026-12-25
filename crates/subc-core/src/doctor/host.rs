@@ -388,7 +388,7 @@ impl DoctorHost for SystemHost {
         }
         Windows::at(&root, None)
             .map_err(|error| error.message)?
-            .sweep(PROBE_BUDGET)
+            .sweep(PROBE_BUDGET, false)
     }
 
     fn windows(&self) -> WindowScan {

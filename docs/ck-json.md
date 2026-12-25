@@ -1359,7 +1359,7 @@ codes and phases can come later; ignore what you don't know.
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
@@ -1932,7 +1932,8 @@ was installed in the meantime, `undo` succeeds with neither member and changes
 nothing.
 
 Exit 0 means success (`error:null`); exit 2 means refusal. `none_open`
-means there is no open update to undo or forget; `refused` covers other
+means there is no open update to undo or forget. If CortexKit has already
+deleted the old programs of the newest update, `message` says so. `refused` covers other
 failures, including an interrupted undo. Check `restored` for any paths
 reported before a failure. Neither JSON mode nor a flag bypasses
 confirmation. Prompts and diagnostics stay off stdout. Usage errors are

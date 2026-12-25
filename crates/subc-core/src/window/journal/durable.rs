@@ -128,7 +128,9 @@ pub fn remove(path: &Path) -> Result<(), String> {
     remove_inner(path, false)
 }
 
-/// Remove a disposable saved copy even if its recorded mode is read-only.
+/// Remove a disposable saved copy even if its recorded mode is read-only. What
+/// can't be removed stays, for example a file that is open on Windows, and the
+/// rest still goes. The error is the first one.
 pub(crate) fn remove_artifact(path: &Path) -> Result<(), String> {
     remove_inner(path, true)
 }
@@ -149,9 +151,18 @@ fn remove_inner(path: &Path, artifact: bool) -> Result<(), String> {
                     .map_err(|error| error_at(path, error))?;
             }
         }
+        let mut left = None;
         for entry in fs::read_dir(path).map_err(|error| error_at(path, error))? {
             let entry = entry.map_err(|error| error_at(path, error))?;
-            remove_inner(&entry.path(), artifact)?;
+            match remove_inner(&entry.path(), artifact) {
+                Err(error) if artifact => {
+                    left.get_or_insert(error);
+                }
+                removed => removed?,
+            }
+        }
+        if let Some(error) = left {
+            return Err(error);
         }
         fs::remove_dir(path).map_err(|error| error_at(path, error))?;
     } else {

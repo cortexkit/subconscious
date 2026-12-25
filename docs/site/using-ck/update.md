@@ -32,4 +32,4 @@ ck upgrade
 Back up before upgrading? It takes about <size>. [Y/n]
 ```
 
-Press Enter to take it. If an update damages something, support can bring the state from before it back with this backup. To answer in advance, add `--backup` or `--no-backup`.
+Press Enter to take it. If an update damages something, support can bring the state from before it back with this backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself. To answer in advance, add `--backup` or `--no-backup`.

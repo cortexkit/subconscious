@@ -1282,7 +1282,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     status: Health::Unhealthy,
                     sampled_ms: NOW,
                     first_unhealthy_ms: Some(NOW),
-                    healthy_since_ms: None,
+                    healthy_ms: 0,
                 },
             );
             metadata.changes.push(Change {

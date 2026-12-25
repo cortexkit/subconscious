@@ -974,6 +974,28 @@ If the list can't be kept, the report doesn't change and the debug log says why.
 The pointer is placed in one step, without the install journal: a check that is
 cut off leaves no list or a complete one, and nothing to recover.
 
+### Old programs that the service deletes
+
+An update keeps the programs that it replaced, and copies of the databases that
+it changed, so that it can be undone until the new version has run well for a
+day. With every update check, also one that failed or found nothing, the service
+runs `ck upgrade --clean-up`, which deletes the copies that have become useless.
+It has its own argument because `--check` changes nothing in the installation.
+
+Each run looks at the health of the modules that the update changed. The time
+between two looks counts for a module if both found it healthy, and at most ten
+minutes of it, so time asleep or switched off doesn't count. The copies go once
+every one of these modules has 24 hours. For a module that is off or doesn't get
+well, they go a week after the update, if the service was seen running for 24
+hours since then. `ck upgrade` and `ck doctor` look, too.
+
+The clean-up takes `installer.lock` without waiting. While a setup, an update or
+an undo has it, or while a transaction is unfinished, it does nothing. An update
+that hasn't finished or is being undone keeps its copies. A file that Windows
+can't delete because it is open stays for the next run. The command prints
+nothing; what it deleted is in a log in setup's log folder, one line for each
+update.
+
 ## Update runs
 
 Every applying `ck upgrade` is a run with a file of its own,
@@ -1007,7 +1029,7 @@ An update can also stop between two parts. Then no journal is open, every part i
 complete, and only the record for `ck upgrade --undo` is unfinished. The next
 applying `ck upgrade` completes that record, under `installer.lock` and only if
 the process that wrote it is proven gone by its id and start time. The record
-keeps its copies and gets its own 24 hours, so undoing the newer update and then
+keeps its copies and gets a day of its own, so undoing the newer update and then
 this one leads back to the start. A half-finished undo still refuses, and so does
 an unfinished record that a placement script wrote with `--record-begin`: it has
 no install journal that could tell whether its last step was completed. The [stream](ck-json.md#updates) and the

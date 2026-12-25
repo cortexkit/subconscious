@@ -783,7 +783,7 @@ impl Recording {
             super::update::Observation {
                 status: super::update::Health::Unhealthy,
                 sampled_ms: now,
-                healthy_since_ms: None,
+                healthy_ms: 0,
                 first_unhealthy_ms: Some(now),
             },
         );

@@ -84,7 +84,8 @@ impl Phase {
         match self {
             Self::Download(1) => "Downloading 1 part.".into(),
             Self::Download(count) => format!("Downloading {count} parts."),
-            Self::Backup => "Saving a backup, so that you can go back for 24 hours.".into(),
+            Self::Backup => "Saving a backup, so that you can go back until the new version has run well for a day."
+                    .into(),
             Self::Install => "Installing.".into(),
             Self::Restart => "CortexKit restarts now. Your chats wait until it's back.".into(),
             Self::Check => "Checking that every part works.".into(),

@@ -20,7 +20,7 @@ When you run `ck upgrade`, it first asks whether to take a backup:
 Back up before upgrading? It takes about <size>. [Y/n]
 ```
 
-The answer is yes unless you type `n`. If there isn't enough free disk space for the backup (CortexKit keeps 1 GiB free), it asks instead whether to upgrade without a backup; the answer is no unless you type `y`. You can answer in advance with `--backup` or `--no-backup`. Without a terminal, `ck upgrade` takes a backup when it fits and otherwise stops and tells you to run `ck upgrade --no-backup`. If an update damages something, support can bring the state from before it back with the backup.
+The answer is yes unless you type `n`. If there isn't enough free disk space for the backup (CortexKit keeps 1 GiB free), it asks instead whether to upgrade without a backup; the answer is no unless you type `y`. You can answer in advance with `--backup` or `--no-backup`. Without a terminal, `ck upgrade` takes a backup when it fits and otherwise stops and tells you to run `ck upgrade --no-backup`. If an update damages something, support can bring the state from before it back with the backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself.
 
 Then it updates the parts in this order: the service, then the modules, then `ck` itself. For each one, it:
 

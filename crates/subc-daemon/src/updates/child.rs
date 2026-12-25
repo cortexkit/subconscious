@@ -9,9 +9,11 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::{self, Instant};
-use tracing::warn;
+use tracing::{debug, warn};
 
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(120);
+/// The next run goes on with what one that was stopped has left.
+const CLEAN_UP_DEADLINE: Duration = Duration::from_secs(120);
 pub(super) const STDOUT_CAP: u64 = 1024 * 1024;
 
 /// Where this install's `ck` can be, the current place first. The installer and
@@ -85,6 +87,25 @@ pub(super) async fn run_check(
         }
         serde_json::from_slice(&bytes).map_err(|_| CheckFailure::Unreadable)
     }))
+}
+
+/// Let `ck` delete the old programs of updates that have run well for a day. It
+/// tries again at the next check, so a failure is no more than a note in the log.
+/// `None` means shutdown.
+///
+/// It gets no `--subc`: `ck` cleans up its own installation, and looks for the
+/// service that belongs to it.
+pub(super) async fn run_clean_up(
+    ck: Option<&Path>,
+    stopped: &mut oneshot::Receiver<()>,
+) -> Option<()> {
+    let args = ["upgrade", "--clean-up"].map(OsString::from);
+    match run_ck(ck, &args, CLEAN_UP_DEADLINE, stopped).await? {
+        Ok((_, status)) if status.success() => {}
+        // An older `ck` doesn't know the argument.
+        failed => debug!(?failed, "the old programs of updates weren't cleaned up"),
+    }
+    Some(())
 }
 
 /// Run the installed `ck` and read what it prints, for at most `limit`.

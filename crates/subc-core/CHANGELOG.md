@@ -6,6 +6,12 @@
 - Windows: after a setup or an update in a window that runs as administrator, `ck upgrade` waits for Alfonso as usual, `ck doctor` can call its helper, and an update can be taken back. Windows gives such files to the administrators, and `ck` refused them as somebody else's.
 - Setup and updates no longer fail because some other module is off and its settings have changed. They said `module_review_unavailable`, although they had nothing to do with that module. If setup changes a module that is off itself, it still stops, and now says so in words.
 - `ck config plan` works while a module with changed settings is off. It shows the other changes and says which module's settings wait, for example: "Chat Views is off, so its changed settings wait until it runs again. Start it with: ck module start occipital". It also says when there is nothing else to approve.
+- CortexKit deletes the old programs and the backup of an update by itself once the new version has run well for a day (with `subc-daemon` 0.74.1). They stayed until somebody ran `ck upgrade` or `ck doctor` again, about 600 MB for each update. What was deleted is in a log in setup's log folder.
+- "A day" is time in which the updated parts were seen running well. A computer that was asleep or switched off no longer loses the way back before the new version has run, and one that is switched off every evening gets to its day as well. If a part is off or not well, the copies go after a week in which CortexKit ran for at least a day.
+- The update says that you can go back until the new version has run well for a day. It said 24 hours.
+- When the old programs are already deleted, an undo says that and why. It said "No open update."
+- Windows: when a saved file is still open, the others are deleted all the same, and this one the next time.
+- New argument for the service: `ck upgrade --clean-up`.
 
 ## 0.25.39
 

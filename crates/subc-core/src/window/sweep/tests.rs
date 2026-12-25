@@ -1,4 +1,4 @@
-use std::{cell::Cell, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use cortexkit_test_support::ScratchDir;
 
@@ -8,6 +8,8 @@ use crate::window::journal::{Record, Step};
 const HOUR: u64 = DAY_MS / 24;
 const START: u64 = 1_700_000_000_000;
 const LOW: u64 = 4 << 30;
+/// How often the service looks.
+const LOOK: u64 = HOUR / 6;
 
 struct Fixture {
     _scratch: ScratchDir,
@@ -52,9 +54,46 @@ impl Fixture {
         &self,
         now: u64,
         free: impl FnMut() -> Option<u64>,
-        health: impl FnOnce() -> Roster,
+        health: impl FnOnce() -> Option<Roster>,
     ) -> SweepReport {
-        self.windows.sweep_with(|| now, free, health).unwrap()
+        self.look(now, now, free, false, health())
+    }
+
+    fn look(
+        &self,
+        now: u64,
+        uptime_ms: u64,
+        free: impl FnMut() -> Option<u64>,
+        unasked: bool,
+        roster: Option<Roster>,
+    ) -> SweepReport {
+        let look = Look {
+            boot: Some("this one".into()),
+            uptime_ms,
+        };
+        let seen = Seen {
+            look,
+            roster,
+            unasked,
+        };
+        self.windows.sweep_with(|| now, free, seen).unwrap()
+    }
+
+    /// The looks of the service from `from` until just before `to`.
+    fn watch(&self, from: u64, to: u64, health: impl Fn() -> Option<Roster>) {
+        for now in (from..to).step_by(LOOK as usize) {
+            self.look(now, now, || None, true, health());
+        }
+    }
+
+    fn change(&self, id: &str, change: impl FnOnce(&mut UpdateMetadata)) {
+        let mut meta = self.meta(id);
+        change(&mut meta);
+        meta.write(&self.directory(id)).unwrap();
+    }
+
+    fn healthy_ms(&self, id: &str, module: &str) -> u64 {
+        self.meta(id).health[module].healthy_ms
     }
 
     fn assert_open(&self, id: &str) {
@@ -77,11 +116,14 @@ impl Fixture {
     }
 }
 
-fn roster(entries: &[(&str, Health)]) -> Roster {
-    entries
-        .iter()
-        .map(|(name, status)| ((*name).into(), *status))
-        .collect()
+fn roster(entries: &[(&str, Health)]) -> Option<Roster> {
+    let rows = entries.iter();
+    Some(rows.map(|(name, at)| ((*name).into(), *at)).collect())
+}
+
+/// The service doesn't answer.
+fn offline() -> Option<Roster> {
+    None
 }
 
 /// An undo that ended before it changed a file leaves the update as it was, and
@@ -96,9 +138,10 @@ fn an_update_with_an_undo_that_changed_nothing_closes_and_loses_its_copies() {
         .unwrap()
         .append(Record::RevertStart { owner })
         .unwrap();
-    f.run(START + WEEK_MS - 1, || None, Roster::new);
+    f.change(&id, |meta| meta.seen_running_ms = DAY_MS);
+    f.run(START + WEEK_MS - 1, || None, offline);
     f.assert_open(&id);
-    f.run(START + WEEK_MS, || None, Roster::new);
+    f.run(START + WEEK_MS, || None, offline);
     let state = f.windows.snapshot(&id).unwrap().state(Owner::liveness);
     assert_eq!(state, State::Abandoned);
     assert!(!f.directory(&id).join("saved").exists());
@@ -106,77 +149,139 @@ fn an_update_with_an_undo_that_changed_nothing_closes_and_loses_its_copies() {
 }
 
 #[test]
-fn healthy_observations_covering_a_day_close_the_update_and_remove_its_copies() {
+fn a_day_in_which_every_module_was_seen_healthy_closes_the_update_and_removes_its_copies() {
     let f = Fixture::new();
     let a = f.add(1, Some(START), &["a", DAEMON]);
     let b = f.add(2, Some(START + HOUR), &["b"]);
-    let calls = Cell::new(0);
-    let sample = || {
-        calls.set(calls.get() + 1);
-        roster(&[
-            ("a", Health::Healthy),
-            ("b", Health::Healthy),
-            (DAEMON, Health::Healthy),
-        ])
+    let well = |entries: &[&str]| {
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|name| (*name, Health::Healthy))
+            .collect();
+        roster(&rows)
     };
-    f.run(START, || Some(LOW_SPACE_BYTES), sample);
-    f.run(START + DAY_MS - 1, || Some(LOW_SPACE_BYTES), sample);
+    f.watch(START, START + HOUR, || well(&["a", DAEMON]));
+    f.watch(START + HOUR, START + DAY_MS, || well(&["a", "b", DAEMON]));
     f.assert_open(&a);
-    assert_eq!(f.meta(&a).health["a"].sampled_ms, START + DAY_MS - 1);
-    assert_eq!(f.meta(&b).health["b"].sampled_ms, START + DAY_MS - 1);
-    assert_eq!(calls.get(), 2);
+    assert_eq!(f.healthy_ms(&a, "a"), DAY_MS - LOOK);
 
-    f.run(START + DAY_MS, || Some(LOW_SPACE_BYTES), sample);
+    f.run(START + DAY_MS, || None, || well(&["a", "b", DAEMON]));
     f.assert_kept(&a, "healthy", START + DAY_MS);
-    assert_eq!(f.meta(&a).health[DAEMON].sampled_ms, START + DAY_MS);
     f.assert_open(&b);
-    assert_eq!(calls.get(), 3);
+    assert_eq!(f.healthy_ms(&b, "b"), DAY_MS - HOUR);
+}
+
+/// Two looks at a module that is well prove nothing about the time between them
+/// if nobody could see it.
+#[test]
+fn time_asleep_switched_off_or_only_on_the_clock_does_not_count() {
+    let f = Fixture::new();
+    let a = f.add(1, Some(START), &["a"]);
+    let healthy = || roster(&[("a", Health::Healthy)]);
+    let look = |now, uptime| f.look(now, uptime, || None, true, healthy());
+    look(START, HOUR);
+    // The lid was closed for a day.
+    look(START + DAY_MS, HOUR + DAY_MS);
+    assert_eq!(f.healthy_ms(&a, "a"), 0);
+    // Asleep for a part of the time: no more than the service waits awake.
+    let now = HOUR + DAY_MS + GAP_MS;
+    look(START + DAY_MS + GAP_MS, now);
+    assert_eq!(f.healthy_ms(&a, "a"), LOOK_MS);
+    // Somebody sets the clock forward, and back to before the update.
+    look(START + 100 * DAY_MS, now + 1);
+    look(START - DAY_MS, now + 2);
+    assert_eq!(f.healthy_ms(&a, "a"), LOOK_MS + 2);
+    // Another start of the computer.
+    f.change(&a, |meta| {
+        meta.last_look.as_mut().unwrap().boot = Some("the last one".into());
+    });
+    look(START + DAY_MS, now + 3);
+    look(START + DAY_MS, 1);
+    assert_eq!(f.healthy_ms(&a, "a"), LOOK_MS + 2);
+    f.assert_open(&a);
+}
+
+/// At the service's start its modules are still starting, and a busy computer
+/// may not answer in time.
+#[test]
+fn a_look_that_finds_nothing_out_does_not_start_the_day_again() {
+    let f = Fixture::new();
+    let a = f.add(1, Some(START), &["a"]);
+    let healthy = || roster(&[("a", Health::Healthy)]);
+    f.watch(START, START + HOUR, healthy);
+    let before = f.healthy_ms(&a, "a");
+    f.watch(START + HOUR, START + HOUR + 1, || {
+        roster(&[("a", Health::Unknown)])
+    });
+    f.watch(START + HOUR + LOOK, START + HOUR + LOOK + 1, offline);
+    assert_eq!(f.healthy_ms(&a, "a"), before);
+    f.watch(START + HOUR + 2 * LOOK, START + DAY_MS + 3 * LOOK, healthy);
+    f.assert_open(&a);
+    let end = START + DAY_MS + 3 * LOOK;
+    f.run(end, || None, healthy);
+    f.assert_kept(&a, "healthy", end);
+}
+
+/// A module is unwell for a while, for example because a sign-in has ended.
+#[test]
+fn an_unwell_module_only_adds_nothing_and_a_look_that_somebody_asked_for_notes_it() {
+    let f = Fixture::new();
+    let a = f.add(1, Some(START), &["a"]);
+    let unwell = || roster(&[("a", Health::Unhealthy)]);
+    let healthy = || roster(&[("a", Health::Healthy)]);
+    f.watch(START, START + DAY_MS + HOUR, unwell);
+    f.assert_open(&a);
+    assert_eq!(f.meta(&a).health["a"].first_unhealthy_ms, None);
+
+    let asked = START + DAY_MS + HOUR;
+    f.run(asked, || None, unwell);
+    assert_eq!(f.meta(&a).health["a"].first_unhealthy_ms, Some(asked));
+    f.watch(asked + LOOK, asked + LOOK + DAY_MS, healthy);
+    f.assert_open(&a);
+    assert_eq!(f.meta(&a).health["a"].first_unhealthy_ms, Some(asked));
+
+    // It isn't deleted while the module is unwell again.
+    f.change(&a, |meta| {
+        meta.health.get_mut("a").unwrap().healthy_ms = DAY_MS;
+    });
+    let end = asked + LOOK + DAY_MS;
+    f.run(end, || None, unwell);
+    f.assert_open(&a);
+    f.run(end + LOOK, || None, healthy);
+    f.assert_kept(&a, "healthy", end + LOOK);
 }
 
 #[test]
-fn unhealthy_latch_survives_recovery_and_seven_days_still_expires_the_update() {
+fn after_a_week_the_copies_of_a_module_that_is_off_go_if_the_service_ran_for_a_day() {
     let f = Fixture::new();
-    let a = f.add(1, Some(START), &["a"]);
-    f.run(
-        START + 2 * HOUR,
-        || None,
-        || roster(&[("a", Health::Unhealthy)]),
-    );
-    f.run(
-        START + 25 * HOUR,
-        || None,
-        || roster(&[("a", Health::Healthy)]),
-    );
+    let a = f.add(1, Some(START), &["a", DAEMON]);
+    let off = || roster(&[("a", Health::Unknown), (DAEMON, Health::Healthy)]);
+    f.watch(START, START + DAY_MS, off);
+    // The computer was off until long after the week.
+    let late = START + 2 * WEEK_MS;
+    f.run(late, || None, off);
     f.assert_open(&a);
-    let meta = f.meta(&a);
-    assert_eq!(meta.health["a"].status, Health::Healthy);
-    assert_eq!(meta.health["a"].sampled_ms, START + 25 * HOUR);
-    assert_eq!(meta.health["a"].first_unhealthy_ms, Some(START + 2 * HOUR));
-
-    f.run(START + WEEK_MS - 1, || None, Roster::new);
-    f.assert_open(&a);
-    f.run(START + WEEK_MS, || None, Roster::new);
-    f.assert_kept(&a, "expired", START + WEEK_MS);
-    assert_eq!(
-        f.meta(&a).health["a"].first_unhealthy_ms,
-        Some(START + 2 * HOUR)
-    );
+    assert_eq!(f.meta(&a).seen_running_ms, DAY_MS - LOOK);
+    f.run(late + LOOK, || None, off);
+    f.assert_kept(&a, "expired", late + LOOK);
 }
 
 #[test]
 fn absent_roster_members_and_offline_daemon_are_unknown() {
     let f = Fixture::new();
     let a = f.add(1, Some(START), &["a", "missing", DAEMON]);
-    f.run(
-        START + DAY_MS,
-        || None,
-        || roster(&[("a", Health::Healthy), (DAEMON, Health::Healthy)]),
-    );
+    let present = || roster(&[("a", Health::Healthy), (DAEMON, Health::Healthy)]);
+    f.watch(START, START + 2 * DAY_MS, present);
     f.assert_open(&a);
     let meta = f.meta(&a);
     assert_eq!(meta.health["missing"].status, Health::Unknown);
     assert_eq!(meta.health["a"].status, Health::Healthy);
-    f.run(START + DAY_MS + 1, || None, Roster::new);
+    // `ck doctor` offers to undo an update after which the service is gone. The
+    // service that looks at itself doesn't cause that by answering late.
+    let end = START + 2 * DAY_MS;
+    f.look(end, end, || None, true, None);
+    assert_eq!(f.meta(&a).health[DAEMON].status, Health::Healthy);
+    f.run(end + 1, || None, offline);
     f.assert_open(&a);
     assert_eq!(f.meta(&a).health[DAEMON].status, Health::Unknown);
     assert_eq!(f.meta(&a).health["a"].status, Health::Unknown);
@@ -186,10 +291,109 @@ fn absent_roster_members_and_offline_daemon_are_unknown() {
 fn a_release_with_no_observed_modules_waits_for_expiry() {
     let f = Fixture::new();
     let a = f.add(1, Some(START), &[]);
-    f.run(START + DAY_MS, || None, || panic!("no supervised changes"));
+    f.watch(START, START + 2 * DAY_MS, || roster(&[]));
     f.assert_open(&a);
-    f.run(START + WEEK_MS, || None, || panic!("no supervised changes"));
+    f.run(START + WEEK_MS, || None, offline);
     f.assert_kept(&a, "expired", START + WEEK_MS);
+}
+
+/// An update that still runs, one that was cut off and one that is being undone
+/// keep their copies, however old they are and however well everything runs.
+#[test]
+fn unfinished_updates_and_updates_that_are_being_undone_keep_their_copies() {
+    let f = Fixture::new();
+    let running = f.add(1, None, &[]);
+    let mut meta = UpdateMetadata::new("Running".into(), Some(Owner::current().unwrap()));
+    meta.modules = vec!["a".into()];
+    meta.write(&f.directory(&running)).unwrap();
+    let undone = Fixture::new();
+    let id = undone.add(1, Some(START), &["a"]);
+    Locked::open(undone.windows.root(), &id)
+        .unwrap()
+        .append(Record::RevertStart {
+            owner: Owner::current().unwrap(),
+        })
+        .unwrap();
+    for (f, id) in [(&f, &running), (&undone, &id)] {
+        f.change(id, |meta| {
+            meta.seen_running_ms = WEEK_MS;
+            let sample = Observation {
+                status: Health::Healthy,
+                sampled_ms: START,
+                first_unhealthy_ms: None,
+                healthy_ms: WEEK_MS,
+            };
+            meta.health.insert("a".into(), sample);
+        });
+        f.watch(START + WEEK_MS, START + WEEK_MS + HOUR, || {
+            roster(&[("a", Health::Healthy)])
+        });
+        assert!(f.directory(id).join("saved/copy").is_file());
+        assert_eq!(f.meta(id).closed_ms, None);
+    }
+}
+
+/// Setup, update and undo hold this lock for as long as they change anything.
+#[test]
+fn a_sweep_beside_another_command_does_nothing_and_does_not_complain() {
+    use crate::setup::install_lock::InstallLock;
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &[]);
+    f.change(&id, |meta| meta.seen_running_ms = DAY_MS);
+    let seen = || Seen {
+        look: Look {
+            boot: None,
+            uptime_ms: 1,
+        },
+        roster: roster(&[]),
+        unasked: true,
+    };
+    let manifest = f.windows.root().join("installer-manifest.json");
+    let update = InstallLock::acquire_within(&manifest, "ck upgrade", Duration::ZERO).unwrap();
+    let report = f.windows.sweep_if_free(seen()).unwrap();
+    assert!(report.deleted.is_empty());
+    f.assert_open(&id);
+    drop(update);
+    let report = f.windows.sweep_if_free(seen()).unwrap();
+    let [line] = report.deleted.as_slice() else {
+        panic!("{:?}", report.deleted);
+    };
+    assert!(
+        line.contains("Update 1") && line.contains(&id) && line.contains("1 file(s), 12 bytes"),
+        "{line}"
+    );
+    assert!(!f.directory(&id).join("saved").exists());
+}
+
+/// Windows doesn't delete a file that somebody has open.
+#[cfg(windows)]
+#[test]
+fn a_copy_that_is_open_goes_the_next_time_and_holds_up_nothing_else() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &[]);
+    let saved = f.directory(&id).join("saved");
+    fs::create_dir(saved.join("z")).unwrap();
+    fs::write(saved.join("z/other"), b"other").unwrap();
+    f.change(&id, |meta| meta.seen_running_ms = DAY_MS);
+    // Read access for others, but no permission to delete.
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(saved.join("copy"))
+        .unwrap();
+    let report = f.run(START + WEEK_MS, || None, offline);
+    assert!(report.deleted[0].contains("1 file(s), 5 bytes. 1 file(s) stay"));
+    assert!(saved.join("copy").is_file() && !saved.join("z").exists());
+    assert_eq!(f.meta(&id).close_reason.as_deref(), Some("expired"));
+    assert!(f.windows.has_copies().unwrap());
+    let report = f.run(START + WEEK_MS, || None, offline);
+    assert!(report.deleted.is_empty());
+    drop(open);
+    let report = f.run(START + WEEK_MS, || None, offline);
+    assert!(report.deleted[0].contains("1 file(s), 12 bytes"));
+    f.assert_kept(&id, "expired", START + WEEK_MS);
+    assert!(!f.windows.has_copies().unwrap());
 }
 
 #[test]
@@ -218,15 +422,16 @@ fn legacy_clock_starts_at_first_sight_and_interrupted_legacy_never_closes() {
         .unwrap();
 
     let first = START + 40 * DAY_MS;
-    f.run(first, || None, Roster::new);
+    f.run(first, || None, offline);
     f.assert_open(&a);
     assert_eq!(f.meta(&a).finished_ms, Some(first));
     assert!(f.meta(&a).title.starts_with("Restart window from "));
     assert!(f.meta(&a).legacy);
-    f.run(first + DAY_MS, || None, Roster::new);
+    f.run(first + DAY_MS, || None, offline);
     f.assert_open(&a);
 
-    f.run(first + 2 * WEEK_MS, || Some(LOW), Roster::new);
+    f.change(&a, |meta| meta.seen_running_ms = DAY_MS);
+    f.run(first + 2 * WEEK_MS, || Some(LOW), offline);
     f.assert_kept(&a, "expired", first + 2 * WEEK_MS);
     assert_eq!(
         f.windows.snapshot(&b).unwrap().state(Owner::liveness),
@@ -237,7 +442,7 @@ fn legacy_clock_starts_at_first_sight_and_interrupted_legacy_never_closes() {
 }
 
 #[test]
-fn leftovers_after_a_kept_record_are_removed_without_sampling() {
+fn leftovers_after_a_kept_record_are_removed() {
     let f = Fixture::new();
     let a = f.add(1, None, &[]);
     Locked::open(f.windows.root(), &a)
@@ -245,11 +450,9 @@ fn leftovers_after_a_kept_record_are_removed_without_sampling() {
         .append(Record::Kept)
         .unwrap();
     assert!(f.directory(&a).join("saved").is_dir());
-    f.run(
-        START,
-        || panic!("nothing open"),
-        || panic!("nothing to sample"),
-    );
+    assert!(f.windows.has_copies().unwrap());
+    f.run(START, || panic!("nothing open"), offline);
+    assert!(!f.windows.has_copies().unwrap());
     assert!(!f.directory(&a).join("saved").exists());
     assert_eq!(
         f.windows.snapshot(&a).unwrap().state(Owner::liveness),
@@ -264,19 +467,20 @@ fn a_newer_due_update_waits_for_younger_finish_times_and_first_seen_legacy() {
     let a = f.add(1, Some(now - (DAY_MS - 1)), &["a"]);
     let legacy = f.add(2, None, &[]);
     let c = f.add(3, Some(START), &["c"]);
-    f.run(now, || None, Roster::new);
+    f.run(now, || None, offline);
+    for id in [&a, &legacy, &c] {
+        f.change(id, |meta| meta.seen_running_ms = DAY_MS);
+        f.assert_open(id);
+    }
+    f.run(now + 1, || None, offline);
     for id in [&a, &legacy, &c] {
         f.assert_open(id);
     }
-    f.run(now + 1, || None, Roster::new);
-    for id in [&a, &legacy, &c] {
-        f.assert_open(id);
-    }
-    f.run(now + WEEK_MS - 1, || None, Roster::new);
+    f.run(now + WEEK_MS - 1, || None, offline);
     f.assert_kept(&a, "expired", now + WEEK_MS - 1);
     f.assert_open(&legacy);
     f.assert_open(&c);
-    f.run(now + WEEK_MS, || None, Roster::new);
+    f.run(now + WEEK_MS, || None, offline);
     f.assert_kept(&legacy, "expired", now + WEEK_MS);
     f.assert_kept(&c, "expired", now + WEEK_MS);
 }
@@ -288,7 +492,7 @@ fn low_space_does_not_reclaim_a_backup_without_confirmed_health() {
     let b = f.add(2, Some(START), &["b"]);
     let c = f.add(3, Some(START), &["c"]);
     let now = START + DAY_MS + HOUR;
-    let report = f.run(now, || Some(LOW), Roster::new);
+    let report = f.run(now, || Some(LOW), offline);
     assert_eq!(report.low_space_blocked.unwrap().id, a);
     for id in [&a, &b, &c] {
         f.assert_open(id);
@@ -301,23 +505,10 @@ fn newer_healthy_update_cannot_close_an_unhealthy_predecessor() {
     let a = f.add(1, Some(START), &["a"]);
     let b = f.add(2, Some(START), &["b"]);
     let health = || roster(&[("a", Health::Unhealthy), ("b", Health::Healthy)]);
-    f.run(START, || None, health);
-    f.run(START + DAY_MS, || Some(LOW), health);
+    f.watch(START, START + 2 * DAY_MS, health);
+    f.run(START + 2 * DAY_MS, || Some(LOW), health);
     f.assert_open(&a);
     f.assert_open(&b);
-}
-
-#[test]
-fn unknown_resets_a_module_healthy_window() {
-    let f = Fixture::new();
-    let a = f.add(1, Some(START), &["a"]);
-    let healthy = || roster(&[("a", Health::Healthy)]);
-    f.run(START, || None, healthy);
-    f.run(START + HOUR, || None, Roster::new);
-    f.run(START + DAY_MS, || Some(LOW), healthy);
-    f.assert_open(&a);
-    f.run(START + 2 * DAY_MS, || None, healthy);
-    f.assert_kept(&a, "healthy", START + 2 * DAY_MS);
 }
 
 #[test]
@@ -339,10 +530,7 @@ fn low_space_cannot_skip_an_ineligible_oldest_update() {
                 || roster(&[("a", Health::Unhealthy)]),
             );
         }
-        let blocked = f
-            .run(now, || Some(LOW), Roster::new)
-            .low_space_blocked
-            .unwrap();
+        let blocked = f.run(now, || Some(LOW), offline).low_space_blocked.unwrap();
         assert_eq!(blocked.id, a);
         assert_eq!(blocked.title, f.meta(&a).title);
         assert_eq!(blocked.free_bytes, LOW);

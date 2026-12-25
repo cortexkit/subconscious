@@ -162,8 +162,8 @@ async fn config_one_card_holds_three_files_changed_ten_seconds_apart() {
     assert!(card.waits);
     assert!(card.replaces.is_none());
     let view = fixture.owner.plan_get(&card.plan_digest).unwrap();
-    let change = view.settings_file_change.unwrap();
-    assert!(change.first_changed_ms.unwrap() <= change.last_changed_ms.unwrap());
+    assert!(view.settings_file_change.is_some());
+    assert!(view.settings_first_changed_ms.unwrap() <= view.settings_last_changed_ms.unwrap());
     assert!(next_frame(&mut fixture, HOUR).await.is_none(), "one card");
     stop(fixture, worker).await;
 }

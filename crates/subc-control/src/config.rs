@@ -400,6 +400,14 @@ pub struct ConfigPlanView {
     /// `config.plan_get` but not covered by the approval digest or sent to consent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_file_change: Option<ConfigSettingsFileChange>,
+    /// When the service saw the first and the last change that
+    /// `settings_file_change` names, in milliseconds since the Unix epoch. For
+    /// display only. Absent where it can't know, for example for a change made
+    /// before it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_first_changed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_last_changed_ms: Option<u64>,
     /// Whether the store was unstamped when the plan was made. This is outside
     /// the plan digest. An absent wire member means "not stated", even though
     /// older replies deserialize with the default `false`.
@@ -516,13 +524,6 @@ impl From<&ConfigFieldDirection> for subc_config::ConfigFieldDirection {
 pub struct ConfigSettingsFileChange {
     pub label: String,
     pub files: Vec<ConfigSettingsFile>,
-    /// When the service saw the first and the last change on this card, in
-    /// milliseconds since the Unix epoch. For display only. Absent where it
-    /// can't know, for example for a change made before it started.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_changed_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_changed_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -543,6 +544,8 @@ impl ConfigPlanView {
             refusals: Vec::new(),
             skipped: Vec::new(),
             settings_file_change: None,
+            settings_first_changed_ms: None,
+            settings_last_changed_ms: None,
             unstamped: false,
             tightening_only: false,
             field_directions: Vec::new(),

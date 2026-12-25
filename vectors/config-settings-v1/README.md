@@ -244,7 +244,7 @@ and immutable baseline. No module process is started.
   `"no approving device to send the card to"`. If only this computer may approve the
   change, or the card is too large for the surface, it is
   `"approve this change in Alfonso on this computer"`. The daemon never opens an OS prompt on its own.
-  `view.settings_file_change` can carry `first_changed_ms` and `last_changed_ms`;
+  The view can carry `settings_first_changed_ms` and `settings_last_changed_ms`;
   a reader must not need them.
 - `apply-waiting.json`: `config.apply` from a process of a module while settings
   approval is on. The change stands in the settings file and waits for the card.

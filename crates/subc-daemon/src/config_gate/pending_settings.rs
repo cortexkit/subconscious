@@ -1146,15 +1146,9 @@ impl RuntimeOwner {
         digest: &Digest,
         times: super::ChangeTimes,
     ) -> Result<()> {
-        if let Some(change) = self
-            .lock()?
-            .gate
-            .plans
-            .get_mut(digest)
-            .and_then(|plan| plan.view.settings_file_change.as_mut())
-        {
-            change.first_changed_ms = times.first_ms;
-            change.last_changed_ms = times.last_ms;
+        if let Some(plan) = self.lock()?.gate.plans.get_mut(digest) {
+            plan.view.settings_first_changed_ms = times.first_ms;
+            plan.view.settings_last_changed_ms = times.last_ms;
         }
         Ok(())
     }

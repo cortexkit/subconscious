@@ -1440,10 +1440,10 @@ back, and a card for only that change is withdrawn. A change of comments or layo
 alone has no effect and doesn't count.
 
 `config.plan_get` returns the card's plan with the display-only member
-`view.settings_file_change`: `label`, `files`, and optionally `first_changed_ms`
-and `last_changed_ms`, the times at which the service saw the first and the last
-change on the card. It leaves out a time that it can't know, for example of a
-change made before it started. A plan that a new card replaced is gone:
+`view.settings_file_change` with `label` and `files`, and optionally with
+`view.settings_first_changed_ms` and `view.settings_last_changed_ms`, the times at
+which the service saw the first and the last change on the card. It leaves out a
+time that it can't know, for example of a change made before it started. A plan that a new card replaced is gone:
 `config.apply` of its digest is refused with `plan_unknown`.
 
 #### Changes from a module's process

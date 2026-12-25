@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.72.2
+## 0.73.0
 
 - Changed settings files get one card for everything that waits, 30 seconds after the last change in any file and at the latest 5 minutes after the first one. A change in another file while a card is out leaves that card alone; after two quiet minutes a new card with everything takes its place.
 - A card for changed settings files waits until somebody answers, if the paired-device service can keep it (`consent.waits/v1`). It is only taken away when its change no longer waits, and an update of the service doesn't wait for it. Before, a card ended after five minutes and the change was never asked about again.

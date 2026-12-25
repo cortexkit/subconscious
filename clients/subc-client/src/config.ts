@@ -70,11 +70,6 @@ export interface ConfigPendingSettingsStatus {
 /** Display-only file grouping on a pending plan view, outside the plan digest. */
 export interface ConfigSettingsFileChange {
   label: string;
-  /** When the service saw the first and the last change on this card, in
-   * milliseconds since the Unix epoch. For display only, and absent where the
-   * service can't know, for example for a change made before it started. */
-  first_changed_ms?: number;
-  last_changed_ms?: number;
   files: Array<{
     module_id: string;
     layer: "user" | "workspace";
@@ -90,6 +85,11 @@ export interface ConfigPlanView {
   plan: unknown;
   /** Display-only file grouping, outside the plan digest. */
   settings_file_change?: ConfigSettingsFileChange;
+  /** When the service saw the first and the last change that `settings_file_change`
+   * names, in milliseconds since the Unix epoch. For display only, and absent where
+   * the service can't know, for example for a change made before it started. */
+  settings_first_changed_ms?: number;
+  settings_last_changed_ms?: number;
   /** Whether the store was unstamped when the plan was made. Absent means "not stated". */
   unstamped?: boolean;
   refusals?: ConfigPlanRefusal[];

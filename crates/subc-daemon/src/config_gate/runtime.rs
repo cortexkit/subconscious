@@ -2635,8 +2635,6 @@ impl RuntimeOwner {
             view.settings_file_change = Some(subc_control::config::ConfigSettingsFileChange {
                 label: "A settings file changed".into(),
                 files: file_summary,
-                first_changed_ms: None,
-                last_changed_ms: None,
             });
         }
         if let Some(plan) = gate.plans.get_mut(&view.digest) {

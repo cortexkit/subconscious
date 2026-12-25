@@ -148,3 +148,76 @@ async fn changed_through_an_old_mapping(name: &str) -> bool {
     marked.is_refused().await;
     unseen
 }
+
+/// One start reads a program twice: right before it, and the running one right
+/// after it. Every later check of the same process uses what that found.
+#[tokio::test]
+async fn a_start_reads_each_program_twice_and_later_checks_read_nothing() {
+    let rig = rig();
+    let ids = ["a", "b", "c"];
+    let mut modules = serde_json::Map::new();
+    let mut before = std::collections::BTreeMap::new();
+    for id in ids {
+        let program = rig.path.join(format!("program-{id}"));
+        fs::copy(rig.path.join("program"), &program).unwrap();
+        modules.insert(
+            id.into(),
+            json!({"program": program, "args": ["600"], "protocol": "subc",
+                "registration_channel": true}),
+        );
+        settle(&program);
+        before.insert(id, PROGRAM_DIGESTS.reads_of(&program));
+    }
+    let config = json!({"version": 1, "modules": modules}).to_string();
+    fs::write(rig.path.join("subc.jsonc"), &config).unwrap();
+    let owner = Arc::new(rig.owner("reads-of-a-start"));
+    rig.stamp(&owner);
+    let handle = channel_handle();
+    let supervisor = Supervisor::new_for_test(
+        Arc::new(crate::Registry::default()),
+        RestartPolicy::default(),
+    )
+    .with_handle(handle.clone())
+    .with_config_runtime(owner.clone());
+    let (config, _) =
+        crate::daemon_config::parse_with_activity(&config, rig.path.join("subc.jsonc")).unwrap();
+    let probe = crate::provenance::ExecutableIdentityProbe::default();
+    for module in &config.modules {
+        let spec = module.module_spec();
+        let approved = PROGRAM_DIGESTS.reads_of(&spec.program);
+        assert_eq!(
+            approved,
+            before[spec.module_id.as_str()] + 1,
+            "the plan and its approval read it once"
+        );
+        if spec.module_id == "c" {
+            PROGRAM_DIGESTS.forget(&spec.program);
+        }
+        let running = supervisor.spawn_async(spec.clone()).await.unwrap();
+        let registration = handle.registration_for_test(&spec.module_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), registration.wait_launch())
+            .await
+            .unwrap();
+        assert_eq!(PROGRAM_DIGESTS.reads_of(&spec.program), approved + 2);
+
+        // As at HELLO, at each claim, and at each later connection.
+        for _ in 0..4 {
+            registration.check().unwrap();
+        }
+        let status = running.status().unwrap();
+        let answer = probe
+            .observe(
+                status.pid,
+                Some(&spec.program),
+                None,
+                status.process_start_time,
+            )
+            .await;
+        assert!(
+            matches!(answer, subc_control::RunningImageAgreement::Match { .. }),
+            "{answer:?}"
+        );
+        assert_eq!(PROGRAM_DIGESTS.reads_of(&spec.program), approved + 2);
+        running.stop().await.unwrap();
+    }
+}

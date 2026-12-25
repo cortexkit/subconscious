@@ -52,7 +52,14 @@ pub(crate) struct ProgramLaunch {
 }
 
 impl ProgramLaunch {
+    /// The last look before the start. The bytes were read for this start in
+    /// [`capture_for_start`], whatever the service remembered about them, so what
+    /// counts here is whether a file changed since. On Linux the memory can tell
+    /// that, and reads a file again whenever it can't.
     pub(crate) fn validate_for_spawn(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        self.check_files_again(false)?;
+        #[cfg(not(target_os = "linux"))]
         self.check_files_for_start()?;
         #[cfg(target_os = "macos")]
         if self
@@ -79,8 +86,30 @@ impl ProgramLaunch {
 
     /// As [`Self::check_files`], for the start itself. A later try of a start
     /// that was put off doesn't read what an earlier one has read.
+    #[cfg(not(target_os = "linux"))]
     fn check_files_for_start(&self) -> Result<()> {
         self.check_files_with(false, |path| capture_program_for_start(path, &self.reads))
+    }
+
+    /// The SHA-256 of an open file, if this start has read this version. On
+    /// Linux the memory says that, also about this very try.
+    // Windows starts a program without comparing its image once more.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn known_sha256(&self, file: &File) -> Option<[u8; 32]> {
+        if cfg!(target_os = "linux") {
+            crate::program_digests::PROGRAM_DIGESTS
+                .known(file)
+                .map(|bytes| bytes.sha256)
+        } else {
+            self.reads.sha256(file)
+        }
+    }
+
+    /// As [`Self::check_files`], for files whose bytes were read for this very
+    /// launch or process before. One that didn't change since isn't read again.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_files_again(&self, auxiliary_only: bool) -> Result<()> {
+        self.check_files_with(auxiliary_only, capture_known_program)
     }
 
     fn check_files_with(
@@ -291,7 +320,7 @@ pub(crate) fn capture_for_start(
 }
 
 /// As [`capture`], without reading a program again that didn't change since it
-/// was read last. For a plan or an approval. A start uses [`capture`].
+/// was read last. For a plan or an approval. A start uses [`capture_for_start`].
 pub(crate) fn capture_known(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLaunch> {
     capture_with(
         spec,

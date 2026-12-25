@@ -121,6 +121,10 @@ impl RegistrationSpawn {
         self.binding.get().unwrap().set_content_probe(probe);
     }
     #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn was_read_in_process_for_test(&self) -> bool {
+        self.binding.get().unwrap().was_read_in_process()
+    }
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn approve_another_image_for_test(&self, image: subc_os::FileIdentity) {
         self.binding.get().unwrap().approve_another_image(image);
     }

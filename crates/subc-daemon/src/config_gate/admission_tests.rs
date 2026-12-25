@@ -3355,6 +3355,14 @@ async fn config_admission_knows_a_program_that_hides_its_file_by_what_was_starte
         let registration = handle.registration_for_test("a").unwrap();
         assert_eq!(registration.check(), Ok(()));
         assert_eq!(registration.verdict(), Ok(()));
+        // Nobody read what it runs if it hid itself before the first look. A
+        // checksum that the service remembers must never stand in for that.
+        if !rustix::process::geteuid().is_root() {
+            assert_eq!(
+                registration.was_read_in_process_for_test(),
+                !hide_before_the_first_look
+            );
+        }
         module.stop().await.unwrap();
     }
 }

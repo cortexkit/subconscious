@@ -18,6 +18,13 @@ impl ProgramDigests {
             .unwrap_or_default()
     }
 
+    /// As after a start of the service: nothing is known about this file.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    pub(crate) fn forget(&self, path: &Path) {
+        let version = FileVersion::from_handle(&File::open(path).unwrap()).unwrap();
+        self.entries().known.retain(|(known, _)| *known != version);
+    }
+
     /// Remember `bytes` for the file at `path`, although its contents are
     /// different now. No program can bring this about; a test shows with it what still
     /// holds if one could.

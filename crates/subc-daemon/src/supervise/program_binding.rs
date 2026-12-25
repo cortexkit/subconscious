@@ -158,6 +158,11 @@ impl ProgramBindingRetirement {
 
 impl ProgramBindingPublication {
     #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn was_read_in_process(&self) -> bool {
+        let live = self.live.lock().unwrap().upgrade().unwrap();
+        live.was_read_in_process()
+    }
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn approve_another_image(&self, image: subc_os::FileIdentity) {
         let live = self.live.lock().unwrap().upgrade().unwrap();
         live.approve_another_image(image);

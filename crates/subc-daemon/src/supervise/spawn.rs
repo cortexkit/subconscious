@@ -2175,7 +2175,7 @@ pub(super) fn prepare_child_in_slot(
             let earlier = spawn_admission
                 .as_ref()
                 .and_then(|admission| admission.launch.as_ref())
-                .and_then(|launch| launch.reads.sha256(&binding._file));
+                .and_then(|launch| launch.known_sha256(&binding._file));
             crate::spawn_authority::CapturedProgram::read_unless(
                 earlier,
                 &binding.path,

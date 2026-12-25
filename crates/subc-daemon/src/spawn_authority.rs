@@ -216,8 +216,7 @@ impl CapturedProgram {
         })
     }
 
-    /// [`Self::read`], unless an earlier try of the same start has read this
-    /// version of the file.
+    /// [`Self::read`], unless the same start has read this version of the file.
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn read_unless(
         earlier: Option<[u8; 32]>,

@@ -19,7 +19,7 @@
 //!
 //! A remembered checksum never lets a program start. With Settings protection
 //! on, each start reads the file whole before it, and the running program once
-//! more right after it.
+//! more right after it. Only later checks of that same process use the memory.
 
 use std::{
     collections::VecDeque,

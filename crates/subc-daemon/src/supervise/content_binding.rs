@@ -27,6 +27,11 @@ pub(super) struct LiveProgramBinding {
     owner: Arc<crate::config_gate::runtime::RuntimeOwner>,
     base: subc_config::Digest,
     refused: AtomicBool,
+    /// A check read the bytes that this process runs, whatever the service
+    /// remembered about them. Only after that may a later check of the same
+    /// process use a remembered checksum.
+    #[cfg(target_os = "linux")]
+    read_in_process: AtomicBool,
     #[cfg(all(test, unix))]
     content_probe: Mutex<Option<ContentProbe>>,
     #[cfg(all(test, unix))]
@@ -68,6 +73,8 @@ impl LiveProgramBinding {
             owner,
             base,
             refused: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            read_in_process: AtomicBool::new(false),
             #[cfg(all(test, unix))]
             content_probe: Mutex::new(None),
             #[cfg(all(test, unix))]
@@ -88,6 +95,10 @@ impl LiveProgramBinding {
         self.refused.load(Ordering::Acquire)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn was_read_in_process(&self) -> bool {
+        self.read_in_process.load(Ordering::Acquire)
+    }
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn approve_another_image(&self, image: subc_os::FileIdentity) {
         self.launch.lock().unwrap().image = image;
@@ -160,11 +171,26 @@ impl LiveProgramBinding {
         if self.is_refused() {
             return Err(GateError::new("program_refused", "spawn image was refused"));
         }
-        let current = self.check_current(&launch);
         #[cfg(target_os = "linux")]
-        let current = current.or_else(|error| self.check_hidden(&launch).ok_or(error));
-        current?;
-        #[cfg(not(windows))]
+        {
+            let again = self.read_in_process.load(Ordering::Acquire);
+            match self.check_current(&launch, again) {
+                Ok(()) if again => launch.check_files_again(true)?,
+                Ok(()) => {
+                    launch.check_files(true)?;
+                    self.read_in_process.store(true, Ordering::Release);
+                }
+                // Nobody has read the bytes of a process that hides them. If it
+                // shows them later, they are read whole then.
+                Err(error) => {
+                    self.check_hidden(&launch).ok_or(error)?;
+                    launch.check_files(true)?;
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.check_current(&launch)?;
+        #[cfg(not(any(target_os = "linux", windows)))]
         launch.check_files(true)?;
         Ok(())
     }
@@ -186,7 +212,13 @@ impl LiveProgramBinding {
             && program_binding::hides_image(self.process.pid(), self.start))
         .then_some(())
     }
-    fn check_current(&self, launch: &ProgramLaunch) -> Result<(), GateError> {
+    /// `again` says that this very process passed this check before, with its
+    /// program read whole.
+    fn check_current(
+        &self,
+        launch: &ProgramLaunch,
+        #[cfg(target_os = "linux")] again: bool,
+    ) -> Result<(), GateError> {
         #[cfg(all(test, unix))]
         if let Some(probe) = self.content_probe.lock().unwrap().clone() {
             probe()?;
@@ -211,29 +243,24 @@ impl LiveProgramBinding {
             .ok_or_else(unavailable)?;
         #[cfg(target_os = "linux")]
         {
-            use sha2::{Digest as _, Sha256};
-            use std::io::Read;
-            let mut file = std::fs::File::open(format!("/proc/{}/exe", self.process.pid()))
+            use crate::program_digests::{ReadError, PROGRAM_DIGESTS};
+            const LIMIT: u64 = 512 * 1024 * 1024;
+            let file = std::fs::File::open(format!("/proc/{}/exe", self.process.pid()))
                 .map_err(|_| unavailable())?;
             let identity = subc_os::retained_file_identity(&file).map_err(|_| unavailable())?;
             if before.executable != Some(identity) {
                 return Err(unavailable());
             }
-            let mut hasher = Sha256::new();
-            let mut bytes = [0u8; 64 * 1024];
-            let mut length = 0u64;
-            loop {
-                let count = file.read(&mut bytes).map_err(|_| unavailable())?;
-                if count == 0 {
-                    break;
-                }
-                length += count as u64;
-                if length > 512 * 1024 * 1024 {
-                    return Err(changed());
-                }
-                hasher.update(&bytes[..count]);
+            let bytes = if again {
+                PROGRAM_DIGESTS.known_or_read(&file, LIMIT, &|| Ok(()))
+            } else {
+                PROGRAM_DIGESTS.read(&file, LIMIT, &|| Ok(()))
             }
-            let actual = format!("sha256:{:x}", hasher.finalize());
+            .map_err(|error| match error {
+                ReadError::TooLarge => changed(),
+                ReadError::Io(_) => unavailable(),
+            })?;
+            let actual = format!("sha256:{}", bytes.hex_digest());
             if launch
                 .executable_value()?
                 .get("raw")

@@ -1521,10 +1521,17 @@ impl ChildRoster {
                     let child = &entry.recorded.child;
                     // A carried container's row can share the module's pid
                     // and birth. It is settled separately, never with the module.
+                    //
+                    // A row has no start time when the daemon that wrote it
+                    // never saw the module's program replace its launcher.
+                    // The caller has proven that the process with this pid is
+                    // gone, so such a row can only be about that process. If
+                    // it stayed, the module could never start again: nothing
+                    // else removes a held row.
                     !(entry.protection.is_some()
                         && child.pid == pid
                         && child.module_id == module
-                        && child.start_time == Some(start_time)
+                        && child.start_time.is_none_or(|start| start == start_time)
                         && !child.is_group_container())
                 });
                 retained.len() != before
@@ -1956,6 +1963,33 @@ mod resume_hash_tests {
         assert_eq!(entries(&path), [record("b", 42, None), held.clone()]);
         drop(b);
         assert_eq!(read_record_entries(&path).unwrap(), (vec![held], reasons));
+    }
+
+    /// On macOS a row is written when the module's launcher starts, and gets
+    /// its start time and program once the program has replaced the launcher.
+    /// A row that never got them is held at an update of the daemon, and must
+    /// not keep the module from starting after its process has ended.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_held_row_without_a_start_time_ends_with_its_process() {
+        let dir = ScratchDir::new("roster-held-no-start");
+        let path = dir.join("live-children.json");
+        let pid = i32::MAX as u32;
+        let mut held = record("held", pid, Some(&"b".repeat(64)));
+        held.child.start_time = None;
+        held.child.executable = None;
+        write_record_with_reasons(&path, std::slice::from_ref(&held), BTreeMap::new()).unwrap();
+        let roster = ChildRoster::default();
+        roster.record_to_with_adopted(path.clone(), &AdoptedPids::from_classes([], [pid]));
+        assert_eq!(roster.previous_instance_pid("held"), Some(pid));
+
+        assert!(!roster.remove_reaped_adoption("other", pid, 7).unwrap());
+        assert!(!roster.remove_reaped_adoption("held", pid - 1, 7).unwrap());
+        assert_eq!(entries(&path), std::slice::from_ref(&held));
+
+        assert!(roster.remove_reaped_adoption("held", pid, 7).unwrap());
+        assert_eq!(roster.previous_instance_pid("held"), None);
+        assert!(entries(&path).is_empty());
     }
 
     /// A carried container's row is written under its first module process,

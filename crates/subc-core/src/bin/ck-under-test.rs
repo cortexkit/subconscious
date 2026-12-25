@@ -60,19 +60,33 @@ use ck::stack_cli;
 #[cfg(target_os = "linux")]
 mod stack_cli {
     use std::time::Duration;
-    use subc_core::stack::{LoginStartPolicy, Stack, StackResult, WindowCheck};
+    use subc_core::stack::{
+        LoginStartPolicy, RestartAnswer, RestartRequest, Stack, StackResult, WindowCheck,
+    };
 
     const _: () = assert!(
         matches!(env!("CARGO_BIN_NAME").as_bytes(), b"ck-under-test"),
         "only ck-under-test may approve presence for a stack fixture"
     );
 
+    fn person_agrees() -> bool {
+        std::env::var_os("CK_TEST_STACK_VECTOR_PRESENCE").is_some_and(|value| value == "1")
+    }
+
+    pub(crate) fn request_restart(stack: &Stack) -> Result<RestartRequest, RestartAnswer> {
+        if person_agrees() {
+            stack.request_restart_unasked()
+        } else {
+            super::ck::stack_cli::request_restart(stack)
+        }
+    }
+
     pub(crate) fn start(
         stack: Stack,
         timeout: Duration,
         window: impl FnOnce() -> WindowCheck,
     ) -> StackResult {
-        if std::env::var_os("CK_TEST_STACK_VECTOR_PRESENCE").is_some_and(|value| value == "1") {
+        if person_agrees() {
             // Check the installed service binding without showing a desktop
             // prompt for approval to start the fixture stack.
             stack

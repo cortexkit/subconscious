@@ -39,6 +39,21 @@ impl Presence for FakePresence {
     }
 }
 
+impl Stack {
+    /// The question and the work, which `ck` does in two processes.
+    fn restart_with(
+        &self,
+        presence: &mut impl Presence,
+        runner: &mut dyn CommandRunner,
+        run: impl FnOnce(&LockedStack<'_>, &mut dyn CommandRunner) -> StackResult,
+    ) -> StackResult {
+        match self.approve_restart(presence, runner) {
+            Ok(()) => self.restart_locked(runner, run),
+            Err(result) => *result,
+        }
+    }
+}
+
 struct Fixture {
     _tmp: ScratchDir,
     stack: Stack,

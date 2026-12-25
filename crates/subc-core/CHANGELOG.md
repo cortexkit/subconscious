@@ -16,6 +16,7 @@
 - An update of the service leaves no module switched off that should run (`subc-daemon` 0.73.3): not after an update that failed, not when a module has to start again while the service is busy, and not a module that had failed before the update.
 - `ck module rescan` applies every change that it can, and names all modules that failed.
 - `ck upgrade --undo` starts CortexKit again when a part of it doesn't end. It says that nothing was undone, and which part it was. CortexKit stayed off before, and `ck stack start` refused to start it. `ck stack start` and `ck upgrade` now also work after an undo that was cut off before it changed anything.
+- `ck stack restart` ends with a running CortexKit also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the restart goes on.
 
 ## 0.25.38
 

@@ -5,8 +5,10 @@ pub(crate) mod host;
 pub(crate) mod manager;
 pub(crate) mod named_port;
 mod report;
+mod restart;
 
 pub use report::*;
+pub use restart::{RestartAnswer, RestartProgress, RestartRequest, Seen as RestartWorker};
 
 use std::{
     collections::BTreeMap,
@@ -46,11 +48,13 @@ pub const START_HELP: &str =
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const RESTART_HELP: &str = "Restart without changing login start or the stopped marker.\n\
 The stop leg has its own 70 s timeout. --timeout applies only to the start leg.\n\
+A restart that has begun goes on when this command ends, for example with Ctrl-C.\n\
 A service manager call already in progress cannot be interrupted and can run past the timeout.";
 pub const STOP_PROMPT: &str =
     "Allow `ck stack stop` to stop CortexKit? Its parts stop and give up long-running work.";
 pub const START_PROMPT: &str = "Allow `ck stack start` to start CortexKit?";
 const RESTART_PROMPT: &str = "Allow `ck stack restart` to restart CortexKit?";
+const RESTART_COMMAND: &str = "ck stack restart";
 
 const POLL: Duration = Duration::from_millis(100);
 const DAEMON_STOP_BOUND: Duration = Duration::from_secs(60);
@@ -201,30 +205,28 @@ impl Stack {
         }
     }
 
-    pub fn restart(&self, timeout: Duration, window: impl FnOnce() -> WindowCheck) -> StackResult {
-        self.restart_with(
-            &mut SystemPresence,
-            &mut SystemCommandRunner,
-            |locked, runner| match self.engine() {
-                Ok(mut host) => {
-                    locked.restart_steps(&RealClock::new(), timeout, window, &mut host, runner)
-                }
-                Err(error) => StackResult::refused(error),
-            },
-        )
-    }
-
-    fn restart_with(
+    /// Ask the person whether CortexKit may restart. Another command that holds
+    /// the locks refuses it here already, before a process is started for it.
+    fn approve_restart(
         &self,
         presence: &mut impl Presence,
         runner: &mut dyn CommandRunner,
+    ) -> Result<(), Box<StackResult>> {
+        self.confirm_and_lock(RESTART_PROMPT, RESTART_COMMAND, presence)
+            .map(drop)
+            .map_err(|result| Box::new(self.report_login_start(*result, runner)))
+    }
+
+    fn restart_locked(
+        &self,
+        runner: &mut dyn CommandRunner,
         run: impl FnOnce(&LockedStack<'_>, &mut dyn CommandRunner) -> StackResult,
     ) -> StackResult {
-        let locked = match self.confirm_and_lock(RESTART_PROMPT, "ck stack restart", presence) {
-            Ok(locked) => locked,
-            Err(result) => return self.report_login_start(*result, runner),
+        let result = match self.lock(RESTART_COMMAND) {
+            Ok(locked) => run(&locked, runner),
+            Err(error) => StackResult::refused(error),
         };
-        self.report_login_start(run(&locked, runner), runner)
+        self.report_login_start(result, runner)
     }
 
     pub fn status(&self, timeout: Duration) -> Result<StackStatus, String> {

@@ -79,6 +79,9 @@ mod setup_proxy;
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
 #[cfg(target_os = "linux")]
+#[path = "ck_cli/stack_restart.rs"]
+mod stack_restart;
+#[cfg(target_os = "linux")]
 #[path = "ck_cli/stack_vectors.rs"]
 mod stack_vectors;
 #[path = "common/stand_in_proxy/mod.rs"]

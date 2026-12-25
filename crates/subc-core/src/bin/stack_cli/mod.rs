@@ -6,14 +6,15 @@ use std::{
 
 use subc_core::{
     stack::{
-        Stack, StackResult, WindowCheck, RESTART_HELP, START_HELP, START_TIMEOUT, STATUS_TIMEOUT,
-        STOP_HELP, STOP_TIMEOUT,
+        RestartAnswer, RestartRequest, Stack, StackResult, WindowCheck, RESTART_HELP, START_HELP,
+        START_TIMEOUT, STATUS_TIMEOUT, STOP_HELP, STOP_TIMEOUT,
     },
     window::Windows,
 };
 
 use super::{CkError, Command, JsonOutput};
 
+mod restart;
 mod unfinished;
 
 pub(super) const HELP: &str = "ck stack - manage the stack
@@ -29,18 +30,46 @@ usage:
 pub(super) enum Action {
     Stop(Duration),
     Start(Duration),
-    Restart(Duration),
+    Restart(Restart),
     Status { timeout: Duration, quick: bool },
+}
+
+pub(super) struct Restart {
+    timeout: Duration,
+    /// Set in the process that does the work of another `ck`.
+    detached: Option<String>,
+}
+
+impl Restart {
+    fn asked_for(timeout: Duration) -> Action {
+        Action::Restart(Self {
+            timeout,
+            detached: None,
+        })
+    }
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let Some((verb, flags)) = tail.split_first() else {
         return Ok(Command::Help(HELP.into()));
     };
+    // Only `ck` itself writes this form.
+    if let ("restart", [word, token, flags @ ..]) = (&*verb.to_string_lossy(), flags) {
+        if let Some(token) = token
+            .to_str()
+            .filter(|token| word == restart::DETACHED && RestartRequest::is_token(token))
+        {
+            let mut command = with_timeout(flags, Restart::asked_for, START_TIMEOUT, None)?;
+            if let Command::Stack(Action::Restart(restart)) = &mut command {
+                restart.detached = Some(token.to_owned());
+            }
+            return Ok(command);
+        }
+    }
     let (action, default, detail): (fn(Duration) -> Action, _, _) = match verb.to_str() {
         Some("stop") => (Action::Stop, STOP_TIMEOUT, Some(STOP_HELP)),
         Some("start") => (Action::Start, START_TIMEOUT, Some(START_HELP)),
-        Some("restart") => (Action::Restart, START_TIMEOUT, Some(RESTART_HELP)),
+        Some("restart") => (Restart::asked_for, START_TIMEOUT, Some(RESTART_HELP)),
         Some("status") => {
             let (quick, flags): (Vec<_>, Vec<_>) =
                 flags.iter().cloned().partition(|flag| flag == "--quick");
@@ -99,6 +128,10 @@ pub(crate) fn start(
     stack.start(timeout, window)
 }
 
+pub(crate) fn request_restart(stack: &Stack) -> Result<RestartRequest, RestartAnswer> {
+    stack.request_restart()
+}
+
 fn window_check(connection: Option<&Path>) -> WindowCheck {
     match Windows::discover(connection) {
         Ok(windows) => windows.stack_check(None),
@@ -118,6 +151,10 @@ pub(super) async fn run(
         Action::Status { timeout, quick } => {
             return status(timeout, quick, connection, output).await;
         }
+        Action::Restart(Restart {
+            timeout,
+            detached: None,
+        }) => return restart::run(timeout, connection, output).await,
         change => change,
     };
     tokio::task::spawn_blocking(move || {
@@ -125,6 +162,13 @@ pub(super) async fn run(
         let stack = Stack::current(connection);
         let (result, stopping) = match action {
             Action::Status { .. } => unreachable!("answered above"),
+            Action::Restart(Restart { timeout, detached }) => {
+                let token = detached.expect("answered above");
+                // Nobody reads its output; the answer goes into a file.
+                return stack.map_err(CkError::Message).map(|stack| {
+                    stack.restart_for(&token, timeout, || window_check(connection));
+                });
+            }
             Action::Stop(timeout) => (
                 stack.map_or_else(StackResult::refused, |stack| stack.stop(timeout)),
                 true,
@@ -135,12 +179,6 @@ pub(super) async fn run(
                 }),
                 false,
             ),
-            Action::Restart(timeout) => {
-                let result = stack.map_or_else(StackResult::refused, |stack| {
-                    stack.restart(timeout, || window_check(connection))
-                });
-                return output.completion(&result, result.exit.into(), || result.human_restart());
-            }
         };
         output.completion(&result, result.exit.into(), || result.human(stopping))
     })

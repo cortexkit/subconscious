@@ -35,26 +35,28 @@ gh run download <run id> --repo cortexkit/subconscious --pattern 'subc-core-cand
 ```
 
 Don't repeat jobs of a candidate run after you have tested it. The run would keep its number,
-but have newly built files. If something has to be built again, start a new candidate run.
+but have newly built files, and the tag would refuse them. If something has to be built
+again, start a new candidate run.
 
 ## 3. Set the tag
 
 The tag must be annotated, on exactly the commit that the candidate was built from. Its
-message names the run in a line of its own. The summary of the candidate run shows the
+message names the run and the digest of its `SHA256SUMS`. The summary of the candidate run shows the
 command with the right values:
 
 ```sh
-git tag -a subc-core-v<version> <commit> -m subc-core-v<version> -m "Candidate-Run: <run id>"
+git tag -a subc-core-v<version> <commit> -m subc-core-v<version> -m "Candidate-Run: <run id>" -m "Candidate-Sums: <digest>"
 git push origin subc-core-v<version>
 ```
 
 ## What the tag's run does
 
-1. It runs the checks of a pull request, and compares the tag with the crate's version.
+1. It compares the tag with the crate's version, and refuses unless the commit's own run of
+   `ci.yml` passed. It doesn't repeat those checks.
 2. It refuses unless the named run is a successful manual run of `release.yml` in this
    repository, for the tagged commit, with every candidate artifact present and not expired.
-3. It creates a draft release, downloads the artifacts, and compares every file with its
-   `.sha256` file and with `SHA256SUMS`.
+3. It creates a draft release, downloads the artifacts, compares `SHA256SUMS` with the digest
+   in the tag, and every file with its `.sha256` file and with `SHA256SUMS`.
 4. It uploads the files to the draft, reads the draft's list of files back, and compares
    names and digests with `SHA256SUMS`.
 5. Only then does the release become public.

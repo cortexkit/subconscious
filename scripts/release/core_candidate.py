@@ -3,18 +3,21 @@
 
 A candidate run of release.yml builds, signs and notarizes the archives and keeps them
 as artifacts. After the tests with these files, the tag subc-core-v<version> names that
-run in a line of its message:
+run in its message, and the files by the digest of their SHA256SUMS:
 
     Candidate-Run: <run id>
+    Candidate-Sums: <SHA-256 of SHA256SUMS>
 
 The tag's run builds nothing. It publishes exactly the files of the candidate run. This
 script holds every decision on the way, and reads only files, so it runs without GitHub:
 
     core_candidate.py write-sums    <artifact folder> <SHA256SUMS to write>
+    core_candidate.py judge-checks  <the commit's runs of ci.yml as JSON> <tagged commit>
     core_candidate.py tag-object    <git/ref/tags/<tag> as JSON>
     core_candidate.py candidate-run <git/tags/<object> as JSON> <checked out commit>
     core_candidate.py judge-run     <actions/runs/<id> as JSON> <its artifacts as JSON>
                                     <owner/repository> <tagged commit>
+    core_candidate.py tested-sums   <git/tags/<object> as JSON> <SHA256SUMS>
     core_candidate.py check-files   <artifact folder> <SHA256SUMS>
     core_candidate.py check-draft   <the release's assets as JSON> <SHA256SUMS>
     core_candidate.py notes
@@ -49,7 +52,7 @@ NEW_CANDIDATE = (
 )
 SET_AGAIN = (
     "Delete the tag and set it again with: git tag -a <tag> <commit> "
-    '-m <tag> -m "Candidate-Run: <run id>".'
+    '-m <tag> -m "Candidate-Run: <run id>" -m "Candidate-Sums: <digest>". The summary of the candidate run has the line.'
 )
 
 
@@ -157,6 +160,35 @@ def check_draft(assets_file: str, sums_file: str) -> str:
     return f"The draft has the {len(digests)} files of SHA256SUMS, {known} compared by digest.{unknown}"
 
 
+def judge_checks(runs_file: str, commit: str) -> str:
+    """The checks of a pull request must have passed for the commit itself, on its branch."""
+    runs = [
+        run for run in load(runs_file)["workflow_runs"] if run["head_sha"] == commit and run["event"] == "push"
+    ]
+    if not runs:
+        raise Refusal(f"Commit {commit} has no run of ci.yml. Push it to master, wait for the run, then run this job again.")
+    newest = max(runs, key=lambda run: run["id"])
+    if newest["status"] != "completed":
+        raise Refusal(f"The checks of commit {commit} still run: {newest['html_url']}. Wait, then run this job again.")
+    if newest["conclusion"] != "success":
+        raise Refusal(f"The checks of commit {commit} didn't pass ({newest['conclusion']}): {newest['html_url']}.")
+    return f"The checks of {commit} passed: {newest['html_url']}"
+
+
+def tested_sums(tag_file: str, sums_file: str) -> str:
+    """Repeating a job of the run after the tests gives new files under the same run id."""
+    named = re.findall(r"^Candidate-Sums:[ \t]*(.*?)[ \t\r]*$", load(tag_file)["message"], re.M)
+    if len(named) != 1 or not re.fullmatch(r"[0-9a-f]{64}", named[0]):
+        raise Refusal(f"The tag's message must have one line 'Candidate-Sums: <SHA-256 of SHA256SUMS>'. {SET_AGAIN}")
+    found = digest_of(Path(sums_file))
+    if found != named[0]:
+        raise Refusal(
+            f"The run's files aren't the tested ones: its SHA256SUMS has the digest {found}, and the tag names "
+            f"{named[0]}. {NEW_CANDIDATE}"
+        )
+    return "The run still has the files that the tag names"
+
+
 def tag_object(ref_file: str) -> str:
     target = load(ref_file)["object"]
     if target["type"] != "tag":
@@ -240,9 +272,11 @@ def load(path: str):
 
 COMMANDS = {
     "write-sums": (write_sums, 2),
+    "judge-checks": (judge_checks, 2),
     "tag-object": (tag_object, 1),
     "candidate-run": (candidate_run, 2),
     "judge-run": (judge_run, 4),
+    "tested-sums": (tested_sums, 2),
     "check-files": (check_files, 2),
     "check-draft": (check_draft, 2),
     "notes": (notes, 0),

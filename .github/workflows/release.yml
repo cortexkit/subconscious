@@ -77,11 +77,12 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # Use the same verification matrix as pull requests before publishing any
-  # release asset.
+  # Use the same verification matrix as pull requests before publishing a crate.
+  # A core release doesn't repeat it: its job refuses a commit whose own run of
+  # that matrix didn't pass.
   verify:
     needs: classify
-    if: needs.classify.outputs.release == 'true'
+    if: needs.classify.outputs.release == 'true' && !startsWith(github.ref_name, 'subc-core-v')
     uses: ./.github/workflows/ci.yml
 
   linux-binaries:
@@ -657,10 +658,11 @@ jobs:
         run: |
           python3 -B scripts/release/core_candidate.py write-sums candidate/files candidate/SHA256SUMS
           VERSION=$(grep '^version' crates/subc-core/Cargo.toml | head -1 | sed -E 's/version *= *"([^"]+)"/\1/')
+          sums=$(sha256sum candidate/SHA256SUMS | cut -d ' ' -f 1)
           {
             echo "After the tests with these files, publish them with:"
             echo '```sh'
-            echo "git tag -a subc-core-v${VERSION} ${GITHUB_SHA} -m subc-core-v${VERSION} -m 'Candidate-Run: ${GITHUB_RUN_ID}'"
+            echo "git tag -a subc-core-v${VERSION} ${GITHUB_SHA} -m subc-core-v${VERSION} -m 'Candidate-Run: ${GITHUB_RUN_ID}' -m 'Candidate-Sums: ${sums}'"
             echo "git push origin subc-core-v${VERSION}"
             echo '```'
             echo "SHA256SUMS:"
@@ -682,8 +684,8 @@ jobs:
   # the repository's own token.
   publish-subconscious-release:
     name: Publish the files of the candidate run
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v')
-    needs: verify
+    if: needs.classify.outputs.release == 'true' && startsWith(github.ref_name, 'subc-core-v')
+    needs: classify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -705,6 +707,12 @@ jobs:
             echo "::error::Tag wants ${VERSION} but crates/subc-core/Cargo.toml has ${CARGO_VERSION}"
             exit 1
           fi
+
+      - name: Require the commit's own green checks
+        run: |
+          commit=$(git rev-parse HEAD)
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&event=push&per_page=100" > "$RUNNER_TEMP/checks.json"
+          python3 -B scripts/release/core_candidate.py judge-checks "$RUNNER_TEMP/checks.json" "$commit"
 
       # The tag's message comes from GitHub's API, because the checkout action replaces
       # an annotated tag with a plain reference to its commit.
@@ -764,7 +772,9 @@ jobs:
           path: candidate/sums
 
       - name: Check every file against its sidecar and SHA256SUMS
-        run: python3 -B scripts/release/core_candidate.py check-files candidate/files candidate/sums/SHA256SUMS
+        run: |
+          python3 -B scripts/release/core_candidate.py tested-sums candidate/tag.json candidate/sums/SHA256SUMS
+          python3 -B scripts/release/core_candidate.py check-files candidate/files candidate/sums/SHA256SUMS
 
       - name: Upload the candidate's files to the draft
         run: gh release upload "$GITHUB_REF_NAME" candidate/files/*/* --repo "$GITHUB_REPOSITORY" --clobber

@@ -321,6 +321,25 @@ impl LiveChild {
             .as_ref()
             .is_some_and(|container| container.pgid == Some(self.pid))
     }
+
+    /// Whether this row records a carried cgroup container rather than a
+    /// module process. It is written under the first module process that was
+    /// started in the cgroup, which can have exited long ago or still run
+    /// beside the module's own row with the same pid. A module process's own
+    /// row can name its cgroup too, but never when a container was created.
+    pub(crate) fn is_cgroup_container(&self) -> bool {
+        self.container.as_ref().is_some_and(|container| {
+            container.pgid.is_none()
+                && container.created_start_time.is_some()
+                && container.cgroup_path.is_some()
+        })
+    }
+
+    /// Whether this row records a container that a module keeps across its
+    /// restarts, of either kind.
+    pub(crate) fn is_carried_container(&self) -> bool {
+        self.is_group_container() || self.is_cgroup_container()
+    }
 }
 
 /// Daemon-private fields travel with the child's identity in the v2 record,
@@ -762,6 +781,11 @@ fn write_new_owner_only(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub(crate) struct AdoptedPids {
     adopted: BTreeSet<u32>,
     held: BTreeSet<u32>,
+    // Rows of carried cgroup containers, by module and pid. Unlike a process
+    // group's pin, a cgroup's first process is reaped when it exits, so its
+    // pid can belong to another module by now.
+    adopted_cgroups: BTreeSet<(String, u32)>,
+    held_cgroups: BTreeSet<(String, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -784,14 +808,39 @@ impl AdoptedPids {
         Self {
             adopted: adopted.into_iter().collect(),
             held: held.into_iter().collect(),
+            ..Self::default()
         }
     }
 
-    pub(crate) fn protection(&self, pid: u32) -> Option<ProtectedChild> {
-        // If a caller lists a PID in both sets, keep the stricter protection.
-        if self.held.contains(&pid) {
+    /// Protect the rows of carried cgroup containers as well, each given by
+    /// its module and recorded pid. The pids alone never protect such a row.
+    pub(crate) fn with_cgroup_containers(
+        mut self,
+        adopted: impl IntoIterator<Item = (String, u32)>,
+        held: impl IntoIterator<Item = (String, u32)>,
+    ) -> Self {
+        self.adopted_cgroups.extend(adopted);
+        self.held_cgroups.extend(held);
+        self
+    }
+
+    pub(crate) fn protection(&self, child: &LiveChild) -> Option<ProtectedChild> {
+        let (held, adopted) = if child.is_cgroup_container() {
+            let row = (child.module_id.clone(), child.pid);
+            (
+                self.held_cgroups.contains(&row),
+                self.adopted_cgroups.contains(&row),
+            )
+        } else {
+            (
+                self.held.contains(&child.pid),
+                self.adopted.contains(&child.pid),
+            )
+        };
+        // If a caller lists a row in both sets, keep the stricter protection.
+        if held {
             Some(ProtectedChild::Held)
-        } else if self.adopted.contains(&pid) {
+        } else if adopted {
             Some(ProtectedChild::Adopted)
         } else {
             None
@@ -1068,53 +1117,63 @@ pub(crate) async fn sweep_orphans_with_placement(
     placement: Option<&subc_cgroup::Placement>,
 ) -> Vec<(LiveChild, SweepDecision)> {
     let record = owner.live_children_record();
-    sweep_orphans_with(owner, adopted, bounds, |entries, bounds| async move {
-        let mut decisions = Vec::new();
-        let mut other = Vec::new();
-        for entry in entries {
-            if let Some(container) = &entry.child.container {
-                let decision = match container.current_boot() {
-                    Ok(false) => Some(SweepDecision::Gone),
-                    Ok(true) => None,
-                    Err(error) => Some(SweepDecision::Unverifiable(error.to_string())),
-                };
-                if let Some(decision) = decision {
-                    decisions.push((entry, decision));
-                    continue;
-                }
-            }
-            if let Some(path) = entry
-                .child
-                .container
-                .as_ref()
-                .and_then(|container| container.cgroup_path.as_ref())
-            {
-                let mut end = ContainerEnd {
-                    reason: ContainerEndReason::BootRecovery,
-                    ..Default::default()
-                };
-                use crate::cgroup_recovery::{refused_row, sweep, RefusedRow};
-                let decision = match refused_row(placement, &entry.child, path, record) {
-                    Some(RefusedRow::Gone) => SweepDecision::Gone,
-                    Some(RefusedRow::Blocked(why)) => SweepDecision::Unverifiable(why),
-                    None => sweep(placement, path, bounds, &mut end).await,
-                };
-                if !matches!(decision, SweepDecision::Gone) || end.members.is_some() {
-                    end.failed |= matches!(
-                        decision,
-                        SweepDecision::Unverifiable(_) | SweepDecision::ContainerSurvivors(_)
-                    );
-                    end.log(&entry.child.module_id);
-                }
-                decisions.push((entry, decision));
-            } else {
-                other.push(entry);
-            }
-        }
-        decisions.extend(sweep_entries(other, bounds).await);
-        decisions
+    sweep_orphans_with(owner, adopted, bounds, |entries, bounds| {
+        sweep_entries_with_placement(entries, bounds, placement, record)
     })
     .await
+}
+
+#[cfg(target_os = "linux")]
+async fn sweep_entries_with_placement(
+    entries: Vec<RecordedChild>,
+    bounds: SweepBounds,
+    placement: Option<&subc_cgroup::Placement>,
+    record: &Path,
+) -> Vec<(RecordedChild, SweepDecision)> {
+    let mut decisions = Vec::new();
+    let mut other = Vec::new();
+    for entry in entries {
+        if let Some(container) = &entry.child.container {
+            let decision = match container.current_boot() {
+                Ok(false) => Some(SweepDecision::Gone),
+                Ok(true) => None,
+                Err(error) => Some(SweepDecision::Unverifiable(error.to_string())),
+            };
+            if let Some(decision) = decision {
+                decisions.push((entry, decision));
+                continue;
+            }
+        }
+        if let Some(path) = entry
+            .child
+            .container
+            .as_ref()
+            .and_then(|container| container.cgroup_path.as_ref())
+        {
+            let mut end = ContainerEnd {
+                reason: ContainerEndReason::BootRecovery,
+                ..Default::default()
+            };
+            use crate::cgroup_recovery::{refused_row, sweep, RefusedRow};
+            let decision = match refused_row(placement, &entry.child, path, record) {
+                Some(RefusedRow::Gone) => SweepDecision::Gone,
+                Some(RefusedRow::Blocked(why)) => SweepDecision::Unverifiable(why),
+                None => sweep(placement, path, bounds, &mut end).await,
+            };
+            if !matches!(decision, SweepDecision::Gone) || end.members.is_some() {
+                end.failed |= matches!(
+                    decision,
+                    SweepDecision::Unverifiable(_) | SweepDecision::ContainerSurvivors(_)
+                );
+                end.log(&entry.child.module_id);
+            }
+            decisions.push((entry, decision));
+        } else {
+            other.push(entry);
+        }
+    }
+    decisions.extend(sweep_entries(other, bounds).await);
+    decisions
 }
 
 async fn sweep_orphans_with<F, Fut>(
@@ -1148,7 +1207,7 @@ where
     let mut decisions = Vec::new();
     let mut orphans = Vec::new();
     for entry in entries {
-        match adopted.protection(entry.child.pid) {
+        match adopted.protection(&entry.child) {
             Some(ProtectedChild::Adopted) => decisions.push((entry, SweepDecision::Adopted)),
             Some(ProtectedChild::Held) => decisions.push((entry, SweepDecision::Held)),
             None => orphans.push(entry),
@@ -1424,6 +1483,34 @@ pub(crate) async fn end_recorded(
         log_decision(&entry.child, decision);
     }
     decisions
+}
+
+/// End carried containers outside the boot sweep under the sweep's own proof,
+/// and log each decision. A cgroup is touched only below `placement`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn end_containers(
+    entries: Vec<RecordedChild>,
+    bounds: SweepBounds,
+    #[cfg(target_os = "linux")] placement: Option<&subc_cgroup::Placement>,
+    #[cfg(target_os = "linux")] record: &Path,
+) -> Vec<(RecordedChild, Option<RetainedReason>)> {
+    #[cfg(target_os = "linux")]
+    let decisions = sweep_entries_with_placement(entries, bounds, placement, record).await;
+    #[cfg(not(target_os = "linux"))]
+    let decisions = sweep_entries(entries, bounds).await;
+    decisions
+        .into_iter()
+        .map(|(entry, decision)| {
+            log_decision(&entry.child, &decision);
+            let reason = match decision {
+                SweepDecision::Unverifiable(error) => {
+                    Some(RetainedReason::ContainerUnverifiable(error))
+                }
+                decision => decision.retained_reason(),
+            };
+            (entry, reason)
+        })
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

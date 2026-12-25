@@ -2347,6 +2347,8 @@ mod jitter_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "supervise/cgroup_placement_tests.rs"]
 mod cgroup_placement_tests;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fake_cgroups;
 
 #[cfg(test)]
 #[path = "supervise/spawn_subscriber_lag_tests.rs"]

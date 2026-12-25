@@ -1549,7 +1549,11 @@ async fn serve_bound_daemon(
                     "resume requires a local listener",
                 )));
             }
-            resume.reconcile(run_dir_lock.as_ref().expect("resume holds the run lock"))
+            resume.reconcile(
+                run_dir_lock.as_ref().expect("resume holds the run lock"),
+                #[cfg(target_os = "linux")]
+                cgroup_placement.as_ref(),
+            )
         })
         .transpose()?;
     let no_protected = crate::live_children::AdoptedPids::none();
@@ -1788,6 +1792,8 @@ async fn serve_bound_daemon(
         Some(owner) => supervisor.with_owned_live_children_record(owner, protected),
         None => supervisor,
     };
+    #[cfg(target_os = "linux")]
+    let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
     // The hold settles its rows through the roster seeded just above, so the
     // module actors see each release as their previous instance going away.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1797,8 +1803,6 @@ async fn serve_bound_daemon(
             crate::live_children::SweepBounds::default(),
         )))
     });
-    #[cfg(target_os = "linux")]
-    let supervisor = supervisor.with_cgroup_placement(cgroup_placement);
     #[cfg(target_os = "linux")]
     // Discover probe fences under the trusted placement before publishing
     // a listener or registering any configured module with the supervisor.
@@ -2018,7 +2022,6 @@ async fn serve_bound_daemon(
     let preparations = adoption
         .as_ref()
         .map(|plan| plan.stage_preparations(&supervisor_handle, &registered_cohort))
-        .transpose()?
         .unwrap_or_default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (resumed_listener, local_ready) = adoption

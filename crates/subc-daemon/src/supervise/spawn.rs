@@ -3569,6 +3569,8 @@ pub(super) fn apply_cgroup_placement(
     spec: &ModuleSpec,
     path: &std::path::Path,
 ) -> Result<(), SuperviseError> {
+    #[cfg(all(test, target_os = "linux"))]
+    fake_cgroups::entered(path);
     subc_cgroup::apply(command, path).map_err(|source| SuperviseError::Cgroup {
         module_id: spec.module_id.clone(),
         source,

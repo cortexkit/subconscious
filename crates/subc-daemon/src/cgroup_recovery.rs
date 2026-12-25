@@ -21,7 +21,10 @@ const ROOT_UNAVAILABLE: &str = "container root unavailable";
 /// kind of reason would refuse the whole record.
 pub(crate) const EARLIER_COPY: &str = "an earlier copy of module ";
 
-fn trusted_path(
+/// The recorded cgroup folder, if it is one of this daemon's own: below its
+/// placement, without symlinks, and owned by this user. `Ok(None)` means that
+/// the folder is gone.
+pub(crate) fn trusted_path(
     placement: Option<&Placement>,
     path: &Path,
 ) -> Result<Option<PathBuf>, RetainedReason> {

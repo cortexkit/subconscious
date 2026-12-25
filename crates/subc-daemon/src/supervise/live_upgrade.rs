@@ -1185,15 +1185,26 @@ mod unix {
         #[cfg(target_os = "linux")]
         let cgroup = match &child.subtree_target {
             crate::subtree_resources::Target::Cgroup(path) => {
-                if let Some(verified) = child.child.verified_adoptee() {
-                    match &verified.containment {
+                // The next image finds a carried cgroup container by its
+                // recorded row, so its witness is that of any other cgroup.
+                let container = child
+                    .child
+                    .container()
+                    .filter(|container| container.cgroup().is_some());
+                if container
+                    .as_ref()
+                    .is_some_and(|container| !container.cgroup_can_be_handed_over())
+                {
+                    return None;
+                }
+                match child.child.verified_adoptee() {
+                    Some(verified) if container.is_none() => match &verified.containment {
                         Containment::Cgroup(target) => target.witness(pid),
                         _ => None,
-                    }
-                } else {
-                    CgroupTarget::capture(path)
+                    },
+                    _ => CgroupTarget::capture(path)
                         .ok()
-                        .and_then(|target| target.witness(pid))
+                        .and_then(|target| target.witness(pid)),
                 }
             }
             _ => None,
@@ -1584,10 +1595,10 @@ mod unix {
         Group,
         #[cfg(target_os = "linux")]
         Cgroup(CgroupTarget),
-        /// A member of a carried container's group. Signals reach only this
-        /// process; the rebuilt container owns the group. When `pin` is set
-        /// the process is the group's first module process, which only the
-        /// container may reap, because its pid reserves the group id.
+        /// A member of a carried container's group or cgroup. Signals reach
+        /// only this process; the rebuilt container owns the others. When
+        /// `pin` is set the process is the group's first module process, which
+        /// only the container may reap, because its pid reserves the group id.
         Carried {
             pin: bool,
         },
@@ -1727,6 +1738,22 @@ mod unix {
                 io::ErrorKind::WouldBlock,
                 "adopted cgroup remains populated",
             ))
+        }
+
+        /// Kill what is left in the cgroup and wait until it is empty.
+        async fn end(&self) -> io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match self.settle(true) {
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    result => return result,
+                }
+            }
         }
     }
 
@@ -1987,7 +2014,11 @@ mod unix {
     }
 
     #[cfg(target_os = "linux")]
-    fn cgroup_matches(pid: u32, path: &Path) -> bool {
+    pub(in crate::supervise) fn cgroup_matches(pid: u32, path: &Path) -> bool {
+        #[cfg(test)]
+        if let Some(member) = crate::supervise::fake_cgroups::is_member(pid, path) {
+            return member;
+        }
         let Ok(relative) = path.strip_prefix("/sys/fs/cgroup") else {
             return false;
         };
@@ -2096,10 +2127,19 @@ mod unix {
     pub(crate) struct PreparedAdoption {
         witness: ChildWitness,
         recorded: live_children::RecordedChild,
-        /// A proven carried container and its recorded row, rebuilt when the
-        /// module is installed or stopped.
-        carried: Option<(CarriedContainerWitness, live_children::RecordedChild)>,
+        /// The proven carried container, rebuilt when the module is installed
+        /// or stopped.
+        carried: Option<ProvenContainer>,
+        /// The recorded row of a carried cgroup container, until the rebuilt
+        /// container owns that row.
+        cgroup_row: Option<live_children::RecordedChild>,
         process: AdoptedProcess,
+    }
+
+    enum ProvenContainer {
+        Group(CarriedContainerWitness, live_children::RecordedChild),
+        #[cfg(target_os = "linux")]
+        Cgroup(live_children::RecordedChild, subc_cgroup::Placement),
     }
 
     pub(crate) struct UnresolvedChild {
@@ -2109,6 +2149,9 @@ mod unix {
         /// A rebuilt carried container to end once the module process has
         /// exited, before any replacement starts.
         container: Option<containment::Slot>,
+        /// The recorded row of a carried cgroup container that was not
+        /// rebuilt. It is ended by that row before any replacement starts.
+        cgroup_row: Option<live_children::RecordedChild>,
     }
 
     struct HeldExit {
@@ -2191,19 +2234,122 @@ mod unix {
         )
     }
 
+    /// Every fact a carried cgroup container needs before this image takes it
+    /// over. The previous image hands over the module's cgroup but not that it
+    /// is a container, so the recorded row must prove it: this boot and
+    /// session, and exactly the cgroup that was handed over, which must be one
+    /// of this daemon's own and still hold the module process. `Err` says what
+    /// is not proven.
+    #[cfg(target_os = "linux")]
+    fn prove_carried_cgroup(
+        witness: &ChildWitness,
+        process: Option<&live_children::RecordedChild>,
+        row: &live_children::RecordedChild,
+        placement: Option<&subc_cgroup::Placement>,
+    ) -> Result<subc_cgroup::Placement, String> {
+        let ContainmentWitness::Cgroup {
+            path,
+            device,
+            inode,
+        } = &witness.containment
+        else {
+            return Err("the module was not handed over in a cgroup".into());
+        };
+        let path = Path::new(path);
+        let facts = row.child.container.as_ref();
+        if !row.child.is_cgroup_container()
+            || row.child.module_id != witness.module_id
+            || facts.and_then(|facts| facts.cgroup_path.as_deref()) != Some(path)
+            || row.child.cgroup_name.is_none()
+            || process.map(|process| &process.child.cgroup_name) != Some(&row.child.cgroup_name)
+        {
+            return Err("the recorded container is not the cgroup that was handed over".into());
+        }
+        let boot = facts
+            .and_then(|facts| facts.boot_id.as_deref())
+            .unwrap_or("");
+        if !subc_os::boot_id::is_current(boot).map_err(|error| error.to_string())? {
+            return Err("the container was recorded in another boot".into());
+        }
+        let session = subc_os::process_group::session_id(std::process::id())
+            .map_err(|error| error.to_string())?;
+        if session.is_none() || facts.and_then(|facts| facts.session_id) != session {
+            return Err("the container was recorded in another session".into());
+        }
+        // The first process in the cgroup can have exited, but no process in
+        // it can be older than the cgroup.
+        if row
+            .child
+            .start_time
+            .is_none_or(|created| created > witness.start_time)
+            || row.child.start_time != facts.and_then(|facts| facts.created_start_time)
+        {
+            return Err("the container's recorded start time is wrong".into());
+        }
+        let placement =
+            placement.ok_or_else(|| "the service has no cgroup folder of its own".to_owned())?;
+        match crate::cgroup_recovery::trusted_path(Some(placement), path) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("the cgroup is gone".into()),
+            Err(live_children::RetainedReason::ContainerUnverifiable(error)) => return Err(error),
+            Err(reason) => return Err(reason.waiting_message(witness.pid)),
+        }
+        let handed_over = FileIdentity {
+            device: *device,
+            inode: *inode,
+        };
+        if CgroupTarget::from_witness(path.to_owned(), handed_over)
+            .directory
+            .is_none()
+        {
+            return Err("the cgroup folder is not the one that was handed over".into());
+        }
+        if !cgroup_matches(witness.pid, path) {
+            return Err("the module process is not in the cgroup".into());
+        }
+        Ok(placement.clone())
+    }
+
     pub(crate) fn reconcile_child_with_container(
         witness: ChildWitness,
         record: Option<&live_children::RecordedChild>,
         container_record: Option<&live_children::RecordedChild>,
     ) -> io::Result<ReconciledChild> {
-        reconcile_child_with_fence(witness, record, container_record, true)
+        reconcile_child_with_fence(
+            witness,
+            record,
+            container_record,
+            true,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+    }
+
+    /// Reconcile a module whose handed-over cgroup is recorded as a carried
+    /// container in `row`. It is taken over together with that container or
+    /// not at all.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reconcile_child_with_cgroup(
+        witness: ChildWitness,
+        record: Option<&live_children::RecordedChild>,
+        row: &live_children::RecordedChild,
+        placement: Option<&subc_cgroup::Placement>,
+    ) -> io::Result<ReconciledChild> {
+        reconcile_child_with_fence(witness, record, Some(row), true, placement)
     }
 
     pub(crate) fn reconcile_child_with_unrecorded_fence(
         witness: ChildWitness,
         record: Option<&live_children::RecordedChild>,
     ) -> io::Result<ReconciledChild> {
-        reconcile_child_with_fence(witness, record, None, false)
+        reconcile_child_with_fence(
+            witness,
+            record,
+            None,
+            false,
+            #[cfg(target_os = "linux")]
+            None,
+        )
     }
 
     fn reconcile_child_with_fence(
@@ -2211,6 +2357,7 @@ mod unix {
         record: Option<&live_children::RecordedChild>,
         container_record: Option<&live_children::RecordedChild>,
         fence_recorded: bool,
+        #[cfg(target_os = "linux")] placement: Option<&subc_cgroup::Placement>,
     ) -> io::Result<ReconciledChild> {
         let mut watcher = async_watch(witness.pid).ok();
         let owned = subc_os::child_exit::observe(witness.pid);
@@ -2237,21 +2384,44 @@ mod unix {
         });
         // A carried container is taken over only together with a running,
         // verified module process; otherwise its row stays held for settlement.
+        let adoptable = matches!(owned, Ok(None))
+            && matches
+            && authenticated_launch
+            && witness.spawn_generation != 0
+            && watcher.is_some();
         let carried = witness
             .carried_container
             .as_ref()
-            .filter(|_| {
-                matches!(owned, Ok(None))
-                    && matches
-                    && authenticated_launch
-                    && witness.spawn_generation != 0
-                    && watcher.is_some()
-            })
+            .filter(|_| adoptable)
             .filter(|carried| {
                 prove_carried_container(&witness, carried, container_record).unwrap_or(false)
             })
             .cloned()
-            .zip(container_record.cloned());
+            .zip(container_record.cloned())
+            .map(|(carried, row)| ProvenContainer::Group(carried, row));
+        let cgroup_row = container_record
+            .filter(|row| row.child.is_cgroup_container())
+            .cloned();
+        #[cfg(target_os = "linux")]
+        let carried = match &cgroup_row {
+            None => carried,
+            Some(row) => {
+                let proof = if adoptable {
+                    prove_carried_cgroup(&witness, roster, row, placement)
+                } else {
+                    Err("its module process has exited or could not be verified".into())
+                };
+                match proof {
+                    Ok(placement) => Some(ProvenContainer::Cgroup(row.clone(), placement)),
+                    Err(reason) => {
+                        warn!(module_id = %witness.module_id, pid = witness.pid, %reason,
+                            "could not take over a module's carried cgroup; ending the module with everything in it, and starting it again");
+                        None
+                    }
+                }
+            }
+        };
+        let in_container = witness.carried_container.is_some() || cgroup_row.is_some();
         // The handed-over pin reserves the group id until its container is
         // settled, so no module path may reap it, proven takeover or not.
         let carried_pin = witness
@@ -2259,9 +2429,7 @@ mod unix {
             .as_ref()
             .is_some_and(|carried| carried.pin_pid == witness.pid);
         let mut containment = match &witness.containment {
-            _ if witness.carried_container.is_some() => {
-                Some(Containment::Carried { pin: carried_pin })
-            }
+            _ if in_container => Some(Containment::Carried { pin: carried_pin }),
             ContainmentWitness::ProcessGroup {
                 leader_pid,
                 leader_start_time,
@@ -2309,7 +2477,7 @@ mod unix {
             .map(|record| {
                 Arc::new(VerifiedChild {
                     recorded: record.child.clone(),
-                    containment: if witness.carried_container.is_some() {
+                    containment: if in_container {
                         Containment::Carried { pin: carried_pin }
                     } else if is_contained || authenticated_launch && (exited_owned || gone) {
                         containment.take().unwrap_or(Containment::LeaderOnly)
@@ -2332,7 +2500,7 @@ mod unix {
             // An exited module with a handed-over container still waits for
             // that container to be settled, as a held child.
             if exited_owned || gone {
-                if witness.carried_container.is_none() && verified.reap().is_ok() {
+                if !in_container && verified.reap().is_ok() {
                     return Ok(ReconciledChild::Exited);
                 }
             } else if matches!(owned, Ok(None))
@@ -2346,6 +2514,7 @@ mod unix {
                         witness,
                         recorded: roster.expect("verified roster").clone(),
                         carried,
+                        cgroup_row,
                         process: AdoptedProcess {
                             watcher,
                             verified: verified.clone(),
@@ -2362,13 +2531,15 @@ mod unix {
             && matches!(owned, Ok(None))
             && verified
                 .as_ref()
-                .is_some_and(|verified| verified.signal(Signal::KILL).is_ok());
+                .is_some_and(|verified| verified.signal(Signal::KILL).is_ok())
+            // Ending a recorded cgroup container ends the module with it.
+            || cgroup_row.is_some();
         #[cfg(target_os = "linux")]
         let unverified_cgroup = match containment {
             Some(Containment::Cgroup(target)) => Some(target),
             _ => None,
         };
-        let unverified_group = if verified.is_some() || witness.carried_container.is_some() {
+        let unverified_group = if verified.is_some() || in_container {
             None
         } else {
             match &witness.containment {
@@ -2391,7 +2562,7 @@ mod unix {
             #[cfg(target_os = "linux")]
             unverified_cgroup,
         };
-        if witness.carried_container.is_none()
+        if !in_container
             && (exited_owned || gone)
             && exit.try_resolution().is_ok_and(|resolved| resolved)
         {
@@ -2402,6 +2573,7 @@ mod unix {
             exit,
             ending,
             container: None,
+            cgroup_row,
         })))
     }
 
@@ -2617,7 +2789,10 @@ mod unix {
         /// The group id of the proven carried container this adoption takes
         /// over, whose recorded row the resume bootstrap protects from sweep.
         pub(crate) fn carried_pgid(&self) -> Option<u32> {
-            self.carried.as_ref().map(|(carried, _)| carried.pgid)
+            match &self.carried {
+                Some(ProvenContainer::Group(carried, _)) => Some(carried.pgid),
+                _ => None,
+            }
         }
 
         /// Rebuild the proven carried container into `slot`. On failure the
@@ -2627,18 +2802,45 @@ mod unix {
             roster: &ChildRoster,
             slot: &containment::Slot,
         ) -> Option<io::Result<Arc<containment::CarriedContainment>>> {
-            let (carried, record) = self.carried.take()?;
-            let owner =
-                (carried.pin_pid == self.witness.pid).then(|| self.process.verified.clone());
-            Some(containment::adopt_after_upgrade(
-                &self.witness.module_id,
-                self.witness.pid,
-                roster,
-                slot,
-                &carried,
-                &record,
-                owner,
-            ))
+            let container = match self.carried.take()? {
+                ProvenContainer::Group(carried, record) => {
+                    let owner = (carried.pin_pid == self.witness.pid)
+                        .then(|| self.process.verified.clone());
+                    containment::adopt_after_upgrade(
+                        &self.witness.module_id,
+                        self.witness.pid,
+                        roster,
+                        slot,
+                        &carried,
+                        &record,
+                        owner,
+                    )
+                }
+                #[cfg(target_os = "linux")]
+                ProvenContainer::Cgroup(row, placement) => containment::adopt_cgroup_after_upgrade(
+                    &self.witness.module_id,
+                    self.witness.pid,
+                    roster,
+                    slot,
+                    placement,
+                    &row,
+                ),
+            };
+            if container.is_ok() {
+                self.cgroup_row = None;
+            }
+            Some(container)
+        }
+
+        /// What is needed to end this child if its takeover panics.
+        pub(crate) fn abandoned(&self) -> UnresolvedChild {
+            UnresolvedChild {
+                exit: HeldExit::for_adopted(&self.process),
+                ending: false,
+                witness: self.witness.clone(),
+                container: None,
+                cgroup_row: self.cgroup_row.clone(),
+            }
         }
 
         /// Stop a module that will not be adopted. A proven carried container
@@ -2671,6 +2873,7 @@ mod unix {
                 ending,
                 witness: self.witness,
                 container: None,
+                cgroup_row: self.cgroup_row,
             }
         }
     }
@@ -2861,6 +3064,94 @@ mod unix {
             }
         }
 
+        /// End a handed-over cgroup container that this image did not take
+        /// over, and with it a module process that is still in it. Its row
+        /// proves it as a cold start would; if this service has no cgroup of
+        /// its own, the verified module's handed-over folder does. What can't
+        /// be ended keeps its row, which holds the module back.
+        async fn settle_carried_cgroup(
+            &self,
+            row: &live_children::RecordedChild,
+            _unresolved: &UnresolvedChild,
+        ) {
+            let module = &row.child.module_id;
+            #[cfg(target_os = "linux")]
+            let placement = self.child_roster.cgroup_placement();
+            let reason = live_children::end_containers(
+                vec![row.clone()],
+                live_children::SweepBounds::default(),
+                #[cfg(target_os = "linux")]
+                placement.as_ref(),
+                #[cfg(target_os = "linux")]
+                self.child_roster
+                    .record_path()
+                    .unwrap_or(Path::new(live_children::LIVE_CHILDREN_FILE_NAME)),
+            )
+            .await
+            .pop()
+            .and_then(|(_, reason)| reason);
+            #[cfg(target_os = "linux")]
+            let reason = match (&_unresolved.witness.containment, reason) {
+                (
+                    ContainmentWitness::Cgroup {
+                        path,
+                        device,
+                        inode,
+                    },
+                    reason @ (None | Some(live_children::RetainedReason::ContainerUnverifiable(_))),
+                ) if _unresolved.exit.verified.is_some() => {
+                    let handed_over = FileIdentity {
+                        device: *device,
+                        inode: *inode,
+                    };
+                    let target = CgroupTarget::from_witness(PathBuf::from(path), handed_over);
+                    if target.directory.is_none() {
+                        reason
+                    } else {
+                        target.end().await.err().map(|error| {
+                            reason.unwrap_or_else(|| {
+                                live_children::RetainedReason::ContainerUnverifiable(
+                                    error.to_string(),
+                                )
+                            })
+                        })
+                    }
+                }
+                (_, reason) => reason,
+            };
+            if let Some(reason) = reason.as_ref().filter(|reason| reason.blocks_fresh_copy()) {
+                warn!(module_id = %module, reason = %reason.waiting_message(row.child.pid),
+                    "could not end a module's carried cgroup; the module starts once it is empty");
+                if let Some(handle) = &self.supervisor_handle {
+                    handle.upgrade_state.update(module, Disposition::Blocked);
+                }
+            }
+            if let Err(error) = self.child_roster.settle_held_row(&row.child, reason) {
+                warn!(module_id = %module, %error, "could not record the end of a module's carried cgroup");
+            }
+        }
+
+        /// End a child whose takeover panicked. Its module's supervisor is
+        /// lost with the panic, so the module can't be started again before
+        /// the next start of the service or its next configuration rescan.
+        pub(crate) fn stop_after_failed_takeover(&self, mut abandoned: UnresolvedChild) {
+            if let Some(verified) = &abandoned.exit.verified {
+                abandoned.ending = verified.signal(Signal::KILL).is_ok();
+            }
+            if let Some(module) = self
+                .supervisor_handle
+                .as_ref()
+                .and_then(|handle| handle.get(&abandoned.witness.module_id))
+            {
+                let _ =
+                    update_snapshot(&module.inner.snapshot, Some(module.module_id()), |state| {
+                        state.state = ModuleState::Failed;
+                        clear_current_process_facts(state);
+                    });
+            }
+            self.watch_unresolved_after_upgrade(abandoned, None, false);
+        }
+
         /// Wait until no recorded previous instance holds the module back,
         /// such as a carried container still being settled after it ended.
         async fn await_no_previous_instance(&self, module: &str) -> io::Result<()> {
@@ -2921,7 +3212,8 @@ mod unix {
                 .is_none()
                 .then(|| unresolved.witness.carried_container.clone())
                 .flatten();
-            let carried = container.is_some() || fence.is_some();
+            let cgroup_row = unresolved.cgroup_row.take().filter(|_| container.is_none());
+            let carried = container.is_some() || fence.is_some() || cgroup_row.is_some();
             let owner = unresolved.exit.verified.clone().filter(|verified| {
                 matches!(verified.containment, Containment::Carried { pin: true })
             });
@@ -2947,6 +3239,9 @@ mod unix {
                                     "the held child could not be safely signalled");
                             }
                         }
+                    }
+                    if let Some(row) = &cgroup_row {
+                        supervisor.settle_carried_cgroup(row, &unresolved).await;
                     }
                     unresolved.reap().await?;
                     supervisor
@@ -2980,6 +3275,10 @@ mod unix {
 
         /// Install a verified child and its pending HELLO before releasing that
         /// child's preparation guard. Consume only validated, owned pipe fds.
+        ///
+        /// If this module cannot be taken over, it is ended with its container
+        /// and started again, and the result is still `Ok`. `Err` means that
+        /// this service cannot take over any module.
         pub(crate) async fn start_adopted_after_upgrade(
             &self,
             registered: RegisteredConfiguredModule,
@@ -2989,6 +3288,10 @@ mod unix {
             deadline: Instant,
             allow_start: bool,
         ) -> io::Result<()> {
+            let handle = self
+                .supervisor_handle
+                .as_ref()
+                .ok_or_else(|| io::Error::other("adoption requires a supervisor handle"))?;
             if !allow_start {
                 let stopped = prepared.stop_with_container(&registered.runtime.child_roster);
                 self.watch_unresolved_after_upgrade(stopped, Some(registered), false);
@@ -3023,12 +3326,9 @@ mod unix {
                 witness,
                 recorded,
                 carried: _,
+                cgroup_row: _,
                 process,
             } = prepared;
-            let handle = self
-                .supervisor_handle
-                .as_ref()
-                .ok_or_else(|| io::Error::other("adoption requires a supervisor handle"))?;
             let verified = process.verified.clone();
             let module_id = &spec.module_id;
             let pid = witness.pid;
@@ -3101,7 +3401,24 @@ mod unix {
                 )),
                 _ => Ok(admission),
             });
-            let (mut admission, admission_base) = match admission {
+            let key = program_binding::ProgramBindingKey::adopted_from_handover(
+                witness.program_key.incarnation.clone(),
+                witness.program_key.channel_launch_seq,
+            );
+            let admission = admission.and_then(|(admission, base)| {
+                let publication = witness
+                    .store_gated
+                    .then(|| {
+                        handle
+                            .publish_adopted_program_binding(module_id, key.clone())
+                            .ok_or_else(|| {
+                                io::Error::other("could not publish adopted program binding")
+                            })
+                    })
+                    .transpose()?;
+                Ok((admission, base, publication))
+            });
+            let (mut admission, admission_base, publication) = match admission {
                 Ok(admission) => admission,
                 Err(error) => {
                     tracing::info!(%module_id, %error, "carried program needs a fresh admission");
@@ -3109,6 +3426,7 @@ mod unix {
                         witness,
                         recorded,
                         carried: None,
+                        cgroup_row: None,
                         process,
                     }
                     .stop();
@@ -3128,21 +3446,6 @@ mod unix {
             };
             let group = if matches!(verified.containment, Containment::Group) {
                 plain_group::PlainGroup::from_adopted(pid, &verified).map(Arc::new)
-            } else {
-                None
-            };
-            let key = program_binding::ProgramBindingKey::adopted_from_handover(
-                witness.program_key.incarnation.clone(),
-                witness.program_key.channel_launch_seq,
-            );
-            let publication = if witness.store_gated {
-                Some(
-                    handle
-                        .publish_adopted_program_binding(module_id, key.clone())
-                        .ok_or_else(|| {
-                            io::Error::other("could not publish adopted program binding")
-                        })?,
-                )
             } else {
                 None
             };
@@ -3183,7 +3486,13 @@ mod unix {
                 Containment::Cgroup(target) => {
                     crate::subtree_resources::Target::Cgroup(target.path.clone())
                 }
-                _ => crate::subtree_resources::Target::Unavailable("no_cgroup"),
+                _ => container
+                    .as_ref()
+                    .and_then(|container| container.cgroup_path())
+                    .map_or(
+                        crate::subtree_resources::Target::Unavailable("no_cgroup"),
+                        |path| crate::subtree_resources::Target::Cgroup(path.to_owned()),
+                    ),
             };
             #[cfg(target_os = "macos")]
             let subtree_target =
@@ -3282,6 +3591,7 @@ mod unix {
                             witness,
                             ending,
                             container: container_slot,
+                            cgroup_row: None,
                         },
                         Some(RegisteredConfiguredModule {
                             spec,
@@ -3294,78 +3604,118 @@ mod unix {
                     return Ok(());
                 }
             }
-            let mut guard = runtime.child_roster.admit_adopted(
-                &recorded,
-                crate::child_roster::RecordedIdentity {
-                    plain_group: group.as_ref().map(Arc::downgrade),
-                    ..Default::default()
-                },
-            )?;
             let containment::ProcessChild::Adopted(_, process) = &child.child else {
                 unreachable!("built an adopted child")
             };
-            guard.bind_adopted_signal(
-                &verified,
-                AdoptionRecovery {
-                    exit: HeldExit::for_adopted(process),
-                    attempt,
-                    handle: handle.clone(),
-                    roster: runtime.child_roster.clone(),
-                    module: module_id.clone(),
-                    restart: true,
-                },
-            );
-            registration
-                .resume_token_record
-                .set(
-                    guard
-                        .resume_token_record()
-                        .ok_or_else(|| io::Error::other("adopted child has no token record"))?,
-                )
-                .map_err(|_| io::Error::other("adopted token already bound"))?;
-            child.roster_guard = Some(guard);
-            let pumps = child_output::resume(
-                streams,
-                super::super::spawn::capture_sink(&spec, runtime.capture_logs_dir.as_deref()),
-                &runtime.stderr_ring,
-                module_id,
-                false,
-            );
-            child.stdout_pump = pumps.stdout;
-            child.stderr_pump = pumps.stderr;
-            child.capture_stop = pumps.stop;
+            let abandoned = UnresolvedChild {
+                exit: HeldExit::for_adopted(process),
+                witness: witness.clone(),
+                ending: false,
+                container: container_slot,
+                cgroup_row: None,
+            };
+            let recovery = AdoptionRecovery {
+                exit: HeldExit::for_adopted(process),
+                attempt,
+                handle: handle.clone(),
+                roster: runtime.child_roster.clone(),
+                module: module_id.clone(),
+                restart: true,
+            };
             let snapshot = &module.inner.snapshot;
-            set_running(snapshot, &child, module_id, &runtime).map_err(io::Error::other)?;
-            self.process_liveness
-                .track(module_id.clone(), snapshot.clone());
-            registration.ready();
-            handle
-                .pending_adoptions
-                .insert_pending(resume_hello::PendingAdoption {
-                    spawn: registration,
-                    pid,
-                    start_time: start,
-                    resume_token_sha256: witness.resume_token_sha256.0,
-                    attempt_id: attempt,
-                    deadline,
-                    provider_declarations: witness.provider_declarations,
-                    launch_nonce_sha256: witness.launch_nonce_sha256.map(|hash| hash.0),
-                    delivery: admission.map(|admission| resume_hello::PendingDelivery {
-                        admission,
-                        register: runtime.register_timeout,
-                        health: runtime.health.deadline,
-                        unstamped_origin: witness.unstamped_origin,
+            let installed = (|| {
+                let mut guard = runtime.child_roster.admit_adopted(
+                    &recorded,
+                    crate::child_roster::RecordedIdentity {
+                        plain_group: group.as_ref().map(Arc::downgrade),
+                        ..Default::default()
+                    },
+                )?;
+                guard.bind_adopted_signal(&verified, recovery);
+                let token = guard.resume_token_record();
+                child.roster_guard = Some(guard);
+                registration
+                    .resume_token_record
+                    .set(
+                        token
+                            .ok_or_else(|| io::Error::other("adopted child has no token record"))?,
+                    )
+                    .map_err(|_| io::Error::other("adopted token already bound"))?;
+                let pumps = child_output::resume(
+                    streams,
+                    super::super::spawn::capture_sink(&spec, runtime.capture_logs_dir.as_deref()),
+                    &runtime.stderr_ring,
+                    module_id,
+                    false,
+                );
+                child.stdout_pump = pumps.stdout;
+                child.stderr_pump = pumps.stderr;
+                child.capture_stop = pumps.stop;
+                set_running(snapshot, &child, module_id, &runtime).map_err(io::Error::other)?;
+                self.process_liveness
+                    .track(module_id.clone(), snapshot.clone());
+                registration.ready();
+                handle
+                    .pending_adoptions
+                    .insert_pending(resume_hello::PendingAdoption {
+                        spawn: registration.clone(),
+                        pid,
+                        start_time: start,
+                        resume_token_sha256: witness.resume_token_sha256.0,
+                        attempt_id: attempt,
+                        deadline,
+                        provider_declarations: witness.provider_declarations,
+                        launch_nonce_sha256: witness.launch_nonce_sha256.map(|hash| hash.0),
+                        delivery: admission.map(|admission| resume_hello::PendingDelivery {
+                            admission,
+                            register: runtime.register_timeout,
+                            health: runtime.health.deadline,
+                            unstamped_origin: witness.unstamped_origin,
+                        }),
+                        carried: container.as_ref().map(Arc::downgrade),
+                        accepted,
+                    })
+                    .map_err(io::Error::other)
+            })();
+            if let Err(error) = installed {
+                warn!(module_id = %spec.module_id, pid, %error,
+                    "could not take over a module; ending it and starting it again");
+                child.retire_registration();
+                if let Some(guard) = child.roster_guard.take() {
+                    guard.hold_adoption();
+                }
+                drop(child);
+                self.process_liveness
+                    .untrack_if_current(&spec.module_id, snapshot);
+                let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+                    state.state = ModuleState::Restarting;
+                    clear_current_process_facts(state);
+                });
+                let abandoned = UnresolvedChild {
+                    ending: verified.signal(Signal::KILL).is_ok(),
+                    ..abandoned
+                };
+                self.watch_unresolved_after_upgrade(
+                    abandoned,
+                    Some(RegisteredConfiguredModule {
+                        spec,
+                        runtime,
+                        module,
+                        commands,
                     }),
-                    carried: container.as_ref().map(Arc::downgrade),
-                    accepted,
-                })
-                .map_err(io::Error::other)?;
+                    true,
+                );
+                return Ok(());
+            }
             self.start_monitor(spec, runtime, &module, Some(child), commands);
             Ok(())
         }
     }
     #[cfg(test)]
     mod tests {
+        #[cfg(target_os = "linux")]
+        mod carried_cgroup;
+
         use super::*;
         use cortexkit_test_support::ScratchDir;
         use std::io::Write;

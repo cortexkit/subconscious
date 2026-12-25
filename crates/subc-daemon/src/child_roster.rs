@@ -191,7 +191,7 @@ impl RetainedEntry {
         if self.protection.is_some() {
             // A held carried container reports why it still blocks: that is
             // the only thing a person can act on while the module waits.
-            if self.recorded.child.is_group_container() {
+            if self.recorded.child.is_carried_container() {
                 if let Some(reason) = self
                     .reason
                     .as_ref()
@@ -594,6 +594,14 @@ impl RosterGuard {
         });
     }
 
+    /// Turn an adopted child's row back into a held one. Unlike dropping the
+    /// guard, this starts no watcher: the caller watches the child itself.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn hold_adoption(mut self) {
+        self.adoption = None;
+        self.retain_held_adoption();
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn stop_adoption_without_replacement(&mut self) {
         if let Some(recovery) = &mut self.adoption {
@@ -923,6 +931,11 @@ impl ChildRoster {
         *lock(&self.inner.cgroup_placement) = placement;
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cgroup_placement(&self) -> Option<subc_cgroup::Placement> {
+        lock(&self.inner.cgroup_placement).clone()
+    }
+
     pub(crate) fn retained_view(&self) -> RetainedView {
         RetainedView(Arc::downgrade(&self.inner))
     }
@@ -1146,7 +1159,7 @@ impl ChildRoster {
             *lock(&self.inner.retained) = retained
                 .into_iter()
                 .map(|recorded| {
-                    let protection = protected.protection(recorded.child.pid);
+                    let protection = protected.protection(&recorded.child);
                     let reason = reasons
                         .get(&recorded.child.pid)
                         .cloned()
@@ -1385,10 +1398,11 @@ impl ChildRoster {
             let _write = lock(&self.inner.record_write);
             let recorded = {
                 let mut retained = lock(&self.inner.retained);
-                let mut matching = retained
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry.recorded.child.pid == verified.child.pid);
+                // A carried container's own row can share the module's pid.
+                let mut matching = retained.iter().enumerate().filter(|(_, entry)| {
+                    entry.recorded.child.pid == verified.child.pid
+                        && !entry.recorded.child.is_carried_container()
+                });
                 match (matching.next(), matching.next()) {
                     (Some((index, entry)), None)
                         if entry.protection == Some(ProtectedChild::Adopted)
@@ -1436,9 +1450,9 @@ impl ChildRoster {
         })
     }
 
-    /// Transfer a carried process-group container's row, staged by
-    /// `record_to_with_adopted`, into the live roster. The rebuilt container
-    /// owns the returned guard, as the old image's container owned its own.
+    /// Transfer a carried container's row, staged by `record_to_with_adopted`,
+    /// into the live roster. The rebuilt container owns the returned guard, as
+    /// the old image's container owned its own.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn admit_adopted_container(
         &self,
@@ -1449,14 +1463,17 @@ impl ChildRoster {
             let _write = lock(&self.inner.record_write);
             let recorded = {
                 let mut retained = lock(&self.inner.retained);
+                // The first process of a cgroup container is reaped when it
+                // exits, so another module's container can have the same pid.
                 let mut matching = retained.iter().enumerate().filter(|(_, entry)| {
                     entry.recorded.child.pid == verified.child.pid
-                        && entry.recorded.child.is_group_container()
+                        && entry.recorded.child.module_id == verified.child.module_id
+                        && entry.recorded.child.is_carried_container()
                 });
                 match (matching.next(), matching.next()) {
                     (Some((index, entry)), None)
                         if entry.protection == Some(ProtectedChild::Adopted)
-                            && verified.child.is_group_container()
+                            && verified.child.is_carried_container()
                             && &entry.recorded == verified =>
                     {
                         retained.remove(index).recorded
@@ -1470,6 +1487,11 @@ impl ChildRoster {
                 }
             };
             let child = recorded.child;
+            #[cfg(target_os = "linux")]
+            let cgroup_placement = child
+                .is_cgroup_container()
+                .then(|| self.cgroup_placement())
+                .flatten();
             let key = self.inner.next_key.fetch_add(1, Ordering::Relaxed);
             lock(&self.inner.live).insert(
                 key,
@@ -1487,7 +1509,7 @@ impl ChildRoster {
                         carried: Some(carried),
                         plain_group: None,
                         #[cfg(target_os = "linux")]
-                        cgroup_placement: None,
+                        cgroup_placement,
                     },
                     resume_token_sha256: None,
                     drain_limit: Arc::clone(&self.drain_limit),
@@ -1532,7 +1554,7 @@ impl ChildRoster {
                         && child.pid == pid
                         && child.module_id == module
                         && child.start_time.is_none_or(|start| start == start_time)
-                        && !child.is_group_container())
+                        && !child.is_carried_container())
                 });
                 retained.len() != before
             };
@@ -1544,13 +1566,15 @@ impl ChildRoster {
         })
     }
 
-    /// End the hold a cold boot placed on a child that an unfinished daemon
-    /// resume had carried. `outcome` is `None` once that exact process (or
-    /// container) is gone, which removes its row and lets the module start
-    /// again. Otherwise the row stays as an ordinary retained instance with
-    /// that reason, so the usual rechecks decide when fresh starts resume.
+    /// End the hold on a child or a carried container that was handed over but
+    /// not taken over: one that a cold boot found after an unfinished daemon
+    /// resume, or a cgroup container that this resume could not prove.
+    /// `outcome` is `None` once that exact process (or container) is gone,
+    /// which removes its row and lets the module start again. Otherwise the
+    /// row stays as an ordinary retained instance with that reason, so the
+    /// usual rechecks decide when fresh starts resume.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn settle_cold_hold(
+    pub(crate) fn settle_held_row(
         &self,
         row: &crate::live_children::LiveChild,
         outcome: Option<RetainedReason>,
@@ -1561,11 +1585,13 @@ impl ChildRoster {
                 let mut retained = lock(&self.inner.retained);
                 let matches = |entry: &RetainedEntry| {
                     let child = &entry.recorded.child;
-                    entry.protection == Some(ProtectedChild::Held)
+                    // A container whose takeover failed at the module's
+                    // installation is still marked as adopted.
+                    entry.protection.is_some()
                         && child.pid == row.pid
                         && child.module_id == row.module_id
                         && child.start_time == row.start_time
-                        && child.is_group_container() == row.is_group_container()
+                        && child.is_carried_container() == row.is_carried_container()
                 };
                 let before = retained.len();
                 match outcome {

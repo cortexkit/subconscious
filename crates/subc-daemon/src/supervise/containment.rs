@@ -1412,21 +1412,36 @@ impl CarriedContainment {
     }
 
     /// Whether this container still owns its exact pin and `module_pid` is
-    /// still in its group, rechecked where an adopted module is installed.
+    /// still in its group, or `module_pid` is still in its cgroup. Rechecked
+    /// where an adopted module is installed.
     pub(super) fn still_holds_member(&self, module_pid: u32) -> bool {
-        #[allow(irrefutable_let_patterns)]
-        let Resource::Group {
-            pgid,
-            pin,
-            anchor_lost,
-            ..
-        } = &self.resource
-        else {
-            return false;
-        };
-        let pin = pin.lock().unwrap_or_else(|p| p.into_inner());
-        self.owns_pin(*pgid, &pin, anchor_lost)
-            && subc_os::process_group::pgid(module_pid).ok().flatten() == Some(*pgid)
+        match &self.resource {
+            Resource::Group {
+                pgid,
+                pin,
+                anchor_lost,
+                ..
+            } => {
+                let pin = pin.lock().unwrap_or_else(|p| p.into_inner());
+                self.owns_pin(*pgid, &pin, anchor_lost)
+                    && subc_os::process_group::pgid(module_pid).ok().flatten() == Some(*pgid)
+            }
+            // A cgroup cannot be removed or replaced while a process is in it.
+            #[cfg(target_os = "linux")]
+            Resource::Cgroup { path, .. } => super::live_upgrade::cgroup_matches(module_pid, path),
+        }
+    }
+
+    /// Whether the next image can take over this cgroup container together
+    /// with its module. It finds the container by its recorded row, so only
+    /// one that is being started or ended is not handed over.
+    #[cfg(target_os = "linux")]
+    pub(super) fn cgroup_can_be_handed_over(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        matches!(self.resource, Resource::Cgroup { .. })
+            && !self.ending.load(Acquire)
+            && !self.terminated.load(Acquire)
+            && !self.admitting.load(Acquire)
     }
 
     /// The facts the next image needs to take this process-group container over
@@ -1928,6 +1943,7 @@ pub(super) mod settle_faults {
         })
     }
 }
+
 /// Rebuild a carried process-group container that the previous image handed
 /// over, after the resume bootstrap proved its facts. The pin and the module
 /// process's membership are re-proven here, immediately before the container
@@ -1942,6 +1958,67 @@ pub(super) fn adopt_after_upgrade(
     record: &crate::live_children::RecordedChild,
     pin_owner: PinOwner,
 ) -> io::Result<Arc<CarriedContainment>> {
+    let resource = Resource::Group {
+        pgid: witness.pgid,
+        created_start_time: Some(witness.created_start_time),
+        identity: LaunchIdentity {
+            boot_id: witness.boot_id.clone(),
+            session_id: witness.session_id,
+        },
+        anchor_lost: std::sync::atomic::AtomicBool::new(false),
+        pin: Arc::new(Mutex::new(Some(Pin::Inherited {
+            pid: witness.pin_pid,
+            owner: pin_owner,
+        }))),
+        pending_pin: std::sync::atomic::AtomicBool::new(false),
+    };
+    take_over(module_id, module_pid, roster, slot, record, resource)
+}
+
+/// Rebuild a carried cgroup container from its recorded row, after the resume
+/// bootstrap proved that row. The previous image hands over only the module's
+/// cgroup; what makes it a container that outlives the module is the row.
+#[cfg(target_os = "linux")]
+pub(super) fn adopt_cgroup_after_upgrade(
+    module_id: &str,
+    module_pid: u32,
+    roster: &ChildRoster,
+    slot: &Slot,
+    placement: subc_cgroup::Placement,
+    record: &crate::live_children::RecordedChild,
+) -> io::Result<Arc<CarriedContainment>> {
+    let facts = record.child.container.as_ref();
+    let (Some(name), Some(path), Some(boot_id), Some(session_id)) = (
+        record.child.cgroup_name.clone(),
+        facts.and_then(|facts| facts.cgroup_path.clone()),
+        facts.and_then(|facts| facts.boot_id.clone()),
+        facts.and_then(|facts| facts.session_id),
+    ) else {
+        return Err(io::Error::other(
+            "the carried cgroup's recorded row is incomplete",
+        ));
+    };
+    let resource = Resource::Cgroup {
+        placement,
+        name,
+        path,
+        identity: LaunchIdentity {
+            boot_id,
+            session_id,
+        },
+    };
+    take_over(module_id, module_pid, roster, slot, record, resource)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn take_over(
+    module_id: &str,
+    module_pid: u32,
+    roster: &ChildRoster,
+    slot: &Slot,
+    record: &crate::live_children::RecordedChild,
+    resource: Resource,
+) -> io::Result<Arc<CarriedContainment>> {
     if current(slot).is_some() {
         return Err(io::Error::other(
             "the module already has a carried container",
@@ -1954,20 +2031,7 @@ pub(super) fn adopt_after_upgrade(
         cleanup_block: Mutex::new(None),
         #[cfg(test)]
         group_signals: Mutex::new(None),
-        resource: Resource::Group {
-            pgid: witness.pgid,
-            created_start_time: Some(witness.created_start_time),
-            identity: LaunchIdentity {
-                boot_id: witness.boot_id.clone(),
-                session_id: witness.session_id,
-            },
-            anchor_lost: std::sync::atomic::AtomicBool::new(false),
-            pin: Arc::new(Mutex::new(Some(Pin::Inherited {
-                pid: witness.pin_pid,
-                owner: pin_owner,
-            }))),
-            pending_pin: std::sync::atomic::AtomicBool::new(false),
-        },
+        resource,
         end_log: Mutex::new(Some(ContainerEnd::default())),
         roster: Mutex::new(None),
         terminated: std::sync::atomic::AtomicBool::new(false),
@@ -1978,30 +2042,14 @@ pub(super) fn adopt_after_upgrade(
         hard_killed: std::sync::atomic::AtomicBool::new(false),
         kill_notify: tokio::sync::Notify::new(),
     });
-    let proven = match &container.resource {
-        Resource::Group {
-            pgid,
-            pin,
-            anchor_lost,
-            ..
-        } => {
-            container.owns_pin(
-                *pgid,
-                &pin.lock().unwrap_or_else(|p| p.into_inner()),
-                anchor_lost,
-            ) && subc_os::process_group::pgid(module_pid).ok().flatten() == Some(*pgid)
-        }
-        #[cfg(target_os = "linux")]
-        Resource::Cgroup { .. } => false,
-    };
     // The module actor has not started yet, so nothing reads the slot before
     // the row transfer below either succeeds or withdraws the container.
-    let guard = if proven {
+    let guard = if container.still_holds_member(module_pid) {
         *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&container));
         roster.admit_adopted_container(record, Arc::downgrade(&container))
     } else {
         Err(io::Error::other(
-            "the inherited process-group pin or the module's membership in its group is no longer proven",
+            "the module's membership in its container, or the container's inherited process-group pin, is no longer proven",
         ))
     };
     match guard {
@@ -2011,9 +2059,9 @@ pub(super) fn adopt_after_upgrade(
         }
         Err(error) => {
             slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-            // Nothing was taken over. Dropping a container ends its group, so
-            // mark it finished first: the caller settles the group from the
-            // handover's facts, and its recorded row stays until then.
+            // Nothing was taken over. Dropping a container ends it, so mark it
+            // finished first: the caller settles it from the handover's facts
+            // or its recorded row, and that row stays until then.
             container
                 .terminated
                 .store(true, std::sync::atomic::Ordering::Release);

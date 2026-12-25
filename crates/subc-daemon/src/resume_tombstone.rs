@@ -18,6 +18,7 @@
 //! `started_at_ms` and `reconnect_by_ms` (Unix ms, from the handover), and
 //! `children`, each with `module_id`, `pid`, `start_time` and, for a carried
 //! process-group container, `container` with `pgid` and `created_start_time`.
+//! A carried cgroup container isn't named: its live-children row identifies it.
 //! It is not authenticated: it can only make a cold boot hold a process that
 //! the live-children record already names with the same identity, never
 //! signal one.
@@ -40,7 +41,7 @@ use tracing::{info, warn};
 
 use crate::{
     child_roster::ChildRoster,
-    live_children::{self, AdoptedPids, RecordedChild, RetainedReason, SweepBounds, SweepDecision},
+    live_children::{self, AdoptedPids, RecordedChild, RetainedReason, SweepBounds},
     run_dir_lock::RunDirLock,
     supervise::handover::Handover,
 };
@@ -243,7 +244,7 @@ impl ColdHold {
             .map(|(rows, _)| rows)
             .unwrap_or_default();
         let mut processes = Vec::new();
-        for row in rows.iter().filter(|row| !row.child.is_group_container()) {
+        for row in rows.iter().filter(|row| !row.child.is_carried_container()) {
             let named = tombstone.children.iter().any(|carried| {
                 carried.module_id == row.child.module_id
                     && carried.pid == row.child.pid
@@ -270,8 +271,15 @@ impl ColdHold {
         let containers = rows
             .iter()
             .filter(|row| {
+                if !held_modules.contains(row.child.module_id.as_str()) {
+                    return false;
+                }
+                // The attempt names only process groups. A held module's cgroup
+                // container is known from its own row, and stays with it.
+                if row.child.is_cgroup_container() {
+                    return true;
+                }
                 row.child.is_group_container()
-                    && held_modules.contains(row.child.module_id.as_str())
                     && tombstone.children.iter().any(|carried| {
                         carried.module_id == row.child.module_id
                             && carried.container.as_ref().is_some_and(|group| {
@@ -294,12 +302,19 @@ impl ColdHold {
 
     /// The pids the boot sweep must hold rather than signal.
     pub(crate) fn protected(&self) -> AdoptedPids {
+        let (cgroups, groups): (Vec<_>, Vec<_>) = self
+            .containers
+            .iter()
+            .partition(|row| row.child.is_cgroup_container());
         AdoptedPids::from_classes(
             [],
-            self.processes
-                .iter()
-                .chain(&self.containers)
-                .map(|row| row.child.pid),
+            self.processes.iter().chain(groups).map(|row| row.child.pid),
+        )
+        .with_cgroup_containers(
+            [],
+            cgroups
+                .into_iter()
+                .map(|row| (row.child.module_id.clone(), row.child.pid)),
         )
     }
 
@@ -407,13 +422,20 @@ async fn settle_containers(
     if rows.is_empty() {
         return;
     }
-    for (row, decision) in live_children::end_recorded(rows, bounds).await {
-        let reason = match decision {
-            SweepDecision::Unverifiable(error) => {
-                Some(RetainedReason::ContainerUnverifiable(error))
-            }
-            decision => decision.retained_reason(),
-        };
+    #[cfg(target_os = "linux")]
+    let placement = roster.cgroup_placement();
+    let ended = live_children::end_containers(
+        rows,
+        bounds,
+        #[cfg(target_os = "linux")]
+        placement.as_ref(),
+        #[cfg(target_os = "linux")]
+        roster
+            .record_path()
+            .unwrap_or(Path::new(live_children::LIVE_CHILDREN_FILE_NAME)),
+    )
+    .await;
+    for (row, reason) in ended {
         match &reason {
             Some(reason) => warn!(
                 attempt_id,
@@ -430,7 +452,7 @@ async fn settle_containers(
 }
 
 fn settle(roster: &ChildRoster, row: &RecordedChild, outcome: Option<RetainedReason>) {
-    if let Err(error) = roster.settle_cold_hold(&row.child, outcome) {
+    if let Err(error) = roster.settle_held_row(&row.child, outcome) {
         warn!(module_id = %row.child.module_id, pid = row.child.pid, %error,
             "could not record the end of a cold boot's hold on a carried child");
     }
@@ -441,6 +463,7 @@ mod tests {
     use super::*;
     use crate::live_children::{
         read_record, record_path, sweep_orphans, write_record, ExecutableIdentity, LiveChild,
+        SweepDecision,
     };
     use cortexkit_test_support::ScratchDir;
     use std::os::unix::process::ExitStatusExt;

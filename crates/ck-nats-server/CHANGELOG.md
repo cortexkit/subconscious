@@ -1,15 +1,18 @@
 # Changelog
 
+## 0.1.30
+
+- The message hub starts its engine only when both of its ports are free. It looks at a
+  taken port for 15 seconds and then asks the message bus for other ports, instead of
+  failing again and again. Health names the port meanwhile. This needs `ck-bus` 0.13.97;
+  with an older one the hub starts as before.
+
 ## 0.1.29
 
 - The name and icon that Windows shows for the program come from the shared library `cortexkit-windows-program-info`. Nothing changes for a person.
 
 ## 0.1.28
 
-- The message hub starts its engine only when both of its ports are free. It looks at a
-  taken port for 15 seconds and then asks the message bus for other ports, instead of
-  failing again and again. Health names the port meanwhile. This needs `ck-bus` 0.13.96;
-  with an older one the hub starts as before.
 - Settings protection can be turned on. This module has no settings, but refused every
   question about them, and the service took that for a refusal of the whole plan.
 

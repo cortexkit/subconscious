@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.96"
+version = "0.13.97"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

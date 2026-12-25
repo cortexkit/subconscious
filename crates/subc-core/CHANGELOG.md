@@ -2,6 +2,8 @@
 
 ## 0.25.37
 
+- macOS: a part of CortexKit that comes as an app of its own is recognised as CortexKit's own. Until now the vault refused it, and `ck doctor` said that it isn't the version that CortexKit installed.
+- Linux: for an account without a password, `ck setup operator-prompt` and `ck doctor` name both steps: set a password, then run `ck setup operator-prompt`.
 - Linux: Alfonso's icon in the applications menu runs the app's own launcher when the app brings one. An Alfonso that is open already comes to the front, and the app also opens when the CortexKit service doesn't run. Before, the icon did nothing then.
 - Windows: the shortcut in the Start menu carries the name by which the taskbar knows Alfonso, so that a pinned Alfonso and the open one share a button.
 - The setup stream names the headings of the page for the administrator's password in `headings`.

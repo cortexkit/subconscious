@@ -171,7 +171,7 @@ impl OperatorPrompt {
         Self::new(
             OperatorPromptState::PasswordMissing,
             None,
-            format!("This account has no password, so CortexKit can't check whether it's you. Set one with `sudo passwd {account}`, and choose a long one: if this server allows logins with a password, it works there, too."),
+            format!("This account has no password, so CortexKit can't check whether it's you. Set one with `sudo passwd {account}`, then run `{SETUP_COMMAND}`. Choose a long password: if this server allows logins with a password, it works there, too."),
         )
     }
 

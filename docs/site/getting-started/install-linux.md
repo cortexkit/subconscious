@@ -124,6 +124,7 @@ Type the password of your account. It's asked for every time. A phone that you p
 
 ```sh
 sudo passwd $USER
+ck setup operator-prompt
 ```
 
 Choose a long one: if the server allows logins with a password, it works there, too. Logging in with your key stays as it is.

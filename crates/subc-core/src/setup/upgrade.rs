@@ -29,6 +29,7 @@ use super::{
     update_check::{observed_from_metadata, InstalledBinary},
     upgrade_assets::{
         prepare_upgrade_asset, sha256_file, PreparedUpgradeAsset, ReleaseUpgradeAssetFetcher,
+        WaitingAssets,
     },
     upgrade_executor::{RollbackDecision, UpgradeExecutionBackend, UpgradeExecutionReport},
     upgrade_verification::{
@@ -1289,7 +1290,7 @@ pub struct SystemUpgradeBackend {
     assets: ReleaseUpgradeAssetFetcher,
     index_published: bool,
     inventory: Inventory,
-    prepared: BTreeMap<String, PreparedUpgradeAsset>,
+    prepared: WaitingAssets,
     /// Per target, the identity of the verified file just placed at its
     /// destination: the inode on Unix, the file's SHA-256 on Windows (see
     /// `destination_inode`). It is captured right after placement, before
@@ -1500,6 +1501,7 @@ impl SystemUpgradeBackend {
         )?;
         tighten_upgrade_permissions(&data_dir, &inventory)?;
         super::upgrade_workspace::clear_left_over();
+        super::upgrade_prefetch::set_service(subc.as_deref());
         let config_path = upgrade_config_path(&inventory);
         let mut backend = Self::with_inventory(
             platform,
@@ -1572,7 +1574,7 @@ impl SystemUpgradeBackend {
             assets: ReleaseUpgradeAssetFetcher::from_signed_index(index),
             index_published: false,
             inventory,
-            prepared: BTreeMap::new(),
+            prepared: WaitingAssets::default(),
             activated_inodes: BTreeMap::new(),
             new_companions,
             expected_versions,
@@ -1826,6 +1828,14 @@ impl SystemUpgradeBackend {
     }
 
     fn prepare_download(&mut self, target: UpgradeTarget) -> Result<PreparedUpgradeAsset, String> {
+        // It may have been unpacked while the other programs downloaded.
+        let ready = self
+            .assets
+            .asset(target, self.platform)
+            .and_then(super::upgrade_prefetch::take_unpacked);
+        if let Some(prepared) = ready {
+            return prepared.map_err(|error| error.to_string());
+        }
         // On macOS an app needs system tools, and every program can come in one.
         if self.platform == AlphaTarget::DarwinArm64 {
             super::upgrade_assets::prepare_upgrade_asset_with_runner(
@@ -3859,7 +3869,7 @@ pub(super) mod tests {
             }),
             index_published: false,
             inventory: Inventory::load(root.join("installer-manifest.json"), "linux-x64").unwrap(),
-            prepared: BTreeMap::new(),
+            prepared: WaitingAssets::default(),
             activated_inodes: [(
                 target.label().into(),
                 destination_inode(&root.join(target.label())).unwrap(),
@@ -4117,7 +4127,7 @@ pub(super) mod tests {
             }),
             index_published: false,
             inventory,
-            prepared: BTreeMap::new(),
+            prepared: WaitingAssets::default(),
             activated_inodes: BTreeMap::new(),
             new_companions: BTreeSet::new(),
             expected_versions: BTreeMap::from([(target.label().to_string(), "0.2.0".into())]),
@@ -4568,7 +4578,7 @@ exit 1
             }),
             index_published: false,
             inventory,
-            prepared: BTreeMap::new(),
+            prepared: WaitingAssets::default(),
             activated_inodes: BTreeMap::new(),
             new_companions: BTreeSet::new(),
             expected_versions: [(aft.label().to_string(), "2.0.0".to_string())]
@@ -4638,7 +4648,7 @@ exit 1
             }),
             index_published: false,
             inventory,
-            prepared: BTreeMap::new(),
+            prepared: WaitingAssets::default(),
             activated_inodes: BTreeMap::new(),
             new_companions: BTreeSet::new(),
             expected_versions: [(mcp.label().to_string(), "0.17.36".to_string())]

@@ -91,6 +91,8 @@ pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 pub use synapse::SynapseBackendCheck;
 pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]
+mod test_downloads;
+#[cfg(all(test, unix))]
 mod test_exec;
 pub mod text;
 mod uninstall;

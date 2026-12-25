@@ -2,6 +2,7 @@ use std::{
     fmt, fs,
     path::{Path, PathBuf},
     process::{self, Command},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -398,6 +399,7 @@ fn download_index(
 fn downloader_output(
     command: &mut Command,
     input: Option<&str>,
+    stop: Option<&AtomicBool>,
 ) -> std::io::Result<process::Output> {
     #[cfg(windows)]
     {
@@ -407,8 +409,9 @@ fn downloader_output(
             .stderr(process::Stdio::piped());
         // Closing the job's last handle ends the child, also when this process
         // exits while the call still waits.
-        let subc_jobobject::ContainedChild { child, job } =
+        let subc_jobobject::ContainedChild { mut child, job } =
             subc_jobobject::spawn_contained(command)?;
+        end_when_told(&mut child, stop)?;
         let output = child.wait_with_output();
         drop(job);
         output
@@ -417,11 +420,15 @@ fn downloader_output(
     {
         use std::io::Write as _;
 
-        let Some(input) = input else {
+        if input.is_none() && stop.is_none() {
             return command.output();
-        };
+        }
         let mut child = command
-            .stdin(process::Stdio::piped())
+            .stdin(if input.is_some() {
+                process::Stdio::piped()
+            } else {
+                process::Stdio::null()
+            })
             .stdout(process::Stdio::piped())
             .stderr(process::Stdio::piped())
             .spawn()?;
@@ -429,9 +436,25 @@ fn downloader_output(
         let _ = child
             .stdin
             .take()
-            .map(|mut to| to.write_all(input.as_bytes()));
+            .map(|mut to| to.write_all(input.unwrap_or_default().as_bytes()));
+        end_when_told(&mut child, stop)?;
         child.wait_with_output()
     }
+}
+
+/// Waits for `child` and ends it as soon as `stop` is set. Download programs
+/// print next to nothing, so the child never waits for a full pipe.
+fn end_when_told(child: &mut process::Child, stop: Option<&AtomicBool>) -> std::io::Result<()> {
+    let Some(stop) = stop else {
+        return Ok(());
+    };
+    while child.try_wait()?.is_none() {
+        if stop.load(Ordering::Relaxed) {
+            return child.kill();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
 }
 
 /// How long a failed download may still ask the proxy for the reason.
@@ -441,7 +464,19 @@ const SHORTEST_ATTENDED: Duration = Duration::from_secs(5);
 
 /// Runs the download program for `url` through the proxy that is set, if any. The
 /// error names the proxy if that was the cause.
-fn run_download(mut command: Command, url: &str, deadline: Duration) -> Result<(), String> {
+fn run_download(command: Command, url: &str, deadline: Duration) -> Result<(), String> {
+    run_download_until(command, url, deadline, None, &mut |said| said.log())
+}
+
+/// [`run_download`] that ends early when `stop` is set, and gives what the
+/// program printed to `log`.
+fn run_download_until(
+    mut command: Command,
+    url: &str,
+    deadline: Duration,
+    stop: Option<&AtomicBool>,
+    log: &mut dyn FnMut(Said),
+) -> Result<(), String> {
     let failed = |reason: &str| format!("could not download {url}: {reason}");
     let through_proxy = if cfg!(windows) {
         tell_powershell(&mut command, url).map(|()| None)
@@ -449,7 +484,7 @@ fn run_download(mut command: Command, url: &str, deadline: Duration) -> Result<(
         tell_curl(&mut command, url)
     }
     .map_err(|refused| failed(&refused.to_string()))?;
-    let mut output = downloader_output(&mut command, through_proxy.as_deref())
+    let mut output = downloader_output(&mut command, through_proxy.as_deref(), stop)
         .map_err(|error| failed(&error.to_string()))?;
     // The address that `curl` asked last. It can hold a short-lived key in its
     // query, so it stays out of the log and of the error.
@@ -457,9 +492,12 @@ fn run_download(mut command: Command, url: &str, deadline: Duration) -> Result<(
         .map(|_| std::mem::take(&mut output.stdout))
         .and_then(|address| String::from_utf8(address).ok())
         .filter(|address| !address.is_empty());
-    log_command_output(&command, &output);
+    log(Said::new(&command, &output));
     if output.status.success() {
         return Ok(());
+    }
+    if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        return Err(failed("it was stopped"));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -681,12 +719,46 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
     run_download(download_command(url, &destination), url, PROXY_QUESTION)
 }
 
-fn log_command_output(command: &Command, output: &std::process::Output) {
-    let args = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    super::presentation::command_output(&command.get_program().to_string_lossy(), &args, output);
+/// [`download`] on a thread beside other work. It ends early when `stop` is
+/// set. What the program printed goes to `said`, so that the caller can log it
+/// in its order.
+pub(super) fn download_beside(
+    url: &str,
+    destination: &Path,
+    stop: &AtomicBool,
+    said: &mut Vec<Said>,
+) -> Result<(), String> {
+    if super::upgrade_prefetch::take(url, destination) {
+        return Ok(());
+    }
+    let command = download_command(url, &destination.to_string_lossy());
+    run_download_until(command, url, PROXY_QUESTION, Some(stop), &mut |line| {
+        said.push(line);
+    })
+}
+
+/// A download program that ran, with what it printed.
+pub(super) struct Said {
+    program: String,
+    args: Vec<String>,
+    output: process::Output,
+}
+
+impl Said {
+    fn new(command: &Command, output: &process::Output) -> Self {
+        Self {
+            program: command.get_program().to_string_lossy().into_owned(),
+            args: command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            output: output.clone(),
+        }
+    }
+
+    pub(super) fn log(&self) {
+        super::presentation::command_output(&self.program, &self.args, &self.output);
+    }
 }
 
 fn download_command(url: &str, destination: &str) -> Command {
@@ -724,7 +796,7 @@ fn unix_download_command(url: &str, destination: &str) -> Command {
 /// fetch's body land beside another fetch's signature header, which then
 /// verifies as tampered.
 fn temporary_path(name: &str) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir().join(format!(
         "ck-setup-{name}-{}-{}-{}",

@@ -152,3 +152,43 @@ fn an_update_doesnt_start_when_the_service_cant_answer() {
     assert!(failure.report.nothing_changed());
     assert_eq!(*asked.lock().unwrap(), 2);
 }
+
+/// An update that downloaded nothing before unpacks one program while it
+/// downloads the next. The person reads what the second program's own step says.
+#[test]
+fn a_program_that_cant_be_unpacked_stops_the_update_before_the_question() {
+    use crate::setup::test_downloads::{archive, Server};
+
+    let mut fixture = Fixture::new("running");
+    let asked = service(&mut fixture, &[], || Ok(true));
+    let (aft, mc) = (fixture.aft, fixture.mc);
+    let archives = [
+        archive(aft.component, aft.binary, aft.binary, b"new"),
+        archive(mc.component, mc.binary, "another-name", b"new"),
+    ];
+    let server = Server::new(&archives, |_| ());
+    fixture.backend.platform = components::host_alpha_target();
+    fixture.backend.assets = ReleaseUpgradeAssetFetcher::from_index(server.index.clone());
+    fixture.backend.prepared.clear();
+    let (plan, observed) = (fixture.plan(), fixture.observed());
+    let check = fixture.backend.check_programs(&plan, &observed);
+    let failure = check.unwrap_err();
+    let words = prepare_upgrade_asset(
+        &mut fixture.backend.assets,
+        mc,
+        components::host_alpha_target(),
+    );
+    assert_eq!(failure.reason, words.unwrap_err().to_string());
+    assert_eq!((failure.target, failure.stage), (mc, "download-and-verify"));
+    assert!(failure.report.nothing_changed());
+    let unpacked = fixture.backend.prepared[aft.label()].candidate.clone();
+    assert!(unpacked.is_file());
+    drop(fixture);
+    assert!(
+        !unpacked.exists(),
+        "an update that ended early leaves nothing"
+    );
+    // Only whether settings protection is on.
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(server.asked()[..2], [aft.binary, mc.binary]);
+}

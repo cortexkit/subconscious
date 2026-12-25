@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -102,7 +103,7 @@ pub struct PreparedUpgradeAsset {
     pub(super) app_placement: Option<super::install_journal::program::Placement>,
     pub(super) cuda_bundle: Option<super::synapse::cuda_bundle::Bundle>,
     pub(super) notices: Option<String>,
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
 }
 
 impl PreparedUpgradeAsset {
@@ -140,6 +141,33 @@ impl PreparedUpgradeAsset {
     }
 }
 
+/// The unpacked programs that wait for their turn, by their names. Those that
+/// got none, because the update ended before, are deleted with this.
+#[derive(Default)]
+pub(super) struct WaitingAssets(BTreeMap<String, PreparedUpgradeAsset>);
+
+impl std::ops::Deref for WaitingAssets {
+    type Target = BTreeMap<String, PreparedUpgradeAsset>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for WaitingAssets {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for WaitingAssets {
+    fn drop(&mut self) {
+        for asset in std::mem::take(&mut self.0).into_values() {
+            asset.cleanup();
+        }
+    }
+}
+
 pub trait UpgradeAssetFetcher {
     /// Download the archive for `target` on `platform` and return the expected sha256.
     fn fetch_archive(
@@ -167,6 +195,20 @@ impl ReleaseUpgradeAssetFetcher {
 
     pub(super) fn signed_index(&self) -> &SignedIndex {
         &self.index
+    }
+
+    pub(super) fn asset(
+        &self,
+        target: UpgradeTarget,
+        platform: AlphaTarget,
+    ) -> Option<&release_index::IndexAsset> {
+        let (component, binary) = upgrade_target_index_path(target);
+        self.index
+            .components
+            .get(component)?
+            .assets
+            .get(platform.label())?
+            .get(binary)
     }
 
     pub(super) fn data_formats(
@@ -206,17 +248,11 @@ impl UpgradeAssetFetcher for ReleaseUpgradeAssetFetcher {
         platform: AlphaTarget,
         destination: &Path,
     ) -> Result<String, UpgradeAssetError> {
-        let (component, binary) = upgrade_target_index_path(target);
+        let (_, binary) = upgrade_target_index_path(target);
         let missing = || UpgradeAssetError::ReleaseIncomplete {
             missing_asset: format!("{}-{}.zip", binary, platform.label()),
         };
-        let asset = self
-            .index
-            .components
-            .get(component)
-            .and_then(|entry| entry.assets.get(platform.label()))
-            .and_then(|assets| assets.get(binary))
-            .ok_or_else(missing)?;
+        let asset = self.asset(target, platform).ok_or_else(missing)?;
         release_index::download(&asset.url, destination).map_err(|reason| {
             UpgradeAssetError::Download {
                 asset: format!("{}-{}.zip", binary, platform.label()),
@@ -252,9 +288,9 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     platform: AlphaTarget,
     runner: &mut R,
 ) -> Result<PreparedUpgradeAsset, UpgradeAssetError> {
-    let names = convention_asset_names(target, platform);
-    let workspace = WorkspaceGuard(temporary_workspace(target)?);
-    let archive = workspace.0.join(&names.archive);
+    let mut download = Download::new(target, platform)?;
+    let names = &download.names;
+    let archive = download.archive();
 
     #[cfg(unix)]
     file_modes::create_new_file(&archive, 0o600).map_err(|reason| UpgradeAssetError::Io {
@@ -272,86 +308,134 @@ pub(super) fn prepare_upgrade_asset_with_runner<
     })?;
     if actual != expected {
         return Err(UpgradeAssetError::DigestMismatch {
-            asset: names.archive,
+            asset: names.archive.clone(),
             expected,
             actual,
         });
     }
+    download.sha256 = expected;
+    download.unpack(runner)
+}
 
-    let extracted = workspace.0.join("extracted");
-    let bundle = AppBundle::in_package(platform, target.binary, &archive).map_err(|reason| {
-        UpgradeAssetError::Extraction {
-            asset: names.archive.clone(),
-            reason,
-        }
-    })?;
-    let mut cuda_bundle = None;
-    let extraction = if let Some(bundle) = &bundle {
-        #[cfg(unix)]
-        file_modes::create_private_directory(&extracted).map_err(|reason| {
-            UpgradeAssetError::Io {
-                asset: names.archive.clone(),
-                reason,
-            }
-        })?;
-        app_bundle::extract(&archive, &extracted, runner)
-            .and_then(|()| bundle.read_notices(&extracted))
-    } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
-        super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted, platform).map(
-            |(prepared, notices)| {
-                cuda_bundle = Some(prepared);
-                notices
-            },
-        )
-    } else {
-        super::release_zip::extract(&archive, &extracted, &names.binary)
-    };
-    let notices = extraction.map_err(|reason| UpgradeAssetError::Extraction {
-        asset: names.archive.clone(),
-        reason,
-    })?;
-    let candidate = if let Some(bundle) = &bundle {
-        bundle.archive_executable(&extracted)
-    } else {
-        extracted.join(&names.binary)
-    };
-    if !candidate.is_file() {
-        return Err(UpgradeAssetError::Extraction {
-            asset: names.archive,
-            reason: format!("archive did not contain {} at its root", names.binary),
-        });
+/// An archive in its own workspace, on its way to a [`PreparedUpgradeAsset`].
+pub(super) struct Download {
+    target: UpgradeTarget,
+    platform: AlphaTarget,
+    names: UpgradeAssetNames,
+    workspace: WorkspaceGuard,
+    /// What the release list says about the archive, once it was checked.
+    pub(super) sha256: String,
+}
+
+impl Download {
+    pub(super) fn new(
+        target: UpgradeTarget,
+        platform: AlphaTarget,
+    ) -> Result<Self, UpgradeAssetError> {
+        Ok(Self {
+            target,
+            platform,
+            names: convention_asset_names(target, platform),
+            workspace: WorkspaceGuard(temporary_workspace(target)?),
+            sha256: String::new(),
+        })
     }
-    // The binary is executed after placement whatever mode the archive gave it.
-    // File modes aren't part of an app bundle's signature.
-    file_modes::set_new_file_mode(&candidate, 0o755).map_err(|reason| {
-        UpgradeAssetError::Extraction {
+
+    /// Where the archive has to be downloaded to.
+    pub(super) fn archive(&self) -> PathBuf {
+        self.workspace.0.join(&self.names.archive)
+    }
+
+    /// Unpack the archive, which must have been checked, and look whether the
+    /// program is in it.
+    pub(super) fn unpack<R: super::runtime::CommandRunner>(
+        self,
+        runner: &mut R,
+    ) -> Result<PreparedUpgradeAsset, UpgradeAssetError> {
+        let archive = self.archive();
+        let Self {
+            target,
+            platform,
+            names,
+            workspace,
+            sha256,
+        } = self;
+        let extracted = workspace.0.join("extracted");
+        let bundle =
+            AppBundle::in_package(platform, target.binary, &archive).map_err(|reason| {
+                UpgradeAssetError::Extraction {
+                    asset: names.archive.clone(),
+                    reason,
+                }
+            })?;
+        let mut cuda_bundle = None;
+        let extraction = if let Some(bundle) = &bundle {
+            #[cfg(unix)]
+            file_modes::create_private_directory(&extracted).map_err(|reason| {
+                UpgradeAssetError::Io {
+                    asset: names.archive.clone(),
+                    reason,
+                }
+            })?;
+            app_bundle::extract(&archive, &extracted, runner)
+                .and_then(|()| bundle.read_notices(&extracted))
+        } else if super::synapse::cuda_bundle::applies(target.component, platform, target.binary) {
+            super::synapse::cuda_bundle::Bundle::extract(&archive, &extracted, platform).map(
+                |(prepared, notices)| {
+                    cuda_bundle = Some(prepared);
+                    notices
+                },
+            )
+        } else {
+            super::release_zip::extract(&archive, &extracted, &names.binary)
+        };
+        let notices = extraction.map_err(|reason| UpgradeAssetError::Extraction {
             asset: names.archive.clone(),
             reason,
+        })?;
+        let candidate = if let Some(bundle) = &bundle {
+            bundle.archive_executable(&extracted)
+        } else {
+            extracted.join(&names.binary)
+        };
+        if !candidate.is_file() {
+            return Err(UpgradeAssetError::Extraction {
+                asset: names.archive,
+                reason: format!("archive did not contain {} at its root", names.binary),
+            });
         }
-    })?;
-    #[cfg(not(target_os = "macos"))]
-    if target.component == super::model::Component::AlfonsoDesktop {
-        super::desktop::validate_helpers(&candidate).map_err(|reason| {
+        // The binary is executed after placement whatever mode the archive gave it.
+        // File modes aren't part of an app bundle's signature.
+        file_modes::set_new_file_mode(&candidate, 0o755).map_err(|reason| {
             UpgradeAssetError::Extraction {
                 asset: names.archive.clone(),
                 reason,
             }
         })?;
+        #[cfg(not(target_os = "macos"))]
+        if target.component == super::model::Component::AlfonsoDesktop {
+            super::desktop::validate_helpers(&candidate).map_err(|reason| {
+                UpgradeAssetError::Extraction {
+                    asset: names.archive.clone(),
+                    reason,
+                }
+            })?;
+        }
+        if target.component != super::model::Component::AlfonsoDesktop {
+            let _ = fs::remove_file(&archive);
+        }
+        Ok(PreparedUpgradeAsset {
+            names,
+            candidate,
+            archive_sha256: sha256,
+            replacement_step: None,
+            #[cfg(unix)]
+            app_placement: None,
+            cuda_bundle,
+            notices,
+            workspace: workspace.hand_off(),
+        })
     }
-    if target.component != super::model::Component::AlfonsoDesktop {
-        let _ = fs::remove_file(&archive);
-    }
-    Ok(PreparedUpgradeAsset {
-        names,
-        candidate,
-        archive_sha256: expected,
-        replacement_step: None,
-        #[cfg(unix)]
-        app_placement: None,
-        cuda_bundle,
-        notices,
-        workspace: workspace.hand_off(),
-    })
 }
 
 /// Removes the temporary workspace on drop so every early return between
@@ -420,10 +504,7 @@ fn download_failure_does_not_claim_the_release_asset_is_missing() {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::BTreeMap,
-        io::{Cursor, Write},
-    };
+    use std::io::{Cursor, Write};
 
     use zip::{write::SimpleFileOptions, ZipWriter};
 

@@ -23,7 +23,7 @@ const NOT_WORKING: &str = "isn't working properly, as before the update";
 pub struct StillDown {
     pub module_id: String,
     pub name: String,
-    /// What the person reads at the end.
+    /// What the person reads, also in an app.
     pub sentence: String,
     /// Its process runs, but reports a failure or doesn't answer.
     #[serde(skip)]
@@ -45,9 +45,7 @@ impl StillDown {
         Self {
             module_id: module.into(),
             name: name.into(),
-            sentence: format!(
-                "{name} still {trouble}. Run ck doctor to see why and what you can do."
-            ),
+            sentence: format!("{name} still {trouble}, as before the update."),
             process_runs,
         }
     }
@@ -59,6 +57,12 @@ impl StillDown {
         } else {
             NOT_RUNNING
         }
+    }
+
+    /// What the person reads at the end of an update in a terminal.
+    pub fn advice(&self) -> String {
+        let sentence = self.sentence.trim_end_matches(", as before the update.");
+        format!("{sentence}. Run ck doctor to see why and what you can do.")
     }
 
     /// What the person reads as soon as this module is done.

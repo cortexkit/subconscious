@@ -582,7 +582,7 @@ impl SetupUpgradeService {
                 .chain(super::waiting_app::place_after_upgrade())
                 .chain(settings)
                 .chain(protection)
-                .chain(still_down.map(|down| down.sentence.clone()))
+                .chain(still_down.map(super::StillDown::advice))
             {
                 super::messages::notice(line);
             }

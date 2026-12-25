@@ -1236,7 +1236,7 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
 fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report, out: Out) {
     summary.not_running = report.still_down().to_vec();
     for down in &summary.not_running {
-        out.line(&down.sentence);
+        out.line(down.advice());
     }
 }
 

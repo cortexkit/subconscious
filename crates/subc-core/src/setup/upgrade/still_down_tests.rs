@@ -40,6 +40,10 @@ fn an_update_goes_on_past_a_module_that_did_not_run_before_it() {
     assert_eq!(down[0].module_id, "aft");
     assert_eq!(
         down[0].sentence,
+        "Agent Foundational Toolkit still isn't running, as before the update."
+    );
+    assert_eq!(
+        down[0].advice(),
         "Agent Foundational Toolkit still isn't running. Run ck doctor to see why and what you can do."
     );
     assert_eq!(report.left_stopped().count(), 0);

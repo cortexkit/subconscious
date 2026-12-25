@@ -3,15 +3,16 @@
 ## 0.25.39
 
 - When setup updates an older CortexKit and you say that this is your first computer, it offers to make a recovery key. It told you to bring the key from your other computer.
-- CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.2). A computer on which nothing started any more because of this starts again after the update.
+- CortexKit starts after a restart also when one part didn't take its settings as Settings protection went on (`subc-daemon` 0.73.3). A computer on which nothing started any more because of this starts again after the update.
 - When CortexKit can't read its approved settings and so starts no modules, `ck` and `ck doctor` say that and what to do. `ck` said that the service was stopped, and `ck doctor` that it couldn't check the modules' health.
 - Linux: an app can set up "Verify it's you" with a button, also on a computer that was set up over SSH. The app asks the same question as Setup does at its end, and Linux asks for the administrator's password in its own window. What else is missing there is on the same page: the setting for saved keys and Alfonso, and bubblewrap. If settings protection waited for this, it goes on right after it. Until now, the app could only name a command for the terminal. For apps, the command is `ck setup operator-prompt --stream`, and `docs/ck-json.md` describes its lines.
 - When Settings protection can't go on yet, the end of Setup and `ck doctor` say why once and not twice.
 - Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
-- Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.2). Shipped builds don't have the feature.
-- With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.2).
+- Builds with the `key-list` feature serve the signed list of CortexKit signing keys to programs that aren't modules, too (`subc-daemon` 0.73.3). Shipped builds don't have the feature.
+- With a long activity history, the service starts several seconds sooner, and Activity in the Alfonso app and `ck activity` answer much faster (`subc-daemon` 0.73.3).
 - Linux: local MCP servers with limited access can't read the key of an open vault from the system's key memory any more (`mcp-stdio-adapter` 0.11.9).
 - `ck doctor` also checks the databases of parts that aren't running, for example after a crash (`cortexkit-doctor` 0.7.4). A part does so once it's built with that version, too.
+- Shared settings go on after your approval key was replaced: the service prepares them, and the Alfonso app has them signed with the new key. Without that, a computer that joined later could miss a shared limit (`subc-daemon` 0.73.3).
 
 ## 0.25.38
 

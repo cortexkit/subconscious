@@ -2202,6 +2202,7 @@ async fn serve_bound_daemon(
                     checks.shutdown().await;
                 }
                 supervisor.finish_catalog_probes().await;
+                let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
                 return result.map_err(BootstrapError::ServeJoin)?.map_err(BootstrapError::Serve);
             }
             _ = terminate.recv() => {}

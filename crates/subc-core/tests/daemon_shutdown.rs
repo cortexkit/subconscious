@@ -626,6 +626,23 @@ fn a_planned_stop_leaves_an_empty_record_and_no_temporary_file() {
     }
 }
 
+/// The manifest of a module that registered just before the stop is on disk
+/// when the process has ended.
+#[test]
+fn a_planned_stop_stores_the_manifests_of_registered_modules() {
+    let mut fixture = Fixture::boot(false);
+    fixture.term();
+    fixture.wait_exit(SHUTDOWN_OBSERVATION_TIMEOUT);
+    let path = fixture
+        .root
+        .join("data/cortexkit/run/catalog-manifests.json");
+    let file: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        file["modules"]["shutdown-observer"]["declaration"]["manifest"]["module_id"],
+        "shutdown-observer"
+    );
+}
+
 /// BROCA's EOF teardown seals in-flight runs and took 12 s at a measured cut.
 /// A module whose teardown outlasts a short fixed bound must be left to finish
 /// it, not signalled while it works.

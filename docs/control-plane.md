@@ -448,7 +448,10 @@ A module that is not running shows its last accepted manifest, retained across
 daemon restarts. The private `catalog-manifests.json` file in the daemon's data
 directory has a 4 MiB limit per record and a 16 MiB limit for the file. At the
 file limit, the daemon discards older probe records first and then older
-registrations, keeping the newest record. For an installed module that has
+registrations, keeping the newest record. The daemon writes the file about a
+second after a declaration changed, so that several changes share one write, and
+before it stops or hands over to a new version. A module that registers again
+with the same declaration causes no write. For an installed module that has
 never registered, the daemon uses the program's `--manifest` probe. While no
 declaration is available, or if
 the probe fails, the entry contains the configured `module_id`, `state`,

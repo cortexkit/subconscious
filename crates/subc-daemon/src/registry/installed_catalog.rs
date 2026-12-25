@@ -609,6 +609,186 @@ impl RegistryInner {
 mod tests {
     use super::*;
 
+    use crate::catalog_manifest_store::open_with_delay;
+    use std::path::Path;
+
+    /// Never over during a test. Only a flush writes the file before that.
+    const NEVER: std::time::Duration = std::time::Duration::MAX;
+
+    async fn service(path: &Path, delay: std::time::Duration, ids: &[&str]) -> Registry {
+        let registry = Registry::default();
+        let (records, writer) = open_with_delay(path.to_path_buf(), delay).await;
+        registry
+            .set_catalog_store(
+                records,
+                writer,
+                ids.iter().map(|id| ((*id).into(), ModuleProtocol::Subc)),
+            )
+            .unwrap();
+        for id in ids {
+            registry
+                .catalog_install(
+                    id,
+                    ModuleProtocol::Subc,
+                    CatalogLifecycle {
+                        state: ModuleState::Starting,
+                        enabled: true,
+                        draining_to_replace: false,
+                    },
+                )
+                .unwrap();
+        }
+        registry
+    }
+
+    /// Registers the module anew, first as not ready and then as ready.
+    fn start(registry: &Registry, id: &str, version: &str, connection: u64) {
+        let connection = ConnectionId::new(connection);
+        registry.deregister_connection(connection).unwrap();
+        let mut manifest = ModuleManifest::builder(id, version)
+            .display_name(Some(format!("Module {id}")))
+            .unwrap()
+            .build();
+        manifest.ready = Some(false);
+        let provides = manifest.provides.clone();
+        registry
+            .register_with_control_ops(
+                manifest,
+                subc_protocol::PROTOCOL_VERSION,
+                connection,
+                vec!["health.check".into()],
+            )
+            .unwrap();
+        registry
+            .replace_catalog_for_connection(connection, provides, None, Some(true))
+            .unwrap();
+    }
+
+    /// The version of each stored module.
+    fn stored(path: &Path) -> BTreeMap<String, String> {
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        file["modules"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, record)| {
+                let version = &record["declaration"]["manifest"]["module_version"];
+                (id.clone(), version.as_str().unwrap().to_owned())
+            })
+            .collect()
+    }
+
+    fn versions<const N: usize>(modules: [(&str, &str); N]) -> BTreeMap<String, String> {
+        modules
+            .map(|(id, version)| (id.to_owned(), version.to_owned()))
+            .into()
+    }
+
+    #[tokio::test]
+    async fn catalog_unchanged_modules_are_not_written_again() {
+        let root = cortexkit_test_support::ScratchDir::new("catalog-unchanged");
+        let path = root.join("catalog-manifests.json");
+        let registry = service(&path, NEVER, &["git", "mail"]).await;
+        start(&registry, "git", "0.1.0", 1);
+        start(&registry, "mail", "0.1.0", 2);
+        registry.catalog_flush().await;
+        assert_eq!(
+            stored(&path),
+            versions([("git", "0.1.0"), ("mail", "0.1.0")])
+        );
+
+        // Any write would create the file again.
+        let aside = root.join("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        start(&registry, "git", "0.1.0", 1);
+        registry.catalog_flush().await;
+        assert!(!path.exists(), "a module restarted without a change");
+
+        std::fs::rename(&aside, &path).unwrap();
+        let registry = service(&path, NEVER, &["git", "mail"]).await;
+        std::fs::remove_file(&path).unwrap();
+        start(&registry, "git", "0.1.0", 1);
+        start(&registry, "mail", "0.1.0", 2);
+        registry.catalog_flush().await;
+        assert!(!path.exists(), "the service restarted without a change");
+
+        start(&registry, "mail", "0.2.0", 2);
+        registry.catalog_flush().await;
+        assert_eq!(
+            stored(&path),
+            versions([("git", "0.1.0"), ("mail", "0.2.0")])
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_changes_are_written_together_and_at_the_latest_on_a_stop() {
+        let root = cortexkit_test_support::ScratchDir::new("catalog-together");
+        let path = root.join("catalog-manifests.json");
+        let registry = service(&path, NEVER, &["git", "mail"]).await;
+        for (connection, id) in [(1, "git"), (2, "mail")] {
+            start(&registry, id, "0.1.0", connection);
+            // Enough for a write that doesn't wait.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!path.exists(), "{id} must wait for further changes");
+        }
+        registry.catalog_flush().await;
+        assert_eq!(
+            stored(&path),
+            versions([("git", "0.1.0"), ("mail", "0.1.0")])
+        );
+        // Without a stop, the wait ends by itself.
+        let path = root.join("other-manifests.json");
+        let registry = service(&path, std::time::Duration::from_millis(1), &["git"]).await;
+        start(&registry, "git", "0.1.0", 1);
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the change is written without a flush");
+    }
+
+    #[test]
+    fn catalog_file_is_whole_after_a_crash() {
+        let root = cortexkit_test_support::ScratchDir::new("catalog-crash");
+        let path = root.join("catalog-manifests.json");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let registry = runtime.block_on(async {
+            let registry = service(&path, NEVER, &["git"]).await;
+            start(&registry, "git", "0.1.0", 1);
+            registry.catalog_flush().await;
+            start(&registry, "git", "0.2.0", 1);
+            registry
+        });
+        // The crash comes before the change is written.
+        drop(runtime);
+        drop(registry);
+        assert_eq!(stored(&path), versions([("git", "0.1.0")]));
+
+        // Another crash came in the middle of a write and left half of the new
+        // file under its temporary name.
+        std::fs::write(
+            root.join(".catalog-manifests-0.tmp"),
+            r#"{"version":1,"modules":{"git":"#,
+        )
+        .unwrap();
+        let old = root.join("still-the-old-file");
+        std::fs::hard_link(&path, &old).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let registry = service(&path, NEVER, &["git"]).await;
+            assert!(!registry.catalog_needs_probe("git"), "0.1.0 is still known");
+            start(&registry, "git", "0.2.0", 1);
+            registry.catalog_flush().await;
+        });
+        assert_eq!(stored(&path), versions([("git", "0.2.0")]));
+        // The link shows that the old file was replaced as a whole. A write
+        // into it could leave half of it after a crash.
+        assert_eq!(stored(&old), versions([("git", "0.1.0")]));
+    }
+
     #[test]
     fn catalog_probe_cache_keeps_only_the_latest_identity_until_registration() {
         let registry = Registry::default();

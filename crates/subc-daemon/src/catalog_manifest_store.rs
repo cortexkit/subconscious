@@ -5,6 +5,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,11 @@ use tokio::sync::watch;
 const MAX_RECORD_BYTES: usize = subc_protocol::MAX_DELIVERED_FRAME_LEN;
 const MAX_STORE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// How long a change waits for others before the file is written. A crash loses
+/// at most the changes of this time, until the modules register again.
+const WRITE_DELAY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declaration {
     pub(crate) manifest: ModuleManifest,
@@ -43,6 +48,32 @@ impl Record {
     pub(crate) fn sequence(&self) -> u64 {
         match self {
             Self::Registration { sequence, .. } | Self::Probe { sequence, .. } => *sequence,
+        }
+    }
+
+    /// Whether both say the same about the module. The sequence number only
+    /// says which of them came later.
+    fn same_content(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Registration { declaration, .. },
+                Self::Registration {
+                    declaration: other, ..
+                },
+            ) => declaration == other,
+            (
+                Self::Probe {
+                    identity,
+                    declaration,
+                    ..
+                },
+                Self::Probe {
+                    identity: other_identity,
+                    declaration: other,
+                    ..
+                },
+            ) => identity == other_identity && declaration == other,
+            _ => false,
         }
     }
 
@@ -79,6 +110,8 @@ struct LoadedFile {
 #[derive(Debug, Clone)]
 pub(crate) struct Writer {
     updates: watch::Sender<(u64, Records)>,
+    /// The newest revision that must not wait for further changes.
+    urgent: watch::Sender<u64>,
     completed: watch::Receiver<u64>,
 }
 
@@ -90,37 +123,62 @@ impl Writer {
         });
     }
 
+    /// Returns once every change published so far is on disk.
     pub(crate) async fn flush(mut self) {
         let revision = self.updates.borrow().0;
+        self.urgent
+            .send_modify(|urgent| *urgent = revision.max(*urgent));
         let _ = self.completed.wait_for(|done| *done >= revision).await;
     }
 }
 
 pub(crate) async fn open(path: PathBuf) -> (Records, Writer) {
+    open_with_delay(path, WRITE_DELAY).await
+}
+
+pub(crate) async fn open_with_delay(path: PathBuf, delay: Duration) -> (Records, Writer) {
     let read_path = path.clone();
-    let records = match tokio::task::spawn_blocking(move || read(&read_path)).await {
-        Ok(Ok(records)) => records,
-        Ok(Err(err)) if err.kind() == io::ErrorKind::NotFound => Records::new(),
-        result => {
-            tracing::warn!(?result, path = %path.display(), "could not read catalog manifests");
-            Records::new()
-        }
-    };
+    // `stored` is what the file holds, or `None` if that isn't known for sure.
+    let (records, mut stored) =
+        match tokio::task::spawn_blocking(move || read_file(&read_path)).await {
+            Ok(Ok((records, complete))) => (records.clone(), complete.then_some(records)),
+            Ok(Err(err)) if err.kind() == io::ErrorKind::NotFound => (Records::new(), None),
+            result => {
+                tracing::warn!(?result, path = %path.display(), "could not read catalog manifests");
+                (Records::new(), None)
+            }
+        };
     let (writer, mut updates) = watch::channel((0, Records::new()));
+    let (urgent, mut urgent_revision) = watch::channel(0);
     let (complete, completed) = watch::channel(0);
     tokio::spawn(async move {
         // A writer owns the path for the life of the daemon. Replacements can
         // coalesce, but an older write can never overtake a newer write.
+        let mut done = 0;
         while updates.changed().await.is_ok() {
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                // Also ends when the registry is gone and nothing can follow.
+                _ = urgent_revision.wait_for(|urgent| *urgent > done) => {}
+            }
             let (revision, records) = updates.borrow_and_update().clone();
             let destination = path.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || write(&destination, records))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|result| result)
+            // If this fails, nobody knows what the file holds, and the next
+            // change writes it again.
+            let before = stored.take();
+            match tokio::task::spawn_blocking(move || {
+                write_if_changed(&destination, records, before)
+            })
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result)
             {
-                tracing::warn!(%error, path = %path.display(), "could not persist catalog manifests");
+                Ok(now) => stored = Some(now),
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not persist catalog manifests");
+                }
             }
+            done = revision;
             complete.send_replace(revision);
         }
     });
@@ -128,12 +186,14 @@ pub(crate) async fn open(path: PathBuf) -> (Records, Writer) {
         records,
         Writer {
             updates: writer,
+            urgent,
             completed,
         },
     )
 }
 
-fn read(path: &Path) -> io::Result<Records> {
+/// The valid records, and whether the file holds nothing else.
+fn read_file(path: &Path) -> io::Result<(Records, bool)> {
     let file = subc_os::open_regular_nofollow(path).map_err(|error| match error {
         subc_os::OpenRegularError::Io(error) => error,
         error => io::Error::other(error),
@@ -167,14 +227,17 @@ fn read(path: &Path) -> io::Result<Records> {
             "unsupported catalog manifest store version",
         ));
     }
-    Ok(contents
+    let found = contents.modules.len();
+    let records: Records = contents
         .modules
         .into_iter()
         .filter(|(id, record)| {
             record.valid_for(id) && serde_json::to_writer(RecordBytes::default(), record).is_ok()
         })
         .map(|(id, record)| (id, Arc::new(record)))
-        .collect())
+        .collect();
+    let complete = records.len() == found;
+    Ok((records, complete))
 }
 
 #[derive(Default)]
@@ -196,7 +259,8 @@ impl Write for RecordBytes {
     }
 }
 
-fn encode(modules: &Records, limit: usize) -> io::Result<Vec<u8>> {
+/// The bytes of the file, and the records that fit into it.
+fn encode(modules: &Records, limit: usize) -> io::Result<(Vec<u8>, Records)> {
     const END: &[u8] = b"}}\n";
     let mut out = br#"{"version":1,"modules":{"#.to_vec();
     let mut ordered: Vec<_> = modules.iter().collect();
@@ -209,7 +273,7 @@ fn encode(modules: &Records, limit: usize) -> io::Result<Vec<u8>> {
             id.as_str(),
         )
     });
-    let mut first = true;
+    let mut kept = Records::new();
     for (id, record) in ordered {
         let mut bytes = RecordBytes::default();
         if let Err(error) = serde_json::to_writer(&mut bytes, record.as_ref()) {
@@ -218,25 +282,43 @@ fn encode(modules: &Records, limit: usize) -> io::Result<Vec<u8>> {
             tracing::warn!(module_id = %id, %error, "could not retain catalog declaration");
             continue;
         }
-        let id = serde_json::to_vec(id)?;
-        let required = id.len() + 1 + bytes.0.len() + usize::from(!first);
+        let key = serde_json::to_vec(id)?;
+        let first = kept.is_empty();
+        let required = key.len() + 1 + bytes.0.len() + usize::from(!first);
         if out.len() + required + END.len() > limit {
             break;
         }
         if !first {
             out.push(b',');
         }
-        first = false;
-        out.extend_from_slice(&id);
+        out.extend_from_slice(&key);
         out.push(b':');
         out.extend_from_slice(&bytes.0);
+        kept.insert(id.clone(), Arc::clone(record));
     }
     out.extend_from_slice(END);
-    Ok(out)
+    Ok((out, kept))
 }
 
-fn write(path: &Path, modules: Records) -> io::Result<()> {
-    let bytes = encode(&modules, MAX_STORE_BYTES)?;
+/// Returns what the file holds afterwards. A module that only registered again
+/// got a newer sequence number. That alone isn't written: it stays in memory
+/// and decides there which records fit, and the next write stores it.
+fn write_if_changed(path: &Path, modules: Records, stored: Option<Records>) -> io::Result<Records> {
+    let (bytes, kept) = encode(&modules, MAX_STORE_BYTES)?;
+    let same = stored.is_some_and(|stored| {
+        stored.len() == kept.len()
+            && stored
+                .iter()
+                .zip(&kept)
+                .all(|((id, old), (new_id, new))| id == new_id && old.same_content(new))
+    });
+    if !same {
+        write(path, &bytes)?;
+    }
+    Ok(kept)
+}
+
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut random = [0; 16];
     getrandom::getrandom(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
     let temp = path.with_file_name(format!(
@@ -255,7 +337,7 @@ fn write(path: &Path, modules: Records) -> io::Result<()> {
                 .mode(0o600)
                 .open(&temp)?
         };
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         subc_os::durable_replace(&temp, path).map_err(io::Error::other)

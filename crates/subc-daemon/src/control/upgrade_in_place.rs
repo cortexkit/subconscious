@@ -630,6 +630,9 @@ mod unix {
     // deadline, not a delay: successful flushes advance the upgrade immediately.
     const ANNOUNCE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
     const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
+    // A slow disk may cost the last manifests, but it must not use up the time
+    // that carried modules have for reconnecting.
+    const CATALOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
     pub(crate) struct UpgradeStartup {
         pub(crate) boot: BootImage,
@@ -1045,6 +1048,7 @@ mod unix {
                 Err(refusal) => return refuse(refusal),
             };
             let runtime = self.clone();
+            let registry = handler.registry.clone();
             let forwarding = handler.forwarding.clone();
             let egress = ctx.egress.clone();
             let corr = frame.header.corr;
@@ -1079,6 +1083,7 @@ mod unix {
                         attempt,
                         settings,
                         spent,
+                        registry,
                         forwarding,
                         egress,
                         frame,
@@ -1162,6 +1167,7 @@ mod unix {
             attempt: UpgradeAttempt,
             _settings: OwnedRwLockWriteGuard<()>,
             spent: SpentAnnouncements,
+            registry: Arc<Registry>,
             forwarding: Arc<ForwardingTable>,
             egress: crate::FrameSink,
             request: Frame,
@@ -1253,6 +1259,7 @@ mod unix {
             let (stage, error) = self
                 .perform(
                     &attempt,
+                    &registry,
                     &forwarding,
                     &egress,
                     &request,
@@ -1337,6 +1344,7 @@ mod unix {
         async fn perform(
             &self,
             attempt: &UpgradeAttempt,
+            registry: &Registry,
             forwarding: &ForwardingTable,
             egress: &crate::FrameSink,
             request: &Frame,
@@ -1426,6 +1434,14 @@ mod unix {
                         "daemon_upgrade",
                         "daemon image is changing",
                     ));
+                    // No connection is left that could change a manifest, and
+                    // the next image reads them from disk.
+                    if tokio::time::timeout(CATALOG_FLUSH_TIMEOUT, registry.catalog_flush())
+                        .await
+                        .is_err()
+                    {
+                        warn!(attempt_id = ?id, "catalog manifests were not on disk in time for the upgrade");
+                    }
                     // A child can exit while this receipt was queued or flushing.
                     let mut cohort = cohort;
                     match attempt.remove_exited(&mut progress.parked).await {

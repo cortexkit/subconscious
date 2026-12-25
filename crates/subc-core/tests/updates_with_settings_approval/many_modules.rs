@@ -121,7 +121,17 @@ impl Rig {
             .status()
             .unwrap();
         assert!(status.success());
-        while Path::new(&format!("/proc/{}/exe", pid.trim())).exists() {
+        // While the killed process is still ending, the service manager takes it for a
+        // running one and starts nothing.
+        loop {
+            let state = Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap()
+                .stdout;
+            if state.trim_ascii().is_empty() || state.starts_with(b"Z") {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     }

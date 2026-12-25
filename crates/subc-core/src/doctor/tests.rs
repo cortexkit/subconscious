@@ -2262,18 +2262,22 @@ fn module_workers_do_not_start_requests_after_the_pass_cutoff() {
         modules: (0..27)
             .map(|n| module(&format!("module-{n:02}"), "running"))
             .collect(),
-        job_delay: Duration::from_millis(2_750),
+        job_delay: Duration::from_millis(550),
         ..FakeDaemon::default()
     });
     let daemon = host.daemon.clone();
+    let limits = Limits {
+        modules: Duration::from_secs(3),
+        ..Limits::default()
+    };
     let start = Instant::now();
     let result = run_with(
         Arc::new(host),
         DoctorOptions::default(),
         Arc::new(FakeLogs::default()),
-        &Limits::default(),
+        &limits,
     );
-    assert!(start.elapsed() < Duration::from_secs(20));
+    assert!(start.elapsed() < limits.modules + Duration::from_secs(5));
     assert!(
         result
             .log_tails
@@ -2293,7 +2297,7 @@ fn module_workers_do_not_start_requests_after_the_pass_cutoff() {
     let calls = daemon.calls.lock().unwrap();
     assert!(calls
         .iter()
-        .all(|(_, _, began)| *began < start + Duration::from_secs(15)));
+        .all(|(_, _, began)| *began < start + limits.modules));
     let caps = daemon.caps.lock().unwrap();
     assert!(caps
         .iter()

@@ -9,6 +9,8 @@
 - Where a password locks the vault, the page about the recovery key and the last page of Setup say what it means to have none: "If you forget your password, everything saved in CortexKit on this computer is lost."
 - `ck setup --help` no longer speaks of Windows previews, and the help of `ck app` names commands that work.
 - When a module that you added yourself keeps Settings protection off, setup and `ck doctor` name it and say what helps. An update wrote that only to its log.
+- On a computer without CortexKit, `ck stack`, `ck safety` and `ck app open` say so and name `ck setup`. They named files that don't exist, or a setup step that doesn't help there.
+- When an earlier "Verify it's you" question is still open on the screen, `ck` says that it has to be cancelled there first. It only said that an earlier one is stuck.
 
 ## 0.25.41
 

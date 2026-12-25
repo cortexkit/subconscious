@@ -132,6 +132,7 @@ pub(super) async fn run(
             request_open(&mut client, &app, OPEN_TIMEOUT).await
         }
         .await
+        .map_err(|error| ck_startup::or_not_set_up(error, output.enabled, connection))
         .map_err(|error| match error {
             CkError::Discovery { .. } | CkError::Connection { .. } => CkError::Message(format!(
                 "Could not reach the local CortexKit service: {error}"

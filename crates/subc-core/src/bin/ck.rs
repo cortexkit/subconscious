@@ -375,6 +375,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         return machine_adopt(args.subc.as_deref(), id, *force, json_output).await;
     }
     if let Command::Stack(action) = args.command {
+        ck_startup::require_installation(args.json, args.subc.as_deref())?;
         return stack_cli::run(action, args.subc, json_output).await;
     }
     if let Command::Hub(action) = args.command {
@@ -410,6 +411,11 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
     .await;
     if let Command::Safety(action) = args.command {
+        let connected = connected
+            .map_err(|error| ck_startup::or_not_set_up(error, args.json, args.subc.as_deref()));
+        if let Err(missing @ CkError::NotSetUp { .. }) = connected {
+            return Err(missing);
+        }
         return safety_cli::run(connected, action, json_output).await;
     }
     let mut client =

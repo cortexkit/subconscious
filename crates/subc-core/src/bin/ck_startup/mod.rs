@@ -115,15 +115,34 @@ pub(super) fn service_status(connection: Option<&Path>) -> ServiceStatus {
     }
 }
 
-pub(super) fn decorate_error(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
+/// What a missing connection file means on a computer without CortexKit. Every
+/// other error stays as it is.
+pub(super) fn or_not_set_up(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
     // An explicitly selected daemon needn't be installed as a local service.
     if matches!(error, CkError::Discovery { .. })
         && uses_default_connection(subc)
         && setup::installed_service_facts().is_ok_and(|facts| !facts.installed)
     {
-        return CkError::NotSetUp { json };
+        CkError::NotSetUp { json }
+    } else {
+        error
     }
-    if json {
+}
+
+/// Refuse a command that works without the service, but not without an installation.
+pub(super) fn require_installation(json: bool, subc: Option<&Path>) -> Result<(), CkError> {
+    let nothing_here = service_status(subc) == ServiceStatus::NotInstalled
+        && setup::data_directory().is_ok_and(|root| !root.join("bin").exists());
+    if nothing_here {
+        Err(CkError::NotSetUp { json })
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn decorate_error(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
+    let error = or_not_set_up(error, json, subc);
+    if json || matches!(error, CkError::NotSetUp { .. }) {
         return error;
     }
     let footer = match &error {

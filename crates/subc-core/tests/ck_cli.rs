@@ -10696,10 +10696,20 @@ fn discovery_failure_without_a_service_suggests_setup_in_text_and_json() {
     };
     let message = "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
 
-    let output = run(&["module", "list"]);
-    assert_exit(&output, 2);
-    assert!(output.stdout.is_empty());
-    assert_eq!(text(&output.stderr), format!("{message}\n"));
+    for command in [
+        &["module", "list"][..],
+        &["stack", "status"],
+        &["stack", "start"],
+        &["stack", "restart"],
+        &["safety"],
+        &["safety", "set", "balanced"],
+        &["app", "open", "alfonso"],
+    ] {
+        let output = run(command);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "{command:?}");
+        assert_eq!(text(&output.stderr), format!("{message}\n"), "{command:?}");
+    }
 
     let output = run(&["module", "list", "--json"]);
     assert_exit(&output, 2);

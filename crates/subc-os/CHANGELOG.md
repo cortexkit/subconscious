@@ -4,6 +4,7 @@
 
 - Add `person_session`: whether a process has a controlling terminal (`has_terminal`), on Linux its login session (`login_scope`), and on macOS the process that answers for it (`responsible_pid`).
 - Add `local_peer::DiagnosticProcess::start_time()`, which together with the process number tells a process from a later one with the same number.
+- On macOS, add `settle_before_forks()`: a program that calls it at its start no longer sees a process it starts from one of several threads crash before it runs.
 
 ## 0.1.90
 

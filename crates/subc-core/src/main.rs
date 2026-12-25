@@ -133,6 +133,8 @@ fn embedded_build_identity(value: Option<&str>, length: usize) -> Option<&str> {
 
 fn startup(args: &[OsString], resume_requested: bool) {
     subc_os::protect_current_thread().expect("protect daemon startup thread");
+    #[cfg(target_os = "macos")]
+    subc_os::settle_before_forks();
 
     // Handle --version and --help before tracing, bootstrap, or any runtime
     // state, so neither touches the start-lock nor reports an already-running daemon.

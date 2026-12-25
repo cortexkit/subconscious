@@ -91,6 +91,10 @@ pub mod child_spawn;
 #[cfg(target_os = "macos")]
 pub mod code_signature;
 pub mod config_keychain;
+#[cfg(target_os = "macos")]
+mod fork_state;
+#[cfg(target_os = "macos")]
+pub use fork_state::settle_before_forks;
 #[cfg(any(unix, windows))]
 mod detached;
 #[cfg(any(unix, windows))]

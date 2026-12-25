@@ -20,6 +20,7 @@
 - macOS: the apps of the service and of the menu say that they need macOS 15.
 - An update that you didn't confirm says so, and nothing else. With an older service it could say that the update couldn't start and to try again later.
 - `ck doctor` no longer reports its own checks as load of the CortexKit service. If the service was busy while they ran, doctor measures again afterwards.
+- macOS: `ck doctor` no longer says now and then that a healthy part's check "exited without a report". macOS ended the check's process before it had started.
 
 ## 0.25.36
 

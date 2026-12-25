@@ -1195,7 +1195,8 @@ fn load_bootstrap_authority(
     config: BootstrapConfig,
     mut store: Option<&mut crate::config_store::ConfigStore>,
 ) -> Result<BootstrapConfig, BootstrapError> {
-    let store_state = store.as_mut().map(|store| store.status().state);
+    let status = store.as_mut().map(|store| store.status());
+    let store_state = status.as_ref().map(|status| status.state);
     let recovery = matches!(
         store_state,
         Some(
@@ -1208,6 +1209,11 @@ fn load_bootstrap_authority(
         ..BootstrapConfig::with_optional_port(&config.connection_file_path, None)
     };
     let authority = if recovery {
+        let reason = status.map(|status| status.warnings.join("; "));
+        tracing::error!(
+            reason = reason.unwrap_or_default(),
+            "the approved settings can't be verified; starting without modules"
+        );
         in_recovery()
     } else if store_state == Some(crate::config_store::StoreState::Stamped) {
         let store = store.expect("stamped store was just checked");

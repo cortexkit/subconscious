@@ -4,6 +4,8 @@
 
 - With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.
 - On Windows, a large module such as Code Tools starts with Settings protection on. Windows notes beside a program that it has checked its signature, shortly after the program's start, and that moves one of the file's times. The service was still reading the file then, took it for changed, ended the module, and started it again without end.
+- On a Mac, the approval that turns Settings protection on also counts when the power goes out just before the keychain has noted it. The service started without any module then, until somebody approved again.
+- When the approved settings can't be verified at a start, the log says why.
 - A module that the service starts and ends again, over and over, because its program or its approval can't be checked, is named in the log after ten seconds, with the reason, and the pauses between the tries grow to two seconds. Nothing said so until now.
 - `ck doctor` and `ck config protect on` need much less computing time. For each plan of all settings the service read every module's program three times. It now reads a program again only when its file changed.
 - With Settings protection on, modules start with less computing time on Linux. The service read each program eight times at a start. Two times are left: right before the start, and the running program right after it.

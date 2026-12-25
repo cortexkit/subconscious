@@ -1549,7 +1549,7 @@ never get such a card.
 
 #### Who changed a settings file
 
-The service sees that a file changed, not who changed it. Code Tools knows it for
+The service sees that a file changed, not who changed it. Agent Foundational Toolkit knows it for
 every Fonso, so it tells the service with `config.edit_note`:
 
 ```json
@@ -1568,7 +1568,7 @@ every Fonso, so it tells the service with `config.edit_note`:
 - `description` is optional: the command's own description, in the Fonso's words. The
   service keeps one line of at most 300 characters and drops control characters.
 
-Only Code Tools may send it (`reserved:aft`), others get `caller_forbidden`. The op
+Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
 stands in the `HELLO_ACK`'s list of operations. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
 doesn't watch and for a note that changes nothing. Notes may come late and in any

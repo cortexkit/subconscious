@@ -92,9 +92,9 @@ A few Linux kernels are built without this setting. Setup can't change anything 
 
 ### Limits for commands
 
-Code Tools limits what a command may do. On Linux it needs bubblewrap for that, a small program that many computers don't have. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.
+Agent Foundational Toolkit limits what a command may do. On Linux it needs bubblewrap for that, a small program that many computers don't have. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.
 
-When Code Tools misses it, `ck setup` and `ck setup operator-prompt` offer to install it, with the same password as the rest of the page:
+When Agent Foundational Toolkit misses it, `ck setup` and `ck setup operator-prompt` offer to install it, with the same password as the rest of the page:
 
 | System | What Setup does |
 | --- | --- |
@@ -106,7 +106,7 @@ Systems made from one of these, such as Linux Mint or Rocky Linux, are treated t
 
 This can take a few minutes. If your system is installing updates at that moment, Setup waits up to three minutes for them. Once the packages are being unpacked, Setup doesn't stop halfway, not even when you press Ctrl-C. If an administrator already has another rule with that name, Setup leaves it as it is.
 
-Afterwards Setup asks Code Tools whether it really works, and tells you if it doesn't. If you remove CortexKit, bubblewrap and its rule stay, because other programs may use them.
+Afterwards Setup asks Agent Foundational Toolkit whether it really works, and tells you if it doesn't. If you remove CortexKit, bubblewrap and its rule stay, because other programs may use them.
 
 ### On a server, without a screen
 

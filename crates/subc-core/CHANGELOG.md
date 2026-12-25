@@ -12,7 +12,7 @@
 ## 0.25.41
 
 - With Settings protection on, sharing between your computers works after a restart of the computer. Several parts could say "hub_unavailable" until the message bus was restarted.
-- On Windows, Code Tools could stay off after a restart with Settings protection on. It starts now (`subc-daemon` 0.75.1).
+- On Windows, Agent Foundational Toolkit could stay off after a restart with Settings protection on. It starts now (`subc-daemon` 0.75.1).
 - After `ck config protect off`, `ck config protect on` turns Settings protection on again with "Verify it's you" (`subc-daemon` 0.75.1). It sent the person to Alfonso.
 - `ck upgrade` ends ten seconds sooner while the service is stopped, if it wrote no setting.
 - With Settings protection on, `ck upgrade` no longer says that some of its settings wait for your approval when nothing waits. It took its own new programs for changes that had waited before, so lines that an update really adds weren't approved with it either.
@@ -104,7 +104,7 @@
 - Linux: the summary of setup no longer says that your vault asks for its password after a logout. It asks only after a restart of the computer.
 - After a wrong password, `ck setup` and `ck upgrade` say what helps when you forgot it: your recovery key, with the commands to copy, or `ck setup` for a vault that was never used.
 - Linux: setup and `ck setup operator-prompt` offer to change `kernel.yama.ptrace_scope` on every computer where it is 0, also on a server without Alfonso. Red Hat, Rocky Linux, AlmaLinux and Debian start with it. Without the change, your Fonsos' commands can't use your saved keys, and until now nobody said so. The page, its result and the printed commands name saved keys, and Alfonso only where it is installed.
-- `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Code Tools finds the same (`aft.saved_keys`), it stands in the report once.
+- `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Agent Foundational Toolkit finds the same (`aft.saved_keys`), it stands in the report once.
 - `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished` (`null` when `ck` can't say): each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.
 - `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
 - `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings protection is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
@@ -122,7 +122,7 @@
 - Windows: `ck upgrade` finishes. After it had replaced and restarted the service, it waited three minutes for the message server, although that ran, and ended with an error before the other parts were updated.
 - `ck upgrade` works when the home folder is a link to another place, as on some Linux systems. It refused with "ck setup did not install these … ckni", because setup had recorded the other path to the same folder.
 - When setup over an older CortexKit can't plan the update, its log says the technical cause.
-- Linux: setup and `ck setup operator-prompt` offer to install bubblewrap when Code Tools misses it. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files. On Ubuntu 24.04 and newer, setup also switches on the rule that bubblewrap needs there. It works on Ubuntu, Debian, Fedora, Red Hat and systems made from them, with the same administrator's password as the other things on that page. Afterwards setup asks Code Tools whether it really works, and says so if it doesn't. Removing CortexKit leaves bubblewrap in place and says so.
+- Linux: setup and `ck setup operator-prompt` offer to install bubblewrap when Agent Foundational Toolkit misses it. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files. On Ubuntu 24.04 and newer, setup also switches on the rule that bubblewrap needs there. It works on Ubuntu, Debian, Fedora, Red Hat and systems made from them, with the same administrator's password as the other things on that page. Afterwards setup asks Agent Foundational Toolkit whether it really works, and says so if it doesn't. Removing CortexKit leaves bubblewrap in place and says so.
 - That page has new words. It names one, two or three things, only those that are missing, and says of each what doesn't work without it.
 - `ck setup operator-prompt` shows the same page in a terminal, with "Do it now" and "Not now".
 - `ck doctor` names `ck setup operator-prompt` when setup can solve what a module found.

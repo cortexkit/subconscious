@@ -45,6 +45,7 @@ mod server_status;
 
 pub use connectors::{ConnectorsWatch, CONNECTORS_LIST, CONNECTORS_WATCH};
 use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
+#[cfg(unix)]
 pub(crate) use process::ProcessTree;
 pub(crate) use server_status::Changes;
 use server_status::ServerStatus;

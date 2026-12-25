@@ -9,7 +9,7 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{atomic::Ordering, Arc, Mutex, MutexGuard, RwLock},
     time::{Duration, Instant},
 };
@@ -443,9 +443,9 @@ impl ChildLifecycle {
         &self,
         config: &ServerConfig,
         folders: &access::ConfinedFolders,
-        launcher: &Path,
+        launcher: &std::path::Path,
         environment: &mut BTreeMap<OsString, OsString>,
-        working_folder: Option<&Path>,
+        working_folder: Option<&std::path::Path>,
         deadline: Instant,
     ) -> Result<(Child, ProcessTree), Refusal> {
         confinement::prepare_environment(environment)?;

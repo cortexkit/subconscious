@@ -2,6 +2,7 @@
 
 ## 0.25.38
 
+- With Settings protection on, an update keeps running chats and tools running, too: the service hands its modules over instead of starting each one again. The first update from an older version still starts them again once.
 - `ck setup` saves the proxy that its terminal has in a variable, so that the modules go online through it from their first start, too: "CortexKit's parts use the proxy http://proxy.example:8080, as this terminal does." The entries of `NO_PROXY` go with it. It never changes a proxy that is saved already. If the first module that Setup installs in a run fails, the saved proxy is taken back with it. With Settings protection on, the proxy is part of Setup's one question. A proxy with a name and password isn't saved, and Setup says so.
 - `ck` uses the new setting `proxy` of `daemon.jsonc` (`subc-daemon` 0.73.1) after a variable of its terminal and before the network settings of macOS or Windows, also while the service doesn't run.
 - `ck doctor` warns when only this terminal knows the proxy (`network.proxy_only_here`) and when the saved one can't be used (`network.proxy_unusable`).

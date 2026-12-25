@@ -46,6 +46,25 @@ fn parent_of_sleep() {
         .expect("a child that sleeps");
 }
 
+/// Connect the test, which listens at `t`, with the service at `s`, so that
+/// the service sees this process at the other end.
+#[cfg(unix)]
+fn relay(dir: &Path) -> ! {
+    use std::os::unix::net::UnixStream;
+    let connect = |name: &str| loop {
+        match UnixStream::connect(dir.join(name)) {
+            Ok(stream) => return stream,
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    File::create(dir.join("started")).unwrap();
+    let (mut test, mut service) = (connect("t"), connect("s"));
+    let (mut from_test, mut to_service) = (test.try_clone().unwrap(), service.try_clone().unwrap());
+    std::thread::spawn(move || std::io::copy(&mut from_test, &mut to_service));
+    let _ = std::io::copy(&mut service, &mut test);
+    sleep_forever()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).expect("fixture mode") {
@@ -55,6 +74,8 @@ fn main() {
         "exit121" => std::process::exit(121),
         "exec-sleep" => exec_sleep(),
         "parent-of-sleep" => parent_of_sleep(),
+        #[cfg(unix)]
+        "relay" => relay(Path::new(&args[1])),
         "wait-exec" => {
             wait_for(&args[1]);
             exec_sleep();

@@ -8,6 +8,7 @@
 mod anchor_retry;
 mod apply;
 mod approval;
+pub(crate) mod approved_edits;
 pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;

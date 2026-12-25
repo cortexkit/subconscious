@@ -1668,6 +1668,29 @@ impl ConfigStore {
         Ok(adopted)
     }
 
+    /// The approved edits are in the file, next to changes that still wait. The
+    /// file as a whole isn't the approved one, so what was observed stays.
+    pub(crate) fn end_project_write_back(
+        &mut self,
+        path: &std::path::Path,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        self.delivery_ready()?;
+        if self
+            .envelope
+            .body
+            .project_write_back
+            .get(path)
+            .is_none_or(|intent| intent.generation != generation)
+        {
+            return Ok(false);
+        }
+        let mut body = self.envelope.body.clone();
+        body.project_write_back.remove(path);
+        self.publish(body, false, wall_time_ms())?;
+        Ok(true)
+    }
+
     /// ACK/NACK for a superseded generation changes nothing. A failure restores
     /// the active pointer immediately, even if its durable mark must wait for an
     /// anchor retry. ACKs never change memory while an anchor is pending.

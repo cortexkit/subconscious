@@ -216,6 +216,7 @@ impl RuntimeOwner {
                 bytes,
                 plan_time_digest: None,
                 skipped: false,
+                edits: Vec::new(),
             });
         }
         for write in writes {
@@ -316,6 +317,7 @@ impl RuntimeOwner {
                 parse_layer(&intent.bytes)?;
                 intent.expected = location.expected_file();
                 intent.missing_approved = false;
+                intent.edits.clear();
                 Ok((revisions.clone(), intent))
             })
             .collect()

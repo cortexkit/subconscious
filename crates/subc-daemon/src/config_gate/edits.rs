@@ -1,7 +1,12 @@
 //! User-layer edits use approved documents when stamped and active files otherwise.
 
+pub(super) use super::super::approved_edits::{edit_text, invalid, pointer};
 use super::super::daemon_settings::DAEMON_SETTINGS_MODULE;
-use super::super::{capture::CapturedFile, tagged_branches, GateSnapshot, InputKey};
+use super::super::{
+    approved_edits::{self, ApprovedEdit},
+    capture::{parse_layer, CapturedFile, CONFIG_FILE_LIMIT},
+    tagged_branches, GateSnapshot, InputKey,
+};
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +70,10 @@ pub(crate) struct WriteBack {
     pub expected: InputState,
     pub bytes: Vec<u8>,
     pub plan_time_digest: Option<Digest>,
+    /// The file can't be read as settings, so nothing can be written into it.
     pub skipped: bool,
+    /// What the plan changes in this file, for a file that has other changes.
+    pub edits: Vec<ApprovedEdit>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -94,9 +102,6 @@ impl WriteBack {
     }
 }
 
-pub(super) fn invalid(message: &str) -> GateError {
-    GateError::new("invalid_params", message)
-}
 pub(super) fn refused(edit: &ConfigEdit, code: &str, message: &str) -> ConfigPlanRefusal {
     ConfigPlanRefusal {
         module_id: edit.module_id.clone(),
@@ -106,33 +111,6 @@ pub(super) fn refused(edit: &ConfigEdit, code: &str, message: &str) -> ConfigPla
         project_id: None,
         workspace_id: None,
     }
-}
-
-pub(super) fn pointer(path: &str) -> Result<Vec<String>> {
-    if !path.starts_with('/') {
-        return Err(invalid(
-            "an edit path must name an object key with a JSON pointer",
-        ));
-    }
-    path[1..]
-        .split('/')
-        .map(|part| {
-            let mut chars = part.chars();
-            let mut key = String::new();
-            while let Some(c) = chars.next() {
-                if c != '~' {
-                    key.push(c);
-                    continue;
-                }
-                match chars.next() {
-                    Some('0') => key.push('~'),
-                    Some('1') => key.push('/'),
-                    _ => return Err(invalid("invalid JSON pointer escape")),
-                }
-            }
-            Ok(key)
-        })
-        .collect()
 }
 
 fn patch(document: &mut Value, keys: &[String], action: &ConfigEditAction) -> Result<()> {
@@ -286,6 +264,7 @@ pub(super) fn loaded_write_back_status(state: &OwnerState) -> Result<BTreeMap<St
                     bytes,
                     plan_time_digest: intent.plan_time_digest,
                     skipped: false,
+                    edits: Vec::new(),
                 };
                 if file.write_back().is_ok() {
                     continue;
@@ -306,6 +285,12 @@ impl RuntimeOwner {
         let mut state = self.lock()?;
         state.check_authority_for_read()?;
         loaded_write_back_status(&state)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn module_base_generation_for_test(&self, module: &str) -> u64 {
+        let state = self.lock().unwrap();
+        crate::config_gate::module_base_generation(state.store.loaded_admission_state().1, module)
     }
 
     pub(super) fn edit_baseline(
@@ -597,17 +582,24 @@ impl RuntimeOwner {
                 }
                 Err(error) => return Err(error),
             };
-            // Never sweep an unrelated dirty file value into an approved edit.
-            // If it differs from the baseline, retain the approval but leave reconciliation pending.
-            let skipped = disk.bytes.as_deref() != base;
-            if level_plan.is_some() && skipped {
+            // The file may hold other changes, which this plan doesn't approve.
+            // The edits go in beside them.
+            let other_changes = disk.bytes.as_deref() != base;
+            if level_plan.is_some() && other_changes {
                 refusals.push(refused(
                     &accepted_edits[0],
                     "file_has_unapplied_edits",
                     "the user file contains unapproved edits",
                 ));
             }
-            let bytes = file.bytes.clone().unwrap_or_default();
+            let approved_edits =
+                approved_edits::planned(disk.bytes.as_deref(), base, &accepted_edits)
+                    .unwrap_or_default();
+            let beside = (other_changes && !unstamped && level_plan.is_none())
+                .then(|| beside_other_changes(disk.bytes.as_deref(), &accepted_edits))
+                .and_then(Result::ok);
+            let skipped = other_changes && beside.is_none();
+            let bytes = beside.unwrap_or_else(|| file.bytes.clone().unwrap_or_default());
             files.push(WriteBack {
                 module,
                 path: disk.path.clone(),
@@ -615,6 +607,7 @@ impl RuntimeOwner {
                 bytes,
                 plan_time_digest: disk.bytes.as_deref().map(subc_config::raw_digest),
                 skipped,
+                edits: approved_edits,
             });
             observed_handles.append(&mut disk.take_handles());
         }
@@ -688,28 +681,55 @@ impl RuntimeOwner {
     }
 }
 
-pub(super) fn edit_text(bytes: Option<&[u8]>, edits: &[ConfigEdit]) -> Result<Vec<u8>> {
-    let mut text = match bytes {
-        Some(bytes) => std::str::from_utf8(bytes)
-            .map_err(|_| invalid("invalid UTF-8"))?
-            .to_owned(),
-        None => "{}\n".to_owned(),
-    };
-    for edit in edits {
-        let keys = pointer(&edit.path)?;
-        let path: Vec<_> = keys.iter().map(String::as_str).collect();
-        match &edit.action {
-            ConfigEditAction::Set { set } => subc_jsonc::set_member(&mut text, &path, set),
-            ConfigEditAction::Remove { .. } => {
-                subc_jsonc::remove_member(&mut text, &path).map(|_| ())
-            }
-        }
-        .map_err(|_| invalid("the layer document cannot be safely edited at this pointer"))?;
+/// The user's file as it is, with the edits of a plan in it.
+fn beside_other_changes(disk: Option<&[u8]>, edits: &[ConfigEdit]) -> Result<Vec<u8>> {
+    disk.map(parse_layer).transpose()?;
+    let bytes = edit_text(disk, edits)?;
+    if bytes.len() as u64 > CONFIG_FILE_LIMIT {
+        return Err(invalid("the settings file would be too large"));
     }
-    Ok(text.into_bytes())
+    Ok(bytes)
+}
+
+/// What the approved copy of a module's user file says.
+fn approved_file<'a>(body: &'a crate::config_store::StoreBody, module: &str) -> Option<&'a [u8]> {
+    let delivery = body
+        .generations
+        .get(&super::placement::last_approved_generation(body))?
+        .delivery
+        .as_ref()?;
+    let layer = if module == policy_root::DAEMON {
+        delivery.daemon.as_ref()?
+    } else {
+        crate::config_gate::fleet::layers::user_layer(delivery.modules.get(module)?)?
+    };
+    layer.bytes.as_deref()
 }
 
 impl WriteBack {
+    /// Write the approved edits, also if the file changed after the plan.
+    pub(super) fn write_approved(&self, body: &crate::config_store::StoreBody) -> Result<()> {
+        if self.write_back().is_ok() {
+            return Ok(());
+        }
+        let disk = CapturedFile::open(&self.path)?;
+        let merged = approved_edits::merge(
+            disk.bytes.as_deref(),
+            approved_file(body, &self.module),
+            &self.edits,
+        )?;
+        if disk.bytes.as_deref().unwrap_or(b"{}\n") == merged.bytes {
+            return Ok(());
+        }
+        WriteBack {
+            expected: disk.state.clone(),
+            bytes: merged.bytes,
+            skipped: false,
+            ..self.clone()
+        }
+        .write_back()
+    }
+
     fn unchanged(&self) -> Result<()> {
         if CapturedFile::open(&self.path)?.state != self.expected {
             return Err(GateError::new(

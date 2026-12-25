@@ -321,10 +321,11 @@ async fn project_edit_dirty_sibling_stays_proposed_and_capture_clears_dirty_targ
         assert!(body.proposal.is_some());
     }
 
-    std::fs::write(&workspace, b"{\"limit\": 3}").unwrap();
+    // The same setting changes in the file after the plan was made.
     let plan = prepare(&rig, vec![edit("workspace", None, Some("W"), 7)])
         .await
         .unwrap();
+    std::fs::write(&workspace, b"{\"limit\": 3}").unwrap();
     apply_edit(&rig, plan).await;
     assert_eq!(std::fs::read(&workspace).unwrap(), b"{\"limit\": 3}");
     assert!(intents(&rig).contains_key(&workspace));
@@ -352,6 +353,50 @@ async fn project_edit_dirty_sibling_stays_proposed_and_capture_clears_dirty_targ
             .unwrap(),
         Default::default()
     );
+}
+
+#[tokio::test]
+async fn project_edit_is_written_beside_a_change_that_waits_in_the_workspace_file() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["other"] = json!({
+            "type": "integer", "description": "Other", "default": 0,
+            "x-ck-layers": ["user", "workspace", "project"]
+        });
+    });
+    rig.set_projects(vec![member("A", Some("W"), &[])]);
+    let workspace = write_layer(&rig.workspace, 4);
+    let capture = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&capture).await.unwrap();
+    let waits = "{\n  // an agent's\n  \"limit\": 5,\n}\n";
+    std::fs::write(&workspace, waits).unwrap();
+
+    let mut other = edit("workspace", None, Some("W"), 7);
+    other.path = "/other".into();
+    apply_edit(&rig, prepare(&rig, vec![other]).await.unwrap()).await;
+    let text = std::fs::read_to_string(&workspace).unwrap();
+    assert!(text.contains("// an agent's\n  \"limit\": 5"), "{text}");
+    assert_eq!(
+        crate::config_gate::capture::parse_layer(text.as_bytes()).unwrap(),
+        json!({"limit": 5, "other": 7})
+    );
+    assert!(intents(&rig).is_empty());
+    let mut state = rig.owner.lock().unwrap();
+    let status = state
+        .store
+        .body()
+        .unwrap()
+        .project_write_back_status("a", &workspace)
+        .unwrap();
+    assert!(status.pending_proposal && !status.write_back_behind);
+    drop(state);
+
+    // The yes to what waits adds only the agent's setting.
+    let plan = rig.prepare().await.unwrap();
+    let (_, review) = plan.project_reviews().next().unwrap();
+    let base = &review.base.as_ref().unwrap().effective;
+    let next = &review.approval.view.effective;
+    assert_eq!((&base["limit"], &next["limit"]), (&json!(4), &json!(5)));
+    assert_eq!((&base["other"], &next["other"]), (&json!(7), &json!(7)));
 }
 
 #[tokio::test]

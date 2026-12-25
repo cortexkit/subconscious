@@ -3133,8 +3133,11 @@ impl RuntimeOwner {
                 );
             }
             if let Some(edit_plan) = edit_plan {
+                let (_, body) = state.store.loaded_admission_state();
                 for file in &edit_plan.files {
-                    let _ = file.write_back();
+                    if let Err(error) = file.write_approved(body) {
+                        tracing::warn!(path = %file.path.display(), code = %error.code, detail = %error.detail, "approved settings not written into their file");
+                    }
                 }
                 // Publication already succeeded. Refresh drift after reconciliation
                 // without turning a failed diagnostic capture into a failed approval.

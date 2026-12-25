@@ -617,28 +617,127 @@ fn config_edit_write_back_retry_failure_is_reported() {
 }
 
 #[test]
-fn config_edit_preexisting_dirty_file_records_visible_skipped_intent() {
+fn config_edit_of_a_setting_that_waits_in_the_file_gives_it_the_approved_value() {
     let rig = rig();
     std::fs::write(file(&rig), b"{\"limit\":1}").unwrap();
     let owner = rig.owner("edit-intent-dirty");
     rig.declare(&owner, 10);
     rig.stamp(&owner);
-    let dirty = b"{ // Work in progress.\n \"limit\":9}";
-    std::fs::write(file(&rig), dirty).unwrap();
+    std::fs::write(file(&rig), b"{ // Work in progress.\n \"limit\":9}").unwrap();
+    let view = plan(&owner, 1, vec![edit("/limit", json!({"set":4}))]);
+    let intent = &view.plan.changeset.apply_plan["edit_plan"]["write_back"][0];
+    assert!(intent.get("note").is_none(), "{intent}");
+    let expected = b"{ // Work in progress.\n \"limit\":4}";
+    assert_eq!(
+        intent["candidate_digest"],
+        json!(subc_config::raw_digest(expected))
+    );
+    approve(&owner, &view);
+    assert_eq!(std::fs::read(file(&rig)).unwrap(), expected);
+    assert!(owner.write_back_status().unwrap().is_empty());
+}
+
+#[test]
+fn config_edit_of_a_file_that_is_no_settings_file_says_that_it_was_not_written() {
+    let rig = rig();
+    std::fs::write(file(&rig), b"{\"limit\":1}").unwrap();
+    let owner = rig.owner("edit-intent-broken");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    let broken = b"{ // Work in progress.\n \"limit\":";
+    std::fs::write(file(&rig), broken).unwrap();
     let view = plan(&owner, 1, vec![edit("/limit", json!({"set":4}))]);
     assert_eq!(
         view.plan.changeset.apply_plan["edit_plan"]["write_back"][0]["note"],
         "the file has edits that aren't approved yet"
     );
     approve(&owner, &view);
-    assert_eq!(std::fs::read(file(&rig)).unwrap(), dirty);
+    assert_eq!(std::fs::read(file(&rig)).unwrap(), broken);
     drop(owner);
-    let restarted = rig.owner("edit-intent-dirty-restart");
+    let restarted = rig.owner("edit-intent-broken-restart");
     assert_eq!(
         restarted.write_back_status().unwrap()["a"],
         "the file has edits that aren't approved yet"
     );
-    assert_eq!(std::fs::read(file(&rig)).unwrap(), dirty);
+    assert_eq!(std::fs::read(file(&rig)).unwrap(), broken);
+}
+
+fn rig_with_another_setting() -> Rig {
+    let mut rig = rig();
+    rig.declaration.schema["properties"]["other"] =
+        json!({"type":"integer","description":"Other count","default":0});
+    rig
+}
+
+/// What a card for the changed files would ask about.
+fn waiting(owner: &RuntimeOwner) -> Vec<(String, serde_json::Value, serde_json::Value)> {
+    let prepared = owner.prepare(PlanKind::Change).unwrap();
+    let captured = &prepared.candidate.modules["a"];
+    crate::config_gate::review::expected_fields(
+        "a",
+        &captured.schema,
+        prepared.bases.get("a"),
+        prepared.base_schemas.get("a"),
+        &captured.view,
+    )
+    .unwrap()
+    .into_values()
+    .map(|field| {
+        let value = |value: &subc_config::RecordedValue| match value {
+            subc_config::RecordedValue::Value { value } => value.clone(),
+            other => panic!("{other:?}"),
+        };
+        (field.path.clone(), value(&field.old), value(&field.new))
+    })
+    .collect()
+}
+
+#[test]
+fn config_edit_is_written_beside_a_change_that_waits_and_does_not_approve_it() {
+    // The other change is in the file when the edit is planned, or comes
+    // between the plan and the yes.
+    for before_the_plan in [true, false] {
+        let rig = rig_with_another_setting();
+        std::fs::write(file(&rig), b"{\"limit\":1,\"other\":1}").unwrap();
+        let owner = rig.owner("edit-beside");
+        rig.declare(&owner, 10);
+        rig.stamp(&owner);
+        let waits = "{\r\n  // An agent wrote this.\r\n  \"limit\": 2, /* why */\r\n  \"other\": 1,\r\n}\r\n";
+        if before_the_plan {
+            std::fs::write(file(&rig), waits).unwrap();
+        }
+        let view = plan(&owner, 1, vec![edit("/other", json!({"set":7}))]);
+        assert_eq!(view.plan.changeset.fields.len(), 1);
+        std::fs::write(file(&rig), waits).unwrap();
+        approve(&owner, &view);
+        assert_eq!(
+            std::fs::read_to_string(file(&rig)).unwrap(),
+            waits.replace("\"other\": 1", "\"other\": 7")
+        );
+        let approved = owner.approved_snapshot().unwrap().modules["a"]
+            .effective
+            .clone();
+        assert_eq!(approved, json!({"limit": 1, "other": 7}));
+        assert_eq!(
+            waiting(&owner),
+            [("/limit".to_owned(), json!(1), json!(2))],
+            "the yes must not come back as a change"
+        );
+    }
+}
+
+#[test]
+fn config_edit_that_removes_a_setting_removes_it_beside_a_change_that_waits() {
+    let rig = rig_with_another_setting();
+    std::fs::write(file(&rig), b"{\"limit\":1,\"other\":1}").unwrap();
+    let owner = rig.owner("edit-remove-beside");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    std::fs::write(file(&rig), b"{\"limit\":2,\"other\":1}").unwrap();
+    let view = plan(&owner, 1, vec![edit("/other", json!({"remove":true}))]);
+    approve(&owner, &view);
+    assert_eq!(user_document(&rig), json!({"limit": 2}));
+    assert_eq!(waiting(&owner), [("/limit".to_owned(), json!(1), json!(2))]);
 }
 
 #[test]

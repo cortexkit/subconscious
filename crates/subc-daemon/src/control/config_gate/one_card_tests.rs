@@ -1,6 +1,7 @@
 //! One card for everything that waits, and how long it stays.
 
 use super::*;
+use subc_config::RecordedValue;
 use subc_protocol::consent::{CONSENT_V1, CONSENT_WAITS_V1};
 use subc_protocol::error_codes;
 
@@ -462,5 +463,94 @@ async fn config_one_card_without_a_device_asks_again_every_five_minutes() {
     let (_, again) = next_card(&mut fixture, Duration::from_secs(400)).await;
     assert!(refused.elapsed() >= Duration::from_secs(300));
     assert_eq!(again.plan_digest, card.plan_digest);
+    stop(fixture, worker).await;
+}
+
+/// Say yes at this computer.
+fn approve_here(fixture: &Fixture, view: &subc_control::config::ConfigPlanView) -> u64 {
+    let facts = ApprovalFacts {
+        connection: CALLER.get(),
+        owner_uid: true,
+        desktop_app: true,
+        attested_operator_app: true,
+        os_prompt_available: true,
+        phone: None,
+        caller: Default::default(),
+    };
+    let owner = &fixture.owner;
+    owner.desktop_view_delivered(CALLER, view).unwrap();
+    let challenge = owner.begin_approval(&view.digest, &facts).unwrap();
+    owner
+        .finish_approval(
+            challenge.attempt(),
+            &facts,
+            ApprovalReply::Presence(crate::config_gate::PresenceDecision::InteractiveApproval),
+            1,
+        )
+        .unwrap()
+}
+
+/// Change a setting on a settings page of this computer and approve it there.
+async fn set_here(fixture: &Fixture, module: &str, setting: &str, value: u64) -> u64 {
+    let base = fixture.owner.module_base_generation_for_test(module);
+    let edit = serde_json::from_value(json!({
+        "module_id": module, "layer": "user", "path": setting, "set": value
+    }))
+    .unwrap();
+    let prepared = fixture
+        .owner
+        .prepare_control_edits([(module.to_owned(), base)].into(), vec![edit])
+        .await
+        .unwrap();
+    let view = fixture
+        .handler
+        .review_config_plan(fixture.owner.clone(), prepared)
+        .await
+        .unwrap();
+    assert!(view.refusals.is_empty(), "{:?}", view.refusals);
+    approve_here(fixture, &view)
+}
+
+fn changes(card: &ConsentRequest) -> Vec<(String, serde_json::Value, serde_json::Value)> {
+    card.plan
+        .changeset
+        .fields
+        .iter()
+        .map(|field| {
+            let value =
+                |value: &RecordedValue| serde_json::to_value(value).unwrap()["value"].clone();
+            (field.path.clone(), value(&field.old), value(&field.new))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn config_one_card_never_lists_what_was_approved_here_while_it_waited() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, B, "{\n  // an agent's\n  \"limit\": 2\n}\n");
+    let (_, first) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    let agents = [("/limit".to_owned(), json!(1), json!(2))];
+    assert_eq!(changes(&first), agents);
+
+    set_here(&fixture, "b", "/other", 7).await;
+    let cancel = next_frame(&mut fixture, Duration::from_secs(10))
+        .await
+        .expect("a card for the earlier approved settings goes");
+    assert_eq!(cancel.header.ty, FrameType::Cancel);
+    let (corr, second) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(changes(&second), agents);
+    let base = fixture.owner.polled_status().unwrap().base_revision;
+    reply(&fixture, corr, &second, ConsentDecision::Approved);
+    let owner = fixture.owner.clone();
+    wait_for("the yes must be applied", Duration::from_secs(60), || {
+        owner.polled_status().unwrap().base_revision > base
+    })
+    .await;
+    assert_eq!(
+        fixture.owner.approved_snapshot().unwrap().modules["b"].effective,
+        json!({"limit": 2, "other": 7})
+    );
+    assert!(read(&fixture, B).contains("// an agent's"));
     stop(fixture, worker).await;
 }

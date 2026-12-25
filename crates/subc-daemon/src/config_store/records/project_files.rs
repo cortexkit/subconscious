@@ -7,7 +7,10 @@ use cortexkit_project_identity::EnumerateReply;
 use serde::{Deserialize, Serialize};
 use subc_config::Digest;
 
-use crate::config_gate::{capture::FileObjectId, project_registry::RegistryFileId, GateError};
+use crate::config_gate::{
+    approved_edits::ApprovedEdit, capture::FileObjectId, project_registry::RegistryFileId,
+    GateError,
+};
 use crate::config_store::{StoreBody, StoreError, StoreErrorCode};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +132,10 @@ pub struct ProjectWriteBackIntent {
     pub missing_approved: bool,
     #[serde(with = "encoded_bytes")]
     pub bytes: Vec<u8>,
+    /// What was approved in this file, for one that has other changes. An
+    /// intent without them is written only over the expected file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<ApprovedEdit>,
 }
 
 impl std::fmt::Debug for ProjectWriteBackIntent {
@@ -151,6 +158,7 @@ pub enum ProjectFileApproval {
         expected: ExpectedProjectFile,
         bytes: Vec<u8>,
         missing_approved: bool,
+        edits: Vec<ApprovedEdit>,
     },
     Adopt {
         target: ProjectFileTarget,
@@ -172,6 +180,7 @@ impl ProjectFileApproval {
                 expected,
                 bytes,
                 missing_approved,
+                edits: _,
             } => serde_json::json!({
                 "operation": "write", "target": target, "expected": expected,
                 "candidate_digest": subc_config::raw_digest(bytes),
@@ -193,12 +202,14 @@ impl ProjectFileApproval {
                 expected,
                 bytes,
                 missing_approved,
+                edits,
             } => Some(ProjectWriteBackIntent {
                 target,
                 expected,
                 generation,
                 bytes,
                 missing_approved,
+                edits,
             }),
             Self::Adopt { .. } => None,
         }
@@ -267,7 +278,10 @@ impl StoreBody {
                     "project write-back target occurs more than once",
                 ));
             }
-            if let Some(intent) = file.into_intent(generation) {
+            if let Some(mut intent) = file.into_intent(generation) {
+                if let Some(unwritten) = self.project_write_back.remove(&path) {
+                    intent.edits = with_unwritten(unwritten.edits, intent.edits);
+                }
                 self.project_write_back.insert(path, intent);
             } else {
                 self.project_write_back.remove(&path);
@@ -275,6 +289,14 @@ impl StoreBody {
         }
         Ok(())
     }
+}
+
+/// Edits of earlier approvals that never reached the file, then the new ones.
+fn with_unwritten(earlier: Vec<ApprovedEdit>, new: Vec<ApprovedEdit>) -> Vec<ApprovedEdit> {
+    let mut edits = earlier;
+    edits.retain(|edit| new.iter().all(|next| next.path != edit.path));
+    edits.extend(new);
+    edits
 }
 
 mod encoded_bytes {

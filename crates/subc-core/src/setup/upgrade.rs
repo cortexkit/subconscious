@@ -1499,6 +1499,7 @@ impl SystemUpgradeBackend {
             super::install_lock::WAIT,
         )?;
         tighten_upgrade_permissions(&data_dir, &inventory)?;
+        super::upgrade_workspace::clear_left_over();
         let config_path = upgrade_config_path(&inventory);
         let mut backend = Self::with_inventory(
             platform,

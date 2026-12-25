@@ -642,6 +642,11 @@ impl ReleaseArtifactSource {
             super::desktop::validate_helpers(&candidate)?;
         }
         fetched.candidate = candidate;
+        // Only the app's archive is kept for later. One that isn't in this
+        // folder was kept before.
+        if component != Component::AlfonsoDesktop && archive.starts_with(&fetched.temp) {
+            let _ = fs::remove_file(&archive);
+        }
         Ok(())
     }
 }
@@ -1537,6 +1542,14 @@ pub fn upgrade_roster(
     installed: impl IntoIterator<Item = Component>,
 ) -> Vec<super::model::UpgradeTarget> {
     upgrade_roster_for_session(installed, desktop_session::current())
+}
+
+/// The names of all programs and files that an update can replace.
+pub(super) fn upgrade_labels() -> Vec<&'static str> {
+    upgrade_roster_for_session(Component::ALL, DesktopSession::Ready)
+        .into_iter()
+        .map(|target| target.label())
+        .collect()
 }
 
 fn upgrade_roster_for_session(

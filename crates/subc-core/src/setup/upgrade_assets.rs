@@ -1,8 +1,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use sha2::{Digest, Sha256};
@@ -13,6 +11,7 @@ use super::{
     model::{AlphaTarget, UpgradeTarget},
     release_index::{self, ReleaseIndexStores, SignedIndex},
     update_check::upgrade_target_index_path,
+    upgrade_workspace,
 };
 
 /// Archive and binary names derived from the upgrade target and host tuple.
@@ -131,13 +130,13 @@ impl PreparedUpgradeAsset {
         self.replacement_step.is_some()
     }
 
-    /// The verified download itself.
+    /// The verified download itself. Only the app's is still there.
     pub(super) fn archive(&self) -> PathBuf {
         self.workspace.join(&self.names.archive)
     }
 
     pub fn cleanup(self) {
-        let _ = fs::remove_dir_all(self.workspace);
+        upgrade_workspace::remove(&self.workspace);
     }
 }
 
@@ -339,6 +338,9 @@ pub(super) fn prepare_upgrade_asset_with_runner<
             }
         })?;
     }
+    if target.component != super::model::Component::AlfonsoDesktop {
+        let _ = fs::remove_file(&archive);
+    }
     Ok(PreparedUpgradeAsset {
         names,
         candidate,
@@ -368,7 +370,7 @@ impl WorkspaceGuard {
 
 impl Drop for WorkspaceGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        upgrade_workspace::remove(&self.0);
     }
 }
 
@@ -382,27 +384,10 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 fn temporary_workspace(target: UpgradeTarget) -> Result<PathBuf, UpgradeAssetError> {
-    // Two threads can read the same clock value, so the counter keeps their
-    // folders apart.
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| UpgradeAssetError::Io {
-            asset: target.label().to_string(),
-            reason: format!("clock before Unix epoch: {error}"),
-        })?
-        .as_nanos();
-    let workspace = std::env::temp_dir().join(format!(
-        "ck-upgrade-{}-{}-{nonce}-{sequence}",
-        target.label(),
-        process::id()
-    ));
-    file_modes::create_private_directory(&workspace).map_err(|reason| UpgradeAssetError::Io {
+    upgrade_workspace::create(target.label()).map_err(|reason| UpgradeAssetError::Io {
         asset: target.label().to_string(),
         reason,
-    })?;
-    Ok(workspace)
+    })
 }
 
 fn platform_binary(binary: &str) -> String {
@@ -560,6 +545,12 @@ mod tests {
             let names = convention_asset_names(target, platform);
             self.calls.push(names.archive.clone());
             self.destinations.push(destination.to_path_buf());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(destination).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "nobody else may read a download");
+            }
             let bytes = self.assets.get(&names.archive).ok_or_else(|| {
                 UpgradeAssetError::ReleaseIncomplete {
                     missing_asset: names.archive.clone(),
@@ -678,12 +669,11 @@ mod tests {
         let private_modes = [
             mode(&asset.workspace),
             mode(asset.candidate.parent().unwrap()),
-            mode(&asset.workspace.join(&asset.names.archive)),
         ];
         asset.cleanup();
         assert_eq!(executable_mode, 0o755);
         assert_eq!(documentation_mode, 0o640);
-        assert_eq!(private_modes, [0o700, 0o700, 0o600]);
+        assert_eq!(private_modes, [0o700, 0o700]);
     }
 
     #[test]
@@ -760,9 +750,33 @@ mod tests {
         let distinct: std::collections::BTreeSet<_> = folders.iter().collect();
         let (made, distinct) = (folders.len(), distinct.len());
         for folder in &folders {
-            let _ = fs::remove_dir_all(folder);
+            upgrade_workspace::remove(folder);
         }
         assert_eq!(made, distinct);
+    }
+
+    /// All programs of an update can wait unpacked for their turn. Their
+    /// downloads must not take space beside them.
+    #[test]
+    fn waiting_programs_take_only_their_unpacked_size() {
+        let mut waiting = Vec::new();
+        for size in [70_000, 50_000, 30_000] {
+            let program = vec![7; size];
+            let prepared =
+                prepare_zip(|zip| add_file(zip, &platform_binary("ck-aft"), 0o755, &program))
+                    .unwrap();
+            waiting.push((prepared, size as u64));
+        }
+        let held = |folder: &Path| crate::window::journal::content::tree_size(folder).unwrap();
+        for (prepared, size) in &waiting {
+            assert_eq!(held(&prepared.workspace), *size);
+            assert!(!prepared.archive().exists());
+        }
+        for (prepared, _) in waiting {
+            let workspace = prepared.workspace.clone();
+            prepared.cleanup();
+            assert!(!workspace.exists());
+        }
     }
 
     /// A failed preparation must not leave its temporary workspace behind:

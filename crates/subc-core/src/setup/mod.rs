@@ -120,6 +120,7 @@ mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;
 mod upgrade_verification;
+mod upgrade_workspace;
 mod validation;
 mod vault_key_file;
 #[doc(hidden)]

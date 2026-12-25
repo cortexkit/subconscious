@@ -11,16 +11,18 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
+#[cfg(unix)]
+use super::file_modes;
 use super::{
-    file_modes,
     model::UpgradeTarget,
     release_index,
     upgrade_assets::{sha256_file, UpgradeAssetError},
     upgrade_executor::{UpgradeExecutionFailure, UpgradeExecutionReport},
     upgrade_preview::UpgradePreview,
+    upgrade_workspace,
 };
 
 /// How often the size of a growing download is looked at.
@@ -52,7 +54,8 @@ pub(super) fn take(url: &str, destination: &Path) -> bool {
     let Some(file) = ready().remove(url) else {
         return false;
     };
-    let taken = fs::copy(&file, destination).is_ok();
+    // Renamed, so that it never takes the space twice.
+    let taken = fs::rename(&file, destination).is_ok() || fs::copy(&file, destination).is_ok();
     let _ = fs::remove_file(file);
     taken
 }
@@ -72,7 +75,7 @@ impl Drop for Prefetched {
     fn drop(&mut self) {
         if let Some(folder) = &self.0 {
             ready().retain(|_, file| !file.starts_with(folder));
-            let _ = fs::remove_dir_all(folder);
+            upgrade_workspace::remove(folder);
         }
     }
 }
@@ -126,12 +129,7 @@ fn folder(held: &mut Prefetched) -> Result<PathBuf, UpgradeAssetError> {
     if let Some(folder) = &held.0 {
         return Ok(folder.clone());
     }
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let folder =
-        std::env::temp_dir().join(format!("ck-upgrade-files-{}-{nonce}", std::process::id()));
-    file_modes::create_private_directory(&folder).map_err(|reason| UpgradeAssetError::Io {
+    let folder = upgrade_workspace::create("files").map_err(|reason| UpgradeAssetError::Io {
         asset: "downloads".into(),
         reason,
     })?;

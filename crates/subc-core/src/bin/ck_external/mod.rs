@@ -56,7 +56,7 @@ struct DomainProbeCacheEntry {
 }
 
 /// The program didn't start, was too slow or was killed. It may answer next time.
-pub(super) struct NoAnswer;
+struct NoAnswer;
 
 /// Why the managed bin folder could not explain a missing `ck-<domain>`.
 /// Only the data-home bin folder is reported here: a PATH directory that does not exist is normal, but the managed folder should always be listable.
@@ -256,9 +256,51 @@ pub(super) fn probe_external_domain(candidate: &ExternalDomainCandidate) -> Opti
     if let Some(headline) = stored.answer(&candidate.path, stamp.as_ref()) {
         return headline;
     }
-    let headline = run_domain_probe(&candidate.path).ok()?;
+    let headline = run_domain_probe(&candidate.path, None).ok()?;
     store_answers([(candidate.path.clone(), stamp, headline.clone())]);
     headline
+}
+
+/// The commands among `candidates`. Programs without a stored answer are asked
+/// all at once, within one time limit. One that doesn't answer in time is only
+/// missing from this result.
+pub(super) fn probe_external_domains(
+    candidates: impl IntoIterator<Item = ExternalDomainCandidate>,
+) -> Vec<ExternalDomain> {
+    let deadline = Instant::now() + response_budget::domain_probe();
+    let stored = DomainProbeCache::read();
+    let mut found = BTreeMap::new();
+    let (sender, answers) = mpsc::channel();
+    for candidate in candidates {
+        let stamp = domain_probe_stamp(&candidate.path);
+        if let Some(headline) = stored.answer(&candidate.path, stamp.as_ref()) {
+            found.insert(candidate.name, headline);
+            continue;
+        }
+        let sender = sender.clone();
+        // Without a thread the program counts as one that didn't answer.
+        let _ = thread::Builder::new().spawn(move || {
+            if let Ok(headline) = run_domain_probe(&candidate.path, Some(deadline)) {
+                let _ = sender.send((candidate, stamp, headline));
+            }
+        });
+    }
+    drop(sender);
+    let mut learned = Vec::new();
+    // The extra time lets the threads stop the slow programs. It ends the wait
+    // for a program whose start itself hangs.
+    let give_up = deadline + Duration::from_millis(250);
+    while let Ok((candidate, stamp, headline)) =
+        answers.recv_timeout(give_up.saturating_duration_since(Instant::now()))
+    {
+        found.insert(candidate.name, headline.clone());
+        learned.push((candidate.path, stamp, headline));
+    }
+    store_answers(learned);
+    found
+        .into_iter()
+        .filter_map(|(name, headline)| headline.map(|headline| ExternalDomain { name, headline }))
+        .collect()
 }
 
 fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
@@ -273,8 +315,9 @@ fn domain_probe_stamp(path: &Path) -> Option<DomainProbeCacheEntry> {
     })
 }
 
-/// Asks a program for its headline. `None` means that it isn't a command.
-pub(super) fn run_domain_probe(path: &Path) -> Result<Option<String>, NoAnswer> {
+/// Asks a program for its headline. `None` means that it isn't a command. Without
+/// a `deadline` the program has its two seconds from its start.
+fn run_domain_probe(path: &Path, deadline: Option<Instant>) -> Result<Option<String>, NoAnswer> {
     #[cfg(feature = "test-support")]
     record_test_probe(path);
     let mut child = process::Command::new(path)
@@ -290,7 +333,7 @@ pub(super) fn run_domain_probe(path: &Path) -> Result<Option<String>, NoAnswer> 
         let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
         let _ = sender.send(bytes);
     });
-    let deadline = Instant::now() + response_budget::domain_probe();
+    let deadline = deadline.unwrap_or_else(|| Instant::now() + response_budget::domain_probe());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -407,7 +450,8 @@ fn record_test_probe(path: &Path) {
     if let Some(log) = env::var_os("CK_TEST_INVOCATION_LOG").filter(|value| !value.is_empty()) {
         if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log) {
             use std::io::Write as _;
-            let _ = writeln!(file, "probe {}", path.display());
+            // One write, because several probes start at once.
+            let _ = file.write_all(format!("probe {}\n", path.display()).as_bytes());
         }
     }
 }
@@ -532,7 +576,7 @@ pub(super) fn dispatch_external(
     let accepted = if cache {
         probe_external_domain(&candidate).is_some()
     } else {
-        matches!(run_domain_probe(&candidate.path), Ok(Some(_)))
+        matches!(run_domain_probe(&candidate.path, None), Ok(Some(_)))
     };
     if accepted {
         return run_external_domain(&candidate.path, tail);

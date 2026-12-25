@@ -8457,8 +8457,6 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
         "rollback snapshot leaked into help as a domain:\n{help_text}"
     );
 
-    assert!(!temp.path().join("domain-probes.json").exists());
-
     let refusing = ck_command()
         .arg("no")
         .env("PATH", &bin)
@@ -8484,8 +8482,8 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
         assert_eq!(text(&dispatched.stdout).trim(), "dispatched-yes");
         assert_eq!(
             fs::read_to_string(&count).expect("cached probe count"),
-            "xx",
-            "normal dispatch must probe only on a cache miss",
+            "x",
+            "a command uses the answer that the help page stored",
         );
     }
 
@@ -8505,7 +8503,7 @@ fn external_domains_opt_in_dispatch_and_cache_their_probe() {
     assert_exit(&refreshed, 0);
     assert_eq!(
         fs::read_to_string(&count).expect("changed probe count"),
-        "xxx",
+        "xx",
         "a changed binary must be probed again"
     );
 

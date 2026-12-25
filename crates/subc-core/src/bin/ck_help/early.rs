@@ -61,7 +61,7 @@ fn render(spec: &CommandSpec) -> String {
 
     let mut children = children.peekable();
     let external = if path.is_empty() {
-        discover_external_domains(false)
+        discover_external_domains()
     } else {
         Vec::new()
     };

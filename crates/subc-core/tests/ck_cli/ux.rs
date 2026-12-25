@@ -239,6 +239,34 @@ fn a_stored_no_from_an_older_ck_does_not_count() {
 
 #[cfg(unix)]
 #[test]
+fn help_starts_only_programs_without_a_stored_answer() {
+    let programs = Programs(TempDir::new("ck-ux-help-programs"));
+    programs.add("ck-first", "echo 'first headline'");
+    programs.add("ck-part", "exit 2");
+    let (first, asked) = programs.ck("--help", "8000");
+    assert_eq!(asked, ["ck-first", "ck-part"]);
+    assert!(first.contains("first headline"), "{first}");
+    assert_eq!(programs.ck("--help", "8000"), (first.clone(), vec![]));
+
+    // A program that is too slow is missing from this page only.
+    let warm = programs.0.join("warm");
+    programs.add(
+        "ck-late",
+        &format!(
+            "[ -e '{}' ] || exec sleep 30\necho 'late headline'",
+            warm.display()
+        ),
+    );
+    let asked = vec!["ck-late".to_owned()];
+    assert_eq!(programs.ck("--help", "300"), (first, asked.clone()));
+    std::fs::write(&warm, "").unwrap();
+    let (page, again) = programs.ck("--help", "8000");
+    assert_eq!(again, asked);
+    assert!(page.contains("late headline"), "{page}");
+}
+
+#[cfg(unix)]
+#[test]
 fn ck_ux_external_forwarding_keeps_the_tail_and_refuses_leading_options() {
     let temp = TempDir::new("ck-ux-models");
     let fixture = r#"if [ "$1" = --ck-domain ]; then echo 'fixture model commands'; exit 0; fi

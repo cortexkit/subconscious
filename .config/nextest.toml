@@ -4,6 +4,10 @@ nextest-version = "0.9.152"
 # Without this, a test that never ends holds its job until the job's own limit, and
 # nobody learns which one it was. The slowest tests take about three minutes.
 slow-timeout = { period = "60s", terminate-after = 10 }
+# Twice the processors of a hosted runner, because most of the time here goes into tests
+# that wait for programs they started. With 16, tests with short time limits can fail.
+# The groups below still run one test at a time.
+test-threads = 8
 # These files are looked up beside the test binaries, not through Cargo's
 # integration-test metadata. scripts/ci-nextest.sh reads their names here: it builds
 # them apart from the tests and puts them back in place where the tests run. The test

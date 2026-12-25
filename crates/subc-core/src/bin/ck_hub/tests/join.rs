@@ -1112,7 +1112,7 @@ async fn entorhinal_join_vectors_apply_refusals_stop_with_advice() {
         ),
         (
             "pending_writes",
-            "This computer has 1 changes its previous hub hasn't confirmed yet. Switch back to it with `ck callosum hub set Desk`, wait a moment, then run `ck hub join` again.",
+            "This computer has 1 change its previous hub hasn't confirmed yet. Switch back to it with `ck callosum hub set Desk`, wait a moment, then run `ck hub join` again.",
         ),
         (
             "operator_declined",

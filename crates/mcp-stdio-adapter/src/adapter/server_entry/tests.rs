@@ -435,8 +435,9 @@ async fn expect_digest_vectors_match_handler_bytes() {
         .unwrap()
         .to_string();
     // A seeded discovery cache gives the accepted request a reply that needs no child.
-    handler.lifecycle.cache_tools(
-        ("plain-value".to_string(), None),
+    let server = handler.registry.read().unwrap()["plain-value"].clone();
+    server.tools().insert(
+        None,
         CachedTools {
             kind: PayloadKind::Result,
             payload: json!({"tools":[{"name":"example"}]}),

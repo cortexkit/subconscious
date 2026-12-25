@@ -1,11 +1,15 @@
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, Write},
+    net::TcpStream,
 };
 
 use serde_json::{json, Value};
 
 fn main() {
+    if let Ok(address) = std::env::var("FIXTURE_CONTROL") {
+        return follow_the_test(&address);
+    }
     let mode = std::env::var("FIXTURE_MODE").unwrap_or_else(|_| "normal".to_string());
     let generation = if mode == "early-exit-recovery" {
         let path = std::env::var("FIXTURE_GENERATION_PATH").unwrap();
@@ -62,7 +66,7 @@ fn main() {
             );
             continue;
         }
-        if mode == "hang" || mode == "hang-calls" && method == Some("tools/call") {
+        if mode == "hang" || mode == "hang-calls" && method != Some("tools/list") {
             // Simulate a wedged child: the request is consumed from stdin but
             // no response frame is ever written, while the process stays alive
             // and keeps its pipes open.
@@ -166,6 +170,40 @@ fn main() {
     #[cfg(unix)]
     if let Some(mut helper) = grandchild {
         let _ = helper.wait();
+    }
+}
+
+/// Leaves every decision to a test that listens on `address`. The test gets
+/// each line this child reads, and each line it sends back is an order:
+/// `{"say": "<line>"}` or `{"exit": <code>}`.
+fn follow_the_test(address: &str) {
+    let mut test = TcpStream::connect(address).expect("the test listens");
+    let server = std::env::var("FIXTURE_SERVER").unwrap_or_default();
+    writeln!(test, "{}", json!({"server": server})).unwrap();
+    let orders = io::BufReader::new(test.try_clone().unwrap());
+    std::thread::spawn(move || {
+        for order in orders.lines().map_while(Result::ok) {
+            let order: Value = serde_json::from_str(&order).unwrap();
+            if let Some(line) = order["say"].as_str() {
+                let mut stdout = io::stdout().lock();
+                let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+            } else {
+                std::process::exit(order["exit"].as_i64().unwrap() as i32);
+            }
+        }
+        std::process::exit(0);
+    });
+    let may_read: usize =
+        std::env::var("FIXTURE_READ_LINES").map_or(usize::MAX, |lines| lines.parse().unwrap());
+    for line in io::stdin().lock().lines().take(may_read) {
+        let Ok(line) = line else { return };
+        writeln!(test, "{line}").unwrap();
+    }
+    if may_read < usize::MAX {
+        // Alive, with input it never reads.
+        loop {
+            std::thread::park();
+        }
     }
 }
 

@@ -48,10 +48,11 @@ characters. Any other value, including `null`, is refused with `invalid_params` 
 the digest of the installed entry before it serves from the cache, starts or reuses a child, or
 writes to one. If they differ, the request is refused with `server_changed`,
 `detail: {"server": "<name>"}`. Nothing is started and the child reads nothing. The comparison is
-made against the entry the request will run under: the request holds that entry's admission until
-its reply, and a settings change must wait for that admission to end before it can stop or
-restart the server's child. So a warm child started from an older entry never receives a request
-that carries the old digest. Without `expect_digest`, requests behave as before. The adapter
+made against the entry the request will run under: a child belongs to the entry it was started
+from, and a settings change brings a new entry with its own child. A request that was not written
+when its entry changed is compared again, with the new entry. A request that was already written
+finishes on the child of the entry it was compared with. So a child never receives a request that
+was compared with a different entry. Without `expect_digest`, requests behave as before. The adapter
 advertises support with the `mcp-expect-digest/v1` token in its manifest's
 `capabilities.provides`; send the field only to an adapter that declares it. Byte samples are in
 [mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
@@ -81,7 +82,8 @@ Sample replies for each case (live, cached, JSON-RPC error, tool call) are in
 
 JSON-RPC authority on the child pipe is the ADAPTER'S: the adapter constructs every child-side
 frame, owns the JSON-RPC `id` space (mapping child ids to route correlation — caller-supplied ids
-from concurrent routes multiplexed onto one stdio would collide and cross-deliver replies), and
+from concurrent routes multiplexed onto one stdio would collide and cross-deliver replies; an id is
+used once in a child's life, and an answer whose id no call waits for is dropped), and
 validates that `payload.method` agrees with `op` (mismatch ⇒ `bad_request`; `op` drives cache and
 lifecycle routing, so a disagreeing method would be a route-reachable way to make the child execute
 something the envelope did not declare).
@@ -102,17 +104,18 @@ caller-branchable outcome:
 | `server_changed` | `expect_digest` differs from the installed entry's digest; nothing was started or sent; `detail.server` names the server | review the entry again before retrying |
 | `server_disabled` | configured but disabled | terminal |
 | `spawn_failed` | child could not start within the spawn budget (below); `detail.cause` names the category (`exec`, `initialize_timeout`, `credential_resolution`) so the operator remedy is addressable; while the cooldown is armed, `detail.retry_after_ms` carries the remaining cooldown so callers wait it out by number rather than hardcoding the adapter's constant | terminal for THIS call; the adapter self-recovers via the cooldown probe, so callers must NOT circuit-break on spawn_failed streaks (caller-side suspension stacks a second breaker on the adapter's own and converts self-healing outages into permanent ones) — back off to `retry_after_ms` cadence instead |
-| `initialize_failed` | child started, MCP initialize failed/stalled; NO tool request was written (provably not-sent) | terminal for this call |
-| `child_framing_error` | child bytes violated JSON-RPC framing or the frame ceiling; child torn down; detail NAMES observed size and configured ceiling | terminal for this call |
-| `call_outcome_unknown` | child died after a `tools/call` was written, before a reply | outcome-unknown; never auto-retried |
+| `initialize_failed` | child started, MCP initialize failed/stalled, or the call's deadline elapsed while it waited for a start, also one that another call began; NO tool request was written (provably not-sent) | terminal for this call |
+| `child_framing_error` | child bytes violated JSON-RPC framing or the frame ceiling; child torn down, and every call that ran on it gets this refusal; detail NAMES observed size and configured ceiling | terminal for this call |
+| `call_outcome_unknown` | child died after a `tools/call` was written, before a reply; every such call on that child gets it | outcome-unknown; never auto-retried |
 
 Discovery is the one internally-retried op: `tools/list` is read-only by MCP contract, so a child
 dying after a `tools/list` was written is retried ONCE internally against a fresh child before any
-refusal surfaces — callers never see an outcome-unknown for discovery. Framing violations DURING
+refusal surfaces — callers never see an outcome-unknown for discovery; a second death surfaces as
+`child_unresponsive`. Framing violations DURING
 initialize surface as `initialize_failed` (the provably-not-sent posture), never
 `child_framing_error`.
-| `child_unresponsive` | per-server deadline elapsed with the child alive; call abandoned, child torn down | outcome-unknown semantics |
-| `child_capacity` | global cap reached and every live child busy | transient |
+| `child_unresponsive` | per-server deadline elapsed, or the caller cancelled; the call is abandoned and the child told so. `detail.sent` is `false` when not one byte of the request was written, for example because the child doesn't read its input. The member is absent otherwise, never `true` | outcome-unknown semantics, except with `"sent": false`: the server never got the request |
+| `child_capacity` | global cap reached and every live child busy, or the deadline elapsed while the call waited for a place to become free; NO tool request was written | transient |
 
 There is deliberately NO `child_idle_evicted` code: idle eviction is invisible on the route plane
 (a call after eviction lazy-respawns and serves normally); eviction is observable only as a health
@@ -230,7 +233,12 @@ restarts, and the watch ends when the adapter stops.
 
 The daemon-managed user file is `$XDG_CONFIG_HOME/cortexkit/mcp-stdio-adapter.jsonc`. The adapter
 migrates the legacy `mcp-servers.jsonc` file into it. Approved changes apply live: changing a
-server restarts only that server when it has a live child, while cold servers start on demand.
+server restarts only that server when it has a live child, while cold servers start on demand. An
+idle child is ended first, and its replacement takes over its place. A child with running calls is
+retired: they finish under the old settings, within their own deadlines, and new calls get the new
+settings at once. That also holds when a server is removed, disabled or gets less Access. Its
+replacement starts at once if a place is free, otherwise with the next call, so that no other server
+is ended for it.
 
 Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `idle_ttl_ms` (absent/0 = 300000),
 `disabled`, `deadline_ms` (default 120000), `frame_ceiling_bytes` (default 4 MiB), `cache_tools_list`
@@ -254,7 +262,8 @@ Per server: `command`, `args`, `access`, `folders`, `cwd`, `env` (map, below), `
   selected folders, `cwd` must be unset and the working folder is the private temporary folder.
   A bad `cwd` refuses with `cwd_outside_folders`.
 - **Private temporary folder:** restricted starts use `<adapter data>/servers/<slug>/tmp`, created
-  owner-only (`0700`) and emptied at each start. It is the child's `TMPDIR`; with no selected
+  owner-only (`0700`) and emptied at each start, unless another copy of the server still runs and
+  uses it. It is the child's `TMPDIR`; with no selected
   folders it is also the working folder.
 - **Env map:** explicit per-variable tagged map — `{"VAR": {"credential_ref": {"vault_ref": "<id>"}}}`
   for vault-resolved secrets, `{"VAR": {"value": "<literal>"}}` for non-secret literals. Exactly one
@@ -288,8 +297,29 @@ refusal at review time.
 
 ## Child lifecycle
 
+- **Calls run at the same time.** The adapter writes each call to the server's child as it comes and
+  gives each answer to the call with its id, so calls to one server don't wait for each other. Each
+  line is written whole, so two requests never mix. A server that can only do one thing at a time
+  queues them itself. A call's `deadline_ms` starts when the adapter gets it, so the wait for a start
+  or a free place counts.
+- **A call that is given up** (cancelled, or past its deadline) ends for its caller at once. If its
+  request was written, the child gets `notifications/cancelled` with its id and then a `ping`. The
+  child and its other calls go on. If NOTHING comes from the child within
+  `PING_ANSWER_BUDGET_MS = 5_000` after the ping, the child is stuck and is retired. Any line counts
+  as a sign of life, also an error answer to the ping.
+- **Retired children.** A retired child gets no new call: the next one goes to a fresh child at once.
+  Requests that were not written yet go there too. Calls that were written may finish on the old
+  child within their own deadlines. Then it is ended as in idle eviction, in the background.
+  So TWO COPIES OF ONE SERVER CAN EXIST for a short time: until the last such call has ended, plus
+  the grace. Both count against `max_children`. This matters to a server that locks a file or a
+  port: its new copy can fail to start until the old one is gone.
+- **A child that ends or sends something unreadable** ends every call that runs on it, each with the
+  outcome a single call gets. No `tools/call` is ever sent twice. A child that dies is also ended in
+  the background, so callers don't wait for its clean-up.
 - Lazy spawn on first call needing a child; MCP `initialize` completes before any tool request is
   written; concurrent first-calls single-flight the spawn (N callers, one child, proven by counter).
+  They share its failure too, which counts as one attempt. The start goes on as long as one of them
+  still waits, and is undone when the last one leaves.
 - **Spawn budget (named constants):** `SPAWN_INITIALIZE_BUDGET_MS = 30_000` wall per attempt,
   `SPAWN_ATTEMPT_BUDGET = 3` consecutive failed attempts per server; the counter resets on a
   successful initialize or adapter restart. Budget exhaustion surfaces `spawn_failed` — but the
@@ -330,7 +360,8 @@ refusal at review time.
   never written to the closing stdin — it queues behind a fresh respawn and serves normally); the
   cap slot stays RESERVED for the full grace (a dying child counts against `max_children` until
   reaped, as does an initializing one — the census property is over spawned-and-unreaped, so the
-  cap test cannot be satisfied by miscounting either edge state).
+  cap test cannot be satisfied by miscounting either edge state). A start that finds no free place
+  waits for a child that is being ended before it ends an idle one.
 - Crash respawn on next call (not eagerly), within the spawn budget above.
 - Concurrency: `max_children` global cap (default 8). At cap: the least-recently-used IDLE child
   may be evicted to make room, and make-room is ATOMIC with the replacement spawn (the freed slot
@@ -364,6 +395,7 @@ refusal at review time.
 - One child's garbage stdout never wedges the adapter: framing violations produce
   `child_framing_error` for that server only; other servers serve concurrently; the adapter never
   exits for a child's bytes. Child stdout/stderr noise lands in a bounded per-child ring.
+- One child's stuck or slow call never holds up another call, to the same server or a different one.
 - At-most-once forwarding: a written `tools/call` is never re-sent.
 - Credential values appear in no adapter-authored logs, error bodies, or health output; child noise and forwarded results remain verbatim child-authored bytes, which the adapter neither scans nor redacts even if a child echoes its secrets.
 - Health-Path-Rule v3: `health.check` replies from in-memory atomics. Stable health-detail keys
@@ -415,7 +447,11 @@ refusal at review time.
   registry exits loudly naming the file; sub-10s TTL warns naming the server.
 - MID-CALL DEATH: kill-after-write settles exactly `call_outcome_unknown`; other servers serve
   throughout (asserted during); adapter stays up; counters move. DEADLINE: never-replying fixture
-  ⇒ `child_unresponsive` at the per-server deadline, child gone after.
+  ⇒ `child_unresponsive` at the per-server deadline, child gone after the unanswered ping.
+- PARALLEL CALLS (scripted child, no sleeps): six calls are with the child before the first answer,
+  and answers in reverse order reach their callers; a cancelled call's late answer reaches nobody;
+  a stuck child is replaced while its other call finishes; equal ids on two servers and two routes
+  never mix; many calls beside starts, cancels and deaths, with a fixed seed, all end right.
 - FRAMING: garbage and over-ceiling lines ⇒ `child_framing_error` naming observed size and ceiling;
   second server serves concurrently throughout.
 - SINGLE-FLIGHT: N concurrent first-calls, one spawn (counter). CAPACITY: all-busy at cap refuses

@@ -420,6 +420,19 @@ async fn failed_starts_name_the_adapters_own_cause() {
     }
 }
 
+/// Waits until no child is left. A child ends in the background, after its last
+/// caller got its reply.
+async fn wait_for_no_children(handler: &AdapterHandler) {
+    let gone = async {
+        while handler.metrics().snapshot()["children_live"] != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), gone)
+        .await
+        .expect("every child must be ended");
+}
+
 #[tokio::test]
 async fn a_server_that_ends_between_calls_is_noticed_without_another_call() {
     let rig = Rig::new("mcp-connector-idle-exit");
@@ -431,7 +444,7 @@ async fn a_server_that_ends_between_calls_is_noticed_without_another_call() {
         json!({"state": "failed", "reason": "early_exit"}),
     )
     .await;
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
     // The next call starts it again, as before.
     response(call(&handler, "quitter", "tools/call").await);
 }

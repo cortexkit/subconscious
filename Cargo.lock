@@ -2644,13 +2644,14 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.11.9"
+version = "0.12.0"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
  "cortexkit-store-types",
  "cortexkit-test-support",
  "cortexkit-windows-program-info",
+ "futures-util",
  "rustix",
  "serde",
  "serde_jcs",

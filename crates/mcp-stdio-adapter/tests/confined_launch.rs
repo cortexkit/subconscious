@@ -138,6 +138,19 @@ async fn refusal(handler: &AdapterHandler, server: &str) -> (String, Value) {
     }
 }
 
+/// Waits until no child is left. A child ends in the background, after its last
+/// caller got its reply.
+async fn wait_for_no_children(handler: &AdapterHandler) {
+    let gone = async {
+        while handler.metrics().snapshot()["children_live"] != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), gone)
+        .await
+        .expect("every child must be ended");
+}
+
 /// With an answer other than "started", the server's program must never run.
 async fn assert_refused(mode: &str, cause: &str, detail: Option<&str>) {
     let rig = Rig::new("mcp-launch-refused");
@@ -151,7 +164,7 @@ async fn assert_refused(mode: &str, cause: &str, detail: Option<&str>) {
         assert_eq!(code, "spawn_failed", "{mode}: {reply}");
         assert_eq!(reply["cause"], cause, "{mode}: {reply}");
         assert_eq!(reply["detail"].as_str(), detail, "{mode}: {reply}");
-        assert_eq!(handler.metrics().snapshot()["children_live"], 0, "{mode}");
+        wait_for_no_children(&handler).await;
         assert!(!events.exists(), "{mode}: the program ran unconfined");
     }
 }
@@ -227,7 +240,7 @@ async fn a_launcher_that_crashes_without_an_answer_starts_nothing() {
         ["initialize_failed", "spawn_failed"].contains(&code.as_str()),
         "{code}"
     );
-    assert_eq!(handler.metrics().snapshot()["children_live"], 0);
+    wait_for_no_children(&handler).await;
     assert!(!events.exists());
 }
 
@@ -501,4 +514,50 @@ async fn access_choices_are_remembered_until_a_start_disagrees() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(reason, None);
+}
+
+/// Two copies of a server share its private temporary folder for as long as a
+/// call still runs on the older one.
+#[tokio::test]
+async fn a_second_copy_leaves_the_temporary_files_of_the_first_alone() {
+    use subc_client_rs::config::{ConfigStatus, ConfigView};
+
+    let rig = Rig::new("mcp-launch-two-copies");
+    let events = rig.path("events");
+    let mut server = rig.server(
+        "folders_internet",
+        json!({
+            "FAKE_LAUNCH_MODE": "run",
+            "FIXTURE_MODE": "hang-calls",
+            "FIXTURE_EVENTS_PATH": events,
+        }),
+    );
+    let handler = Arc::new(rig.handler(json!({"fixture": server.clone()})));
+    let running = tokio::spawn({
+        let handler = Arc::clone(&handler);
+        async move { outcome(&handler, "fixture").await }
+    });
+    let called = async {
+        while !std::fs::read_to_string(&events).is_ok_and(|text| text.contains("tools/call")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), called)
+        .await
+        .expect("the call must reach the server");
+    let in_use = rig.path("data/servers/fixture/tmp/in-use");
+    std::fs::write(&in_use, "by the first copy").unwrap();
+
+    server["env"]["LEVEL"] = json!({"value": "new"});
+    let view = ConfigView::new(
+        1,
+        json!({"servers": {"fixture": server}}),
+        Default::default(),
+        vec![],
+        ConfigStatus::Active,
+    );
+    handler.config_apply(view).await.unwrap();
+    assert_eq!(handler.metrics().snapshot()["children_live"], 2);
+    assert!(in_use.exists(), "a running server lost its temporary files");
+    running.abort();
 }

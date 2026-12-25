@@ -1,6 +1,6 @@
 [package]
 name = "mcp-stdio-adapter"
-version = "0.11.9"
+version = "0.12.0"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -21,6 +21,7 @@ dev-connectors-direct = []
 cortexkit-log = { version = "0.3.3" }
 cortexkit-sandbox = "0.3.10"
 cortexkit-store-types = "0.2.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_jcs = "0.2"

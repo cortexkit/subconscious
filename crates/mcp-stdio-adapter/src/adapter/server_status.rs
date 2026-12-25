@@ -1,8 +1,8 @@
 //! What the adapter knows about each server's child, readable at any moment.
 //!
-//! A server's own state is locked for as long as a call to it runs. Readers of
-//! the Connectors rows must not wait for that, so every change is also noted
-//! here, behind a lock that is only ever held briefly.
+//! It is kept by the server's name, so it outlives a change of the server's
+//! settings, and every change of it can be announced to the readers of the
+//! Connectors rows.
 
 use std::{
     collections::BTreeMap,
@@ -84,35 +84,11 @@ impl ServerStatuses {
         }
     }
 
-    pub(super) fn begin_start<'a>(&'a self, server: &'a str) -> Start<'a> {
-        let before = match self.set(server, ServerStatus::Starting) {
+    /// Returns the status to go back to if the start is given up.
+    pub(super) fn begin_start(&self, server: &str) -> ServerStatus {
+        match self.set(server, ServerStatus::Starting) {
             failed @ ServerStatus::Failed(_) => failed,
             _ => ServerStatus::Idle,
-        };
-        Start {
-            statuses: self,
-            server,
-            outcome: before,
         }
-    }
-}
-
-/// A start in progress. A caller can give up in the middle of one, which drops
-/// this and puts back what was known before.
-pub(super) struct Start<'a> {
-    statuses: &'a ServerStatuses,
-    server: &'a str,
-    outcome: ServerStatus,
-}
-
-impl Start<'_> {
-    pub(super) fn end(mut self, outcome: ServerStatus) {
-        self.outcome = outcome;
-    }
-}
-
-impl Drop for Start<'_> {
-    fn drop(&mut self) {
-        self.statuses.set(self.server, self.outcome);
     }
 }

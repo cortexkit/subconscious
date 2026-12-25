@@ -2137,7 +2137,11 @@ impl ControlHandler {
                 Ok(probe) => {
                     let outcome = if matches!(
                         probe.op.as_str(),
-                        "config.review" | "consent/v1" | "projects.enumerate" | PRESENCE_REQUEST_OP
+                        "config.review"
+                            | "consent/v1"
+                            | "projects.enumerate"
+                            | "projects.generation"
+                            | PRESENCE_REQUEST_OP
                     ) {
                         ModuleControlRpcOutcome::RawResponse(frame.body.clone())
                     } else {

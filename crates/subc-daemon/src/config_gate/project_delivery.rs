@@ -241,7 +241,12 @@ impl RuntimeOwner {
             return Ok(());
         };
         let scopes = super::project_edits::reconciliation_scopes(&intents);
-        let (reply, revisions) = self.capturer.projects.capture_batch(&scopes).await?;
+        let projects = &self.capturer.projects;
+        let (reply, revisions) = if scopes.is_empty() {
+            (projects.membership_for_poll().await?, BTreeMap::new())
+        } else {
+            projects.capture_batch(&scopes).await?
+        };
         let matches = super::project_edits::matching_project_writes(&intents, &revisions);
         self.record_project_write_adoptions(matches).await?;
         let Some(reply) = reply else { return Ok(()) };

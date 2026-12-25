@@ -807,7 +807,7 @@ impl RuntimeOwner {
             scan.enumerated = true;
             return Ok(());
         }
-        let reply = registry.enumerate_live().await?;
+        let reply = registry.enumerate_for_poll().await?;
         let pool = registry.root_io().ok_or_else(|| {
             GateError::new("config_unavailable", "registry capture worker stopped")
         })?;

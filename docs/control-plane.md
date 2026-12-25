@@ -2986,6 +2986,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | `config.review` | Request | Review a candidate settings tuple against its approved view. Return `refusals` for values the module can't accept; the daemon ignores the returned `fields`. |
 | `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route (`presence-request/v1`), or, with `any_device: true`, on any eligible paired device (`presence-request-any/v1`). Sent only to the ready `callosum` registration with that catalog capability. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
+| `projects.generation` | Request | Optional. Ask the same registration whether the list of `projects.enumerate` has changed. Sent only when HELLO `control_ops` has it. |
 | `module.draining` | Command | Tell the module it is draining, with `reason` and an absolute wall-clock `deadline_ms`. Treat the deadline as "no later than". `accepting: true` means admission is still open during the accepting phase; absent means admission closes now as before. |
 
 What a module does with these is in [`module-surface.md`](module-surface.md).
@@ -3003,6 +3004,14 @@ running tool calls have finished or been handed back. The daemon leaves other
 modules serving until all participating primaries are ready or gone, or until
 20 seconds elapse. An unmarked `daemon_shutdown` notice does not ask for
 `module.drain_ready`.
+
+`projects.generation` says whether that list has changed, without making it:
+`{"op":"projects.generation","result":{"generation":<integer>,"incarnation":<string>}}`,
+the same two values that the list has. The daemon asks for it only if the
+registration declares it. The looks that the daemon repeats every second then
+take the whole list again only when one of the values differs, and at least every
+five minutes, because the list also has facts from the disk that neither value
+covers. A plan, an approval and a delivery always read the whole list.
 
 `projects.enumerate` uses the same channel-0 request/response framing as
 `consent/v1`, not a routed capability request. The request is

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.1
+
+- With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.
+
 ## 0.75.0
 
 - Turning Settings protection on ends within seconds, also with 25 modules and while other programs ask the service a lot. Until now the service could stay busy with itself for good: the modules that it had stopped never came back, and it used a whole core.

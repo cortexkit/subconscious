@@ -2,7 +2,7 @@
 
 ## 0.52.28
 
-- Add `SubcConsumer::config_apply_outcome`, which says whether a change was applied or waits for the person's approval (`ConfigApplyOutcome`). The service lets a change wait when a process of a module applies it while settings approval is on. `config_apply` returns the error code `WAITING_FOR_APPROVAL` (`waiting_for_approval`) then.
+- Add `SubcConsumer::config_apply_outcome`, which says whether a change was applied or waits for the person's approval (`ConfigApplyOutcome`). The service lets a change wait when a process of a module applies it while settings protection is on. `config_apply` returns the error code `WAITING_FOR_APPROVAL` (`waiting_for_approval`) then.
 
 ## 0.52.27
 

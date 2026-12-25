@@ -8,7 +8,7 @@
 - `ck doctor` reports that setting as a warning on every computer, with `ck setup operator-prompt` (`service.program_protection`). When Code Tools finds the same (`aft.saved_keys`), it stands in the report once.
 - `ck stack status` says at its end what a setup left unfinished, with the command for it, and `ck stack status --json` lists it in `unfinished`: each entry has `component`, `name`, a plain `text`, and `in_setup`, which says whether another setup takes it up.
 - `ck stack start`, `stop` and `restart` ask about "CortexKit" and no longer about "the stack".
-- `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings approval is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
+- `ck config apply` and `ck safety set` say when a change waits for the person's approval, and end with 0. That is so for a command that an agent runs while settings protection is on. With `--json`, `ck config apply` prints `"applied": false, "waiting": true`.
 
 ## 0.25.36
 

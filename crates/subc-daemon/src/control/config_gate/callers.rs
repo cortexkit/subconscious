@@ -6,7 +6,7 @@ use super::*;
 use crate::caller_placement::{Lineage, ModuleProcess, ProcessIdentity};
 use crate::config_gate::runtime::RuntimeOwner;
 
-const PERSON_ONLY: &str = "Only a person can turn settings approval on or off or go back to earlier settings, in Alfonso or in a terminal of their own.";
+const PERSON_ONLY: &str = "Only a person can turn settings protection on or off or go back to earlier settings, in Alfonso or in a terminal of their own.";
 
 impl ControlHandler {
     /// Whether the caller belongs to one of the supervised modules, or can't be

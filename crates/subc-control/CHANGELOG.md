@@ -3,7 +3,7 @@
 ## 0.52.21
 
 - Add `ConfigApplyWaiting`, the reply to `config.apply` for a change that waits for the person's approval: `applied` is false, `waiting` is true, and `message` says it in finished sentences. It has no `generation`, so a reader that doesn't know it refuses it and never takes the change for applied. `ConfigControlResponse::ApplyWaiting` encodes it.
-- Add the refusal code `PERSON_ONLY` (`person_only`): a process of a module can't turn settings approval on or off or go back to earlier settings.
+- Add the refusal code `PERSON_ONLY` (`person_only`): a process of a module can't turn settings protection on or off or go back to earlier settings.
 - `ConfigSettingsFileChange` has the optional members `first_changed_ms` and `last_changed_ms`. For display only, and outside the plan digest. Code that builds this struct has to name them.
 
 ## 0.52.20

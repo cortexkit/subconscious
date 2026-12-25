@@ -10,7 +10,8 @@ use subc_core::setup::{
 };
 
 use super::{
-    interaction::CKNI_CHOOSE, parse_choice_options, parse_setup_options, run_setup, SetupRunOptions,
+    interaction::CKNI_CHOOSE, operator_prompt, parse_choice_options, parse_setup_options,
+    run_setup, SetupRunOptions,
 };
 
 mod bootstrap;
@@ -21,6 +22,8 @@ const EXPECT_BOOTSTRAP_ARCHIVE: &str = "--expect-bootstrap-archive";
 const CONTINUE_DESKTOP_SETUP: &str = "--continue-desktop-setup";
 const PARENT_WINDOW: &str = "--parent-window";
 const BAD_STREAM_ARGS: &str = "Those arguments aren't supported by the setup stream.";
+const CKNI_STREAM: &str = "Setup needs the interactive CortexKit executable.";
+const CANNOT_OPEN: &str = "Setup couldn't open its executable or create its log.";
 
 /// Route before ordinary help, bootstrap and daemon discovery so even bad
 /// arguments get the setup envelope instead of human output.
@@ -76,11 +79,18 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         }
         return None;
     }
+    if !bootstrap && !choosing && tail.iter().any(|arg| arg == "operator-prompt") {
+        // `--stream` is one of the two words.
+        return operator_prompt_alone(domain == 0 && tail.len() == 2, ckni).await;
+    }
     let removing = !bootstrap && !choosing && tail.iter().any(|arg| arg == "--uninstall");
     let dry_run = !bootstrap && tail.iter().any(|arg| arg == "--dry-run");
-    let refusal = |code, sentence: &str| stream_refusal(removing, dry_run, code, sentence);
+    let refusal = |code, sentence: &str| {
+        let stream = SetupStream::new(io::stdout(), None, removing, dry_run);
+        stream_refusal(&stream, code, sentence)
+    };
     if ckni {
-        return refusal("ckni", "Setup needs the interactive CortexKit executable.");
+        return refusal("ckni", CKNI_STREAM);
     }
     if bootstrap {
         let Some(request) = (domain == 0)
@@ -97,17 +107,8 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
         return refusal("bad_args", BAD_STREAM_ARGS);
     };
-    // Setup's interrupt reaches its foreground children. Own the group here
-    // so the same interrupt cannot reach the desktop app that launched ck.
     #[cfg(unix)]
-    let (interrupt, stop_allowed) = {
-        let owns_group = rustix::process::setpgid(None, None).is_ok();
-        let interrupt = (owns_group || choosing)
-            .then(|| tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok())
-            .flatten();
-        let stop_allowed = owns_group && interrupt.is_some();
-        (interrupt, stop_allowed)
-    };
+    let (interrupt, stop_allowed) = own_interrupts(choosing);
     #[cfg(not(unix))]
     let stop_allowed = true;
 
@@ -126,12 +127,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     };
     let (program, log) = match (super::super::running_executable(), log) {
         (Ok(program), Ok(log)) => (program, log),
-        _ => {
-            return refusal(
-                "setup_unavailable",
-                "Setup couldn't open its executable or create its log.",
-            )
-        }
+        _ => return refusal("setup_unavailable", CANNOT_OPEN),
     };
     let stream = SetupStream::new(io::stdout(), log, removing, dry_run);
     if request.choose {
@@ -161,20 +157,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     {
         presentation::log(note);
     }
-    {
-        let stream = stream.clone();
-        std::thread::spawn(move || {
-            stream.read_commands(io::stdin().lock(), stop_allowed || choosing, |defer_exit| {
-                #[cfg(unix)]
-                if stop_allowed {
-                    subc_core::setup::presentation::signal_setup_group();
-                }
-                if !defer_exit {
-                    std::process::exit(130);
-                }
-            });
-        });
-    }
+    read_stdin(&stream, stop_allowed, choosing);
     let code = match run_setup(
         &program,
         &request,
@@ -218,13 +201,63 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     Some(stream.finish(code))
 }
 
-fn stream_refusal(
-    removing: bool,
-    dry_run: bool,
-    code: &'static str,
-    sentence: &str,
-) -> Option<i32> {
-    let stream = SetupStream::new(io::stdout(), None, removing, dry_run);
+/// An interrupt goes to setup's whole process group, so that it reaches the programs
+/// that setup started. The app that launched ck must not be in that group. Also says
+/// whether a `stop` line may interrupt the run.
+#[cfg(unix)]
+fn own_interrupts(choosing: bool) -> (Option<tokio::signal::unix::Signal>, bool) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let owns_group = rustix::process::setpgid(None, None).is_ok();
+    let interrupt = (owns_group || choosing)
+        .then(|| signal(SignalKind::interrupt()).ok())
+        .flatten();
+    let stop_allowed = owns_group && interrupt.is_some();
+    (interrupt, stop_allowed)
+}
+
+fn read_stdin(stream: &SetupStream, stop_allowed: bool, choosing: bool) {
+    let stream = stream.clone();
+    std::thread::spawn(move || {
+        stream.read_commands(io::stdin().lock(), stop_allowed || choosing, |defer_exit| {
+            #[cfg(unix)]
+            if stop_allowed {
+                presentation::signal_setup_group();
+            }
+            if !defer_exit {
+                std::process::exit(130);
+            }
+        });
+    });
+}
+
+/// `ck setup operator-prompt --stream`.
+async fn operator_prompt_alone(good_args: bool, ckni: bool) -> Option<i32> {
+    let refusal = |code, sentence| {
+        let stream = SetupStream::for_operator_prompt(io::stdout(), None);
+        stream_refusal(&stream, code, sentence)
+    };
+    if ckni {
+        return refusal("ckni", CKNI_STREAM);
+    }
+    if !good_args {
+        return refusal("bad_args", BAD_STREAM_ARGS);
+    }
+    #[cfg(unix)]
+    let (_interrupt, stop_allowed) = own_interrupts(false);
+    #[cfg(not(unix))]
+    let stop_allowed = true;
+    let Ok(log) = SetupLog::create() else {
+        return refusal("setup_unavailable", CANNOT_OPEN);
+    };
+    let stream = SetupStream::for_operator_prompt(io::stdout(), Some(log));
+    let session = SetupSession::Stream(stream.clone());
+    let _events = session.event_scope();
+    read_stdin(&stream, stop_allowed, false);
+    let code = operator_prompt::alone_in_the_app(&session, &stream).await;
+    Some(stream.finish(code))
+}
+
+fn stream_refusal(stream: &SetupStream, code: &'static str, sentence: &str) -> Option<i32> {
     stream.start(None);
     stream.error(code, sentence, false);
     stream.end(2);

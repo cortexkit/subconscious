@@ -109,7 +109,7 @@ fn service(standard: Result<(), &'static str>) -> Service {
     }
 }
 
-fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
+pub(super) fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
     match op {
         "config.status" => json!({"op": op, "status": {"state": "unstamped",
             "approval": {"on": false, "since_ms": null, "channel": null}}}),

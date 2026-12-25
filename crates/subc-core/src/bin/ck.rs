@@ -9714,6 +9714,7 @@ mod tests {
             assert!(parse_command("setup", &test_tail(&tail)).is_err());
         }
         assert!(SETUP_HELP.contains("ck setup operator-prompt [--uninstall]"));
+        assert!(SETUP_HELP.contains("ck setup operator-prompt --stream"));
     }
 
     #[test]

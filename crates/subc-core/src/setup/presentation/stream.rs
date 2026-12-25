@@ -20,6 +20,7 @@ use crate::setup::{
 
 /// Setup's last part in the stream's `component` members.
 pub(in crate::setup) const OPERATOR_PROMPT: &str = "operator_prompt";
+const OPERATOR_PROMPT_PLANNED: &str = "would set up";
 const MAX_LINE: usize = 64 * 1024;
 const BAD_COMMAND: &str = "That command is not valid for the current setup step.";
 const CANNOT_STOP: &str = "This run can't be stopped from the stream.";
@@ -60,7 +61,7 @@ struct State {
     /// What `stopping` says besides that.
     stop_fields: Value,
     log: Option<SetupLog>,
-    removing: bool,
+    mode: &'static str,
     dry_run: bool,
     seq: u64,
     id: u64,
@@ -171,6 +172,21 @@ impl SetupStream {
         removing: bool,
         dry_run: bool,
     ) -> Self {
+        let mode = if removing { "remove" } else { "install" };
+        Self::in_mode(out, log, mode, dry_run)
+    }
+
+    /// The stream of a run that does only setup's last part.
+    pub fn for_operator_prompt(out: impl Write + Send + 'static, log: Option<SetupLog>) -> Self {
+        Self::in_mode(out, log, OPERATOR_PROMPT, false)
+    }
+
+    fn in_mode(
+        out: impl Write + Send + 'static,
+        log: Option<SetupLog>,
+        mode: &'static str,
+        dry_run: bool,
+    ) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::new(State {
                 out: Some(Box::new(out)),
@@ -178,7 +194,7 @@ impl SetupStream {
                 start_fields: None,
                 stop_fields: json!({}),
                 log,
-                removing,
+                mode,
                 dry_run,
                 seq: 0,
                 id: 0,
@@ -268,6 +284,17 @@ impl SetupStream {
     /// Name setup's last part in the plan. Call it before the plan goes out.
     pub fn plan_operator_prompt(&self) {
         self.state().plans_operator_prompt = true;
+    }
+
+    /// The plan of a run that does only this part. `missing`: there is something to do.
+    pub fn plan_only_operator_prompt(&self, missing: bool) {
+        let row = if missing {
+            operator_prompt_row("configure", OPERATOR_PROMPT_PLANNED)
+        } else {
+            operator_prompt_row("keep", ALREADY_CURRENT)
+        };
+        self.state()
+            .event("plan", json!({"parts": [row], "total_download_bytes": 0}));
     }
 
     /// Report the last part's state. It isn't a component that setup installs,
@@ -695,7 +722,7 @@ impl State {
         self.started = true;
         let fields = self.start_fields.take().unwrap_or_else(|| {
             json!({
-                "mode": if self.removing { "remove" } else { "install" },
+                "mode": self.mode,
                 "dry_run": self.dry_run, "version": version,
                 "log_path": self.log.as_ref().map(SetupLog::path),
             })
@@ -793,11 +820,9 @@ impl State {
                     "version": part.version, "from_version": part.from_version,
                     "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
                     "limit": part.limit.map(|line| plain(&line, 500)),
-                })).chain(self.plans_operator_prompt.then(|| json!({
-                    "component": OPERATOR_PROMPT, "name": left_over::VERIFY, "module_id": null,
-                    "action": "configure", "version": null, "from_version": null,
-                    "planned": "would set up", "download_bytes": 0, "limit": null,
-                }))).collect::<Vec<_>>();
+                })).chain(self.plans_operator_prompt.then(|| {
+                    operator_prompt_row("configure", OPERATOR_PROMPT_PLANNED)
+                })).collect::<Vec<_>>();
                 self.event(
                     "plan",
                     json!({"parts": parts, "total_download_bytes": total_download_bytes}),
@@ -881,6 +906,14 @@ impl State {
         }
         self.event("part", fields);
     }
+}
+
+fn operator_prompt_row(action: &str, planned: &str) -> Value {
+    json!({
+        "component": OPERATOR_PROMPT, "name": left_over::VERIFY, "module_id": null,
+        "action": action, "version": null, "from_version": null,
+        "planned": planned, "download_bytes": 0, "limit": null,
+    })
 }
 
 fn part_text(state: &PartState) -> (&'static str, &str) {

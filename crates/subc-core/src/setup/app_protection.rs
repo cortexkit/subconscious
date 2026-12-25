@@ -169,11 +169,14 @@ mod linux {
     /// The rule comes as text, not as a file to copy. Any program of this account
     /// could exchange such a file while Linux waits for the password, and its
     /// own rule would then count for the whole computer.
+    ///
+    /// `$$` is this shell's number: two scripts that run at the same time must not
+    /// write into the same file.
     pub(in crate::setup) const SCRIPT: &str = concat!(
         r#"# CortexKit Setup turns on
 set -e
 umask 022
-if [ -n "$1" ]; then printf '%s' "$1" >"$2.new"; mv -f "$2.new" "$2"; fi
+if [ -n "$1" ]; then printf '%s' "$1" >"$2.new.$$" && mv -f "$2.new.$$" "$2" || { rm -f "$2.new.$$"; exit 1; }; fi
 if [ -n "${3-}" ]; then
   mkdir -p "${3%/*}"
   printf '%s' "$5" >"$3"
@@ -295,6 +298,28 @@ fi
             );
             assert_eq!(fs::read_dir(rule.parent().unwrap()).unwrap().count(), 1);
             assert_eq!(read(computer.root()), Protection::Off);
+        }
+
+        /// Two setups can be allowed at the same time. What the other one is still
+        /// writing isn't this one's.
+        #[test]
+        fn another_script_that_writes_the_same_rule_is_left_alone() {
+            let computer = Computer::with_value("0\n");
+            let rule = under(computer.root(), "/actions/io.cortexkit.test.policy");
+            computer.write("/actions/io.cortexkit.test.policy.new", "<pol");
+            computer.write("/actions/io.cortexkit.test.policy.new.1", "<pol");
+            let status = Command::new("/bin/sh")
+                .args(["-c", SCRIPT, "sh", "<policy/>"])
+                .arg(&rule)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(&rule).unwrap(), "<policy/>");
+            for other in ["new", "new.1"] {
+                let other = rule.with_extension(format!("policy.{other}"));
+                assert_eq!(fs::read_to_string(other).unwrap(), "<pol");
+            }
+            assert_eq!(fs::read_dir(rule.parent().unwrap()).unwrap().count(), 3);
         }
 
         #[test]

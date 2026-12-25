@@ -373,7 +373,16 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
         (None, vec!["setup", "aft", "--stream", "--convert"]),
         (None, vec!["setup", "join", "--stream"]),
         (None, vec!["setup", "share-keys", "--stream"]),
-        (None, vec!["setup", "operator-prompt", "--stream"]),
+        (None, vec!["setup", "operator-prompt", "--stream", "--yes"]),
+        (
+            None,
+            vec!["setup", "operator-prompt", "--stream", "--dry-run"],
+        ),
+        (
+            None,
+            vec!["setup", "operator-prompt", "--stream", "--uninstall"],
+        ),
+        (None, vec!["setup", "operator-prompt", "aft", "--stream"]),
         (None, vec!["setup", "--stream", "--parent-window", "-1"]),
         (None, vec!["setup", "--stream", "--with"]),
         (None, vec!["setup", "--stream", "--uninstall", "aft"]),
@@ -389,10 +398,12 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
     for args in [
         &["setup", "--stream"][..],
         &["setup", "--choose", "--stream"][..],
+        &["setup", "operator-prompt", "--stream"][..],
     ] {
         let mut command = Command::new(&ckni);
         isolate_ck_command(&mut command);
         let events = SetupRun::new(command.args(args)).finish(2, None);
+        assert_eq!(events.len(), 3, "{events:?}");
         assert_eq!(events[1]["code"], "ckni");
         assert_eq!(
             events[1]["sentence"],

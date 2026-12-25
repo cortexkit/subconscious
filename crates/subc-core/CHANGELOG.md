@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.39
+
+- Linux: an app can set up "Verify it's you" with a button, also on a computer that was set up over SSH. The app asks the same question as Setup does at its end, and Linux asks for the administrator's password in its own window. What else is missing there is on the same page: the setting for saved keys and Alfonso, and bubblewrap. If settings protection waited for this, it goes on right after it. Until now, the app could only name a command for the terminal. For apps, the command is `ck setup operator-prompt --stream`, and `docs/ck-json.md` describes its lines.
+- Linux: two setups that install the rule for "Verify it's you" at the same moment no longer get in each other's way.
+
 ## 0.25.38
 
 - With Settings protection on, an update keeps running chats and tools running, too: the service hands its modules over instead of starting each one again. The first update from an older version still starts them again once.

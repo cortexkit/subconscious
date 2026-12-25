@@ -1180,6 +1180,10 @@ start (mode operator_prompt), plan, question, part, prompt, prompt_end, part, su
 
 When `end` arrives, the service already knows: the next `server.describe` gives the new
 state, so the app can repeat what the person wanted to do. Nothing has to be restarted.
+The service keeps an answer for two seconds, so `ck` waits before `end` until it has
+looked again, at most four seconds. If the service doesn't answer or needs longer, the
+run ends all the same with the state `done`: the question whether it's you is asked
+without that answer.
 
 #### An update before setup
 

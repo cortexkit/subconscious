@@ -202,6 +202,233 @@ fn setup_yes_neither_asks_nor_installs_the_rule_but_says_how() {
     assert!(!text.contains("must not run"));
 }
 
+/// `ck setup operator-prompt --stream`: this part without the rest of a setup.
+#[cfg(target_os = "linux")]
+mod alone {
+    use super::super::{
+        protection,
+        unfinished::{Answers, Service},
+    };
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    const ARGS: [&str; 3] = ["setup", "operator-prompt", "--stream"];
+
+    /// A service that says `setup_required` for the first `old` looks, as one does
+    /// that keeps what it read a moment ago. Settings protection isn't on yet.
+    async fn service(name: &str, old: usize) -> Service {
+        let looks = AtomicUsize::new(0);
+        let answers: Answers = Arc::new(move |op, _| {
+            if op == "server.describe" {
+                let old = looks.fetch_add(1, Ordering::SeqCst) < old;
+                let state = if old { "setup_required" } else { "ready" };
+                return Some(
+                    json!({"op": op, "operator_prompt": {"state": state, "message": "."}}),
+                );
+            }
+            Some(protection::answer(op, Ok(()))).filter(|answer| answer.get("code").is_none())
+        });
+        Service::start(name, answers).await
+    }
+
+    fn command(fixture: &SetupFixture, service: &Service, state: &str, window: &str) -> Command {
+        let index = serve_signed_index(|base| setup_index(base, None));
+        let mut command = stream_command(fixture, &index, &ARGS);
+        command
+            .env("SUBC_CONNECTION_FILE", &service.connection)
+            .env("CK_TEST_OPERATOR_PROMPT", state)
+            .env("CK_TEST_OPERATOR_PROMPT_INSTALL", window);
+        command
+    }
+
+    fn kinds(lines: &[Value]) -> Vec<&str> {
+        lines
+            .iter()
+            .map(|line| line["type"].as_str().unwrap())
+            .collect()
+    }
+
+    fn only_row(lines: &[Value]) -> &Value {
+        let plan = lines.iter().find(|line| line["type"] == "plan").unwrap();
+        let rows = plan["parts"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{plan}");
+        assert_eq!(rows[0]["component"], "operator_prompt");
+        assert_eq!(plan["total_download_bytes"], 0);
+        &rows[0]
+    }
+
+    fn protected(lines: &[Value]) -> &Value {
+        let summary = lines.iter().find(|line| line["type"] == "summary");
+        &summary.unwrap()["settings_protection"]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_ends_when_the_service_knows_and_protection_is_on() {
+        let fixture = installed("operator-prompt-alone-done");
+        let service = service("alone-done", 3).await;
+        let lines = follow(
+            command(&fixture, &service, "rule", "ok"),
+            Some(0),
+            Some("operator-prompt-alone-done"),
+        );
+        assert_eq!(
+            kinds(&lines),
+            [
+                "start",
+                "plan",
+                "question",
+                "part",
+                "prompt",
+                "prompt_end",
+                "part",
+                "summary",
+                "end"
+            ]
+        );
+        assert_eq!(lines[0]["mode"], "operator_prompt");
+        assert_eq!(only_row(&lines)["action"], "configure");
+        assert_eq!(states(&lines), ["working", "done"]);
+        assert_eq!(protected(&lines), &json!({"state": "on"}));
+        let asked = service.asked();
+        let count = |name: &str| asked.iter().filter(|op| *op == name).count();
+        assert_eq!(count("config.apply"), 1, "{asked:?}");
+        // Three old answers, and the new one that the app would get next.
+        assert_eq!(count("server.describe"), 4, "{asked:?}");
+    }
+
+    /// The question itself doesn't use the kept answer, so a service that is slow to
+    /// look again changes nothing about the result.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_service_that_does_not_look_again_holds_nobody_up() {
+        let fixture = installed("operator-prompt-alone-slow");
+        let service = service("alone-slow", usize::MAX).await;
+        let started = std::time::Instant::now();
+        let lines = follow(command(&fixture, &service, "rule", "ok"), Some(0), None);
+        assert_eq!(states(&lines), ["working", "done"]);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_secs(4), "it took {took:?}");
+        assert!(took < Duration::from_secs(30), "it took {took:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn not_now_asks_for_no_password_and_ends_well() {
+        let fixture = installed("operator-prompt-alone-not-now");
+        let service = service("alone-not-now", 0).await;
+        let lines = follow(
+            command(&fixture, &service, "rule", "must not run"),
+            None,
+            Some("operator-prompt-alone-not-now"),
+        );
+        assert_eq!(
+            kinds(&lines),
+            ["start", "plan", "question", "part", "summary", "end"]
+        );
+        assert_eq!(states(&lines), ["not_now"]);
+        assert_eq!(protected(&lines)["state"], "off");
+        let asked = service.asked();
+        assert!(!asked.iter().any(|op| op == "config.apply"), "{asked:?}");
+        // The state is the old one, so there is nothing to wait for.
+        assert!(!asked.iter().any(|op| op == "server.describe"), "{asked:?}");
+    }
+
+    /// `follow` expects the exit code 0.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_limit_is_no_error() {
+        let fixture = installed("operator-prompt-alone-limited");
+        let service = service("alone-limited", 0).await;
+        let lines = follow(
+            command(&fixture, &service, "rule", "pkexec failed"),
+            Some(0),
+            Some("operator-prompt-alone-limited"),
+        );
+        assert_eq!(states(&lines), ["working", "limited"]);
+        assert!(!kinds(&lines).contains(&"error"));
+        // Nothing that an administrator could allow helps an account without a password.
+        let lines = follow(
+            command(&fixture, &service, "password", "must not run"),
+            None,
+            None,
+        );
+        assert_eq!(only_row(&lines)["action"], "configure");
+        assert!(asked(&lines).is_empty());
+        assert_eq!(states(&lines), ["limited"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_asked_when_nothing_is_missing() {
+        let fixture = installed("operator-prompt-alone-nothing");
+        let service = service("alone-nothing", 0).await;
+        let lines = follow(
+            command(&fixture, &service, "ready", "must not run"),
+            Some(0),
+            Some("operator-prompt-alone-nothing-missing"),
+        );
+        assert_eq!(kinds(&lines), ["start", "plan", "part", "summary", "end"]);
+        assert_eq!(only_row(&lines)["action"], "keep");
+        assert_eq!(
+            last_part(&lines),
+            [(
+                "done".to_owned(),
+                "Everything is set up here already.".to_owned()
+            )]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_setup_that_has_not_finished_comes_first() {
+        let service = service("alone-unfinished", 0).await;
+        let refused = |fixture: &SetupFixture| {
+            let mut command = command(fixture, &service, "rule", "must not run");
+            let lines = SetupRun::new(&mut command).finish(1, None);
+            assert_eq!(kinds(&lines), ["start", "error", "end"]);
+            assert_eq!(lines[0]["mode"], "operator_prompt");
+            assert_eq!(lines[1]["code"], "not_installed");
+            assert_eq!(lines[1]["retry"], false);
+            assert_eq!(
+                app_text_problem(lines[1]["sentence"].as_str().unwrap()),
+                None
+            );
+        };
+        refused(&SetupFixture::fresh("operator-prompt-alone-fresh"));
+
+        let without_vault = installed("operator-prompt-alone-no-vault");
+        fs::remove_file(without_vault.data_home.join("cortexkit/bin/ck-auth")).unwrap();
+        refused(&without_vault);
+
+        let cut_off = installed("operator-prompt-alone-cut-off");
+        let archive = stored_zip(&[
+            ("ck-mc", b"#!/bin/sh\necho 'ck-mc ck-mc-alpha.22464bf2'\n"),
+            ("THIRD-PARTY-NOTICES.md", b"A license notice."),
+        ]);
+        let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
+        let point = "program-placed-before-notices";
+        install_crashes::kill_at(
+            cut_off.command(&index, &["setup", "mc"]),
+            &cut_off._root.path().join(point),
+            point,
+        );
+        refused(&cut_off);
+        assert_eq!(service.asked(), [] as [String; 0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_ends_it_at_the_question() {
+        let fixture = installed("operator-prompt-alone-stop");
+        let service = service("alone-stop", 0).await;
+        let mut run = SetupRun::new(&mut command(&fixture, &service, "rule", "must not run"));
+        run.question("operator_prompt");
+        run.send(json!({"type": "stop"}));
+        let lines = run.finish(130, None);
+        assert_eq!(
+            kinds(&lines),
+            ["start", "plan", "question", "stopping", "end"]
+        );
+    }
+}
+
 /// Alfonso and the setting it needs, on a computer that is only a folder.
 #[cfg(target_os = "linux")]
 mod alfonso {
@@ -669,6 +896,23 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         assert_eq!(body[5], "3. Keep commands within their limits");
         let prompts = lines.iter().filter(|line| line["type"] == "prompt");
         assert_eq!(prompts.count(), 1);
+        assert_eq!(states(&lines), ["working", "working", "done"]);
+        let value = fs::read_to_string(computer.path("proc/sys/kernel/yama/ptrace_scope"));
+        assert_eq!(value.unwrap(), "1\n");
+        assert!(computer.path("usr/bin/bwrap").exists());
+    }
+
+    /// Without the rest of a setup, the page is the same.
+    #[test]
+    fn everything_that_is_missing_stands_on_the_page_that_an_app_opens_alone() {
+        let computer = Computer::new("operator-prompt-alone-packages", UBUNTU, STEP);
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+        let args = ["setup", "operator-prompt", "--stream"];
+        let lines = follow(computer.command("rule", "ok", &args), Some(0), None);
+        assert_eq!(
+            asked(&lines)[0]["title"],
+            "Three things that only an administrator can allow"
+        );
         assert_eq!(states(&lines), ["working", "working", "done"]);
         let value = fs::read_to_string(computer.path("proc/sys/kernel/yama/ptrace_scope"));
         assert_eq!(value.unwrap(), "1\n");

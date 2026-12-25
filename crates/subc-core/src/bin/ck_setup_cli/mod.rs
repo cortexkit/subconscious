@@ -41,6 +41,7 @@ usage:
   ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
   ck setup --uninstall --stream [--dry-run]
   ck setup operator-prompt [--uninstall]
+  ck setup operator-prompt --stream
   ck setup share-keys --with <paired-computer>
   ck setup join
 
@@ -1271,7 +1272,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
                 [flag] if flag == "--uninstall" => true,
                 _ => {
                     return Err(CkError::Usage(
-                        "usage: ck setup operator-prompt [--uninstall]".into(),
+                        "usage: ck setup operator-prompt [--uninstall | --stream]".into(),
                     ))
                 }
             };

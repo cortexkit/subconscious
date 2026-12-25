@@ -36,7 +36,10 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--convert", "plan conversion for aft"),
         flag("--confirm", "apply the requested conversion"),
     ], detail = "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements."),
-    command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval", false, [UNINSTALL]),
+    command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval", false, [
+        UNINSTALL,
+        flag("--stream", "ask in an app, which reads JSON lines"),
+    ]),
     command!("setup share-keys", "--with <paired-computer>", "exchange deployment keys with a paired computer", false, [COMPUTER],
         detail = "Run this command on both computers after pairing."),
     command!("setup join", "", "join your other computers", true, [

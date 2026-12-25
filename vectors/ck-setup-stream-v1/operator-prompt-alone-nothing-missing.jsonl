@@ -1,0 +1,5 @@
+{"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"operator_prompt","schema":"ck.setup.event/v1","seq":1,"type":"start","version":null}
+{"parts":[{"action":"keep","component":"operator_prompt","download_bytes":0,"from_version":null,"limit":null,"module_id":null,"name":"Verify it's you","planned":"already current","version":null}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":0,"type":"plan"}
+{"component":"operator_prompt","schema":"ck.setup.event/v1","seq":3,"state":"done","text":"Everything is set up here already.","type":"part"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":4,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"state":"on"},"type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":5,"type":"end"}

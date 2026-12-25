@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.100"
+version = "0.13.101"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.41"
+version = "0.25.42"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

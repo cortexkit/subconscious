@@ -94,6 +94,9 @@ pub(super) fn health(modules: &[Value], verbose: bool) {
         .collect::<Vec<_>>()
         .join("    ");
     println!("   {summary}");
+    if let Some(locked) = super::vault_lock::above_health(modules) {
+        println!("   {locked}");
+    }
 
     // Healthy rows add no warning to the summary. The existing --verbose flag
     // still lists every module, so no additional flag is needed.

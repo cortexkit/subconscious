@@ -223,8 +223,9 @@ pub fn waits_for_vault(module: &str) -> bool {
     use super::{apply::vault::component_grants, components::component_needs, model::Component};
 
     // The message bus signs with the vault's keys. Setup installs it with the
-    // CortexKit service, so no `Component` stands for it.
-    module == "ckbus"
+    // CortexKit service, so no `Component` stands for it. Automations reads no key,
+    // but hears its events over the bus.
+    ["ckbus", "basal"].contains(&module)
         || Component::ALL.into_iter().any(|component| {
             component.module_id() == Some(module)
                 && (component == Component::Claustrum
@@ -317,7 +318,14 @@ mod tests {
 
     #[test]
     fn modules_that_read_the_vault_wait_for_it() {
-        for module in ["claustrum", "broca", "thalamus-harness", "engram", "ckbus"] {
+        for module in [
+            "claustrum",
+            "broca",
+            "thalamus-harness",
+            "engram",
+            "ckbus",
+            "basal",
+        ] {
             assert!(waits_for_vault(module), "{module}");
         }
         for module in ["insula", "cingulate", "nats-server", "example"] {

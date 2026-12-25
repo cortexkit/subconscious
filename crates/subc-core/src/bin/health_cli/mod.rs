@@ -76,6 +76,9 @@ pub(super) fn print_health_table(modules: &[Value], verbose: bool, subc: Option<
         .max()
         .unwrap_or(0);
 
+    if let Some(locked) = super::vault_lock::above_health(modules) {
+        println!("{locked}\n");
+    }
     for module in modules {
         let id = display_field(module, "module_id");
         let status = status_word(module);

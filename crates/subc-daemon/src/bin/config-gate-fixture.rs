@@ -42,9 +42,7 @@ fn exec_sleep() -> ! {
 
 /// Starts a child that sleeps, and waits for it.
 fn parent_of_sleep() {
-    std::process::Command::new("/bin/sleep")
-        .arg("600")
-        .status()
+    subc_os::child_spawn::status(std::process::Command::new("/bin/sleep").arg("600"))
         .expect("a child that sleeps");
 }
 

@@ -636,7 +636,7 @@ fn pass(
         let host = host.clone();
         move || stack_checks::operator_prompt(host.as_ref())
     });
-    let protection = launch(local_deadline, {
+    let program_protection = launch(local_deadline, {
         let host = host.clone();
         move || stack_checks::program_protection(host.as_ref())
     });
@@ -769,7 +769,7 @@ fn pass(
         "operator_prompt",
     ));
     // It reads two files of this computer, so an unfinished look says nothing.
-    if let Check::Finished(finding) = protection.receive() {
+    if let Check::Finished(finding) = program_protection.receive() {
         findings.extend(finding);
     }
     // Quiet on timeout or failure: never turn a missing or slow `ck-account`

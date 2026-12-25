@@ -37,6 +37,7 @@
 
 ## 0.25.38
 
+- Linux: an update no longer cuts what your agents are doing. Until now the updated service could stop right after its start, and every part of CortexKit started anew with it; commands that were running were lost. If one part can't be kept running at an update, only that part starts again (`subc-daemon` 0.73.2).
 - With Settings protection on, an update keeps running chats and tools running, too: the service hands its modules over instead of starting each one again. The first update from an older version still starts them again once.
 - Turning Settings protection on, also at the end of a setup or an update, keeps the modules running that are exactly what the approval would start (`subc-daemon` 0.73.1). If Setup saves a proxy in the same step, every module starts again, because it gets the proxy at its start.
 - `ck setup` saves the proxy that its terminal has in a variable, so that the modules go online through it from their first start, too: "CortexKit's parts use the proxy http://proxy.example:8080, as this terminal does." The entries of `NO_PROXY` go with it. It never changes a proxy that is saved already. If the first module that Setup installs in a run fails, the saved proxy is taken back with it. With Settings protection on, the proxy is part of Setup's one question. A proxy with a name and password isn't saved, and Setup says so.

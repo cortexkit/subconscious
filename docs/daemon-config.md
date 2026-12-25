@@ -229,6 +229,13 @@ abort, and daemon shutdown end the container and its helpers. This includes a
 stop during backoff, when no module leader is alive. A later start gets a fresh
 container. Helpers do **not** survive a daemon restart.
 
+An in-place upgrade of the daemon is not a restart: it hands a running module
+over with its container, on every platform that has such upgrades. The helpers
+keep running, and the new daemon treats the container as the old one did. A
+container that the new daemon can't prove to be the recorded one is ended with
+its module, and the module starts again in a fresh one. That doesn't affect the
+other modules.
+
 The setting is fixed for each container's lifetime. A config reload applies a
 changed value to the next **fresh container**, not the next replacement in an
 existing container. In particular, turning the flag off never abandons an

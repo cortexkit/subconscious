@@ -28,6 +28,11 @@
 - The status no longer says that a change waits for a device after you approved it on the computer.
 - An approved setting whose file couldn't be written, because the disk was full or CortexKit ended in between, is written later by itself. Before, a card asked to undo it if no settings page was open or something else was approved in the meantime.
 - At the safety level Open, an agent's settings change always waits for you. Until now it applied at once if it changed more than 64 settings, or if no card could come to a phone. More than 64 settings in one change are refused (`approval_plan_too_large`), and without a phone the question comes on the computer and names the program.
+## 0.73.2
+
+- Linux: an update of the service without a restart keeps a module with `carry_containment` running, and the programs in its container with it, also where the container is a cgroup, as on every normal installation. Until now the new service took the container's record for a second process of the module. If the module had not been restarted since the service started, the new service exited with "verified child is not staged for adoption", and systemd then ended every module. If it had been restarted, the new service ended the module and everything in its container. The update from 0.25.36 or 0.25.37 already works, because the new service reads what they write.
+- When one module can't be taken over at such an update, only that module is started again, and the log says why. Until now the whole service could exit.
+- Linux: if the new service fails before the modules are back, the cold start after it keeps such a module and its container until the module has ended. It ended both at once.
 
 ## 0.73.1
 

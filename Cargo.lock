@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.4"
+version = "0.16.5"
 dependencies = [
  "async-nats",
  "async-trait",

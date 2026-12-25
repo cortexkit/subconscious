@@ -1424,13 +1424,14 @@ async fn a_refusing_vault_that_answers_again_is_recovered_from_without_a_restart
         "the first retry after the last refusal boots"
     );
     // The attempt numbers above already prove the recovery came on the first retry.
-    // The gap only shows that retry waited for its period: both events are logged when
+    // The gap only shows that retry waited as long as the log said: both events are logged when
     // their attempt ends, so the gap also includes the successful attempt's own work
     // (signing, pushing the account and creating the bucket and streams), which has no
     // fixed bound on a loaded machine. An upper bound here measured load, not ck-bus.
+    let announced = Duration::from_millis(last_down["next_attempt_ms"].as_u64().unwrap());
     assert!(
-        gap >= started.period * 9 / 10,
-        "the retry waited for its sentinel period: {gap:?}"
+        gap >= announced * 9 / 10,
+        "the retry waited as long as announced: {gap:?}"
     );
     rows_wait_up(&connection_file, &run_root, &ready, started.period).await;
 

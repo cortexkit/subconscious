@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.98
+
+- After most starts of the service the message bus is ready 10 seconds sooner. When the
+  message server wasn't listening yet, ck-bus looked again only after 10 seconds. Now it
+  looks again after a quarter of a second, and then more and more rarely, up to every 10
+  seconds.
+- While the message server is away, the log says so once at the start and then at most
+  every 10 seconds, as before. The line `ckbus.bootstrap.down` has `next_attempt_ms`, the
+  wait until the next attempt, in place of `period_ms`.
+
 ## 0.13.97
 
 - When another program holds one of the message hub's two ports, the hub moves to two

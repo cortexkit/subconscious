@@ -742,6 +742,12 @@ Ownership of acts.
   publish grant in the box account. If the system-account user cannot be issued, the
   module serves nothing and answers `sysaccount-absent`, per the foundation: revocation
   is never left silently unenforced.
+- Attempts to start: the message server often listens a moment after ck-bus is up. After
+  a failure that can clear by itself, bootstrap tries again after 250 ms, and doubles the
+  wait after each further failure up to the sentinel period (10 s). Health names each
+  failure at once. The log line `ckbus.bootstrap.down` comes for the first failure and
+  then at most once per sentinel period; `next_attempt_ms` in it says when the next
+  attempt follows, and is null when a person has to act first.
 - Sentinel probe: hosted in the module process, requester and responder in one process
   through the server, period 10 s, timeout 2 s. Three failures report down (`Message bus is down.`).
   A permissions violation on its own sentinel or inbox subjects within the period wins
@@ -1433,7 +1439,7 @@ Row contents.
     nonce before it checks revocation), so the arm also records a harness-held key as
     a previous box user and presents that one.
   - With the signer refusing (`harness-stub` control), ck-bus creates nothing, deletes
-    nothing, and retries once per sentinel period, read from its own log line. Its
+    nothing, and settles at one retry per sentinel period, read from its own log line. Its
     health half is asserted by the health row.
   - The system-account root refusing yields `sysaccount-absent` and no plane.
 - Credential delivery and attestation. A harness participant, spawned as a supervised

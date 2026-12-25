@@ -2891,16 +2891,20 @@ async fn config_admission_post_exec_hashes_a_protocol_none_child() {
     );
 }
 
+/// Linux starts the very file that was checked, so exchanging it in the last
+/// moment doesn't bring another one to run.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn config_admission_unix_replacement_between_check_and_exec_is_killed_and_held() {
+async fn config_admission_linux_runs_the_checked_file_when_its_path_gets_another() {
     let rig = rig();
     let owner = Arc::new(rig.owner("exec-race"));
     rig.stamp(&owner);
     let program = rig.path.join("program");
     let replacement = rig.path.join("racing-program");
     std::fs::copy(&program, &replacement).unwrap();
-    owner.set_spawn_exec_hook_for_test(move || std::fs::rename(replacement, program).unwrap());
+    let checked = subc_os::file_identity(&program).unwrap();
+    let in_place = program.clone();
+    owner.set_spawn_exec_hook_for_test(move || std::fs::rename(replacement, in_place).unwrap());
     let supervisor = Supervisor::new_for_test(
         Arc::new(crate::Registry::default()),
         RestartPolicy::default(),
@@ -2908,18 +2912,18 @@ async fn config_admission_unix_replacement_between_check_and_exec_is_killed_and_
     .with_config_runtime(owner.clone());
     let module = supervisor.spawn_async(spec(&rig)).await.unwrap();
     let status = module.status().unwrap();
-    assert_eq!(status.state, ModuleState::Stopped);
-    assert!(!status.process_alive);
-    assert_eq!(status.spawn_generation, 0);
-    assert_eq!(status.restart_count, 0);
+    assert_eq!(status.state, ModuleState::Running);
+    let running = format!("/proc/{}/exe", status.pid.unwrap());
+    assert_ne!(subc_os::file_identity(&program), Some(checked));
     assert_eq!(
-        owner
-            .take_activities()
-            .iter()
-            .filter(|activity| activity.event == "config.refused")
-            .count(),
-        1
+        subc_os::file_identity(std::path::Path::new(&running)),
+        Some(checked)
     );
+    assert!(owner
+        .take_activities()
+        .iter()
+        .all(|activity| activity.event != "config.refused"));
+    module.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -3321,10 +3325,13 @@ async fn hidden_program(
     wait_until_hidden();
     let pid = module.status().unwrap().pid.expect("it runs");
     if !rustix::process::geteuid().is_root() {
+        // Some computers show only one's own open processes in /proc.
         let looked = std::fs::File::open(format!("/proc/{pid}/exe"));
-        assert_eq!(
-            looked.unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied,
+        assert!(
+            matches!(
+                looked.as_ref().map_err(std::io::Error::kind),
+                Err(std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound)
+            ),
             "the fixture must hide its file, or this test shows nothing"
         );
     }

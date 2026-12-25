@@ -6605,6 +6605,9 @@ mod unix {
                 );
             let handle = SupervisorHandle::new();
             let supervisor = supervisor.with_handle(handle.clone());
+            // This stand-in ends itself at its first start unless this file exists, and a module
+            // that ended itself waits for more than its approval.
+            std::fs::write(&spec.args[1], b"keep running").unwrap();
             let program = spec.program.clone();
             let module = supervisor.supervise_configured(spec, true).unwrap();
             wait_until(|| module.status().unwrap().process_alive).await;

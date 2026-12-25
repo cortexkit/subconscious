@@ -24,6 +24,10 @@ The run keeps these artifacts:
 | `subc-core-candidate-<system>-<arch>` | The archives of one platform with their `.sha256` files. `linux-x64` also has the documentation pages. |
 | `subc-core-candidate-sums` | `SHA256SUMS` over every file of the release, sorted by name. The run's summary shows the same list. |
 
+Each platform is built in parts on several machines at once. One job for each platform puts the
+parts together, signs, checks and packs them. The run keeps the parts for 3 days as
+`subc-core-part-<system>-<arch>-<part>`. Nothing publishes them.
+
 Without `-f candidate=true` the run is a *rehearsal*: its macOS programs are signed but not
 notarized, it adds a `ck` that can read a test release index, and it keeps its artifacts for
 7 days. A tag refuses a rehearsal.

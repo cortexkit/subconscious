@@ -133,6 +133,7 @@ fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, 
     let mut command = stream_command(&fixture, &index, &["setup", "--stream"]);
     command
         .env("SUBC_CONNECTION_FILE", &service.connection)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .env("CK_TEST_OPERATOR_PROMPT", prompt);
     let mut run = SetupRun::new(&mut command);
     loop {

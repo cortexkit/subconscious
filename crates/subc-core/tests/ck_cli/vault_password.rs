@@ -496,13 +496,17 @@ impl Locked {
         let (mut command, home) = if upgrade {
             let fixture = &self.upgrade;
             let mut command = fixture.command(&self.index, &["upgrade", "--no-backup"]);
-            command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+            command
+                .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+                .env_remove("CK_TEST_SERVICE_WAIT_MS");
             // The fixture names its own connection file with --subc.
             fs::copy(&daemon.connection_file_path, &fixture.connection_file).unwrap();
             (command, fixture.home.clone())
         } else {
             let mut command = self.setup.command(&self.index, &["setup", "claustrum"]);
-            command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+            command
+                .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+                .env_remove("CK_TEST_SERVICE_WAIT_MS");
             (command, self.setup.home.clone())
         };
         command
@@ -541,6 +545,7 @@ async fn a_locked_vault_stops_the_setup_stream_with_a_code() {
         .command(&fixtures.index, &["setup", "claustrum", "--stream"]);
     command
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .env("XDG_STATE_HOME", fixtures.setup._root.path().join("state"));
     let events = setup_stream::SetupRun::new(&mut command).finish(1, None);
     assert_eq!(events.len(), 3, "{events:?}");
@@ -692,6 +697,7 @@ async fn setup_replaces_a_running_vault_that_was_never_used() {
         let mut command = fixtures.setup.command(&fixtures.index, &["setup"]);
         command
             .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CK_TEST_VAULT_PASSWORD", vault.0.path())
             .env("XDG_STATE_HOME", vault.0.join("state"));
         let before = files(&home);
@@ -745,6 +751,7 @@ async fn uninstall_works_without_the_password_of_a_locked_vault() {
         .setup
         .command(&fixtures.index, &["setup", "--uninstall", "--yes"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     assert_exit(&output, 0);

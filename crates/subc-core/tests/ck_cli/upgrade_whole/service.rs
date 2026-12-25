@@ -527,6 +527,7 @@ impl Service {
             .env("CK_TEST_SUBC_MCP_VERSION", CORE)
             .env("XDG_RUNTIME_DIR", self.folder.join("runtime"))
             .env("SUBC_CONNECTION_FILE", &self.fixture.connection_file)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("XDG_STATE_HOME", self.fixture.home.join("state"))
             .stdin(std::process::Stdio::null());
         // The service, its modules and its manager answer for themselves here.

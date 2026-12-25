@@ -458,7 +458,9 @@ fn first_app_continue_opens_the_installed_app_once() {
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut command = install.continue_command();
         #[cfg(not(target_os = "macos"))]
-        command.env("SUBC_CONNECTION_FILE", &service.connection);
+        command
+            .env("SUBC_CONNECTION_FILE", &service.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS");
         command
     };
 

@@ -370,6 +370,7 @@ async fn setup_with_safety(name: &str, safety: Vec<(Value, Value)>) -> String {
         .command(&index, &[])
         .args(["setup", "claustrum"])
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
     assert_exit(&output, 0);

@@ -429,7 +429,7 @@ impl Session {
             }
         }
         if self.client.is_none() {
-            self.connect(Some(CONTROL_RESPONSE_TIMEOUT)).await?;
+            self.connect(Some(service_wait())).await?;
         }
         Ok(self.client.as_mut().expect("connected"))
     }

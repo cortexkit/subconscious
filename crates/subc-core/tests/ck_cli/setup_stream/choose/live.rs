@@ -80,6 +80,7 @@ impl LiveDaemon {
         let mut command = stream_command(fixture, index, args);
         command
             .env("SUBC_CONNECTION_FILE", &self.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CHOOSE_BUS_CLI", fixture.tools.join("ck-bus"))
             .env(
                 "CHOOSE_CHANNEL_MODULE",

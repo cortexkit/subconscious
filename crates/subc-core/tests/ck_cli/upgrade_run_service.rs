@@ -191,6 +191,7 @@ esac
             .env("CK_TEST_CK_VERSION", CORE)
             // A module that doesn't start never gets ready.
             .env("CK_TEST_MODULE_RESTART_WAIT_MS", "15000")
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CK_TEST_SUBC_MCP_VERSION", CORE)
             .env_remove("CK_TEST_SETUP_MODULES");
         command

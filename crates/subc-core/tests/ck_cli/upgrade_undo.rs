@@ -602,6 +602,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     let upgrade = if configured_off {
         let dry_run = command(&fixture, &new, &["--json", "upgrade", "--dry-run"])
             .env_remove("CK_TEST_SETUP_MODULES")
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .output()
             .unwrap();
         assert_exit(&dry_run, 0);
@@ -614,6 +615,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             &["--json", "upgrade", "--backup", "--verbose"],
         )
         .env_remove("CK_TEST_SETUP_MODULES")
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .output()
         .unwrap();
         assert_exit(&upgrade, 0);

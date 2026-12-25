@@ -267,7 +267,9 @@ impl Computer {
             .env("CK_TEST_OPERATOR_PROMPT", prompt)
             .env("CK_TEST_OPERATOR_PROMPT_INSTALL", "must not run");
         if let Some(service) = service {
-            command.env("SUBC_CONNECTION_FILE", &service.connection);
+            command
+                .env("SUBC_CONNECTION_FILE", &service.connection)
+                .env_remove("CK_TEST_SERVICE_WAIT_MS");
         }
         command
     }

@@ -239,6 +239,7 @@ mod alone {
         let mut command = stream_command(fixture, &index, &ARGS);
         command
             .env("SUBC_CONNECTION_FILE", &service.connection)
+            .env_remove("CK_TEST_SERVICE_WAIT_MS")
             .env("CK_TEST_OPERATOR_PROMPT", state)
             .env("CK_TEST_OPERATOR_PROMPT_INSTALL", window);
         command

@@ -1033,7 +1033,9 @@ async fn setup_stream_full_install_answers_search_and_safety() {
         &index,
         &["setup", "--stream", "--with", "claustrum,synapse"],
     );
-    command.env("SUBC_CONNECTION_FILE", &daemon.connection_file_path);
+    command
+        .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS");
     let mut run = SetupRun::new(&mut command);
     let plan = run.event("plan");
     assert_eq!(plan["parts"][0]["version"], "0.17.10");
@@ -1236,6 +1238,7 @@ esac
     );
     command
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
+        .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .env("CK_TEST_VAULT_FALLBACK", &fallback)
         .env(
             "CK_TEST_BLOCK_IMPORT",

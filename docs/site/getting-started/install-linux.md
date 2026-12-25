@@ -67,6 +67,8 @@ You can also do it later:
 ck setup operator-prompt
 ```
 
+If your account is no administrator of the computer, Linux doesn't accept your password for this. `ck` then shows one command. Send it to an administrator, who runs it on this computer under their own account. Afterwards everything works for yours.
+
 Until then, those actions stop with this message:
 
 ```text

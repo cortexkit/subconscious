@@ -1018,7 +1018,7 @@ older `ck` without the stream.
 |---|---|
 | `start` | `mode` (`install`, `remove`, `upgrade` for [an update](#updates), or `operator_prompt` for [that part alone](#only-what-an-administrator-has-to-allow)), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
-| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code: `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
+| `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code (a `limited` `operator_prompt` can have one, too, as described below): `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
@@ -1036,7 +1036,8 @@ The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
 opt-in `every_setting` diagnostics, the stream's texts are written for a person
-in the app and name no command, flag, raw setting or terminal. Only a vault that
+in the app and name no command, flag, raw setting or terminal; the member `command` of
+the part `operator_prompt` is no text. Only a vault that
 needs a password sends the person to a terminal, because the stream never takes
 that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
@@ -1102,6 +1103,22 @@ in `unfinished` at any later time, and another run of setup asks again.
    computer turns the setting off again at the next start, the kernel has no such
    setting (said only where Alfonso is installed), or the packages couldn't be installed. After the packages, setup asks the
    module's doctor again, and only its answer counts.
+
+A `limited` line of this part can have two more members (since `ck` 0.25.39), always
+both. They are there when the password wasn't accepted and this account may not act as
+an administrator on this computer, so that trying again can't help. A closed window is
+`not_now` for these accounts, too.
+
+- `reason` is the code `needs_administrator`. A reader that doesn't know `reason` shows
+  `text`.
+- `command` is one shell command that an administrator copies and runs on this computer,
+  under any account. It has about 10 to 40 lines. Show and copy it unchanged, with its
+  line breaks: unlike other texts, it isn't shortened. It needs no file of this person,
+  works in `sh`, `bash`, `zsh` and `fish`, can run twice, and prints one line when it
+  has worked. The next run then finds nothing missing.
+
+The [sample](../vectors/ck-setup-stream-v1/README.md) is
+`operator-prompt-alone-needs-administrator.jsonl`.
 
 A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
 In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it

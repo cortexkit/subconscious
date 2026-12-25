@@ -15,7 +15,7 @@ use subc_presence::polkit::RuleState;
 #[cfg(target_os = "linux")]
 use super::app_protection;
 #[cfg(target_os = "linux")]
-use super::setup_steps::{self, Needed};
+use super::setup_steps;
 use super::{
     app_protection::Protection,
     left_over::{without_protection, WITHOUT_LIMITS},
@@ -59,18 +59,66 @@ pub(super) fn left_behind() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn administrator_script(uid: u32, uninstall: bool) -> String {
-    let destination = subc_presence::polkit::action_path(uid);
-    if uninstall {
-        return format!(
-            "sudo rm -f -- {}\n",
-            ours(uid).map(|file| format!("'{file}'")).join(" ")
-        );
-    }
+fn removal_command(uid: u32) -> String {
     format!(
-        "sudo /bin/sh -c 'umask 022; cat >\"$1.new\" && mv -f \"$1.new\" \"$1\"' sh '{destination}' <<'CORTEXKIT_POLICY'\n{}CORTEXKIT_POLICY\n",
-        subc_presence::polkit::action_xml(uid)
+        "sudo rm -f -- {}\n",
+        ours(uid).map(|file| format!("'{file}'")).join(" ")
     )
+}
+
+/// One command that does `work` for the account `uid`, for an administrator to copy
+/// and run under any account of this computer. It needs no file of ours, because
+/// nobody else may be able to read this person's home folder. A shell reads it as one
+/// quoted text, so that `bash`, `zsh`, `dash` and `fish` take it alike. So nothing in it
+/// may contain an apostrophe. Running it again changes nothing.
+#[cfg(target_os = "linux")]
+fn administrator_command(work: Work, uid: u32, root: &std::path::Path) -> String {
+    let mut script = String::from("\nset -e\numask 022\n");
+    if work.rule {
+        let path = subc_presence::polkit::action_path(uid);
+        script.push_str(&format!(
+            r#"rule="{}"
+cat >"$rule.new.$$" <<"END_OF_RULE"
+{}END_OF_RULE
+mv -f "$rule.new.$$" "$rule"
+"#,
+            root.join(path.trim_start_matches('/')).display(),
+            rule_without_apostrophes(uid)
+        ));
+    }
+    if work.app_protection {
+        script.push_str(&app_protection::administrator_lines(root));
+    }
+    if let Some(step) = work.step {
+        script.push_str(&step.administrator_lines(root));
+    }
+    script.push_str(if work.rule {
+        "echo \"Done. CortexKit can ask on this computer now.\"\n"
+    } else {
+        "echo \"Done. This computer is set up now.\"\n"
+    });
+    format!("sudo /bin/sh -c '{script}'")
+}
+
+/// polkit reads the same rule from it. The shell's own way to write an apostrophe
+/// (`'\''`) makes `fish` remove spaces from the lines after it when a person pastes them.
+#[cfg(target_os = "linux")]
+fn rule_without_apostrophes(uid: u32) -> String {
+    subc_presence::polkit::action_xml(uid).replace('\'', "&apos;")
+}
+
+/// The same for this account. Empty on macOS and Windows, where nothing is missing.
+pub fn command_for_an_administrator(work: Work) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let root = app_protection::root().unwrap_or_else(|| "/".into());
+        administrator_command(work, rustix::process::getuid().as_raw(), &root)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = work;
+        String::new()
+    }
 }
 
 /// What is missing before "Verify it's you" can be asked here. Always `None` on
@@ -170,6 +218,9 @@ pub enum Administrator {
 pub enum InstallError {
     /// The person closed the window.
     Closed,
+    /// This account may not act as an administrator here, so trying again doesn't
+    /// help. [`command_for_an_administrator`] does.
+    NeedsAdministrator(String),
     Failed(String),
 }
 
@@ -177,7 +228,7 @@ impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Closed => f.write_str("the password window was closed"),
-            Self::Failed(error) => f.write_str(error),
+            Self::NeedsAdministrator(error) | Self::Failed(error) => f.write_str(error),
         }
     }
 }
@@ -275,7 +326,7 @@ pub fn install(
                 }
             }
             "closed" => Err(InstallError::Closed),
-            other => Err(InstallError::Failed(other.into())),
+            other => Err(administrator.failed(other.into(), may_try_again)),
         };
     }
     #[cfg(target_os = "linux")]
@@ -358,10 +409,9 @@ impl Administrator {
             command.stdin(Stdio::null());
         }
         // `sudo` asks on the terminal itself, so its question still appears.
-        let mut child = command
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|error| InstallError::Failed(format!("could not start {name}: {error}")))?;
+        let mut child = command.stdout(Stdio::piped()).spawn().map_err(|error| {
+            self.failed(format!("could not start {name}: {error}"), may_try_again)
+        })?;
         let output = child.stdout.take().expect("stdout is piped");
         let mut outcome = work.step.map(|_| Outcome::Failed);
         let (send, lines) = mpsc::channel();
@@ -401,9 +451,92 @@ impl Administrator {
         let status = child
             .wait()
             .map_err(|error| InstallError::Failed(format!("could not wait for {name}: {error}")))?;
-        administrator_result(self, name, status.code(), &status.to_string())?;
+        let (code, status) = (status.code(), status.to_string());
+        administrator_result(self, name, code, &status, may_try_again)?;
         Ok(outcome)
     }
+}
+
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+impl Administrator {
+    /// Neither `sudo` nor `pkexec` tells a wrong password from an account that may not
+    /// do it: `sudo` ends with 1 for both and `pkexec` with 127, and their words
+    /// differ by version and language.
+    fn failed(self, error: String, may_try_again: impl FnOnce(Self) -> bool) -> InstallError {
+        if may_try_again(self) {
+            InstallError::Failed(error)
+        } else {
+            InstallError::NeedsAdministrator(error)
+        }
+    }
+}
+
+/// Whether the right password could have worked for this person. An account that is
+/// named in sudo's own settings, without one of the groups, isn't recognized.
+#[cfg(any(target_os = "linux", feature = "test-support"))]
+fn may_try_again(administrator: Administrator) -> bool {
+    #[cfg(feature = "test-support")]
+    if let Ok(state) = std::env::var("CK_TEST_OPERATOR_PROMPT") {
+        return !state.split('+').any(|part| part == "not-admin");
+    }
+    #[cfg(target_os = "linux")]
+    return is_administrator()
+        && (administrator == Administrator::Terminal || polkit_takes_a_password());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = administrator;
+        true
+    }
+}
+
+/// Unknown counts as yes, so that nobody is sent to somebody else by mistake.
+#[cfg(target_os = "linux")]
+fn is_administrator() -> bool {
+    let id = |args: &[&str]| {
+        let output = std::process::Command::new("/usr/bin/id")
+            .args(args)
+            .output()
+            .ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        output.status.success().then(|| text.trim().to_owned())
+    };
+    // With a name, `id` looks the account up, as sudo does. Without one, it says only
+    // which groups this process got at its login.
+    rustix::process::getuid().is_root()
+        || id(&["-urn"])
+            .and_then(|name| id(&["-Gn", &name]))
+            .is_none_or(|groups| has_administrators_group(&groups))
+}
+
+/// The groups that systems with `sudo` and polkit give to administrators.
+#[cfg(target_os = "linux")]
+fn has_administrators_group(groups: &str) -> bool {
+    groups
+        .split_whitespace()
+        .any(|group| ["sudo", "wheel", "admin"].contains(&group))
+}
+
+/// Whether polkit would take an administrator's password from this person at all.
+/// Nobody is asked here. `pkcheck` ends with 1 when no password would be enough.
+#[cfg(target_os = "linux")]
+fn polkit_takes_a_password() -> bool {
+    let started = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| {
+            let after_name = stat.rsplit_once(')')?.1;
+            after_name.split_whitespace().nth(19).map(str::to_owned)
+        });
+    let Some(started) = started else { return true };
+    let uid = rustix::process::getuid().as_raw();
+    let process = format!("{},{started},{uid}", std::process::id());
+    std::process::Command::new("/usr/bin/pkcheck")
+        .args(["--action-id", "org.freedesktop.policykit.exec"])
+        .args(["--process", &process])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_or(true, |status| status.code() != Some(1))
 }
 
 /// `pkexec` ends with 126 when the person closed its window, and with 127 when
@@ -414,25 +547,42 @@ fn administrator_result(
     name: &str,
     code: Option<i32>,
     status: &str,
+    may_try_again: impl FnOnce(Administrator) -> bool,
 ) -> Result<(), InstallError> {
     match code {
         Some(0) => Ok(()),
         Some(126) if administrator == Administrator::Window => Err(InstallError::Closed),
-        _ => Err(InstallError::Failed(format!("{name} failed ({status})"))),
+        _ => Err(administrator.failed(format!("{name} failed ({status})"), may_try_again)),
     }
 }
 
 #[cfg(feature = "test-support")]
 static INSTALLED_FOR_TEST: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
+/// Whether an administrator's command has put the rule into the folder that stands for
+/// the computer.
+#[cfg(feature = "test-support")]
+fn rule_is_in_the_tests_folder() -> bool {
+    #[cfg(target_os = "linux")]
+    return std::env::var_os("CK_TEST_SYSTEM_ROOT").is_some_and(|root| {
+        let uid = rustix::process::getuid().as_raw();
+        let path = subc_presence::polkit::action_path(uid);
+        let path = std::path::Path::new(&root).join(path.trim_start_matches('/'));
+        std::fs::read_to_string(path).is_ok_and(|text| text == rule_without_apostrophes(uid))
+    });
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// The computer that a test describes: `rule`, `old-rule`, `password`,
 /// `password-unknown`, `polkit` or several of them with `+`; anything else is
-/// ready.
+/// ready. `not-admin` beside them is an account that may not act as an administrator.
 #[cfg(feature = "test-support")]
 fn scripted(state: &str) -> Option<Missing> {
     let installed = *INSTALLED_FOR_TEST
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        || rule_is_in_the_tests_folder();
     let has = |word: &str| state.split('+').any(|part| part == word);
     let (rule, old) = (has("rule") && !installed, has("old-rule") && !installed);
     let mut missing = needed(
@@ -454,8 +604,8 @@ fn scripted(state: &str) -> Option<Missing> {
     Some(missing)
 }
 
-/// What a script reads after the commands, with an exit status of its own: it only
-/// got the commands, and nothing on the computer has changed.
+/// What a script reads after the command, with an exit status of its own: it only
+/// got the command, and nothing on the computer has changed.
 #[cfg(target_os = "linux")]
 const NOT_RUN: &str = "nothing has changed yet. Without a terminal, this command only prints what an administrator has to run. In a terminal, it asks for the administrator's password and does it.";
 
@@ -498,41 +648,33 @@ pub fn app_protection_state(app: bool) -> Protection {
     }
 }
 
-/// `ck setup operator-prompt` without a terminal: the complete policy and commands,
-/// and an error, so that nobody takes the printed commands for done. No password
-/// prompt or privileged mutation happens unseen. In a terminal, the command shows
-/// Setup's own page instead.
+/// `ck setup operator-prompt` without a terminal: one command on stdout and nothing
+/// else there, what it is for on stderr, and an error, so that nobody takes the printed
+/// command for done. No password prompt or privileged mutation happens unseen. In a
+/// terminal, the command shows Setup's own page instead.
 pub fn print_commands() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let missing = missing_for_the_command();
-        let rule = missing.as_ref().is_some_and(|missing| missing.rule);
         let app = app_protection::app_is_installed();
-        let protection = app_protection_state(app);
-        let needed = setup_steps::find();
-        if rule || protection == Protection::Off || needed.is_some() {
-            println!(
-                "# Run these commands as this user. sudo asks for the administrator's password."
-            );
-            if rule {
-                if missing.is_some_and(|missing| missing.password_unknown) {
-                    println!("# {PASSWORD_CONDITION}");
-                }
-                print!(
-                    "{}",
-                    administrator_script(rustix::process::getuid().as_raw(), false)
-                );
+        let work = Work {
+            rule: missing.as_ref().is_some_and(|missing| missing.rule),
+            app_protection: app_protection_state(app) == Protection::Off,
+            app,
+            step: setup_steps::find().map(|needed| needed.step),
+        };
+        if !work.is_empty() {
+            eprintln!("An administrator of this computer can copy this command and run it here, under any account.");
+            if work.rule && missing.is_some_and(|missing| missing.password_unknown) {
+                eprintln!("{PASSWORD_CONDITION}");
             }
-            if protection == Protection::Off {
-                println!("# {}\n# {APP_PROTECTION_EFFECT}", app_protection_why(app));
-                println!("{}", app_protection::administrator_command());
+            if work.app_protection {
+                eprintln!("{} {APP_PROTECTION_EFFECT}", app_protection_why(app));
             }
-            if let Some(Needed { step, .. }) = needed {
-                println!("# {}", limits_why());
-                for command in step.administrator_commands() {
-                    println!("{command}");
-                }
+            if work.step.is_some() {
+                eprintln!("{}", limits_why());
             }
+            println!("{}", command_for_an_administrator(work));
             return Err(io::Error::other(NOT_RUN));
         }
         for line in nothing_to_install() {
@@ -592,7 +734,7 @@ fn remove(uid: u32, interactive: bool) -> io::Result<()> {
     let rule = subc_presence::polkit::rule_state(uid) != RuleState::Missing;
     if !interactive && (rule || setting) {
         println!("# Run these commands as this user. sudo asks for the administrator's password.");
-        print!("{}", administrator_script(uid, true));
+        print!("{}", removal_command(uid));
         return Err(io::Error::other(NOT_RUN));
     }
     println!("Removing the Verify it's you policy needs administrator rights once. sudo may ask for your password.");
@@ -640,12 +782,13 @@ mod missing_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::super::app_protection::Changed;
+    use super::super::{app_protection::Changed, setup_steps::Needed};
     use super::*;
 
     #[test]
     fn only_a_closed_window_counts_as_not_now() {
-        let result = |administrator, code| administrator_result(administrator, "it", code, "");
+        let result =
+            |administrator, code| administrator_result(administrator, "it", code, "", |_| true);
         assert_eq!(result(Administrator::Window, Some(0)), Ok(()));
         assert_eq!(
             result(Administrator::Window, Some(126)),
@@ -662,6 +805,36 @@ mod tests {
                 result(administrator, code),
                 Err(InstallError::Failed(_))
             ));
+        }
+    }
+
+    /// Closing the window is "Not now" for everybody, because an administrator could
+    /// have sat there. What another failure means depends on the account.
+    #[test]
+    fn a_failure_is_final_for_an_account_that_is_no_administrator() {
+        for administrator in [Administrator::Window, Administrator::Terminal] {
+            let result = |code, may| administrator_result(administrator, "it", code, "", |_| may);
+            for code in [Some(1), Some(127), None] {
+                assert!(matches!(result(code, true), Err(InstallError::Failed(_))));
+                assert!(matches!(
+                    result(code, false),
+                    Err(InstallError::NeedsAdministrator(_))
+                ));
+            }
+            assert_eq!(result(Some(0), false), Ok(()));
+        }
+        assert_eq!(
+            administrator_result(Administrator::Window, "it", Some(126), "", |_| false),
+            Err(InstallError::Closed)
+        );
+        for (groups, administrator) in [
+            ("ada adm sudo", true),
+            ("ada wheel", true),
+            ("admin", true),
+            ("ada adm users sudoers", false),
+            ("", false),
+        ] {
+            assert_eq!(has_administrators_group(groups), administrator, "{groups}");
         }
     }
 
@@ -769,15 +942,113 @@ mod tests {
         );
     }
 
+    /// Every shell that this computer has runs the one command, twice each.
     #[test]
-    fn administrator_commands_touch_only_the_current_users_action() {
-        let install = administrator_script(1234, false);
-        assert!(install.contains(
-            "' sh '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy' <<"
-        ));
-        assert!(install.contains(&subc_presence::polkit::action_xml(1234)));
+    fn the_administrators_command_works_in_every_shell_and_twice() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        let mut runs = 0;
+        for shell in ["sh", "dash", "bash", "zsh", "fish"] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path();
+            let write = |path: &str, text: &str| {
+                let path = root.join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            write("bin/sudo", "#!/bin/sh\nexec \"$@\"\n");
+            write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+            write("etc/apparmor.d/other", "");
+            write(
+                "usr/share/apparmor/extra-profiles/bwrap-userns-restrict",
+                "rule\n",
+            );
+            // The list of packages is missing until `update` has run.
+            write(
+                "usr/bin/apt-get",
+                &format!(
+                    "#!/bin/sh\necho noise\nif [ \"$1\" = update ]; then touch '{0}/list'; exit; fi\n[ -e '{0}/list' ] || {{ echo 'E: Unable to locate package' >&2; exit 100; }}\n",
+                    root.display()
+                ),
+            );
+            write("usr/sbin/apparmor_parser", "#!/bin/sh\n");
+            let action = subc_presence::polkit::action_path(1234);
+            let action = root.join(action.trim_start_matches('/'));
+            fs::create_dir_all(action.parent().unwrap()).unwrap();
+            let work = Work {
+                rule: true,
+                app_protection: true,
+                app: false,
+                step: Some(Needed::sample("ID=ubuntu\nVERSION_ID=24.04").step),
+            };
+            let command = administrator_command(work, 1234, root);
+            assert_eq!(command.matches('\'').count(), 2, "{command}");
+            let path = format!("{}/bin:/usr/bin:/bin", root.display());
+            for _ in 0..2 {
+                let run = Command::new(shell)
+                    .args(["-c", &command])
+                    .env("PATH", &path)
+                    .env("HOME", root)
+                    .output();
+                let Ok(output) = run else { break };
+                runs += 1;
+                assert!(
+                    output.status.success() && output.stderr.is_empty(),
+                    "{shell}: {output:?}"
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    "Done. CortexKit can ask on this computer now.\n",
+                    "{shell}"
+                );
+                let rule = fs::read_to_string(&action).unwrap();
+                assert_eq!(
+                    rule.replace("&apos;", "'"),
+                    subc_presence::polkit::action_xml(1234)
+                );
+                let mode = fs::metadata(&action).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o644);
+                assert_eq!(fs::read_dir(action.parent().unwrap()).unwrap().count(), 1);
+                let text = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+                assert_eq!(text("proc/sys/kernel/yama/ptrace_scope"), "1\n");
+                assert!(text("etc/sysctl.d/60-cortexkit.conf")
+                    .ends_with("\nkernel.yama.ptrace_scope = 1\n"));
+                assert_eq!(text("etc/apparmor.d/bwrap-userns-restrict"), "rule\n");
+            }
+        }
+        assert!(runs >= 4, "sh and bash have to be there");
+    }
+
+    #[test]
+    fn the_command_changes_only_what_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let command = |work| administrator_command(work, 1234, folder.path());
+        let rule = command(Work {
+            rule: true,
+            ..Work::default()
+        });
+        assert!(rule.starts_with("sudo /bin/sh -c '\nset -e\n"));
+        assert!(
+            rule.contains("/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy\"\n")
+        );
+        assert!(!rule.contains("sysctl.d") && !rule.contains("apt-get"));
+        let setting = command(Work {
+            app_protection: true,
+            ..Work::default()
+        });
+        assert!(!setting.contains("polkit") && !setting.contains("can ask"));
+        // An administrator chose a stricter value in the meantime.
+        let value = folder.path().join("proc/sys/kernel/yama/ptrace_scope");
+        std::fs::create_dir_all(value.parent().unwrap()).unwrap();
+        std::fs::write(&value, "2\n").unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", &setting.replacen("sudo ", "", 1)])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(value).unwrap(), "2\n");
         assert_eq!(
-            administrator_script(1234, true),
+            removal_command(1234),
             "sudo rm -f -- '/usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u1234.policy' '/etc/sysctl.d/60-cortexkit.conf'\n"
         );
     }

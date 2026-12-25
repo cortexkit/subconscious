@@ -64,7 +64,7 @@ pub(super) fn is_there(path: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{administrator_command, root, script, SCRIPT};
+pub(super) use linux::{administrator_lines, root, script, SCRIPT};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -195,10 +195,22 @@ fi
         ]
     }
 
-    /// The same for a person or a script to paste: one line, which `sh`, `bash`,
-    /// `zsh` and `fish` read alike.
-    pub(in crate::setup) fn administrator_command() -> String {
-        format!("printf '%s\\n' '{COMMENT}' '{LINE}' | sudo tee {FILE} && sudo sysctl -p {FILE}")
+    /// The same as lines of a command that an administrator runs themselves. A value
+    /// that is stricter than ours stays.
+    pub(in crate::setup) fn administrator_lines(root: &Path) -> String {
+        format!(
+            r#"setting="{}"
+mkdir -p "${{setting%/*}}"
+cat >"$setting" <<"END_OF_SETTING"
+{COMMENT}
+{LINE}
+END_OF_SETTING
+value="{}"
+[ "$(cat "$value")" != 0 ] || echo 1 >"$value"
+"#,
+            under(root, FILE).display(),
+            under(root, VALUE).display()
+        )
     }
 
     #[cfg(test)]
@@ -385,18 +397,6 @@ fi
             let computer = Computer::with_value("0\n");
             computer.write(FILE, LINE);
             assert_eq!(after_change(computer.root()), Changed::StillOff);
-        }
-
-        #[test]
-        fn the_pasted_command_needs_nothing_that_fish_reads_differently() {
-            let command = administrator_command();
-            assert_eq!(command.lines().count(), 1);
-            assert!(!command.contains(['$', '"', '`', '(']));
-            // Each quoted word ends where it should.
-            assert_eq!(command.matches('\'').count(), 6);
-            assert!(
-                command.contains(" | sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p ")
-            );
         }
     }
 }

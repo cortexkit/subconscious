@@ -18,12 +18,12 @@ use subc_core::setup::{
     app_protection::{self, Changed, Protection},
     left_over::{sentence, without_protection, LeftOver, LIMITS, VERIFY, WITHOUT_LIMITS},
     operator_prompt::{
-        app_protection_result, app_protection_state, install, limits_why, missing,
-        missing_for_the_command, nothing_to_install, print_commands, uninstall, Administrator,
-        InstallError, Missing, Progress, Work, APP_PROTECTION_EFFECT, NO_APP_PROTECTION,
-        PASSWORD_CONDITION,
+        app_protection_result, app_protection_state, command_for_an_administrator, install,
+        limits_why, missing, missing_for_the_command, nothing_to_install, print_commands,
+        uninstall, Administrator, InstallError, Missing, Progress, Work, APP_PROTECTION_EFFECT,
+        NO_APP_PROTECTION, PASSWORD_CONDITION,
     },
-    presentation::{self, SetupEvent, SetupSession, SetupStream, StreamQuestion},
+    presentation::{self, command_block, SetupEvent, SetupSession, SetupStream, StreamQuestion},
     setup_steps::{self, Needed, Outcome, Proof},
     Component, CutOff, SetupOperation, SetupPlan, SetupRequest, Unfinished,
 };
@@ -39,6 +39,12 @@ const WAITING: &str = "Another program is installing something. Setup waits unti
 
 /// For a run that does only this part and finds nothing to do.
 const NOTHING_MISSING: &str = "Everything is set up here already.";
+/// For an account that can't do it. The command stands below the sentence, and in the
+/// app it is a member of its own.
+const NEEDS_ADMINISTRATOR: &str =
+    "Only an administrator of this computer can allow this. Ask one to run this command:";
+const NEEDS_ADMINISTRATOR_IN_THE_APP: &str =
+    "Only an administrator of this computer can allow this. Ask one to do it.";
 const NOT_SET_UP: &str = "CortexKit isn't set up yet. Finish setup, then try again.";
 /// How long a run waits until the service has looked again.
 const SERVICE_LOOKS_AGAIN: Duration = Duration::from_secs(4);
@@ -318,8 +324,15 @@ pub(super) async fn finish(session: &SetupSession, planned: Option<Planned>, may
     if session.stream().is_some() {
         in_the_app(session, &planned);
     } else {
-        for line in in_the_terminal(Some(session), &planned, may_ask).0 {
+        let result = in_the_terminal(Some(session), &planned, may_ask);
+        for line in result.lines {
             presentation::emit(SetupEvent::SummaryNote { line });
+        }
+        if let Some(command) = result.for_an_administrator {
+            presentation::emit(SetupEvent::SummaryCommand {
+                line: NEEDS_ADMINISTRATOR.into(),
+                command,
+            });
         }
     }
 }
@@ -351,11 +364,14 @@ pub(super) fn command(remove: bool, interactive: bool) -> io::Result<()> {
         }
         return Ok(());
     }
-    let (lines, worked) = in_the_terminal(None, &planned, true);
-    for line in lines {
+    let result = in_the_terminal(None, &planned, true);
+    for line in &result.lines {
         println!("{line}");
     }
-    if worked {
+    if let Some(command) = &result.for_an_administrator {
+        println!("{}", command_block(NEEDS_ADMINISTRATOR, command));
+    }
+    if result.worked {
         Ok(())
     } else {
         Err(io::Error::other("not everything is set up yet"))
@@ -439,7 +455,11 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
         ask_module: false,
         needed: None,
     };
-    in_the_terminal(Some(session), &planned, true).0.pop()
+    let mut result = in_the_terminal(Some(session), &planned, true);
+    match result.for_an_administrator {
+        Some(command) => Some(command_block(NEEDS_ADMINISTRATOR, &command)),
+        None => result.lines.pop(),
+    }
 }
 
 /// Returns whether the administrator allowed it.
@@ -492,6 +512,14 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
             }
             Err(InstallError::Closed) => {
                 not_now();
+                return false;
+            }
+            Err(InstallError::NeedsAdministrator(error)) => {
+                presentation::log(format!("{VERIFY}: {error}"));
+                stream.operator_prompt_needs_administrator(
+                    NEEDS_ADMINISTRATOR_IN_THE_APP,
+                    &command_for_an_administrator(work),
+                );
                 return false;
             }
             Err(InstallError::Failed(error)) => {
@@ -662,15 +690,28 @@ fn app_sentence(missing: &Missing) -> String {
     }
 }
 
-/// Returns the lines for the run's summary, one for each thing, and whether
-/// everything that the person wanted worked. Without a session, the terminal has no
-/// other output.
+/// What the run says at its end in the terminal.
+struct InTheTerminal {
+    /// One for each thing.
+    lines: Vec<String>,
+    /// This account can't do it, and an administrator can run this.
+    for_an_administrator: Option<String>,
+    /// Everything that the person wanted worked.
+    worked: bool,
+}
+
+/// Without a session, the terminal has no other output.
 fn in_the_terminal(
     session: Option<&SetupSession>,
     planned: &Planned,
     may_ask: bool,
-) -> (Vec<String>, bool) {
+) -> InTheTerminal {
     let work = planned.work();
+    let end = |lines, worked| InTheTerminal {
+        lines,
+        for_an_administrator: None,
+        worked,
+    };
     let mut lines = Vec::new();
     if let Some(prompt) = planned.prompt.as_ref().filter(|missing| !missing.rule) {
         lines.push(format!("{VERIFY}: {}", prompt.prompt.message));
@@ -679,7 +720,7 @@ fn in_the_terminal(
         lines.push(format!("Alfonso: {NO_APP_PROTECTION}"));
     }
     if work.is_empty() {
-        return (lines, true);
+        return end(lines, true);
     }
     let later = |mut lines: Vec<String>, why: &str| {
         let how = format!(
@@ -701,12 +742,12 @@ fn in_the_terminal(
         lines
     };
     if !may_ask {
-        return (later(lines, "not set up yet"), true);
+        return end(later(lines, "not set up yet"), true);
     }
     let columns = terminal_size::terminal_size().map_or(100, |(width, _)| width.0);
     let answer = super::ask_on_terminal(session, &question(planned, Some(columns.into())));
     if answer != Some(0) {
-        return (later(lines, "not set up"), true);
+        return end(later(lines, "not set up"), true);
     }
     let run = || {
         println!("Linux asks for your password, so that {}.", purpose(work));
@@ -742,6 +783,14 @@ fn in_the_terminal(
     };
     let outcome = match installed {
         Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(InstallError::NeedsAdministrator(error))) => {
+            presentation::log(format!("{VERIFY}: {error}"));
+            return InTheTerminal {
+                lines,
+                for_an_administrator: Some(command_for_an_administrator(work)),
+                worked: false,
+            };
+        }
         Ok(Err(error)) => Err(error.to_string()),
         Err(error) => Err(error.to_string()),
     };
@@ -750,7 +799,7 @@ fn in_the_terminal(
         Err(error) => {
             presentation::log(format!("{VERIFY}: {error}"));
             let why = "not set up, because Linux didn't allow it";
-            return (later(lines, why), false);
+            return end(later(lines, why), false);
         }
     };
     let mut worked = true;
@@ -782,7 +831,7 @@ fn in_the_terminal(
             problem.as_deref().unwrap_or("set up")
         ));
     }
-    (lines, worked)
+    end(lines, worked)
 }
 
 #[cfg(test)]

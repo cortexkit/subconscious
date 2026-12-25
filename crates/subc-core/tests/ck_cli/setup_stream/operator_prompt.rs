@@ -334,6 +334,43 @@ mod alone {
         assert!(!asked.iter().any(|op| op == "server.describe"), "{asked:?}");
     }
 
+    /// The three ways in which it doesn't work differ in what the person can do next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_that_is_no_administrator_gets_the_command_for_one() {
+        let fixture = installed("operator-prompt-alone-not-admin");
+        let service = service("alone-not-admin", 0).await;
+        let refused = "pkexec failed (exit status: 127)";
+        let lines = follow(
+            command(&fixture, &service, "rule+not-admin", refused),
+            Some(0),
+            Some("operator-prompt-alone-needs-administrator"),
+        );
+        assert_eq!(states(&lines), ["working", "limited"]);
+        let is_part = |line: &&Value| line["type"] == "part";
+        let part = lines.iter().rfind(is_part).unwrap();
+        assert_eq!(part["reason"], "needs_administrator");
+        assert_eq!(
+            part["text"],
+            "Only an administrator of this computer can allow this. Ask one to do it."
+        );
+        let wanted = part["command"].as_str().unwrap();
+        assert!(wanted.starts_with("sudo /bin/sh -c '\n"), "{wanted}");
+        assert!(wanted.ends_with("computer now.\"\n'"), "{wanted}");
+
+        // Somebody else could have typed a password into the window, so closing it is
+        // "Not now". An administrator who mistyped can try again.
+        for (state, window, end) in [
+            ("rule+not-admin", "closed", "not_now"),
+            ("rule", "closed", "not_now"),
+            ("rule", refused, "limited"),
+        ] {
+            let lines = follow(command(&fixture, &service, state, window), Some(0), None);
+            let part = lines.iter().rfind(is_part).unwrap();
+            assert_eq!(part["state"], end, "{state}, {window}");
+            assert!(part.get("command").is_none() && part.get("reason").is_none());
+        }
+    }
+
     /// `follow` expects the exit code 0.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_limit_is_no_error() {
@@ -659,17 +696,21 @@ mod alfonso {
                 .command("ready", "must not run", args)
                 .output()
                 .unwrap();
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            (output.status.code(), words)
+            let words = |bytes: &[u8]| {
+                let text = String::from_utf8_lossy(bytes);
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            };
+            let said = [words(&output.stdout), words(&output.stderr)];
+            (output.status.code(), said)
         };
-        let (code, text) = run(&["setup", "--yes"]);
+        let (code, [text, _]) = run(&["setup", "--yes"]);
         assert_eq!(code, Some(0), "{text}");
         assert!(text.contains("Saved keys: Your Fonsos' commands can't use your saved keys. Do it later with `ck setup operator-prompt`."), "{text}");
-        let (code, text) = run(&["setup", "operator-prompt"]);
+        let (code, [text, why]) = run(&["setup", "operator-prompt"]);
         assert_eq!(code, Some(1), "{text}");
-        assert!(text.contains("# Other programs on this computer may look into a running one. Until that's off, your Fonsos' commands can't use your saved keys. #"), "{text}");
-        assert!(text.contains("| sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p /etc/sysctl.d/60-cortexkit.conf"), "{text}");
+        assert!(why.contains("Other programs on this computer may look into a running one. Until that's off, your Fonsos' commands can't use your saved keys."), "{why}");
+        assert!(text.starts_with("sudo /bin/sh -c '"), "{text}");
+        assert!(text.contains("/etc/sysctl.d/60-cortexkit.conf\""), "{text}");
         assert_eq!(computer.value(), "0\n");
     }
 
@@ -687,11 +728,9 @@ mod alfonso {
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(1), "{text}");
-        assert!(text.contains("| sudo tee /etc/sysctl.d/60-cortexkit.conf && sudo sysctl -p /etc/sysctl.d/60-cortexkit.conf\n"), "{text}");
-        assert!(
-            text.contains("# Afterwards a debugger needs `sudo`"),
-            "{text}"
-        );
+        assert!(text.contains("/etc/sysctl.d/60-cortexkit.conf\""), "{text}");
+        let why = String::from_utf8_lossy(&output.stderr);
+        assert!(why.contains("Afterwards a debugger needs `sudo`"), "{why}");
         assert!(!computer.path(FILE).exists());
     }
 
@@ -933,6 +972,102 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         assert!(!computer.path(RULE).exists());
     }
 
+    /// An administrator runs what the person got, under another account and without any
+    /// file of this one. Then nothing is missing any more.
+    #[test]
+    fn the_printed_command_does_everything_that_is_missing() {
+        let computer = Computer::new("operator-prompt-for-an-administrator", UBUNTU, STEP);
+        computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+        fs::create_dir_all(computer.path("usr/share/polkit-1/actions")).unwrap();
+        let state = "rule+not-admin";
+        let args = ["setup", "operator-prompt"];
+        let output = computer
+            .command(state, "must not run", &args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        // Only the command is on stdout, so that nothing else is copied with it.
+        let printed = String::from_utf8(output.stdout).unwrap();
+        assert!(printed.starts_with("sudo /bin/sh -c '\n"), "{printed}");
+        assert!(printed.ends_with("computer now.\"\n'\n"), "{printed}");
+
+        // The stream and the terminal have the same one.
+        let stream = follow(
+            computer.command(state, "failed", &["setup", "operator-prompt", "--stream"]),
+            Some(0),
+            None,
+        );
+        let part = stream.iter().rfind(|line| line["type"] == "part").unwrap();
+        assert_eq!(part["command"], printed.trim_end());
+        let (code, shown) = vault_password::in_terminal(
+            &computer.command(state, "failed", &args),
+            &[("Choose an answer [1]:", "1\n")],
+        );
+        assert_eq!(code, 1, "{shown}");
+        let shown = shown.replace('\r', "");
+        assert!(
+            shown.contains(&format!(
+                "\nOnly an administrator of this computer can allow this. Ask one to run this command:\n\n{printed}\n"
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("Do it later"), "{shown}");
+
+        computer.program("administrator/sudo", "exec \"$@\"");
+        let output = Command::new("bash")
+            .args(["-c", &printed])
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", computer.path("administrator").display()),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            text(&output.stdout),
+            "Done. CortexKit can ask on this computer now.\n"
+        );
+        let output = computer
+            .command(state, "must not run", &args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(text(&output.stdout).contains("is already set up"));
+        let next = follow(
+            computer.command(
+                state,
+                "must not run",
+                &["setup", "operator-prompt", "--stream"],
+            ),
+            None,
+            None,
+        );
+        assert_eq!(planned(&next)[0]["action"], "keep");
+        assert!(asked(&next).is_empty());
+    }
+
+    /// In a terminal, a wrong password leaves the way open.
+    #[test]
+    fn an_administrator_who_mistypes_can_do_it_later() {
+        let computer = Computer::new("operator-prompt-mistyped", DEBIAN, "");
+        let (code, shown) = vault_password::in_terminal(
+            &computer.command(
+                "rule",
+                "sudo failed (exit status: 1)",
+                &["setup", "operator-prompt"],
+            ),
+            &[("Choose an answer [1]:", "1\n")],
+        );
+        assert_eq!(code, 1, "{shown}");
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words.contains("Verify it's you: not set up, because Linux didn't allow it. Do it later with `ck setup operator-prompt`."),
+            "{shown}"
+        );
+        assert!(!words.contains("Only an administrator of this"), "{shown}");
+    }
+
     /// The package manager says that everything went well. The module's doctor
     /// doesn't, and only that counts.
     #[test]
@@ -1030,12 +1165,13 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         assert!(unwrapped.contains("Do it later with `ck setup operator-prompt`."));
         let (code, text) = computer.run(&["setup", "operator-prompt"]);
         assert_eq!(code, Some(1), "{text}");
-        for command in [
-            "sudo apt-get install -y bubblewrap apparmor-profiles\n",
-            "sudo cp -n /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/\n",
-            "sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict\n",
+        for part in [
+            "usr/bin/apt-get\"\n",
+            "install -y --no-remove bubblewrap apparmor-profiles ",
+            "usr/share/apparmor/extra-profiles/bwrap-userns-restrict\" \"$limits\"\n",
+            "usr/sbin/apparmor_parser\" -r \"$limits\"\n",
         ] {
-            assert!(text.contains(command), "{text}");
+            assert!(text.contains(part), "{text}");
         }
         assert_eq!(computer.log(), "");
     }

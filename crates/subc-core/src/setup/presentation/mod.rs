@@ -10,7 +10,7 @@ mod stream;
 mod waiting;
 
 #[doc(hidden)]
-pub use render::{ask_model_download, ask_paragraph_question, ask_password};
+pub use render::{ask_model_download, ask_paragraph_question, ask_password, command_block};
 pub(crate) use render::{command_output, diagnostic};
 #[doc(hidden)]
 pub use render::{model_download_progress_text, rough_size};
@@ -132,6 +132,9 @@ pub enum SetupEvent {
     Notice { line: String },
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
+    /// A sentence in the terminal's closing summary, and the command that it announces.
+    /// A person copies the command whole, so it must not be wrapped.
+    SummaryCommand { line: String, command: String },
     /// A step that is no part of the plan failed. The summary notes say which; the
     /// closing line must not say "Done.".
     Unfinished,

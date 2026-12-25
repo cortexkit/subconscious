@@ -311,6 +311,20 @@ impl SetupStream {
         stream.event("part", fields);
     }
 
+    /// This account can't do the last part, and `command` is what an administrator runs.
+    /// It goes out unchanged, because a person copies it whole.
+    pub fn operator_prompt_needs_administrator(&self, text: &str, command: &str) {
+        let mut stream = self.state();
+        stream.log(&format!("{OPERATOR_PROMPT}: limited: {text}"));
+        stream.event(
+            "part",
+            json!({
+                "component": OPERATOR_PROMPT, "state": "limited", "text": plain(text, 500),
+                "reason": "needs_administrator", "command": command,
+            }),
+        );
+    }
+
     pub fn start(&self, version: Option<&str>) {
         self.state().start(version);
     }
@@ -794,6 +808,7 @@ impl State {
             }
             | SetupEvent::Notice { line }
             | SetupEvent::SummaryNote { line }
+            | SetupEvent::SummaryCommand { line, .. }
             | SetupEvent::StreamNote { line, .. }
             | SetupEvent::Log { line } => self.log(line),
             SetupEvent::Part { component, state }
@@ -853,7 +868,9 @@ impl State {
             SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
             SetupEvent::SummaryNote { line } => self.note("text", &line, &[]),
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines),
-            SetupEvent::Log { .. } | SetupEvent::Unfinished => {}
+            // The terminal's own. The app has `command` in the part's line.
+            SetupEvent::SummaryCommand { .. } | SetupEvent::Log { .. } | SetupEvent::Unfinished => {
+            }
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::SettingsProtection { on, reason, .. } => {
                 let mut member = json!({"state": if on { "on" } else { "off" }});

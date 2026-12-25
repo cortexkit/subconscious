@@ -956,7 +956,7 @@ refresh; `ck setup` is the explicit reconciliation path in that case.
 ## Update checks
 
 Only a user-invoked `ck` process may use or refresh the 24-hour update metadata
-cache. The daemon never checks for updates or contacts release infrastructure.
+cache. The daemon runs its own check every ten minutes and installs nothing.
 
 Bare `ck` starts cache refresh asynchronously and has a hard 800 ms refresh
 budget. On cache expiry, timeout, offline release infrastructure, or rate

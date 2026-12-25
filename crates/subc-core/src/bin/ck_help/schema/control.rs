@@ -83,7 +83,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("module profile", "<id>", "sample one module's process", true, [
         value("--seconds", "seconds", "sample for 1 to 10 seconds (default: 1)"),
     ]),
-    command!("module logs", "[<id>]", "show retained logs for one module or the whole stack", true, [
+    command!("module logs", "[<id>]", "show one module's retained logs, or list all log files", true, [
         flag("-f", "follow new events"), LINES,
         value("--since", "duration", "show recent events (for example 10m or 2h)"),
         value("--tag", "tag", "show one canonical tag"),

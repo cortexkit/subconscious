@@ -2901,9 +2901,9 @@ fn server_describe_default_build_advertises_no_config_capability() {
 }
 
 #[test]
-fn server_describe_announces_hub_commands_to_clients_only() {
-    // The capability describes the `ck` installed with this daemon, which apps
-    // check before naming a `ck hub` command; modules have no use for it.
+fn server_describe_announces_cks_commands_to_clients_only() {
+    // These capabilities describe the `ck` installed with this daemon, which apps
+    // check before naming or starting its commands; modules have no use for them.
     let handler = ControlHandler::new(Arc::new(Registry::default()));
     let request = Frame::build(
         FrameType::Request,
@@ -2919,16 +2919,16 @@ fn server_describe_announces_hub_commands_to_clients_only() {
     let capabilities = response["capabilities"]
         .as_array()
         .expect("capability array");
-    assert!(
-        capabilities
+    for command in ["hub-commands/v1", "operator-prompt-setup/v1"] {
+        assert!(
+            capabilities.iter().any(|capability| capability == command),
+            "{capabilities:?}"
+        );
+        assert!(!handler
+            .subc_capabilities
             .iter()
-            .any(|capability| capability == "hub-commands/v1"),
-        "{capabilities:?}"
-    );
-    assert!(!handler
-        .subc_capabilities
-        .iter()
-        .any(|capability| capability == "hub-commands/v1"));
+            .any(|capability| capability == command));
+    }
 }
 
 #[test]

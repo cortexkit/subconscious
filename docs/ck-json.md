@@ -1160,7 +1160,9 @@ that is null only when setup refused before it opened a log.
 from above alone, on an installation that is already there. An app offers it where a
 person meets the gap: when [`server.describe`](control-plane.md#can-the-person-confirm-here)
 says `setup_required`, or when `unfinished` of [`ck stack status`](#ckstackstatusv1) has an
-entry with the component `operator_prompt` and `in_setup: true`.
+entry with the component `operator_prompt` and `in_setup: true`. An app looks for
+`operator-prompt-setup/v1` in `server.describe.capabilities`; without it, this `ck`
+doesn't have the command.
 
 ```text
 start (mode operator_prompt), plan, question, part, prompt, prompt_end, part, summary, end

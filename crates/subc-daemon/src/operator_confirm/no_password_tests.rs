@@ -159,3 +159,39 @@ async fn server_describe_and_questions_read_the_same_state() {
         .remove(0);
     assert_eq!(body(&reply)["operator_prompt"]["state"], "password_missing");
 }
+
+/// Setup installs the rule while the service runs. Nothing is restarted, and nobody
+/// has to ask a question first.
+#[tokio::test(start_paused = true)]
+async fn server_describe_sees_a_rule_that_was_installed_meanwhile() {
+    let f = Fixture::new(
+        Arc::new(Immediate(ProviderResult::Approved)),
+        OperatorLimits::default(),
+    );
+    let state = Arc::new(Mutex::new(OperatorPrompt::rule_missing()));
+    let source = Arc::clone(&state);
+    computer(&f, move || source.lock().unwrap().clone());
+    let (client, _rx) = ctx_fn(800);
+    let mut seen = Vec::new();
+    for corr in 1..=3 {
+        let describe = frame(
+            FrameType::Request,
+            corr,
+            serde_json::json!({"op": "server.describe"}),
+        );
+        let reply = f
+            .handler
+            .handle_control_frame(&client, describe)
+            .await
+            .unwrap()
+            .remove(0);
+        seen.push(body(&reply)["operator_prompt"]["state"].clone());
+        if corr == 1 {
+            *state.lock().unwrap() = OperatorPrompt::ready();
+        } else {
+            tokio::time::advance(Duration::from_secs(2)).await;
+        }
+    }
+    // The second look comes at once and gets the kept answer.
+    assert_eq!(seen, ["setup_required", "setup_required", "ready"]);
+}

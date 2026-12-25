@@ -13,6 +13,9 @@ pub(super) const CAP_ADMISSION_FACTS_RELAY: &str = "admission_facts_relay_v1";
 /// that tells the person to run one of those commands checks this first,
 /// because it can't ask the installed `ck` itself.
 pub(super) const CAP_HUB_COMMANDS: &str = "hub-commands/v1";
+/// Announced to clients only, for the same reason: that `ck` has
+/// `ck setup operator-prompt --stream`, which an app starts from a button.
+pub(super) const CAP_OPERATOR_PROMPT_SETUP: &str = "operator-prompt-setup/v1";
 
 impl ControlHandler {
     pub(crate) fn with_disk_status(mut self, status: crate::disk_monitor::StatusReceiver) -> Self {

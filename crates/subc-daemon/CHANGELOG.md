@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.73.2
+
+- `server.describe` lists `operator-prompt-setup/v1` on every system: the `ck` installed with this service has `ck setup operator-prompt --stream`, with which an app sets up "Verify it's you", the setting for saved keys, and bubblewrap. Modules don't get it in `HELLO_ACK`.
+
 ## 0.73.1
 
 - Settings protection can go on where the MCP gateway runs, which is on every standard installation. The service waited for a proof that the gateway runs from its program file, and never made one for a program that runs the code of others. It still doesn't count as one of CortexKit's own.

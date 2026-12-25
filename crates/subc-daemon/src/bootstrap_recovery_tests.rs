@@ -1649,7 +1649,7 @@ async fn config_recovery_spawned_invalid_files_and_denied_key_refuse_without_wri
 }
 
 #[tokio::test]
-async fn config_recovery_spawned_pending_anchor_at_start_serves_recovery() {
+async fn config_recovery_spawned_pending_anchor_at_start_serves_approved_settings() {
     let _serial = DAEMONS.lock().await;
     let rig = Rig::new(true);
     rig.seed();
@@ -1663,8 +1663,8 @@ async fn config_recovery_spawned_pending_anchor_at_start_serves_recovery() {
         "{}",
         std::fs::read_to_string(rig.dir.join("publish-unanchored.err")).unwrap()
     );
-    // The anchor retry at start fails as well: the daemon must still serve,
-    // in recovery, instead of exiting with the operator locked out.
+    // The anchor retry at start fails as well: the daemon must still serve its
+    // approved settings, and say that they aren't anchored yet.
     let mut command = rig.command("daemon");
     command.env("RECOVERY_ANCHOR_FAIL", "1");
     let mut daemon = Process(command.spawn().unwrap());
@@ -1682,7 +1682,7 @@ async fn config_recovery_spawned_pending_anchor_at_start_serves_recovery() {
     .unwrap();
     let mut client = rig.local().await;
     let status = rpc(&mut client, json!({"op":"config.status"})).await;
-    assert_eq!(status["status"]["state"], "store_unverified", "{status}");
+    assert_eq!(status["status"]["state"], "stamped", "{status}");
     assert!(
         status.to_string().to_lowercase().contains("anchor"),
         "{status}"

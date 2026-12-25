@@ -3625,7 +3625,7 @@ mod tests {
     }
 
     #[test]
-    fn config_stamped_boot_enters_recovery_when_anchor_retry_fails_at_start() {
+    fn config_stamped_boot_goes_on_when_anchor_retry_fails_at_start() {
         use crate::config_store::{CommitKind, ConfigStore, StoreRoot, StoreState, TestStoreKey};
         let scratch = unique_temp_dir("stamped-boot-anchor-pending");
         let root = scratch.join("store");
@@ -3641,6 +3641,7 @@ mod tests {
         approve_port(&mut store, CommitKind::Stamp, 41001);
         // Crash between publication and anchor: the bytes are renamed into
         // place but the anchor never catches up, and keeps failing at start.
+        // The store is proven all the same, so its settings count.
         key.fail_anchor(true);
         assert!(store
             .commit_generation(
@@ -3656,13 +3657,11 @@ mod tests {
         assert_eq!(status.state, StoreState::Stamped);
         assert!(status.anchor_pending);
         let config = stamped_boot(&scratch, &mut store);
-        assert_eq!(config.port, DEFAULT_SUBC_PORT);
-        assert!(config.configured_modules.is_empty());
-        assert!(
-            config.configuration_unavailable,
-            "an empty list in recovery must not read as a daemon without modules"
-        );
-        assert_eq!(store.status().state, StoreState::StoreUnverified);
+        assert_eq!(config.port, 41001);
+        assert!(!config.configuration_unavailable);
+        let status = store.status();
+        assert_eq!(status.state, StoreState::Stamped);
+        assert!(status.anchor_pending);
     }
 
     #[test]

@@ -19,6 +19,7 @@
 - On Linux, ordinary settings changes in Alfonso no longer ask where they don't ask on a Mac: a change that only makes a rule stricter, or one of an ordinary setting. Dangerous changes still ask. This holds for a released Alfonso, never for a test build.
 - On Linux, questions say "requested by Alfonso" when Alfonso asked. They said "a local program". Actions that Alfonso may do without a question on a Mac, such as restarting a module, no longer ask on Linux either, unless your settings want a question each time.
 - After a power loss in the middle of an update, the service reports that update as cut off, with the time when it began. When its first lines were lost with the power, it named the update before it.
+- With Settings protection on, the service starts with its approved settings also when the power went out in the middle of an approval and the system's keychain refuses for a moment at the next start. Until now it started without any module. It delivers nothing new until the keychain has taken the new approval.
 - `SuperviseError::ConfigDeliveryDeferred` also carries the reason why the module has to wait.
 
 ## 0.74.0

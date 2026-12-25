@@ -2,6 +2,7 @@
 
 ## 0.73.0
 
+- On macOS, a module that comes as an app of its own is recognised as CortexKit's, and starts with Settings protection on.
 - Changed settings files get one card for everything that waits, 30 seconds after the last change in any file and at the latest 5 minutes after the first one. A change in another file while a card is out leaves that card alone; after two quiet minutes a new card with everything takes its place.
 - A card for changed settings files waits until somebody answers, if the paired-device service can keep it (`consent.waits/v1`). It is only taken away when its change no longer waits, and an update of the service doesn't wait for it. Before, a card ended after five minutes and the change was never asked about again.
 - When an agent applies a settings change while settings protection is on, nobody is asked "Verify it's you". The change goes into the settings file, unapproved, and the person gets the card. An agent can't turn settings protection on or off or go back to earlier settings (`person_only`). A `ck` that the Alfonso app starts is the person's and asks at once, as before.

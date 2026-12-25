@@ -10,6 +10,12 @@ use std::ops::Range;
 pub(super) mod witness;
 const LIMIT: usize = 16 * 1024 * 1024;
 const SLICES: usize = 8;
+/// The slots for the `Info.plist` and the list of resources of an app (cdInfoSlot and
+/// cdResourceDirSlot in Security's codedirectory.h). Both files lie beside the program
+/// in its app, so there is nothing in the program to compare their hashes with. The
+/// hashes themselves are part of the code directory, and with it of its own hash.
+const OUTSIDE_THE_PROGRAM: [usize; 2] = [1, 3];
+
 fn bad() -> SignatureError {
     SignatureError::Parse
 }
@@ -347,7 +353,7 @@ impl Directory {
             let expected = &bytes[start..start + size];
             if let Some(blob) = blobs.get(&(slot as u32)) {
                 valid &= super::hash_bytes(blob, kind)?.get(..size) == Some(expected);
-            } else {
+            } else if !OUTSIDE_THE_PROGRAM.contains(&slot) {
                 valid &= expected.iter().all(|byte| *byte == 0);
             }
         }
@@ -760,11 +766,43 @@ mod tests {
             FileSignature::Invalid,
             "changed requirements blob"
         );
+        // The main program of an app has the hash of its `Info.plist`.
         bytes[176] = 1;
-        assert_eq!(
-            parse(&bytes, 13).unwrap(),
-            FileSignature::Invalid,
-            "nonzero hash for absent Info.plist slot"
+        assert!(
+            matches!(parse(&bytes, 13).unwrap(), FileSignature::Signed(hashes) if hashes.len() == 1)
         );
+    }
+
+    #[test]
+    fn content_binding_accepts_the_two_hashes_of_an_apps_files_and_no_other_without_its_blob() {
+        // A code directory with six special slots and no blob for any of them.
+        let original = signed();
+        let with_hash_in = |slot: usize| {
+            let first = 52;
+            let slots = first + 6 * 32;
+            let length = slots + 32;
+            let mut directory = original[84..136].to_vec();
+            directory.resize(slots, 0);
+            directory[slots - slot * 32] = 1;
+            directory[4..8].copy_from_slice(&u32::try_from(length).unwrap().to_be_bytes());
+            directory[16..20].copy_from_slice(&u32::try_from(slots).unwrap().to_be_bytes());
+            directory[24..28].copy_from_slice(&6u32.to_be_bytes());
+            let mut bytes = original[..84].to_vec();
+            let signature = u32::try_from(20 + length).unwrap();
+            bytes[44..48].copy_from_slice(&signature.to_le_bytes());
+            bytes[68..72].copy_from_slice(&signature.to_be_bytes());
+            directory.extend_from_slice(&super::super::hash_bytes(&bytes[..64], 2).unwrap());
+            bytes.extend(directory);
+            bytes
+        };
+        for slot in 1..=6 {
+            let expected = matches!(slot, 1 | 3);
+            let parsed = parse(&with_hash_in(slot), 9).unwrap();
+            assert_eq!(
+                matches!(parsed, FileSignature::Signed(_)),
+                expected,
+                "slot {slot}: {parsed:?}"
+            );
+        }
     }
 }

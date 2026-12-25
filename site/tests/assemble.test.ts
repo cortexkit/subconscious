@@ -179,6 +179,7 @@ test("a module's short address leads to its page, except the one with a site of 
   assert.ok(lines.includes('/aft /modules/aft 302'));
   assert.ok(lines.includes('/aft/ /modules/aft 302'));
   assert.ok(!lines.some((line) => line.includes('magic-context')));
+  assert.ok(lines.includes('/modules/ /how-it-works/modules-and-daemon 302'));
 });
 
 test('assembly selects the newest eligible release carrying both assets', async (t) => {

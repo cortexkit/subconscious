@@ -3,6 +3,7 @@
 ## 0.1.8
 
 - The message server writes far less to the disk while messages flow. It saves how far each reader has read once a second instead of ten times. After a crash, a reader can get the messages of the last second a second time, where it was a tenth of a second; none is lost. A normal stop still saves everything.
+- An idle computer is woken less often: the message server looks at its own state once a second, not ten times. A lost or a new link to the hub shows up to a second later in `ck health`, where it was a tenth of a second.
 
 ## 0.1.7
 

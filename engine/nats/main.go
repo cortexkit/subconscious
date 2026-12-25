@@ -16,6 +16,10 @@ import (
 const version = "0.1.8"
 const patchID = "reload-signaturecb-1+consumer-flush-1"
 
+// How often the status is looked at, which wakes an idle computer each time. It is also
+// how late a lost or a new link shows. NATS tries a lost link again only after a second.
+const statusPeriod = time.Second
+
 type terminal struct {
 	code    int
 	timeout time.Duration
@@ -221,7 +225,7 @@ func serve(config string, srv *server.Server, jetstream bool, initial *message, 
 	}
 	var lastStatus string
 	lastSent := time.Time{}
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(statusPeriod)
 	defer ticker.Stop()
 	publish := func() error {
 		status := tracker.status(srv, jetstream, remotes)

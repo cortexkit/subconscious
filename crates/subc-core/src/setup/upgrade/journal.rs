@@ -398,7 +398,12 @@ impl SystemUpgradeBackend {
             )?;
         }
         if target.is_daemon() {
-            if self.core_cut.nats.is_some() {
+            if self
+                .core_cut
+                .nats
+                .as_ref()
+                .is_some_and(|nats| nats.needs_rewrite())
+            {
                 self.before_settings_line();
             }
             if let Some(nats) = self.core_cut.nats.as_mut() {

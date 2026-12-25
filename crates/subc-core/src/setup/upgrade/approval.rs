@@ -26,6 +26,12 @@ type Ask = dyn Fn(
 pub(super) struct Approval {
     groups: Vec<Asked>,
     pub(super) own_lines: settings_lines::OwnLines,
+    /// Whether settings protection is on, as the service said when it was asked
+    /// about the programs.
+    protected: bool,
+    /// Whether changes waited for the person before this update replaced
+    /// anything. `None` if nobody looked.
+    pub(super) others_waited: Option<bool>,
     /// Programs that were unpacked for the question and have their turn later.
     waiting: Vec<Prefetched>,
     /// Replaced in tests that have no service.
@@ -44,6 +50,8 @@ impl Default for Approval {
         Self {
             groups: Vec::new(),
             own_lines: Default::default(),
+            protected: false,
+            others_waited: None,
             waiting: Vec::new(),
             ask: Box::new(owner_control::program_check),
         }
@@ -74,7 +82,11 @@ impl SystemUpgradeBackend {
                 reason,
                 report: UpgradeExecutionReport::default(),
             })
-        })
+        })?;
+        if self.approval.protected {
+            self.look_what_waits();
+        }
+        Ok(())
     }
 
     /// Whether this update leaves something out that it won't ask about again.
@@ -167,7 +179,10 @@ impl SystemUpgradeBackend {
         let connection = self.subc.clone();
         // Without settings protection, nothing has to be unpacked before its turn.
         let from_disk = match (self.approval.ask)(connection.as_deref(), Vec::new()) {
-            Ok((true, _)) => None,
+            Ok((true, _)) => {
+                self.approval.protected = true;
+                None
+            }
             Ok((false, _)) | Err(ProgramCheckError::Unknown) => {
                 for at in open {
                     self.approval.groups[at].refused = None;

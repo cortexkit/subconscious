@@ -1658,6 +1658,10 @@ async fn a_module_update_that_adds_a_setting() {
 async fn updates_of_the_message_bus_and_ck() {
     let bus = ["ckbus", "nats-server", "nats-hub"];
     let rig = Rig::new(&Extra::default());
+    // The update adds this line again, after it has replaced other programs.
+    rig.edit_settings(|modules| {
+        modules["aft"].as_object_mut().unwrap().remove("reserved");
+    });
     rig.start().await;
     rig.stamp().await;
     // `ck upgrade` takes a new message server only with its engine and the
@@ -1671,14 +1675,19 @@ async fn updates_of_the_message_bus_and_ck() {
         release("ck-nats-engine", "0.2.0", engine),
         update("ck-nats-server", "0.2.0", "none"),
         update("ck-bus", "0.2.0", "none"),
+        update("ck-aft", "1.1.0", "none"),
     ]);
     rig.ck(&["upgrade", "--check"]);
     let (exit, text) = rig.ck(&["upgrade"]);
     assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains("wait for your approval"), "{text}");
     for module in bus {
         assert_serves(&rig.facts(module).await, "0.2.0");
     }
-    assert_serves(&rig.facts("aft").await, "1.0.0");
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+    let settings: Value = serde_json::from_slice(&fs::read(rig.settings()).unwrap()).unwrap();
+    assert_eq!(settings["modules"]["aft"]["reserved"], true);
+    rig.nothing_waits().await;
     look(&rig);
     drop(rig);
 

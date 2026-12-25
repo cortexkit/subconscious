@@ -1,6 +1,7 @@
 //! `settle_before_forks` against a real fork beside the notification library's
 //! first use. Each try needs a new process, so this program starts itself.
 #![cfg(target_os = "macos")]
+#![allow(unsafe_code)]
 
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;

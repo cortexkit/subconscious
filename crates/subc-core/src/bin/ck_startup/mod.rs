@@ -129,6 +129,19 @@ pub(super) fn or_not_set_up(error: CkError, json: bool, subc: Option<&Path>) -> 
     }
 }
 
+/// The same for a command that answers something without a connection, too: only the
+/// missing installation ends it.
+pub(super) fn unless_not_set_up<T>(
+    connected: Result<T, CkError>,
+    json: bool,
+    subc: Option<&Path>,
+) -> Result<Result<T, CkError>, CkError> {
+    match connected.map_err(|error| or_not_set_up(error, json, subc)) {
+        Err(missing @ CkError::NotSetUp { .. }) => Err(missing),
+        connected => Ok(connected),
+    }
+}
+
 /// Refuse a command that works without the service, but not without an installation.
 pub(super) fn require_installation(json: bool, subc: Option<&Path>) -> Result<(), CkError> {
     let nothing_here = service_status(subc) == ServiceStatus::NotInstalled

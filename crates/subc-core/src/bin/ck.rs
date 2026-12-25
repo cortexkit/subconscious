@@ -411,11 +411,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
     .await;
     if let Command::Safety(action) = args.command {
-        let connected = connected
-            .map_err(|error| ck_startup::or_not_set_up(error, args.json, args.subc.as_deref()));
-        if let Err(missing @ CkError::NotSetUp { .. }) = connected {
-            return Err(missing);
-        }
+        let connected = ck_startup::unless_not_set_up(connected, args.json, args.subc.as_deref())?;
         return safety_cli::run(connected, action, json_output).await;
     }
     let mut client =

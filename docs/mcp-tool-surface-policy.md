@@ -197,9 +197,8 @@ catalog when its generation has changed, at most every half second. All sessions
 get the same fetched copy, and each applies its own policy to it. With a service
 that refuses the watch, it fetches the catalog every two seconds. Without a
 session it does neither. Tests:
-`a_quiet_session_asks_for_nothing_and_still_hears_of_a_change` and
-`sessions_with_different_rights_filter_the_same_fetched_catalog`
-(`crates/subc-mcp/src/catalog_feed/tests.rs`).
+`a_quiet_session_asks_for_nothing_and_still_hears_of_a_change` (`crates/subc-mcp/src/catalog_feed/tests.rs`) and
+`sessions_with_different_rights_filter_the_same_fetched_catalog` (`crates/subc-mcp/src/catalog_feed/tests.rs`).
 
 ### 5.3 Refresh modes
 

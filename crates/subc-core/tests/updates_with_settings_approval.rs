@@ -1344,17 +1344,19 @@ async fn the_service_deletes_the_old_programs_of_an_update() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
+    // A login starts the service without `ck stack start`, which would hold the
+    // install lock until everything runs.
     step("the service starts again, and looks");
-    rig.stack("stop");
-    rig.stack("start");
+    rig.stop_service();
+    rig.start_service();
     until(&|| read()["seen_running_ms"].is_u64(), "nobody looked").await;
     assert!(update.join("saved").is_dir());
     step("the new version has run well for a day");
-    rig.stack("stop");
+    rig.stop_service();
     let mut seen = read();
     seen["health"]["aft"]["healthy_ms"] = json!(24 * 60 * 60 * 1000);
     fs::write(&record, seen.to_string()).unwrap();
-    rig.stack("start");
+    rig.start_service();
     until(&|| !update.join("saved").exists(), "nobody cleaned up").await;
     assert_serves(&rig.facts("aft").await, "1.1.0");
     let (exit, text) = rig.ck(&["upgrade", "--undo"]);

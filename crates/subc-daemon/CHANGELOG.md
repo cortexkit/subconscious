@@ -2,6 +2,7 @@
 
 ## 0.73.1
 
+- Settings protection can go on where the MCP gateway runs, which is on every standard installation. The service waited for a proof that the gateway runs from its program file, and never made one for a program that runs the code of others. It still doesn't count as one of CortexKit's own.
 - When Settings protection goes on, a module keeps running if a start under the approval would give exactly the same process: same program file, arguments, environment, proxy, working folder and settings. Until now every module was started again, which ended all running chats. A module where something differs is still started again.
 - The hand-over record has format 6. It says how each module was started and which settings it was given first. A module that came from an older service without this is started again when Settings protection goes on. A service that reads only older formats still gets one of them.
 - A program that a Fonso runs reaches the checks of a plugin. A route that selects only the role `step-transform-provider` at `v2`, to a module that provides it, opens under a run scope without `call-modes/v1`, `agent-run-scopes/v1` or `worker-runs/v1`. Until now it was refused with `target_agent_run_unsupported`, and with it every call that the plugin should have checked.
@@ -19,7 +20,6 @@
 - A change that only this computer may approve no longer holds up the card for other files, and `config.status` says so.
 - The service's own settings file waits for the same quiet time as every other settings file.
 - `config.status` no longer counts a change as waiting after its file was put back or the change was approved. Before, the count stayed until something made a plan again.
-- Settings protection can go on where the MCP gateway runs, which is on every standard installation. The service waited for a proof that the gateway runs from its program file, and never made one for a program that runs the code of others. It still doesn't count as one of CortexKit's own.
 - Settings protection can be turned on, and a changed safety level approved, on every installation. The message bus and other modules without a check of their own for their settings answered every such question with a refusal. The service no longer counts that answer as one.
 - A refused plan says which module refused which settings, instead of a code and an empty list.
 

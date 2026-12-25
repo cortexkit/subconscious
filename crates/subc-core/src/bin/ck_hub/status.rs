@@ -159,7 +159,16 @@ fn local_computer_name() -> Option<String> {
 pub(super) struct Roster {
     hub: Option<Hub>,
     computers: Vec<Computer>,
+    /// Computers that used this hub until they left the account. Empty where this
+    /// computer isn't the hub.
+    removed: Vec<RemovedComputer>,
     pub(super) unpaired_hub: Option<Value>,
+}
+
+#[derive(Clone, Serialize)]
+struct RemovedComputer {
+    name: String,
+    fingerprint: String,
 }
 
 impl Roster {
@@ -270,8 +279,18 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         tunnel: Tunnel::Established,
         account_joined_ms: own["account_joined_ms"].as_u64(),
     }];
+    let mut removed = Vec::new();
     for device in devices {
-        if device["device_class"] != "computer" || device["trust"] == "tombstoned" {
+        if device["device_class"] != "computer" {
+            continue;
+        }
+        if device["trust"] == "tombstoned" {
+            if let Some(fp) = fingerprint(device).filter(|_| hub == Some(Hub::ThisComputer)) {
+                removed.push(RemovedComputer {
+                    name: device["name"].as_str().unwrap_or(fp).to_owned(),
+                    fingerprint: fp.to_owned(),
+                });
+            }
             continue;
         }
         let fp = fingerprint(device).ok_or_else(|| {
@@ -297,9 +316,11 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         });
     }
     computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    removed.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
     Ok(Roster {
         hub,
         computers,
+        removed,
         unpaired_hub: body.get("unpaired_hub").cloned(),
     })
 }
@@ -619,6 +640,8 @@ pub(super) struct Progress {
     pub(super) new_hub_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hub_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed_computers: Vec<RemovedComputer>,
 }
 
 impl Progress {
@@ -631,6 +654,7 @@ impl Progress {
                 .collect(),
             new_hub_id: None,
             hub_fingerprint: None,
+            removed_computers: Vec::new(),
         }
     }
 
@@ -697,6 +721,13 @@ impl Progress {
                 };
                 output_line(out, format_args!("{} | {role}{state}", row.label()))?;
             }
+            for computer in &self.removed_computers {
+                let name = terminal_safe_string(&computer.name);
+                output_line(
+                    out,
+                    format_args!("{name} | removed from your account, no access here"),
+                )?;
+            }
             Ok(())
         }
     }
@@ -732,6 +763,9 @@ pub(super) async fn read_progress(
     context: ProgressContext,
 ) -> Progress {
     let mut progress = Progress::unknown(roster);
+    if context == ProgressContext::Status {
+        progress.removed_computers = roster.removed.clone();
+    }
     let mut target_hub_id = known_new_hub_id.map(str::to_owned);
     let mut samples = Vec::with_capacity(roster.computers.len());
     for computer in &roster.computers {

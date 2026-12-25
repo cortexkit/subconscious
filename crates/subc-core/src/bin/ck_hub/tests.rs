@@ -818,6 +818,39 @@ async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_hub_names_a_computer_that_left_the_account() {
+    const REMOVED: &str = "dddddddddddddddddddddddddddddddd";
+    let left = json!({"fingerprint":REMOVED,"name":"Birch","device_class":"computer","trust":"tombstoned","tunnel":"away"});
+    let old_phone = json!({"fingerprint":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","name":"Old phone","device_class":"phone","trust":"tombstoned"});
+    for (hub, is_hub) in [(self_hub(), true), (peer_hub(), false)] {
+        for json in [false, true] {
+            let mut devices = roster(hub.clone(), "established");
+            let list = devices["devices"].as_array_mut().unwrap();
+            list.push(left.clone());
+            list.push(old_phone.clone());
+            let mut calls = Calls::default();
+            calls.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
+            for peer in [false, true] {
+                calls.sample(peer, bus(Some(NEW), "ok"), registry(Some(NEW), "installed"));
+            }
+            let (result, out, _) = calls.run(Action::Status, json).await;
+            result.unwrap();
+            assert!(!out.contains("Old phone"), "{out}");
+            if json {
+                let status: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(status["computers"].as_array().unwrap().len(), 2);
+                let removed = is_hub.then(|| json!([{"name":"Birch","fingerprint":REMOVED}]));
+                assert_eq!(status.get("removed_computers"), removed.as_ref());
+            } else {
+                let row = "Birch | removed from your account, no access here\n";
+                assert_eq!(out.ends_with(row), is_hub, "{out}");
+                assert_eq!(out.contains("Birch"), is_hub, "{out}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn status_reads_as_before_without_a_reason_for_this_computer() {
     // An older bus, which sends no reason.
     let mut calls = Calls::default();

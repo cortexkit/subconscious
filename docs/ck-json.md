@@ -241,7 +241,8 @@ it does not invent PID, uptime or build fields from other sources.
 {computers:[{name:string, fingerprint:string, this_computer:boolean,
              state:string, message?:string, hub_id:string|null,
              entorhinal_state:string|null}],
- new_hub_id:string|null, hub_fingerprint?:string}
+ new_hub_id:string|null, hub_fingerprint?:string,
+ removed_computers?:[{name:string, fingerprint:string}]}
 ```
 
 `ckni --json` adds `schema:"ck.hub.status/v1"`; `ck --json` does not add a
@@ -261,6 +262,9 @@ local registry copy has not caught up.
 `message` (since `ck` 0.25.40) is a finished sentence for a person that says why
 this computer isn't connected to its hub. Only the local computer's row can have
 it, with the state `unknown`, and only when the Message Bus gave the reason.
+`removed_computers` (since `ck` 0.25.41) names the paired computers that were
+removed from the account and have no access to this hub any more, until somebody
+unpairs them. Only `hub status` on the hub itself has it, and only when there is one.
 
 | `state` | Meaning |
 | --- | --- |

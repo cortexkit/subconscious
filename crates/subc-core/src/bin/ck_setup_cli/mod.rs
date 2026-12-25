@@ -609,7 +609,7 @@ async fn run_setup(
             let joining = request.computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
                 let recovery_done =
-                    !has_vault || recovery.at_vault_boundary(vault_installed, joining)?;
+                    !has_vault || recovery.at_vault_boundary(vault_installed, request.computer)?;
                 if joining {
                     if may_join && stream.is_none() {
                         // Pairing needs it: a person confirms it on this computer.
@@ -731,7 +731,7 @@ async fn run_setup(
     let replaced = backend.vault_replaced();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
         let existing = vault_installed && !replaced.load(Ordering::Relaxed);
-        recovered_before_join = recovery.at_vault_boundary(existing, joining)?;
+        recovered_before_join = recovery.at_vault_boundary(existing, computer)?;
         Ok(())
     }) {
         presentation::log(format!("setup stopped: {error}"));

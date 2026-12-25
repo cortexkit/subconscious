@@ -27,7 +27,7 @@ async fn trust_keys_consumer_reads_the_services_samples() {
     macro_rules! sample {
         ($name:literal) => {
             serde_json::from_str::<Value>(include_str!(concat!(
-                "../../../../../vectors/trust-keys-get-v1/",
+                "../../../../../../vectors/trust-keys-get-v1/",
                 $name
             )))
             .unwrap()

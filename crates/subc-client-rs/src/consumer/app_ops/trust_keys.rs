@@ -2,8 +2,10 @@ use tokio::time::Instant;
 
 use subc_protocol::session::TrustKeysGet;
 
-use super::{SubcConsumer, TerminalFrame};
-use crate::trust_keys::{read_reply, TrustKeysError, TrustKeysReply, REFRESH_TIMEOUT};
+use crate::{
+    consumer::{SubcConsumer, TerminalFrame},
+    trust_keys::{read_reply, TrustKeysError, TrustKeysReply, REFRESH_TIMEOUT},
+};
 
 impl SubcConsumer {
     /// Read the daemon's stored list of CortexKit signing keys, or have the

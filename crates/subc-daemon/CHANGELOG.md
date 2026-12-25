@@ -20,9 +20,7 @@
 - When the service restarts a module by itself, for changed settings or because the module asked for it, and the start fails, it tries again after ten minutes. After a restart by a person it still doesn't.
 - `supervisor.rescan` and `supervisor.rescan_checked` apply every change that they can. If modules fail, `rescan_failed` names each one with its reason, separated by "; ". Until now, the first failure kept the changes after it from being applied.
 - `supervisor.reload` gives the new process the module's `register_timeout_s` to register, as every other start does. Until now it ended the process after one second, and always for a module with `protocol: "none"`, which never registers and isn't waited for any more. Other modules can be started and stopped in the meantime.
-## 0.73.2
-
-- The service's HTTP health checks send their request without delay. Nothing else changes.
+- The service's HTTP health checks send their request without delay.
 
 ## 0.73.1
 

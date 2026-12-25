@@ -818,6 +818,44 @@ async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn status_says_that_a_computer_needs_pairing_after_it_came_back() {
+    for (name, typed) in [
+        (json!("Studio"), "Studio"),
+        (json!("Ana's Mac"), "\"Ana's Mac\""),
+        // A shell would read more than a name here.
+        (json!("Mac $(id)"), PEER),
+        (json!("Mac\"; id"), PEER),
+        (Value::Null, PEER),
+    ] {
+        for (hub, role) in [(self_hub(), ""), (peer_hub(), "is the hub, ")] {
+            for json in [false, true] {
+                let mut devices = roster(hub.clone(), "away");
+                devices["devices"][0]["name"] = name.clone();
+                devices["devices"][0]["trust"] = json!("suspended");
+                let mut calls = Calls::default();
+                calls.expect("callosum", "callosum.devices_read", json!({}), Ok(devices));
+                calls.sample(
+                    false,
+                    bus(Some(NEW), "ok"),
+                    registry(Some(NEW), "installed"),
+                );
+                let (result, out, _) = calls.run(Action::Status, json).await;
+                result.unwrap();
+                let message =
+                    format!("needs to be paired again: ck callosum pair --computer {typed}");
+                if json {
+                    let status: Value = serde_json::from_str(&out).unwrap();
+                    assert_eq!(status["computers"][1]["state"], "offline");
+                    assert_eq!(status["computers"][1]["message"], message);
+                } else {
+                    assert!(out.ends_with(&format!(" | {role}{message}\n")), "{out}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_hub_names_a_computer_that_left_the_account() {
     const REMOVED: &str = "dddddddddddddddddddddddddddddddd";
     let left = json!({"fingerprint":REMOVED,"name":"Birch","device_class":"computer","trust":"tombstoned","tunnel":"away"});

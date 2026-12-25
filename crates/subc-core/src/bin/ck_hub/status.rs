@@ -83,9 +83,34 @@ pub(super) struct Computer {
     tunnel: Tunnel,
     /// When it joined the account, by the account's clock.
     account_joined_ms: Option<u64>,
+    /// It was removed from the account and came back. The old pairing doesn't count
+    /// any more, so nothing reaches it until the two are paired again.
+    needs_pairing: bool,
 }
 
 impl Computer {
+    /// What to type for this computer in a command: its name if every shell takes it as
+    /// one word in double quotes, or else its fingerprint.
+    fn in_command(&self) -> String {
+        match &self.name {
+            Some(name)
+                if name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_.".contains(c)) =>
+            {
+                name.clone()
+            }
+            Some(name)
+                if name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_. '’()".contains(c)) =>
+            {
+                format!("\"{name}\"")
+            }
+            _ => self.fingerprint.clone(),
+        }
+    }
+
     fn name(&self) -> &str {
         self.name.as_deref().unwrap_or_else(|| {
             if self.this_computer {
@@ -278,6 +303,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
         hub_conflict: None,
         tunnel: Tunnel::Established,
         account_joined_ms: own["account_joined_ms"].as_u64(),
+        needs_pairing: false,
     }];
     let mut removed = Vec::new();
     for device in devices {
@@ -313,6 +339,7 @@ fn parse_roster(reply: &Value) -> Result<Roster, CkError> {
             hub_conflict: device.get("hub_conflict").cloned(),
             tunnel,
             account_joined_ms: device["account_joined_ms"].as_u64(),
+            needs_pairing: device["trust"] == "suspended",
         });
     }
     computers[1..].sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
@@ -618,7 +645,12 @@ impl ComputerProgress {
                 Tunnel::Connecting => State::Connecting,
                 Tunnel::Offline => State::Offline,
             },
-            message: None,
+            message: computer.needs_pairing.then(|| {
+                format!(
+                    "needs to be paired again: ck callosum pair --computer {}",
+                    computer.in_command()
+                )
+            }),
             hub_id: None,
             entorhinal_state: None,
         }
@@ -704,13 +736,12 @@ impl Progress {
         } else {
             output_line(out, format_args!("Computer | State"))?;
             for row in &self.computers {
-                let state = if self.hub_fingerprint.is_some() && row.state == State::Offline {
-                    "offline".to_owned()
-                } else {
-                    match &row.message {
-                        Some(message) => terminal_safe_string(message),
-                        None => row.state.text().to_owned(),
+                let state = match &row.message {
+                    Some(message) => terminal_safe_string(message),
+                    None if self.hub_fingerprint.is_some() && row.state == State::Offline => {
+                        "offline".to_owned()
                     }
+                    None => row.state.text().to_owned(),
                 };
                 let role = if self.hub_fingerprint.as_deref() == Some(&row.fingerprint)
                     && row.state != State::IsTheHub

@@ -259,9 +259,11 @@ are blocked and need operator attention, or `backfill_incomplete` when the
 local registry copy has not caught up.
 `join_pending` means the computer is waiting to join a fleet. The
 `entorhinal_state` field is null if no answer was read.
-`message` (since `ck` 0.25.40) is a finished sentence for a person that says why
-this computer isn't connected to its hub. Only the local computer's row can have
-it, with the state `unknown`, and only when the Message Bus gave the reason.
+`message` (since `ck` 0.25.40) is finished text for a person, to show instead of
+the state. On the local computer's row, with the state `unknown`, it says why this
+computer isn't connected to its hub, if the Message Bus gave the reason. On another
+computer's row (since 0.25.41) it says that the two must be paired again, with the
+command: that computer was removed from the account and came back.
 `removed_computers` (since `ck` 0.25.41) names the paired computers that were
 removed from the account and have no access to this hub any more, until somebody
 unpairs them. Only `hub status` on the hub itself has it, and only when there is one.

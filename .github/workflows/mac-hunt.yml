@@ -1,0 +1,29 @@
+name: Mac hunt
+
+# Repeats the daemon library's tests on macOS 15 and names a test that never ends. It runs only on this preview branch.
+on:
+  push:
+    branches: ['preview/machunt']
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    name: Repeat (${{ matrix.n }})
+    runs-on: macos-15
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
+      - run: bash scripts/mac-hunt.sh

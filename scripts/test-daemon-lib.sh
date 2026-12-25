@@ -75,7 +75,7 @@ printf '%s\n' "$helpers" | awk '{print $3}' | while read -r helper; do
   done
 done
 if [ -n "$NEXTEST" ]; then
-  exec cargo nextest run --locked --profile ci -p subc-daemon --lib --features "$FEATURES" \
-    --no-fail-fast --status-level fail --final-status-level fail "$@"
+  exec cargo nextest run --locked --profile hunt -p subc-daemon --lib --features "$FEATURES" \
+    --no-fail-fast --status-level slow --final-status-level slow "$@"
 fi
 exec "$test_binary" "$@"

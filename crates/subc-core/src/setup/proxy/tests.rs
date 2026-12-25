@@ -625,6 +625,10 @@ fn a_failure_of_the_setting_names_cortexkits_settings() {
 #[test]
 fn the_exceptions_of_the_setting_and_of_the_terminal_go_direct() {
     for how in [OWN, PROGRAM] {
+        if cfg!(windows) && how == PROGRAM {
+            // PowerShell can't be told where a test's name leads.
+            continue;
+        }
         for (direct, no_proxy) in [(&["files.test"][..], ""), (&[], "files.test")] {
             let server = PlainServer::ok();
             let proxy = StandInProxy::start(REFUSED);

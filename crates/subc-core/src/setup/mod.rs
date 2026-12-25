@@ -162,7 +162,7 @@ pub use install_journal::bootstrap_entry;
 #[doc(hidden)]
 pub use local_mcp::{damaged_programs, DamagedProgram};
 #[doc(hidden)]
-pub use macos_version::{log_unreadable_macos, macos_too_old, MacosTooOld};
+pub use macos_version::{macos_too_old, unreadable_macos, MacosTooOld};
 #[doc(hidden)]
 pub use model::UpgradeObserved;
 pub use model::{

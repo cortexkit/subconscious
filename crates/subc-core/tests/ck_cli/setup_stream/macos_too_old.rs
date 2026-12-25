@@ -202,6 +202,26 @@ fn updates_on_an_old_macos_refuse_before_any_download_or_change() {
 }
 
 #[test]
+fn an_update_goes_on_and_notes_a_macos_version_it_cannot_read() {
+    let install = Install::new();
+    let index = release_index();
+    let digest = install.digest(&index);
+    let output = install
+        .stream(&index, &digest, "--no-backup")
+        .env("CK_TEST_MACOS_VERSION", "Sequoia")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let log = lines(&output.stdout)[0]["log_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let log = fs::read_to_string(log).unwrap();
+    let notes = log.matches("could not read which macOS this is").count();
+    assert_eq!(notes, 1, "{log}");
+}
+
+#[test]
 fn undo_works_on_an_old_macos() {
     let install = Install::new();
     let index = release_index();

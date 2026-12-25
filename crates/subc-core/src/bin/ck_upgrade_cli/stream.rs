@@ -199,7 +199,6 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
             log.log(&line);
         }
     }));
-    setup::log_unreadable_macos();
     let options = Options {
         check: false,
         verbose: false,

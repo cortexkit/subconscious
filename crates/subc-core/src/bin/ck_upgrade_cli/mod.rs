@@ -344,8 +344,11 @@ async fn apply(
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
     // Every window shows that an update runs, also one from a terminal.
-    if applying.run.is_some() {
+    if let Some(run) = applying.run {
         super::app_cli::tell_service(subc).await;
+        if let Some(line) = setup::unreadable_macos() {
+            run.log(&line);
+        }
     }
     let result = apply_command(executable, subc, options, report, applying).await;
     if let Some(run) = applying.run.filter(|run| !run.has_ended()) {

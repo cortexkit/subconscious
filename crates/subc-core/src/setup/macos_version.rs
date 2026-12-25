@@ -82,14 +82,15 @@ pub fn macos_too_old() -> Option<MacosTooOld> {
     }
 }
 
-/// Say in the log of the setup or update that goes on that the version couldn't
-/// be read. [`macos_too_old`] is asked before there is a log.
-pub fn log_unreadable_macos() {
-    if let Seen::Unreadable(said) = seen(said()) {
-        super::presentation::log(format!(
-            "could not read which macOS this is, so it counts as supported: {said:?}"
-        ));
-    }
+/// The line for the log of a setup or an update that goes on although the
+/// version couldn't be read. [`macos_too_old`] is asked before there is a log.
+pub fn unreadable_macos() -> Option<String> {
+    let Seen::Unreadable(said) = seen(said()) else {
+        return None;
+    };
+    Some(format!(
+        "could not read which macOS this is, so it counts as supported: {said:?}"
+    ))
 }
 
 /// What macOS says, empty when it says nothing. `None` on other systems.
@@ -132,8 +133,6 @@ pub(crate) fn with<T>(said: &str, f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::presentation::{listen, SetupEvent};
-    use std::sync::{Arc, Mutex};
 
     fn refused(said: &str) -> bool {
         with(said, || macos_too_old().is_some())
@@ -141,7 +140,7 @@ mod tests {
 
     #[test]
     fn macos_versions_are_compared_as_numbers() {
-        // As text, "9.0" would be newer than "15", and "150" older than "16".
+        // As text, "9.0" would be newer than "15", and "100.0" older.
         for old in ["14.7", "14.7.8", "13", "10.16", "10.15.7", "9.0", "14.99"] {
             assert!(refused(old), "{old}");
         }
@@ -153,27 +152,15 @@ mod tests {
     }
 
     #[test]
-    fn a_macos_version_that_cannot_be_read_is_supported_and_logged_once() {
-        let lines = |said: &str| {
-            let lines = Arc::new(Mutex::new(Vec::new()));
-            let heard = lines.clone();
-            let _listening = listen(Arc::new(move |event| {
-                if let SetupEvent::Log { line } = event {
-                    heard.lock().unwrap().push(line);
-                }
-            }));
-            with(said, log_unreadable_macos);
-            let lines = lines.lock().unwrap().clone();
-            lines
-        };
+    fn a_macos_version_that_cannot_be_read_is_supported_and_has_a_line_for_the_log() {
         for unreadable in ["", "Sequoia", "14.x", "14,7", "-14", "14.7 (23H124)"] {
             assert!(!refused(unreadable), "{unreadable:?}");
-            let lines = lines(unreadable);
-            assert_eq!(lines.len(), 1, "{lines:?}");
-            assert!(lines[0].contains(&format!("{unreadable:?}")), "{lines:?}");
+            let line = with(unreadable, unreadable_macos).unwrap();
+            assert!(line.ends_with(&format!("{unreadable:?}")), "{line}");
         }
-        assert!(lines("15.1").is_empty());
-        assert!(lines("14.7").is_empty());
+        assert_eq!(with("15.1", unreadable_macos), None);
+        assert_eq!(with("14.7", unreadable_macos), None);
+        assert_eq!(unreadable_macos(), None);
     }
 
     #[test]

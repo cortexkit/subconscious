@@ -291,7 +291,9 @@ async fn run_setup(
         chosen,
     } = options;
     if updated.is_none() && !request.uninstall {
-        setup::log_unreadable_macos();
+        if let Some(line) = setup::unreadable_macos() {
+            presentation::log(line);
+        }
     }
     let settings_path = subc_daemon::daemon_config::default_config_path();
     let stream = session.stream();

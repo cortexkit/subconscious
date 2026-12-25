@@ -8,6 +8,7 @@
 - When the approved settings can't be verified at a start, the log says why.
 - A running module no longer counts as gone for a moment while somebody lists the modules. An approval of settings was refused then ("review requires the current admitted supervised channel"), and a card could miss the phone. The refusal of a module that really starts or ends names it.
 - `ck config protect on` turns Settings protection on again after `ck config protect off`, with "Verify it's you". It sent the person to Alfonso, which a server doesn't have.
+- `server.describe` lists `settings-protection/v1`: an app may offer to turn Settings protection on. With an older service, modules could stay off after it.
 - While Settings protection is off, the service still knows which program each running module was started from. It forgot that when protection went off, so protection couldn't go on again before every module was restarted.
 - An approval of settings whose "Verify it's you" nobody answers in time is refused as `approval_declined`, no longer as `approval_surface_unavailable`. `ck config protect off` sent the person to Alfonso then, although only the time was up.
 - A module that the service starts and ends again, over and over, because its program or its approval can't be checked, is named in the log after ten seconds, with the reason, and the pauses between the tries grow to two seconds. Nothing said so until now.

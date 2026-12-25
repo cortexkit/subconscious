@@ -16,6 +16,9 @@ pub(super) const CAP_HUB_COMMANDS: &str = "hub-commands/v1";
 /// Announced to clients only, for the same reason: that `ck` has
 /// `ck setup operator-prompt --stream`, which an app starts from a button.
 pub(super) const CAP_OPERATOR_PROMPT_SETUP: &str = "operator-prompt-setup/v1";
+/// Announced to clients only. An app offers to turn Settings protection on only
+/// where this stands: with an older service the modules could stay off after it.
+pub(super) const CAP_SETTINGS_PROTECTION: &str = "settings-protection/v1";
 
 impl ControlHandler {
     pub(crate) fn with_disk_status(mut self, status: crate::disk_monitor::StatusReceiver) -> Self {

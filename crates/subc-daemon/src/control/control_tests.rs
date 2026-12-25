@@ -2884,6 +2884,12 @@ fn server_describe_default_build_advertises_no_config_capability() {
             config, allowed,
             "a default build must not announce configuration authority: {capabilities:?}"
         );
+        // Without a runtime there is nothing to turn on.
+        assert_eq!(
+            capabilities.contains(&Value::from("settings-protection/v1")),
+            !allowed.is_empty(),
+            "{capabilities:?}"
+        );
     };
     assert_default(&ControlHandler::new(Arc::new(Registry::default())), &[]);
     #[cfg(unix)]

@@ -300,9 +300,10 @@ pub trait HubCredentials: Send + Sync {
     async fn close(&self, change: HubChange);
 }
 
-/// The credentials ck-bus holds, under one lock with the count of hub changes: an issue
-/// or a renewal reads the count before it reads which hub it is for, and compares it when
-/// it records its result.
+/// The credentials ck-bus holds, under one lock with the count of hub changes. An issue
+/// reads the count before it reads which hub it is for, and compares it when it records
+/// its new credential. A renewal needs no count: a change to another hub removes the
+/// credential from `current`, and the renewal looks for it there when it is done.
 #[derive(Default)]
 struct Held {
     /// By census key.
@@ -315,8 +316,8 @@ struct Held {
 }
 
 impl Held {
-    /// Whether the hub that a request was made for is still this computer's hub: nothing
-    /// changed since the request read it, or the last change was to that same hub.
+    /// Whether the hub that an issue was made for is still this computer's hub: nothing
+    /// changed since the issue read it, or the last change was to that same hub.
     fn accepts(&self, request: &HubRequest) -> bool {
         self.hub_changes == request.seen_changes
             || request
@@ -1006,11 +1007,10 @@ impl Issuance {
         // hub can be revoked as well, and is refused as superseded all the same.
         if let Some(hub) = &hub {
             let mut held = lock(&self.held);
-            let accepted = held.accepts(hub);
             current = held
                 .current
                 .get_mut(&key)
-                .filter(|held| accepted && held.credential_public == credential_public)
+                .filter(|held| held.credential_public == credential_public)
                 .map(|held| {
                     if let Some(hub) = &hub.plane.reference {
                         held.hub_id = Some(hub.id.clone());

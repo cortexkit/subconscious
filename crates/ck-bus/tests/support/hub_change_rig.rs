@@ -86,6 +86,9 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// time until the leaf has linked, and then the rest of the client's pause at that moment.
 const A_FEW_SECONDS: Duration = Duration::from_secs(8);
 
+/// Another computer that the first hub, with its id, can move to.
+const MOVED_COMPUTER: &str = "33333333333333333333333333333333";
+
 /// How long Callosum takes to open a bridge when a test makes it slow.
 const SLOW_BRIDGE: Duration = Duration::from_secs(2);
 
@@ -584,6 +587,7 @@ impl CkBus {
                         .hubs
                         .iter()
                         .map(|hub| (hub.computer.clone(), hub.leaf_port))
+                        .chain([(MOVED_COMPUTER.to_owned(), on.hubs[0].leaf_port)])
                         .collect(),
                     slow: slow_bridge.clone(),
                 }),
@@ -1182,6 +1186,74 @@ async fn cross_a_change(renewal: bool, after_the_link: bool) {
 async fn hub_change_refuses_an_issue_that_crosses_it() {
     cross_a_change(false, false).await;
     cross_a_change(false, true).await;
+}
+
+/// The first hub credential on a computer sets up the federation account's stream first.
+/// The hub can change while that takes its time, and the issue then reads the new hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_change_answers_an_issue_for_the_new_hub_that_began_before_it() {
+    let Some(computers) = Computers::start().await else {
+        return;
+    };
+    let [first, second] = &computers.hubs;
+    let bus = CkBus::start(&computers).await;
+    bus.choose(first, 1).await;
+    bus.wait_linked(first, 1).await;
+
+    computers.vault.hold_next.store(true, Ordering::SeqCst);
+    let handler = bus.handler.clone();
+    let issue = tokio::spawn(async move { call(&handler, HUB_CREDENTIAL_OP, json!({})).await });
+    computers.vault.holding.notified().await;
+    bus.choose(second, 2).await;
+    bus.wait_linked(second, 2).await;
+    computers.vault.release.notify_one();
+
+    let issued = issue.await.unwrap().expect("an issue for the new hub");
+    assert_eq!(issued["hub"], json!({"id": second.id, "generation": "2"}));
+    bus.sign(issued["credential_public"].as_str().unwrap())
+        .await
+        .unwrap();
+}
+
+/// A hub is known by its id, so the same id on another computer is the same hub.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_change_of_only_the_computer_keeps_the_module_credential() {
+    let Some(computers) = Computers::start().await else {
+        return;
+    };
+    let first = &computers.hubs[0];
+    let bus = CkBus::start(&computers).await;
+    bus.choose(first, 1).await;
+    bus.wait_linked(first, 1).await;
+    let module = Module::start(&bus).await;
+    let before = module.now().public;
+    bus.wait_seen(&before).await;
+    let updates = computers.system.account_updates.load(Ordering::SeqCst);
+
+    bus.row(json!({
+        "source": "peer", "fingerprint": MOVED_COMPUTER, "spki_sha256": first.id,
+        "generation": "2", "candidates": [],
+    }))
+    .await;
+    bus.wait_linked(first, 2).await;
+    wait_for_read(&module, first).await;
+    assert_eq!(module.now().public, before);
+    assert_eq!(*module.answers.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(computers.system.kicks.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        computers.system.account_updates.load(Ordering::SeqCst),
+        updates,
+        "no revocation was pushed"
+    );
+    bus.sign(&before).await.unwrap();
+    let renewed = bus
+        .call(
+            HUB_CREDENTIAL_RENEW_OP,
+            json!({ "credential_public": before }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed["hub"], json!({"id": first.id, "generation": "2"}));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

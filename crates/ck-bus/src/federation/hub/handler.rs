@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     sync::{Arc, Mutex},
 };
 
@@ -36,7 +37,7 @@ use crate::federation::leaf::{
 };
 
 /// `ckbus.hub_identity_read` refuses with this retryable code while ck-bus can't yet
-/// tell whether it serves a hub certificate (see `HubArea::identity_json`).
+/// tell which hub certificate it serves (see `HubArea::identity_json`).
 const HUB_IDENTITY_NOT_READY: &str = "not_ready";
 /// The view and record normally load within a second of a start.
 const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
@@ -129,7 +130,7 @@ fn refused(refusal: Refusal) -> HandlerOutcome {
 
 /// Answers a hub op, or `None` for any other request.
 pub async fn answer(
-    area: &HubArea,
+    area: &Arc<HubArea>,
     leaf: &LeafArea,
     caller: Option<&Caller>,
     ctx: &RequestCtx,
@@ -253,8 +254,8 @@ pub async fn query(
                 // Retryable, so callosum keeps its pin instead of reading a withdrawal.
                 None => HandlerOutcome::ErrorWithDetail {
                     code: HUB_IDENTITY_NOT_READY.to_string(),
-                    message: "ck-bus has not loaded its hub view and record since it started; \
-                              try again shortly"
+                    message: "ck-bus has not loaded its hub view and record since it started, or \
+                              its hub gets a new key first; try again shortly"
                         .to_string(),
                     detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
                 },
@@ -287,23 +288,34 @@ pub async fn query(
     }
 }
 
-/// Waits for the first listener decision, then sends it and each later state.
-async fn serve_watch(area: &HubArea, ctx: &RequestCtx) -> HandlerOutcome {
+async fn serve_watch(area: &Arc<HubArea>, ctx: &RequestCtx) -> HandlerOutcome {
+    tokio::select! {
+        _ = ctx.cancelled() => {}
+        _ = send_states(area, |body| async { ctx.emit(body).await.is_ok() }) => {}
+    }
+    HandlerOutcome::Streamed
+}
+
+/// Waits for the first listener decision, then sends it and each later state until `send`
+/// says that nobody takes them any more. The area learns what was sent.
+pub(crate) async fn send_states<F: Future<Output = bool>>(
+    area: &Arc<HubArea>,
+    send: impl Fn(Vec<u8>) -> F,
+) {
     let mut states = area.subscribe();
+    let watch = area.watch_opened();
     loop {
-        let state = states.borrow_and_update().watch_json();
-        if let Some(state) = state {
-            let body =
-                serde_json::to_vec(&json!({ "result": state })).expect("a hub state encodes");
-            if ctx.emit(body).await.is_err() {
-                return HandlerOutcome::Streamed;
+        let state = states.borrow_and_update().clone();
+        if let Some(json) = state.watch_json() {
+            let body = serde_json::to_vec(&json!({ "result": json })).expect("a hub state encodes");
+            watch.sending(&state);
+            if !send(body).await {
+                return;
             }
+            watch.sent(&state);
         }
-        tokio::select! {
-            _ = ctx.cancelled() => return HandlerOutcome::Streamed,
-            changed = states.changed() => if changed.is_err() {
-                return HandlerOutcome::Streamed;
-            },
+        if states.changed().await.is_err() {
+            return;
         }
     }
 }

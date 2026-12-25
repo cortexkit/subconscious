@@ -79,6 +79,8 @@ pub trait HubServer: Send + Sync {
     /// Lets go of every connection kept for reuse. The hub has moved to other ports, and
     /// what answers at the old one may be another program.
     async fn disconnect(&self);
+    /// Whether anything answers at the hub's admin port. When nobody can say, it does.
+    async fn answers(&self, admin_port: u16) -> bool;
 }
 
 /// A connection that answers release requests while this value lives.

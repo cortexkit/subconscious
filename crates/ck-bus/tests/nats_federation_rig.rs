@@ -44,6 +44,9 @@
 //! Rig 12 runs the pair as a hub whose admin port another program holds. It needs only the
 //! two binaries.
 //!
+//! Rig 13 runs the pair as a hub that comes back after another computer was the hub, and
+//! looks at what is left of its streams. It needs only the two binaries.
+//!
 //! The standalone `tests/hub-module-rig` measures shared hub streams.
 
 #[allow(dead_code)] // The standalone hub-module rig uses the permission fixtures.
@@ -1224,7 +1227,7 @@ mod leaf_link {
         credentials::{nkey::NkeyRole, refusal::KeyFailure, roots::RootCredential, Credentials},
         federation::{
             hub::{
-                area::{HubArea, HubDeps, HubFiles, HubTiming},
+                area::{HubArea, HubDeps, HubFiles, HubServerState, HubTiming, ServerWatch},
                 conf::{self, admin_url},
                 issue_code,
                 jwt::{admin_user_permissions, sign_claims, UserJwt},
@@ -1290,6 +1293,7 @@ mod leaf_link {
             revocations_pushed: true,
             leaf_port: None,
             admin_port: conf::url_port(&server.url()),
+            role_generation: None,
         };
 
         let desired = config_for(&HubStream::Memory).unwrap();
@@ -1462,6 +1466,7 @@ mod leaf_link {
                 revocations_pushed: true,
                 leaf_port: None,
                 admin_port,
+                role_generation: None,
             },
             account,
         }
@@ -2691,6 +2696,22 @@ mod leaf_link {
         }
     }
 
+    /// Sends the wrapper a listener state, once there is a decided one.
+    async fn send_state(
+        stream: &mut TcpStream,
+        corr: u64,
+        watch: &ServerWatch,
+        state: &HubServerState,
+    ) {
+        let Some(json) = state.watch_json() else {
+            return;
+        };
+        watch.sending(state);
+        let body = json!({ "result": json });
+        send(stream, FrameType::StreamData, 41, corr, body).await;
+        watch.sent(state);
+    }
+
     /// What the daemon would route for the hub instance's wrapper: its catalog reads,
     /// `ckbus.hub_server_watch`, `ckbus.hub_port_taken` and `ckbus.hub_tls_sign`, answered by
     /// `area`.
@@ -2701,20 +2722,22 @@ mod leaf_link {
         mut replacements: mpsc::Receiver<Arc<HubArea>>,
     ) {
         let mut states = area.subscribe();
+        let mut watch = area.watch_opened();
         let mut watch_corr: Option<u64> = None;
         loop {
             tokio::select! {
                 Some(replacement) = replacements.recv() => {
                     area = replacement;
                     states = area.subscribe();
+                    watch = area.watch_opened();
                     states.mark_changed();
                 }
                 changed = states.changed(), if watch_corr.is_some() => {
                     if changed.is_err() {
                         return;
                     }
-                    let Some(state) = states.borrow_and_update().watch_json() else { continue };
-                    send(&mut stream, FrameType::StreamData, 41, watch_corr.unwrap(), json!({"result": state})).await;
+                    let state = states.borrow_and_update().clone();
+                    send_state(&mut stream, watch_corr.unwrap(), &watch, &state).await;
                 }
                 frame = read_frame(&mut stream) => {
                     let Ok(Some(frame)) = frame else { return };
@@ -2755,8 +2778,8 @@ mod leaf_link {
                         None => match body["method"].as_str() {
                             Some("ckbus.hub_server_watch") => {
                                 watch_corr = Some(frame.header.corr);
-                                let Some(state) = states.borrow_and_update().watch_json() else { continue };
-                                send(&mut stream, FrameType::StreamData, 41, frame.header.corr, json!({"result": state})).await;
+                                let state = states.borrow_and_update().clone();
+                                send_state(&mut stream, frame.header.corr, &watch, &state).await;
                                 continue;
                             }
                             Some("ckbus.hub_port_taken") => {
@@ -2915,6 +2938,213 @@ mod leaf_link {
         assert!(!hub_server_id(new.admin).await.is_empty());
         assert!(!conf::port_is_free(new.leaf), "the leaf listener is open");
         assert!(conf::port_is_free(old.leaf), "nothing stays at the old one");
+    }
+
+    /// The hub of a computer that was linked to another computer's hub in between: with the
+    /// real engine, whose store this empties and starts again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs the engine pair (CK_NATS_SERVER_BIN, CK_NATS_ENGINE_BIN)"]
+    async fn rig13_a_hub_that_comes_back_after_another_one_has_nothing_old_but_its_inboxes() {
+        let _serial = RIG_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let vault = Arc::new(KeyVault::default());
+        for (root_credential, pair) in [
+            (RootCredential::BusHubOperator, KeyPair::new_operator()),
+            (RootCredential::BusHubAccount, KeyPair::new_account()),
+            (RootCredential::BusHubTls, KeyPair::new_user()),
+        ] {
+            vault.mint(&root_credential.credential_id().unwrap(), pair);
+        }
+        vault.can_rotate.store(true, Ordering::SeqCst);
+        let files = HubFiles {
+            store_root: root.path().join("ckbus"),
+            hub_dir: root.path().join("nats-hub"),
+        };
+        let hub = HubArea::new(
+            HubDeps {
+                callosum: Arc::new(OneHub {
+                    body: Vec::new(),
+                    bridge_port: None,
+                }),
+                devices: Arc::new(RigDevices {
+                    body: StdMutex::new(paired(&[LEAF_FP])),
+                    notices: StdMutex::new(None),
+                }),
+                vault: vault.clone(),
+                server: Arc::new(NatsHubServer::new(Arc::new(Credentials::new(
+                    vault.clone(),
+                )))),
+                own: Arc::new(RigOwn),
+                files: files.clone(),
+                local_server_url: None,
+                account: subc_os::FIRST_ACCOUNT,
+                port_is_free: |port| {
+                    ![conf::HUB_LEAF_PORT, conf::HUB_ADMIN_PORT].contains(&port)
+                        && conf::port_is_free(port)
+                },
+            },
+            HubTiming::default(),
+        );
+        // The test names the hub computer itself, so it steps the area instead of Callosum.
+        let row = |source: &str, generation: &str| {
+            let fingerprint = match source {
+                "self" => HUB_FINGERPRINT,
+                _ => OTHER_FP,
+            };
+            let row = json!({"hub": {
+                "source": source, "fingerprint": fingerprint, "generation": generation,
+                "spki_sha256": "ab".repeat(32), "candidates": [],
+            }});
+            crate::federation::leaf::hub::parse_hub_body(&serde_json::to_vec(&row).unwrap())
+        };
+        let until_ready = |old_pin: Option<String>| {
+            let hub = hub.clone();
+            async move {
+                let began = std::time::Instant::now();
+                loop {
+                    hub.step(tokio::time::Instant::now()).await;
+                    if let (Some(identity), Some(old)) = (hub.identity_json(), &old_pin) {
+                        assert_ne!(&identity["spki_sha256"], old);
+                    }
+                    let health = hub.health_metrics();
+                    if health["fed.hub_setup"] == "ready" && hub.identity_json().is_some() {
+                        return began.elapsed();
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(90), "{health:?}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        };
+        hub.apply_hub(row("self", "1"));
+        hub.step(tokio::time::Instant::now()).await;
+        let _hub_pair = HubPair::start(
+            &root.path().join("hub-pair"),
+            &files.server_conf(),
+            hub.clone(),
+        )
+        .await;
+        until_ready(None).await;
+        hub.leaf_issue(LEAF_FP, &KeyPair::new_user().public_key())
+            .await
+            .unwrap();
+        let record = || {
+            let crate::federation::hub::record::RecordFile::Present(record) =
+                crate::federation::hub::record::read(&files.store_root)
+            else {
+                panic!("missing persisted hub record");
+            };
+            *record
+        };
+        let old = record();
+        let old_server = hub_server_id(old.ports().admin).await;
+
+        // A credential that the old hub signed for a user who may do everything.
+        let user = Arc::new(KeyPair::new_user());
+        let everything = [">".to_string()];
+        let claims = UserJwt {
+            user_public: &user.public_key(),
+            issuer_account: &old.hub_account,
+            name: "everything",
+            issued_at: unix_now(),
+            expires_at: unix_now() + JWT_LIFETIME,
+            publish: &everything,
+            subscribe: &everything,
+            answers_within: None,
+        };
+        let jwt = sign_claims(
+            vault.as_ref(),
+            &RootCredential::BusHubAccount.credential_id().unwrap(),
+            NkeyRole::Account,
+            |issuer| claims.claims(issuer),
+        )
+        .await
+        .unwrap()
+        .jwt;
+        let connect = || {
+            let (jwt, user, admin) = (jwt.clone(), user.clone(), old.ports().admin);
+            async move {
+                let client = async_nats::ConnectOptions::with_jwt(jwt, move |nonce| {
+                    let user = user.clone();
+                    async move { user.sign(&nonce).map_err(async_nats::AuthError::new) }
+                })
+                .connect(admin_url(admin))
+                .await
+                .unwrap();
+                async_nats::jetstream::new(client)
+            }
+        };
+        let publish = |js: async_nats::jetstream::Context, subject: String| async move {
+            let sent = js.publish(subject, "x".into()).await.unwrap();
+            sent.await.unwrap()
+        };
+        let messages = |js: async_nats::jetstream::Context, stream: String| async move {
+            let mut stream = js.get_stream(stream).await.unwrap();
+            stream.info().await.unwrap().state.messages
+        };
+        let old_name = HubName::from_key_pin(&old.spki_sha256).unwrap();
+        let inbox = format!("HUB_INBOX_{LEAF_BOX}_{old_name}");
+        let js = connect().await;
+        let inbox_subject = {
+            let stream = js.get_stream(&inbox).await.unwrap();
+            stream.cached_info().config.subjects[0].replace('>', "x")
+        };
+        publish(js.clone(), "ck.fleet.idlog".into()).await;
+        publish(js.clone(), inbox_subject).await;
+        let residence = js.get_key_value("residence").await.unwrap();
+        residence.put("somewhere", "x".into()).await.unwrap();
+        assert_eq!(messages(js.clone(), inbox.clone()).await, 1);
+        drop((js, residence));
+
+        // Another computer is the hub, this one's leaf links to it, and then it is over.
+        hub.apply_hub(row("peer", "2"));
+        hub.step(tokio::time::Instant::now()).await;
+        Store::new(files.store_root.clone())
+            .write_last_linked_hub(OTHER_FP)
+            .unwrap();
+        hub.apply_hub(row("self", "3"));
+        assert_eq!(hub.identity_json(), None);
+        let took = until_ready(Some(old.spki_sha256.clone())).await;
+        note(13, format!("the new hub was ready after {took:?}"));
+
+        let new = record();
+        assert_ne!(new.spki_sha256, old.spki_sha256);
+        assert_eq!(new.role_generation.as_deref(), Some("3"));
+        assert_eq!(new.ports(), old.ports());
+        assert_eq!(vault.rotations.load(Ordering::SeqCst), 1);
+        assert_ne!(hub_server_id(new.ports().admin).await, old_server);
+
+        // The old credential still signs in, and finds nothing of the old time.
+        let js = connect().await;
+        for stream in ["HUB_IDLOG", "KV_residence"] {
+            assert_eq!(messages(js.clone(), stream.into()).await, 0, "{stream}");
+            let first = js.get_stream(stream).await.unwrap();
+            assert!(first.get_raw_message(1).await.is_err(), "{stream}");
+        }
+        let residence = js.get_key_value("residence").await.unwrap();
+        assert_eq!(residence.get("somewhere").await.unwrap(), None);
+        // Both are usable, and start from their first message.
+        assert_eq!(
+            publish(js.clone(), "ck.fleet.idlog".into()).await.sequence,
+            1
+        );
+        assert_eq!(residence.put("elsewhere", "y".into()).await.unwrap(), 1);
+
+        // The inbox kept its message, also when its computer gets a credential for the new
+        // hub, which gives the inbox's subjects to a new one.
+        assert_eq!(messages(js.clone(), inbox.clone()).await, 1);
+        hub.leaf_issue(LEAF_FP, &KeyPair::new_user().public_key())
+            .await
+            .unwrap();
+        assert_eq!(messages(js.clone(), inbox).await, 1);
+
+        let kept: Vec<_> = std::fs::read_dir(files.hub_dir.join("earlier"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        for stream in ["HUB_IDLOG", "KV_residence"] {
+            assert!(kept[0].join(stream).join("msgs").is_dir(), "{stream}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

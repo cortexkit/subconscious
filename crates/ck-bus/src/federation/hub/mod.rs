@@ -9,6 +9,8 @@
 //!   `signing:bus-hub-account:1`.
 //! - `cert`: the listener certificate for the vault's `signing:bus-hub-tls:1`.
 //! - `conf`: the hub's `server.conf` under `<cortexkit data dir>/nats-hub/`.
+//! - `earlier`: the streams of an earlier time as the hub, which are set aside before this
+//!   computer serves as a new hub.
 //! - `area`: the task that runs setup, brings the instance's accounts and streams up,
 //!   issues leaf credentials and revokes a removed computer's.
 //! - `handler`: the hub ops and the `peer-sharing/v1` share that lets Callosum
@@ -27,6 +29,7 @@ pub mod area;
 pub mod cert;
 pub mod conf;
 pub mod devices;
+pub mod earlier;
 pub mod file_release;
 pub mod grant;
 pub mod handler;

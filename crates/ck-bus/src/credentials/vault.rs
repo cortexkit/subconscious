@@ -12,7 +12,10 @@ use subc_client_rs::{
 use subc_protocol::{BindIdentity, RouteTarget};
 use tokio::sync::OnceCell;
 
-use super::wire::{self, ReplyError, VaultPublicKey, VaultSignature};
+use super::{
+    roots::RootCredential,
+    wire::{self, ReplyError, VaultPublicKey, VaultSignature},
+};
 
 /// The vault's module id; acceptance registers its harness modules under the same id.
 pub const CLAUSTRUM_MODULE_ID: &str = "claustrum";
@@ -105,6 +108,22 @@ pub trait VaultSigning: Send + Sync {
     async fn sign(&self, credential_id: &str, payload: &[u8])
         -> Result<VaultSignature, VaultError>;
     async fn public_key(&self, credential_id: &str) -> Result<VaultPublicKey, VaultError>;
+
+    /// Whether this vault can give the hub a new TLS key ([`Self::rotate_hub_tls`]). An
+    /// error means that nobody could say, for example because the vault is still starting.
+    async fn can_rotate_hub_tls(&self) -> Result<bool, VaultError> {
+        Ok(false)
+    }
+
+    /// Replaces the hub's TLS key if `expected` is still the current one, and returns the
+    /// current key. Repeating it with the same `expected` never replaces a second key.
+    async fn rotate_hub_tls(&self, expected: &[u8; 32]) -> Result<VaultPublicKey, VaultError> {
+        let _ = expected;
+        Err(VaultError::Refused {
+            code: "unsupported".to_string(),
+            class: None,
+        })
+    }
 }
 
 /// `credential.sign` and `credential.public_key` over a subc route to `claustrum`.
@@ -143,9 +162,8 @@ impl ClaustrumRoute {
         Ok(Self::new(connection_file, None))
     }
 
-    async fn call(&self, body: Vec<u8>) -> Result<Vec<u8>, VaultError> {
-        let consumer = self
-            .consumer
+    async fn consumer(&self) -> Result<&SubcConsumer, VaultError> {
+        self.consumer
             .get_or_try_init(|| async {
                 SubcConsumer::connect(&self.connection_file, ConsumerOptions::default()).await
             })
@@ -154,7 +172,11 @@ impl ClaustrumRoute {
                 code: None,
                 retry: Retry::Retryable,
                 message: format!("cannot reach the daemon: {error}"),
-            })?;
+            })
+    }
+
+    async fn call(&self, body: Vec<u8>) -> Result<Vec<u8>, VaultError> {
+        let consumer = self.consumer().await?;
         let options = CallOptions {
             consumer_identity: self.consumer_identity.clone(),
             ..CallOptions::default()
@@ -242,6 +264,40 @@ impl VaultSigning for ClaustrumRoute {
         let reply = self.call(wire::public_key_request(credential_id)).await?;
         wire::parse_public_key_reply(&reply)
             .map_err(|error| VaultError::from_reply(credential_id, error))
+    }
+
+    async fn can_rotate_hub_tls(&self) -> Result<bool, VaultError> {
+        let catalog = self
+            .consumer()
+            .await?
+            .catalog_list()
+            .await
+            .map_err(classify_call_error)?;
+        let vault = catalog
+            .modules
+            .into_iter()
+            .find(|module| module.module_id == CLAUSTRUM_MODULE_ID);
+        // A vault that isn't listed is starting or being updated. That says nothing about
+        // what it can do.
+        let vault = vault.ok_or_else(|| VaultError::Route {
+            code: None,
+            retry: Retry::Retryable,
+            message: "the vault isn't running".to_string(),
+        })?;
+        Ok(vault.capabilities.is_some_and(|declared| {
+            declared
+                .provides
+                .iter()
+                .any(|name| name == wire::HUB_TLS_ROTATE_CAPABILITY)
+        }))
+    }
+
+    async fn rotate_hub_tls(&self, expected: &[u8; 32]) -> Result<VaultPublicKey, VaultError> {
+        let reply = self.call(wire::hub_tls_rotate_request(expected)).await?;
+        wire::parse_hub_tls_rotate_reply(&reply).map_err(|error| {
+            let hub_tls = RootCredential::BusHubTls.credential_id();
+            VaultError::from_reply(&hub_tls.unwrap_or_default(), error)
+        })
     }
 }
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.100
+
+- A computer that becomes the hub again starts as a new hub. Before, it came back with the
+  key and the records of its earlier time. The modules took it for the hub they knew, and
+  sharing between the computers could stay broken for good. Now the hub gets a new key, and
+  every computer sends its records again. Messages that wait for a computer stay.
+- This needs a Credential Vault with `bus-hub-tls-rotate/v1`. With an older one the hub comes
+  back as before, and the log says so.
+- While the hub gets its new key, `fed.hub_setup_error` in `ck health ckbus` says what it
+  waits for, for example that the vault is locked.
+- The hub's old records stay in `nats-hub/earlier` for 7 days and are then deleted.
+- `hub.json` has the new member `role_generation`. An older ck-bus ignores it.
+
 ## 0.13.99
 
 - When this computer can't reach your main computer, the Message Bus says so and why. For

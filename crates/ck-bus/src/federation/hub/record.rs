@@ -69,6 +69,11 @@ pub struct HubRecord {
     /// they were chosen has none, and its hub uses the usual ones.
     pub leaf_port: Option<u16>,
     pub admin_port: Option<u16>,
+    /// The generation of the hub row that this identity last served as the hub under. A hub
+    /// that was made new because this computer took the role back has the row's generation
+    /// here, which keeps a restart before the first link from making it new once more. A
+    /// record from an earlier ck-bus has none.
+    pub role_generation: Option<String>,
 }
 
 impl HubRecord {
@@ -167,6 +172,9 @@ pub fn to_json(record: &HubRecord) -> Value {
             value[name] = json!(port);
         }
     }
+    if let Some(generation) = &record.role_generation {
+        value["role_generation"] = json!(generation);
+    }
     value
 }
 
@@ -264,6 +272,7 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
         revocations_pushed: value["revocations_pushed"].as_bool().unwrap_or(false),
         leaf_port: port("leaf_port")?,
         admin_port: port("admin_port")?,
+        role_generation: value["role_generation"].as_str().map(str::to_string),
     })
 }
 
@@ -289,6 +298,7 @@ mod tests {
             revocations_pushed: false,
             leaf_port: Some(7432),
             admin_port: Some(17432),
+            role_generation: Some("5".into()),
         };
         record.issued.insert(
             "f".repeat(32),
@@ -313,6 +323,8 @@ mod tests {
         let members = old.as_object_mut().unwrap();
         members.remove("leaf_port");
         members.remove("admin_port");
+        // Nor did it say which hub row it served under.
+        members.remove("role_generation");
         let read_old = parse(&old).unwrap();
         assert_eq!(
             read_old.ports(),
@@ -321,6 +333,7 @@ mod tests {
                 admin: HUB_ADMIN_PORT
             }
         );
+        assert_eq!(read_old.role_generation, None);
         assert_eq!(to_json(&read_old), old);
         old["admin_port"] = json!(70000);
         assert_eq!(parse(&old).unwrap_err(), "admin_port is not a port");

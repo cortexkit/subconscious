@@ -22,6 +22,10 @@ use sha2::{Digest, Sha256};
 
 pub const SIGN_METHOD: &str = "credential.sign";
 pub const PUBLIC_KEY_METHOD: &str = "credential.public_key";
+/// Gives the hub's TLS key a successor, if the current one is the key the caller names.
+pub const HUB_TLS_ROTATE_METHOD: &str = "bus.hub_tls_rotate";
+/// The capability that a vault with [`HUB_TLS_ROTATE_METHOD`] declares.
+pub const HUB_TLS_ROTATE_CAPABILITY: &str = "bus-hub-tls-rotate/v1";
 
 /// The largest payload the vault signs in one request (`signing.rs::MAX_SIGN_PAYLOAD`).
 /// ck-bus refuses a larger payload before sending it.
@@ -85,6 +89,16 @@ pub fn public_key_request(credential_id: &str) -> Vec<u8> {
     encode(json!({
         "method": PUBLIC_KEY_METHOD,
         "params": { "credential_id": credential_id },
+    }))
+}
+
+/// The request body for `bus.hub_tls_rotate`: `expected` is the public key that has to go.
+/// Once it is gone, the same request changes nothing and is answered with the current key,
+/// so it can be repeated after a lost answer.
+pub fn hub_tls_rotate_request(expected: &[u8; 32]) -> Vec<u8> {
+    encode(json!({
+        "method": HUB_TLS_ROTATE_METHOD,
+        "params": { "expected_public_key": hex_lower(expected) },
     }))
 }
 
@@ -179,22 +193,41 @@ pub fn parse_sign_reply(body: &[u8]) -> Result<VaultSignature, ReplyError> {
 
 pub fn parse_public_key_reply(body: &[u8]) -> Result<VaultPublicKey, ReplyError> {
     let result = result_object(body)?;
-    let hex = string_field(&result, "public_key_hex")?;
-    let public: [u8; 32] = decode_hex_lower(hex)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| {
-            ReplyError::Malformed("public_key_hex is not 32 bytes of lowercase hex".to_string())
-        })?;
+    let public = raw_public_field(&result, "public_key_hex")?;
     let algorithm = string_field(&result, "algorithm")?;
     if algorithm != "ed25519" {
         return Err(ReplyError::Malformed(format!(
             "algorithm is {algorithm:?}, not \"ed25519\""
         )));
     }
-    let key_id = key_id_field(&result)?;
+    with_checked_key_id(&result, public)
+}
+
+/// The key that the hub's TLS key id names after a `bus.hub_tls_rotate`. The reply also has
+/// `record_version`, which ck-bus doesn't need.
+pub fn parse_hub_tls_rotate_reply(body: &[u8]) -> Result<VaultPublicKey, ReplyError> {
+    let result = result_object(body)?;
+    let public = raw_public_field(&result, "public_key")?;
+    with_checked_key_id(&result, public)
+}
+
+fn raw_public_field(
+    object: &serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<[u8; 32], ReplyError> {
+    decode_hex_lower(string_field(object, name)?)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| ReplyError::Malformed(format!("{name} is not 32 bytes of lowercase hex")))
+}
+
+fn with_checked_key_id(
+    object: &serde_json::Map<String, Value>,
+    public: [u8; 32],
+) -> Result<VaultPublicKey, ReplyError> {
+    let key_id = key_id_field(object)?;
     if key_id != key_id_for(&public) {
         return Err(ReplyError::Malformed(format!(
-            "key_id {key_id} is not sha256(public_key_hex)[..8]"
+            "key_id {key_id} is not the first 8 bytes of the public key's sha256"
         )));
     }
     Ok(VaultPublicKey { public, key_id })
@@ -263,4 +296,43 @@ pub fn decode_hex_lower(text: &str) -> Option<Vec<u8>> {
         .chunks(2)
         .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
         .collect()
+}
+
+/// The request and the replies are the vault's own recording, made with test keys.
+#[cfg(test)]
+#[test]
+fn a_hub_tls_rotation_matches_what_the_vault_recorded() {
+    macro_rules! recorded {
+        ($name:literal) => {
+            include_bytes!(concat!(
+                "../../tests/fixtures/bus-hub-tls-rotate-v1/",
+                $name
+            ))
+            .as_slice()
+        };
+    }
+    let raw = |hex: &str| <[u8; 32]>::try_from(decode_hex_lower(hex).unwrap()).unwrap();
+    let old = raw("58936604abda112bc94933569c82f8d0cc0ddf92a3f8329f2f448f7f484a594c");
+    let new = raw("d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8");
+    assert_eq!(hub_tls_rotate_request(&old), recorded!("request.json"));
+    assert_eq!(
+        parse_hub_tls_rotate_reply(recorded!("rotated.json")).unwrap(),
+        VaultPublicKey {
+            public: new,
+            key_id: "0ae90e360e0ade84".to_string(),
+        }
+    );
+    assert!(matches!(
+        parse_hub_tls_rotate_reply(recorded!("without_grant.json")),
+        Err(ReplyError::Refused { code, .. }) if code == "not_found"
+    ));
+
+    // A key id that belongs to another key.
+    let mixed_up = String::from_utf8(recorded!("rotated.json").to_vec())
+        .unwrap()
+        .replace("0ae90e360e0ade84", &key_id_for(&old));
+    assert!(matches!(
+        parse_hub_tls_rotate_reply(mixed_up.as_bytes()),
+        Err(ReplyError::Malformed(_))
+    ));
 }

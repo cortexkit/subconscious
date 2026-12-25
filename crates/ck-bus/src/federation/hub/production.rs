@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, mpsc, watch, Mutex, OnceCell};
 
 use super::{
     area::{HubArea, HubDeps, HubFiles, HubTiming},
-    conf::{admin_url, port_is_free},
+    conf::{admin_url, port_is_free, HUB_ADMIN_HOST},
     file_release,
     jwt::{
         admin_user_permissions, sign_claims, system_user_permissions, UserJwt,
@@ -559,6 +559,15 @@ impl HubServer for NatsHubServer {
             *slot.lock().await = None;
         }
     }
+
+    async fn answers(&self, admin_port: u16) -> bool {
+        let connect = tokio::net::TcpStream::connect((HUB_ADMIN_HOST, admin_port));
+        // Windows tries a refused port for about two seconds before it says so.
+        match tokio::time::timeout(Duration::from_secs(5), connect).await {
+            Ok(Err(error)) => error.kind() != std::io::ErrorKind::ConnectionRefused,
+            Ok(Ok(_)) | Err(_) => true,
+        }
+    }
 }
 
 /// This machine's id, once bootstrap is ready.
@@ -690,6 +699,7 @@ mod tests {
                 revocations_pushed: true,
                 leaf_port: Some(1),
                 admin_port: Some(self.port),
+                role_generation: None,
             }
         }
     }
@@ -705,6 +715,8 @@ mod tests {
         }
         let hub = NatsHubServer::new(Arc::new(Credentials::new(Arc::new(vault))));
         let (old, new) = (StandInServer::start().await, StandInServer::start().await);
+        assert!(hub.answers(old.port).await);
+        old.has_open(0).await;
         drop(hub.system(&old.record()).await.unwrap());
         drop(hub.admin(&old.record()).await.unwrap());
         old.has_open(2).await;

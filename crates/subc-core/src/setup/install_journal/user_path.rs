@@ -252,6 +252,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_path_entry_keeps_every_letter() {
+        let folder =
+            "C:\\Users\\J\u{fc}rgen \u{142} \u{65e5}\u{672c}\\AppData\\Local\\cortexkit\\cmd";
+        let old = UserPath {
+            expandable: true,
+            units: "C:\\Tools".encode_utf16().collect(),
+        };
+        let path = prepend(Path::new(folder), Some(&old)).unwrap();
+        assert_eq!(
+            String::from_utf16(&path.units).unwrap(),
+            format!("{folder};C:\\Tools")
+        );
+        assert_eq!(prepend(Path::new(folder), Some(&path)).unwrap(), path);
+    }
+
+    #[test]
     fn windows_bootstrap_retires_only_the_legacy_cli_in_the_install_root() {
         use std::fs;
         let fixture = cortexkit_test_support::ScratchDir::new("legacy-cli-retirement");

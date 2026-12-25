@@ -107,6 +107,9 @@ namespace CortexKit {
 function Test-SameCliFile {
     param([string]$Left, [string]$Right)
     if ([string]::IsNullOrWhiteSpace($Left) -or -not (Test-Path -LiteralPath $Left -PathType Leaf) -or -not (Test-Path -LiteralPath $Right -PathType Leaf)) { return $false }
+    # Nearly always the same path. Windows PowerShell can't compile the check below when
+    # the folder for temporary files has letters that the old code page doesn't know.
+    if ($Left -ieq $Right) { return $true }
     try { return (Get-FinalCliPath $Left) -ieq (Get-FinalCliPath $Right) }
     catch { Refuse 'cli-shadowed' "could not verify application identity for $Left ($($_.Exception.Message))" }
 }

@@ -1485,16 +1485,82 @@ Set-ScheduledTask -TaskPath '{task_path}' -TaskName '{task_name}' -Action $a -Tr
     Ok(())
 }
 
-fn windows_create_arguments(paths: &RuntimePaths, task_name: &str) -> Vec<String> {
-    vec![
-        "/Create".into(),
-        "/HRESULT".into(),
-        "/TN".into(),
-        task_name.into(),
-        "/XML".into(),
-        paths.definition.to_string_lossy().into_owned(),
-        "/F".into(),
+/// The copy of a task definition that `schtasks` reads. It is gone when this is dropped.
+struct TaskCopy(PathBuf);
+
+impl TaskCopy {
+    /// `schtasks` takes a file without a byte order mark for text in the computer's old
+    /// code page, and a path with other letters would then name a folder that doesn't
+    /// exist. The definition itself stays UTF-8, because its bytes are recorded.
+    ///
+    /// The copy lies beside the definition, where only the account can write.
+    fn write(definition: &Path, xml: &str) -> Result<Self, String> {
+        use std::io::Write as _;
+        let nonce = getrandom::u64().map_err(|error| error.to_string())?;
+        let path = definition.with_extension(format!("{nonce:x}.xml"));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+        let copy = Self(path);
+        let bytes: Vec<u8> = std::iter::once(0xfeff)
+            .chain(xml.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        file.write_all(&bytes)
+            .map_err(|error| format!("could not write {}: {error}", copy.0.display()))?;
+        Ok(copy)
+    }
+}
+
+impl Drop for TaskCopy {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn register_windows_task(
+    definition: &Path,
+    xml: &str,
+    task_name: &str,
+    runner: &mut impl CommandRunner,
+) -> Result<(), String> {
+    let copy = TaskCopy::write(definition, xml)?;
+    let args = [
+        "/Create",
+        "/HRESULT",
+        "/TN",
+        task_name,
+        "/XML",
+        &copy.0.to_string_lossy(),
+        "/F",
     ]
+    .map(str::to_owned);
+    let result = runner.run("schtasks.exe", &args)?;
+    if result.success {
+        return Ok(());
+    }
+    let explanation = result.explanation();
+    if windows_task::is_access_denied(&result) {
+        // Setup registers the task for the current account only, which
+        // Windows allows without administrator rights. A denial here
+        // usually means a policy forbids scheduled tasks. Elevating with a
+        // different administrator account would register the daemon for
+        // that account, so it is not suggested.
+        return Err(format!(
+            "could not register {task_name}: Task Scheduler refused to add a logon task for your account. ck setup needs no administrator rights for this, so a system policy may be blocking scheduled tasks. Task Scheduler said: {explanation}"
+        ));
+    }
+    Err(format!(
+        "could not register {task_name}: `schtasks.exe {}` said: {explanation}",
+        args.join(" ")
+    ))
+}
+
+fn read_windows_definition(definition: &Path) -> Result<String, String> {
+    fs::read_to_string(definition)
+        .map_err(|error| format!("could not read {}: {error}", definition.display()))
 }
 
 pub(crate) fn register<R: CommandRunner>(
@@ -1536,36 +1602,10 @@ pub(super) fn register_without_start<R: CommandRunner>(
                     return Ok(());
                 }
             };
-            let definition = fs::read_to_string(&paths.definition).map_err(|error| {
-                format!("could not read {}: {error}", paths.definition.display())
-            })?;
+            // The on-disk definition describes the release, not the current login switch.
+            let definition = read_windows_definition(&paths.definition)?;
             let xml = windows_task_with_enabled(&definition, enabled)?;
-            // The on-disk definition describes the release, not the current
-            // login switch. Pass a separate settings-preserving copy to schtasks.
-            let nonce = getrandom::u64().map_err(|error| error.to_string())?;
-            let definition = paths.definition.with_extension(format!("{nonce:x}.xml"));
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&definition)
-                .map_err(|error| format!("could not create {}: {error}", definition.display()))?;
-            use std::io::Write as _;
-            let written = file.write_all(xml.as_bytes());
-            drop(file);
-            let temporary = RuntimePaths {
-                definition,
-                ..paths.clone()
-            };
-            let result = written
-                .map_err(|error| {
-                    format!(
-                        "could not write {}: {error}",
-                        temporary.definition.display()
-                    )
-                })
-                .and_then(|()| register(platform, &temporary, runner));
-            let _ = fs::remove_file(&temporary.definition);
-            result
+            register_windows_task(&paths.definition, &xml, platform.identifier(), runner)
         }
     }
 }
@@ -1656,30 +1696,18 @@ fn register_with_start<R: CommandRunner>(
             "systemctl",
             vec!["--user".to_string(), "daemon-reload".to_string()],
         ),
-        RuntimePlatform::Windows => (
-            "schtasks.exe",
-            windows_create_arguments(paths, platform.identifier()),
-        ),
+        RuntimePlatform::Windows => {
+            let xml = read_windows_definition(&paths.definition)?;
+            return register_windows_task(&paths.definition, &xml, platform.identifier(), runner);
+        }
     };
     let result = runner.run(program, &args)?;
     if !result.success {
-        let explanation = result.explanation();
-        if platform == RuntimePlatform::Windows && windows_task::is_access_denied(&result) {
-            // Setup registers the task for the current account only, which
-            // Windows allows without administrator rights. A denial here
-            // usually means a policy forbids scheduled tasks. Elevating with a
-            // different administrator account would register the daemon for
-            // that account, so it is not suggested.
-            return Err(format!(
-                "could not register {}: Task Scheduler refused to add a logon task for your account. ck setup needs no administrator rights for this, so a system policy may be blocking scheduled tasks. Task Scheduler said: {explanation}",
-                platform.identifier()
-            ));
-        }
         return Err(format!(
             "could not register {}: `{program} {}` said: {}",
             platform.identifier(),
             args.join(" "),
-            explanation
+            result.explanation()
         ));
     }
     if platform == RuntimePlatform::Linux {
@@ -2387,6 +2415,90 @@ mod tests {
                     RuntimeStatus { registered, live },
                     "{state}: {text}"
                 );
+            }
+        }
+    }
+
+    /// What `schtasks /Create` was given, read the way it reads a file: without a byte
+    /// order mark it would be text in the old code page.
+    struct Importer {
+        exit_code: u32,
+        text: &'static str,
+        imported: Vec<(PathBuf, String)>,
+    }
+
+    impl CommandRunner for Importer {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            assert_eq!(program, "schtasks.exe");
+            let [create, hresult, tn, _, xml, file, force] = args else {
+                panic!("{args:?}")
+            };
+            assert_eq!(
+                [create.as_str(), hresult, tn, xml, force],
+                ["/Create", "/HRESULT", "/TN", "/XML", "/F"]
+            );
+            let bytes = fs::read(file).unwrap();
+            assert!(bytes.starts_with(&[0xff, 0xfe]), "no byte order mark");
+            self.imported
+                .push((file.into(), login_start::decode_task_xml(&bytes)));
+            Ok(CommandResult {
+                success: self.exit_code == 0,
+                exit_code: Some(self.exit_code.cast_signed()),
+                stderr: self.text.into(),
+                ..CommandResult::default()
+            })
+        }
+    }
+
+    #[test]
+    fn windows_registers_a_copy_that_keeps_every_letter_and_removes_it() {
+        let platform = RuntimePlatform::Windows;
+        let root = fixture_dir("J\u{fc}rgen \u{142} \u{65e5}\u{672c}");
+        let paths = runtime_paths(platform, &root.join("bin"), root.path());
+        let definition = desired_definition_for_user(platform, &paths, "PC\\J\u{fc}rgen \u{142}");
+        fs::write(&paths.definition, &definition).unwrap();
+        for (exit_code, text, expected) in [
+            (0, "", None),
+            (
+                0x8007_0005,
+                "FEHLER: Zugriff verweigert\r\n",
+                Some("a system policy may be"),
+            ),
+            (
+                0x8004_131f,
+                "FEHLER: Das Format ist falsch.\r\n",
+                Some("Das Format ist falsch"),
+            ),
+        ] {
+            for enabled in [None, Some(login_start::State::Off)] {
+                let mut runner = Importer {
+                    exit_code,
+                    text,
+                    imported: Vec::new(),
+                };
+                let registered = match enabled {
+                    None => register(platform, &paths, &mut runner),
+                    Some(login) => register_without_start(platform, &paths, &mut runner, login),
+                };
+                match expected {
+                    None => registered.unwrap(),
+                    Some(expected) => {
+                        let error = registered.unwrap_err();
+                        assert!(error.contains(expected), "{error}");
+                    }
+                }
+                let [(copy, imported)] = runner.imported.as_slice() else {
+                    panic!("{:?}", runner.imported)
+                };
+                let given = match enabled {
+                    None => definition.clone(),
+                    Some(_) => windows_task_with_enabled(&definition, false).unwrap(),
+                };
+                assert_eq!(*imported, given);
+                assert!(imported.contains(&*xml_text(&paths.daemon.to_string_lossy())));
+                assert_eq!(copy.parent(), paths.definition.parent());
+                assert!(!copy.exists(), "the copy stayed behind");
+                assert_eq!(fs::read_to_string(&paths.definition).unwrap(), definition);
             }
         }
     }

@@ -93,6 +93,10 @@ pub(super) fn in_terminal(command: &Command, answers: &[(&str, &str)]) -> (u32, 
             panic!("still running: {}", String::from_utf8_lossy(&shown));
         }
     };
+    // The program can write its last lines and end between two looks.
+    while let Ok(bytes) = receive.recv_timeout(Duration::from_secs(2)) {
+        shown.extend(bytes);
+    }
     let shown = String::from_utf8_lossy(&shown).into_owned();
     assert!(next.is_none(), "never asked for {next:?}: {shown}");
     (code, shown)

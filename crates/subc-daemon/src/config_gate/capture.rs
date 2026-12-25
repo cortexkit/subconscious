@@ -1491,6 +1491,7 @@ fn read_program_bytes(file: &File, check: &dyn Fn() -> Result<()>) -> Result<Pro
             check().map_err(|error| io::Error::other(error.detail))
         })
         .map_err(|error| match error {
+            #[cfg(not(target_os = "macos"))]
             ReadError::TooLarge => GateError::new(
                 "input_too_large",
                 "covered program exceeds the 512 MiB streamed-hash limit",

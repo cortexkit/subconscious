@@ -59,6 +59,8 @@ impl ProgramBytes {
 
 #[derive(Debug)]
 pub(crate) enum ReadError {
+    /// On macOS the reader has no limit of its own; its caller checks the size first.
+    #[cfg(not(target_os = "macos"))]
     TooLarge,
     /// A macOS program with a damaged structure.
     #[cfg(target_os = "macos")]

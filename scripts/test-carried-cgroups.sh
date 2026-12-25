@@ -72,10 +72,12 @@ in_unit='
   export SUBC_TEST_CGROUP_REQUIRED=1
   exec "$@" --exact --nocapture --test-threads=1
 '
+# The service refuses a folder that a group may write, which a CI runner's umask allows.
 run_in_unit() {
   "${run[@]}" --wait --pipe --collect --expand-environment=no \
     --unit="subc-carried-cgroup-$$-$1" -p Delegate=yes \
     -p "WorkingDirectory=$PWD" \
+    -p UMask=0022 \
     /bin/bash -euo pipefail -c "$in_unit" carried-cgroup-tests "${@:2}"
 }
 run_in_unit daemon "$daemon_binary" "${daemon_tests[@]}"

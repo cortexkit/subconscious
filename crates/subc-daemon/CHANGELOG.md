@@ -5,6 +5,7 @@
 - On Linux, approvals in Alfonso that ask "Verify it's you" work again. The service refused each of them with "Only a trusted Alfonso Desktop connection can request app confirmation.", although Alfonso had been opened as it should. If Alfonso ends or loses its trust while the question is open, your answer doesn't count.
 - On Linux, ordinary settings changes in Alfonso no longer ask where they don't ask on a Mac: a change that only makes a rule stricter, or one of an ordinary setting. Dangerous changes still ask. This holds for a released Alfonso, never for a test build.
 - On Linux, questions say "requested by Alfonso" when Alfonso asked. They said "a local program". Actions that Alfonso may do without a question on a Mac, such as restarting a module, no longer ask on Linux either, unless your settings want a question each time.
+- After a power loss in the middle of an update, the service reports that update as cut off, with the time when it began. When its first lines were lost with the power, it named the update before it.
 
 ## 0.74.1
 

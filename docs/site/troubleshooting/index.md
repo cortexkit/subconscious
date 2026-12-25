@@ -99,6 +99,15 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
 
+**Removing a computer that you lost or sold.** Alfonso can't do this yet. Use a terminal on another computer of your account:
+
+1. Only if it was your main computer: `ck hub move <this computer's name>`.
+2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
+3. `ck account human-token --output sign-in.txt`, and sign in once more. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. The file is good for one removal, within 15 minutes.
+4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. Type the code that it shows, and confirm that it's you. Then delete `sign-in.txt`.
+
+Its Fonsos come over with `ck agents take <name>`.
+
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.

@@ -3761,11 +3761,9 @@ mod unix {
         }
 
         fn recorded(pid: u32, id: &str) -> live_children::RecordedChild {
-            let observed = subc_os::Process::open(pid)
-                .unwrap()
-                .unwrap()
-                .observe()
-                .unwrap();
+            // On Linux, a spawn can return while the child still shows the
+            // test's own program. A record of that would match no later look.
+            let observed = crate::supervise::spawn::observe_spawned_image(pid).unwrap();
             live_children::RecordedChild {
                 child: live_children::LiveChild {
                     module_id: id.into(),

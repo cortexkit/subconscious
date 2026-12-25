@@ -172,6 +172,15 @@ test('assembly orders, writes and reports every module placeholder', async (t) =
   assert.equal(readFileSync(summary, 'utf8'), `Earlier step\n${report}`);
 });
 
+test("a module's short address leads to its page, except the one with a site of its own", async (t) => {
+  const { fixtureSite, run } = await fixture(t);
+  await run();
+  const lines = readFileSync(join(fixtureSite, 'public/_redirects'), 'utf8').split('\n');
+  assert.ok(lines.includes('/aft /modules/aft 302'));
+  assert.ok(lines.includes('/aft/ /modules/aft 302'));
+  assert.ok(!lines.some((line) => line.includes('magic-context')));
+});
+
 test('assembly selects the newest eligible release carrying both assets', async (t) => {
   const ids = ['newest', 'draft', 'prerelease', 'missing-asset', 'prefix'];
   const { run, modulePage, manifest, list, release, pair, requests } = await fixture(t, ids);

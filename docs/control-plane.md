@@ -2329,7 +2329,7 @@ omitted when no app would be stamped. If the check did not finish, the reply
 includes `"check_incomplete":true`; ask again after a short pause. If neither
 `operator_app` nor `check_incomplete` is present, the daemon looked and
 recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
-A released Alfonso is recognised from version 0.2.0 on, on macOS, Windows and
+A released Alfonso is recognised from version 0.2.1 on, on macOS, Windows and
 Linux. The three systems share this one version floor (`RELEASE_FLOOR` in
 `cortexkit-release-index`). Pre-releases of 0.2.0 and an app without a readable
 version stay unrecognised. A development build can be stamped after explicit
@@ -3011,7 +3011,7 @@ because they do not recognize desktop builds by local peer code identity.
 
 | Refusal | Meaning |
 | --- | --- |
-| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.0 or was changed after signing; it can't be trusted by hand, so install it again. |
+| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.1 or was changed after signing; it can't be trusted by hand, so install it again. |
 | `operator_verification_unavailable` | The daemon could not finish checking the build, for example because the verifier is busy or the trusted-build store is unavailable. The opener can retry within its deadline. |
 
 These refusals do not close the connection or disable channel-0 operations.

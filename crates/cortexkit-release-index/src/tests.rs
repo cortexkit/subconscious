@@ -116,15 +116,16 @@ fn verification_environment_obeys_test_support() {
 
 #[test]
 fn the_shipped_floor_accepts_the_first_public_version_and_later_ones() {
-    assert_eq!(RELEASE_FLOOR.to_string(), "0.2.0");
+    assert_eq!(RELEASE_FLOOR.to_string(), "0.2.1");
     for (version, accepted) in [
         (Some("0.1.9"), false),
-        (Some("0.2.0-rc.1"), false),
-        (Some("0.2.0"), true),
+        (Some("0.2.0"), false),
+        (Some("0.2.1-rc.1"), false),
         (Some("0.2.1"), true),
+        (Some("0.2.2"), true),
         (Some("1.0.0"), true),
         (Some("0.2"), false),
-        (Some("v0.2.0"), false),
+        (Some("v0.2.1"), false),
         (Some(""), false),
         (None, false),
     ] {

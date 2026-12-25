@@ -111,7 +111,7 @@ fn linux_app_host_line_follows_verification_order_and_the_floor_seam() {
         line("the indexed app version does not meet the Linux release floor.")
     );
     let accepted = if mode == "shipped-floor" {
-        "0.2.0"
+        "0.2.1"
     } else {
         "2.0.0"
     };

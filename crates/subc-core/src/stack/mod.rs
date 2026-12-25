@@ -794,10 +794,11 @@ impl LockedStack<'_> {
 
         snapshot_roster(host, &mut children, &mut result);
         share_containers(&mut children);
+        let ended_with_it = !result.daemon_past_bound && host.programs_end_with_the_service();
         loop {
             result.survivors.clear();
             children.retain(|(child, retained)| {
-                let Some(reason) = survivor_reason(host, child, *retained) else {
+                let Some(reason) = survivor_reason(host, child, *retained, ended_with_it) else {
                     return false;
                 };
                 result.survivors.push(Survivor {
@@ -1174,6 +1175,7 @@ fn survivor_reason(
     host: &mut impl Host,
     child: &LiveChild,
     retained: bool,
+    ended_with_service: bool,
 ) -> Option<Option<SurvivorReason>> {
     let process = match host::roster_liveness(host, child) {
         ProcessReading::Gone => None,
@@ -1183,7 +1185,8 @@ fn survivor_reason(
     if let Some(Some(reason)) = process {
         return Some(Some(reason));
     }
-    if (retained || child.container.is_some() || child.cgroup_name.is_some())
+    if !ended_with_service
+        && (retained || child.container.is_some() || child.cgroup_name.is_some())
         && !host.container_empty(child)
     {
         return Some(Some(SurvivorReason::ContainerUnproven));

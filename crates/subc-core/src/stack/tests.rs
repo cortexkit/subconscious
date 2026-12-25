@@ -638,6 +638,7 @@ struct FakeHost {
     reads: Vec<&'static str>,
     /// Whether a container whose place is on record reads as empty.
     recorded_containers_are_empty: bool,
+    programs_end_with_the_service: bool,
 }
 impl Host for FakeHost {
     fn list(&mut self, _: Duration) -> Option<SupervisorListResponse> {
@@ -698,6 +699,9 @@ impl Host for FakeHost {
     }
     fn container_empty(&mut self, child: &LiveChild) -> bool {
         self.recorded_containers_are_empty && child.container.is_some()
+    }
+    fn programs_end_with_the_service(&self) -> bool {
+        self.programs_end_with_the_service
     }
 }
 
@@ -1436,6 +1440,48 @@ fn a_stop_accepts_both_rows_of_a_container_that_has_emptied() {
             assert!(left.is_empty(), "{left:?}");
             assert_eq!(result.exit, 0, "{result:?}");
         }
+    }
+}
+
+/// Windows records no place for a kept container, so nothing but the end of the
+/// service says that its programs have ended.
+#[test]
+fn a_stop_counts_a_modules_programs_as_ended_with_the_service_that_held_them() {
+    const DAEMON: u32 = 42;
+    for (held_by_service, service_ends, process, stopped) in [
+        (true, true, ProcessReading::Gone, true),
+        (true, true, ProcessReading::Alive(11), false),
+        (true, false, ProcessReading::Gone, false),
+        (false, true, ProcessReading::Gone, false),
+    ] {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let mut container = entry("thalamus-harness", 50);
+        container.container = Some(subc_daemon::ContainerIdentity::default());
+        let rows = vec![container, entry("thalamus-harness", 50)];
+        let mut daemon_reads = VecDeque::from([ProcessReading::Alive(1), ProcessReading::Alive(1)]);
+        if service_ends {
+            daemon_reads.push_back(ProcessReading::Gone);
+        }
+        let mut host = FakeHost {
+            list: Some(list(Vec::new())),
+            daemon_reads,
+            processes: BTreeMap::from([(DAEMON, ProcessReading::Alive(1)), (50, process)]),
+            rosters: VecDeque::from([Ok(Some(roster(rows.clone()))), Ok(Some(roster(rows)))]),
+            programs_end_with_the_service: held_by_service,
+            ..FakeHost::default()
+        };
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, Duration::from_secs(61)),
+            StopIntent::Stop,
+            Update,
+            &mut host,
+            &mut runner,
+        );
+        assert_eq!(result.daemon_past_bound, !service_ends, "{result:?}");
+        assert_eq!(result.survivors.is_empty(), stopped, "{result:?}");
+        assert_eq!(result.exit == 0, stopped, "{result:?}");
     }
 }
 
@@ -2496,9 +2542,12 @@ fn replaced_executable_is_not_proof_that_a_live_process_is_gone() {
     assert!(record.start_time.is_some());
     record.executable = subc_os::file_identity(&original).map(ExecutableIdentity::from);
     let mut host = fixture.stack.engine().unwrap();
-    assert_eq!(survivor_reason(&mut host, &record, false), Some(None));
+    assert_eq!(
+        survivor_reason(&mut host, &record, false, false),
+        Some(None)
+    );
     fs::rename(replacement, original).unwrap();
-    let reason = survivor_reason(&mut host, &record, false);
+    let reason = survivor_reason(&mut host, &record, false, false);
     assert!(matches!(
         reason,
         Some(Some(
@@ -2510,7 +2559,7 @@ fn replaced_executable_is_not_proof_that_a_live_process_is_gone() {
     // Closing the pipe lets the running child exit without a signal.
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
-    assert_eq!(survivor_reason(&mut host, &record, false), None);
+    assert_eq!(survivor_reason(&mut host, &record, false, false), None);
 }
 
 /// The only port that is still refused is one that the settings name. Starting the service

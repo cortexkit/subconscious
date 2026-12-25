@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog_feed;
+mod connecting;
 mod connection_publish;
 mod doctor;
 mod held_call;
@@ -15,6 +16,7 @@ mod settings;
 mod tasks;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
+use connecting::{connect_authenticated, connect_to_daemon, ConnectionService, DaemonLink};
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
 use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
@@ -1594,16 +1596,6 @@ struct SubcConnection {
     connection_token: u64,
     writer_shutdown: watch::Sender<bool>,
     link: DaemonLink,
-}
-
-/// What is known about a connection from its handshake.
-#[derive(Clone, Copy, Debug, Default)]
-struct DaemonLink {
-    /// The daemon marks the frames that it wrote itself.
-    origin_trusted: bool,
-    /// The daemon knows this connection as the gateway's own, so its routes
-    /// carry no launch nonce.
-    proven: bool,
 }
 
 impl SubcConnection {
@@ -6309,124 +6301,6 @@ async fn pipe_stdio(stream: TcpStream) -> Result<()> {
     }
 
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum ConnectionService {
-    Gateway,
-    Daemon,
-}
-
-impl ConnectionService {
-    fn unavailable_message(self) -> &'static str {
-        match self {
-            Self::Gateway => GATEWAY_UNAVAILABLE_MESSAGE,
-            Self::Daemon => DAEMON_UNAVAILABLE_MESSAGE,
-        }
-    }
-
-    fn unavailable_diagnostic(self) -> String {
-        let message = self.unavailable_message();
-        if matches!(self, Self::Gateway) {
-            // Shim hosts may only surface stderr, not the gateway's log file.
-            eprintln!("subc-mcp: {message}");
-        }
-        format!("{message} ")
-    }
-}
-
-async fn connect_authenticated(
-    connection_file_path: &Path,
-    service: ConnectionService,
-) -> Result<TcpStream> {
-    let (stream, _) = connect_authenticated_with_origin(connection_file_path, service).await?;
-    Ok(stream)
-}
-
-/// A connection for the tool calls that the daemon knows as the gateway's own,
-/// if the gateway was started with a registration channel.
-async fn connect_to_daemon(connection_file_path: &Path) -> Result<(TcpStream, DaemonLink)> {
-    let (mut stream, origin_trusted) =
-        connect_authenticated_with_origin(connection_file_path, ConnectionService::Daemon).await?;
-    let proven = subc_client_rs::registration::prove_connection(&mut stream, AUTH_DEADLINE)
-        .await
-        .map_err(|source| {
-            other_error(format!(
-                "the service didn't accept the gateway's connection as its own: {source}"
-            ))
-        })?;
-    Ok((
-        stream,
-        DaemonLink {
-            origin_trusted,
-            proven,
-        },
-    ))
-}
-
-async fn connect_authenticated_with_origin(
-    connection_file_path: &Path,
-    service: ConnectionService,
-) -> Result<(TcpStream, bool)> {
-    let conn = connection_file::read_for_client(connection_file_path).map_err(|source| {
-        let recovery = if matches!(&source, connection_file::ConnectionFileError::Io { source, .. } if source.kind() == stdio::ErrorKind::NotFound) {
-            service.unavailable_diagnostic()
-        } else {
-            String::new()
-        };
-        other_error(format!(
-            "{recovery}failed to read connection file {}: {source}",
-            connection_file_path.display()
-        ))
-    })?;
-    let endpoint = conn.endpoints.first().ok_or_else(|| {
-        other_error(format!(
-            "connection file {} has no endpoints",
-            connection_file_path.display()
-        ))
-    })?;
-    let endpoint_label = format!("{}:{}", endpoint.host, endpoint.port);
-    let ip: IpAddr = endpoint.host.parse().map_err(|source| {
-        other_error(format!(
-            "connection file {} endpoint {endpoint_label} is not an IP address: {source}",
-            connection_file_path.display()
-        ))
-    })?;
-    if !ip.is_loopback() {
-        return Err(other_error(format!(
-            "connection file {} endpoint {endpoint_label} is not a loopback address",
-            connection_file_path.display()
-        )));
-    }
-    let mut stream = TcpStream::connect(SocketAddr::new(ip, endpoint.port))
-        .await
-        .map_err(|source| {
-            let recovery = if source.kind() == stdio::ErrorKind::ConnectionRefused {
-                service.unavailable_diagnostic()
-            } else {
-                String::new()
-            };
-            other_error(format!(
-                "{recovery}failed to connect to {} from {}: {source}",
-                endpoint_label,
-                connection_file_path.display()
-            ))
-        })?;
-    // Otherwise the system can hold back the request after the handshake.
-    let _ = stream.set_nodelay(true);
-    authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
-        .await
-        .map_err(|source| {
-            other_error(format!(
-                "failed to authenticate to {} from {}: {source}",
-                endpoint_label,
-                connection_file_path.display()
-            ))
-        })?;
-    // Authentication checked the connected daemon's id against this file.
-    // Retain its version now: a replacement file may name a different daemon.
-    let daemon_origin_trusted = subc_client_rs::consumer::trusts_daemon_origin(&conn.daemon_ver);
-    Ok((stream, daemon_origin_trusted))
 }
 
 fn resolve_project_root() -> Result<PathBuf> {

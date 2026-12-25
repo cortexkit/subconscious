@@ -1154,6 +1154,40 @@ The table of standard entries is in `crates/subc-daemon/src/config_gate/standard
 Samples are `stamp-plan.standard.json` and `stamp-plan.not-standard.json` in
 [`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
 
+#### What happens to running modules
+
+When Settings protection goes on, a module's process keeps running if a start
+under the new approval would give exactly the same process. Its routes stay open,
+and requests on them are answered. From then on it's treated like a process that
+was started under the approval. Every other process is stopped and started again.
+The rule is the same for a standard installation and for a review in Alfonso.
+
+The service decides this from what it knows itself, never from what the process
+says. All of this must hold:
+
+- The service started the process, or got it from the service before it in an
+  in-place upgrade together with these facts.
+- The process was proven at its start to run a release, and that is the approved
+  program, with nothing but its one file. That very file is still in its place. A
+  copy with the same bytes doesn't count. If protection was on before, the check
+  from that time counts instead, also for a program that isn't a release.
+- Program path, arguments, environment, working folder, protocol and container are
+  those that a start would use now. The environment includes what the module
+  inherits from the service, and the `proxy` from `daemon.jsonc`. So if Setup writes
+  a proxy and turns protection on in one step, every module starts again.
+- The module registered over its private channel, and nothing used its launch
+  nonce to act in its name. A start under an approval gets no nonce.
+- Nothing differs in the settings that the module reads only at its start,
+  compared with those that this process was given first. A module that takes
+  another changed setting while it runs gets `config.changed`, as usual.
+
+`config.apply` answers when the last module is done. If all of them keep running,
+that is at once.
+
+A process that an older service handed over in an in-place upgrade is started
+again, because an older service doesn't say how it was started. The logs of the
+service name the reason for every module that is replaced.
+
 #### Turning Settings protection off
 
 "Verify it's you" at this computer approves the plan of `config.unstamp`. The

@@ -55,6 +55,9 @@ pub(super) fn record_served_view(
     reply: &ConfigGetReply,
 ) -> bool {
     state.delivery.refused_gets.remove(&connection);
+    if let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) {
+        state.delivery.note_first_view(connection, view);
+    }
     let vector = (
         reply.active.as_ref().map(|view| view.generation),
         reply.pending.as_ref().map(|view| view.generation),

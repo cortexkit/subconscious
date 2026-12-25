@@ -208,6 +208,7 @@ impl RuntimeOwner {
         }
         state.authority_exit = None;
         state.stamp_channel_cutover = false;
+        state.take_over.clear();
         state.recovery_exit_hold = false;
         drop(state);
         if unstamped {

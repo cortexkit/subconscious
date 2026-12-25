@@ -18,7 +18,7 @@ pub(crate) const CONFIG_WARMUP_SLACK: Duration = Duration::from_secs(10);
 
 #[allow(clippy::too_many_arguments)]
 fn allocate_spawn(
-    state: &mut OwnerState,
+    delivery: &mut DeliveryState,
     module: &str,
     generation: u64,
     at: tokio::time::Instant,
@@ -32,13 +32,13 @@ fn allocate_spawn(
     program: Option<super::admission::AdmittedProgram>,
 ) -> Result<DeliverySpawn> {
     #[cfg(test)]
-    if state.delivery.failed_spawn_module.as_deref() == Some(module) {
+    if delivery.failed_spawn_module.as_deref() == Some(module) {
         return Err(GateError::new(
             "delivery_spawn_exhausted",
             "delivery spawn identifiers exhausted",
         ));
     }
-    state.delivery.next_spawn = state.delivery.next_spawn.checked_add(1).ok_or_else(|| {
+    delivery.next_spawn = delivery.next_spawn.checked_add(1).ok_or_else(|| {
         GateError::new(
             "delivery_spawn_exhausted",
             "delivery spawn identifiers exhausted",
@@ -47,7 +47,7 @@ fn allocate_spawn(
     let (authority, stamped) =
         authority.map_or((None, false), |(record, stamped)| (Some(record), stamped));
     Ok(DeliverySpawn {
-        id: state.delivery.next_spawn,
+        id: delivery.next_spawn,
         module: module.into(),
         generation,
         deadline: at + register + health + CONFIG_WARMUP_SLACK,
@@ -147,7 +147,15 @@ pub(super) fn spawn_for_test(
     let stamped = program.is_some();
     let authority = Some((record, stamped));
     allocate_spawn(
-        state, module, 0, now, long, long, authority, !stamped, program,
+        &mut state.delivery,
+        module,
+        0,
+        now,
+        long,
+        long,
+        authority,
+        !stamped,
+        program,
     )
     .unwrap()
 }
@@ -189,7 +197,7 @@ impl ResumeDeliveryCommit<'_> {
         }
         let (store, _) = self.state.store.loaded_admission_state();
         let spawn = allocate_spawn(
-            &mut self.state,
+            &mut self.state.delivery,
             module,
             admission.generation(),
             at,
@@ -255,6 +263,10 @@ pub(super) struct DeliveryState {
     projects: HashMap<ConnectionId, BTreeMap<String, projects::ProjectSlot>>,
     served: HashMap<ConnectionId, (Option<u64>, Option<u64>)>,
     pub(super) unstamped_views: HashMap<ConnectionId, std::sync::Arc<ConfigView>>,
+    /// The settings that each process was given first. What a module reads only
+    /// at its start stays at these values while it runs. Kept while Settings
+    /// protection goes on and off.
+    first_views: HashMap<ConnectionId, std::sync::Arc<ConfigView>>,
     /// Connections whose latest `config.get` was refused before any view was
     /// delivered. Only an unstamped store has such records.
     pub(super) refused_gets: HashMap<ConnectionId, super::unstamped::RefusedGet>,
@@ -294,6 +306,7 @@ impl DeliveryState {
             next_spawn: self.next_spawn,
             next_attempt: self.next_attempt,
             mark_records: std::mem::take(&mut self.mark_records),
+            first_views: std::mem::take(&mut self.first_views),
             ..Self::new(generation)
         };
     }
@@ -344,6 +357,14 @@ impl DeliveryState {
     pub(super) fn run_for_test(&mut self, connection: ConnectionId, spawn: DeliverySpawn) {
         self.children.insert(connection, spawn);
     }
+    pub(super) fn first_view(&self, connection: ConnectionId) -> Option<&ConfigView> {
+        self.first_views.get(&connection).map(AsRef::as_ref)
+    }
+    pub(super) fn note_first_view(&mut self, connection: ConnectionId, view: &ConfigView) {
+        self.first_views
+            .entry(connection)
+            .or_insert_with(|| std::sync::Arc::new(view.clone()));
+    }
     /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(
         &mut self,
@@ -357,6 +378,43 @@ impl DeliveryState {
             .iter()
             .filter_map(|(record, program)| Some((record.upgrade()?, program.clone())))
             .collect()
+    }
+    /// Exchange the record of a process that was started without Settings
+    /// protection for the one that a start under `admission` would have.
+    pub(super) fn taken_over(
+        &mut self,
+        process: &super::take_over::RunningProcess,
+        admission: &super::admission::SpawnAdmission,
+        register: Duration,
+        health: Duration,
+    ) -> Result<DeliverySpawn> {
+        let spawn = allocate_spawn(
+            self,
+            &process.module,
+            admission.generation(),
+            tokio::time::Instant::now(),
+            register,
+            health,
+            Some((process.authority.clone(), true)),
+            false,
+            admission.admitted_program(),
+        )?;
+        self.mark_records
+            .retain(|(known, _)| !std::ptr::eq(known.as_ptr(), &*process.authority));
+        self.track_mark(&spawn);
+        let before = self.children.insert(process.connection, spawn.clone());
+        // The approved settings may be on their way to the process already.
+        if let Some(attempt) = self.attempts.get_mut(&process.connection) {
+            attempt.spawn = Some(spawn.clone());
+        }
+        if let Some((id, _)) = self
+            .last_target_attempt
+            .get_mut(&process.module)
+            .filter(|(id, _)| before.is_some_and(|before| before.id == *id))
+        {
+            *id = spawn.id;
+        }
+        Ok(spawn)
     }
     pub(super) fn started_at_generation(&self) -> u64 {
         self.initial_generation
@@ -501,6 +559,7 @@ impl DeliveryState {
         held |= self.fallback_applied.remove(&connection).is_some();
         held |= self.served.remove(&connection).is_some();
         held |= self.unstamped_views.remove(&connection).is_some();
+        held |= self.first_views.remove(&connection).is_some();
         held |= self.refused_gets.remove(&connection).is_some();
         held |= self.live_projects.disconnected(connection);
         held |= self.stamp_running.remove(&connection);
@@ -1325,7 +1384,7 @@ impl RuntimeOwner {
         let stamped = admission.gated() && store == StoreState::Stamped;
         let admitted_unstamped = store == StoreState::Unstamped;
         let spawn = allocate_spawn(
-            &mut state,
+            &mut state.delivery,
             module,
             admission.generation(),
             at,
@@ -1539,7 +1598,7 @@ impl RuntimeOwner {
         let admission = super::admission::AdmissionCache::from_state(&state);
         let generation = admission.spawn_generation(module)?;
         allocate_spawn(
-            &mut state,
+            &mut state.delivery,
             module,
             generation,
             spawned_at,

@@ -24,6 +24,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use subc_config::ApprovalChannel;
 
+#[cfg(unix)]
+#[path = "take_over_tests.rs"]
+mod take_over;
+
 macro_rules! computer {
     ($test:ident) => {
         match release_test_sandbox(concat!(module_path!(), "::", stringify!($test))) {

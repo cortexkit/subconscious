@@ -569,7 +569,10 @@ The mark does not approve the configuration.
 - A `development` origin and its hosting flag come from the placement evidence
   in the store, and a person approves its declarations.
 
-Turning settings approval on or off doesn't restart modules. A running release
+Turning settings approval off doesn't restart modules. Turning it on restarts
+only those that a start would give another process; see
+[What happens to running modules](control-plane.md#what-happens-to-running-modules).
+A running release
 keeps its mark, or gets it, if the daemon proved it at its start and the rule
 that now applies still accepts it. Otherwise the module gets it at its next
 start. A development build loses the mark until its next start.

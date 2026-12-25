@@ -1548,6 +1548,7 @@ pub(super) struct PreparedChild {
     config_context: Option<config_delivery::ConfigDelivery>,
     binding_publication: Option<ProgramBindingPublication>,
     launch_spec: ModuleSpec,
+    start_digest: Option<take_over::StartDigest>,
     spawn_admission: Option<crate::config_gate::runtime::SpawnAdmission>,
     pub(super) command: Command,
     #[cfg(target_os = "macos")]
@@ -2231,6 +2232,21 @@ pub(super) fn prepare_child_in_slot(
             .0
             .log_module_proxy(&spec.module_id, proxy);
     }
+    #[cfg(windows)]
+    let program_found = image_capture.path();
+    #[cfg(not(windows))]
+    let program_found = program_binding
+        .as_ref()
+        .map_or(spec.program.as_path(), |binding| binding.path.as_path());
+    let start_digest = take_over::StartDigest::of(
+        spec,
+        &origin_witness,
+        program_found,
+        connection_file_path,
+        spawn_admission
+            .as_ref()
+            .and_then(|admission| admission.proxy.as_ref()),
+    );
     apply_spawn_role(&mut command, role);
     let nonce_handoff = apply_wire_spawn_args_for_admission(
         &mut command,
@@ -2542,6 +2558,7 @@ pub(super) fn prepare_child_in_slot(
         config_context: delivery_context.map(|delivery| delivery.runtime()),
         binding_publication,
         launch_spec,
+        start_digest,
         spawn_admission,
         command,
         #[cfg(target_os = "macos")]
@@ -2625,6 +2642,7 @@ pub(super) fn launch_child_in_slot(
     register_timeout: Duration,
 ) -> Result<SupervisedChild, SuperviseError> {
     let launch_spec = prepared.launch_spec.clone();
+    let start_digest = prepared.start_digest;
     let registration_declaration = prepared
         .spawn_admission
         .as_ref()
@@ -3250,6 +3268,7 @@ pub(super) fn launch_child_in_slot(
         spawned_at_ms,
         spawned_from,
         launch_spec_digest: LaunchSpecDigest::from_spec(spec),
+        start_digest,
         spawned_file_identity,
         process_start_time,
         process_identity,

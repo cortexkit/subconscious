@@ -656,6 +656,15 @@ impl SpawnAuthorityRecord {
             .flatten()
     }
 
+    /// The release that this process was proven to run, as it was hashed at the
+    /// launch. A withdrawn release is none.
+    pub(crate) fn proven_release(&self) -> Option<CapturedProgram> {
+        let state = self.lock();
+        (state.alive && state.launch_origin() == CallerOrigin::Release)
+            .then(|| state.launch.program.clone())
+            .flatten()
+    }
+
     /// Whether this process was launched from a release in our signed lists.
     /// The check that the running image is really that file may still be under
     /// way, because a module can be faster than it.

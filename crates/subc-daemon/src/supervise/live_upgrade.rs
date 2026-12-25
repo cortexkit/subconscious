@@ -1199,6 +1199,13 @@ mod unix {
                 .handover_nonce_hash(supervisor, registration)
                 .map(HexBytes),
             launch_spec_digest: HexBytes(child.launch_spec_digest.0),
+            // The nonce's use isn't handed over, so neither is the rest of what
+            // would let the next image take this process under an approval.
+            start_digest: child
+                .start_digest
+                .filter(|_| !registration.has_nonce_consumer())
+                .map(|digest| HexBytes(digest.0)),
+            first_settings_digest: None,
             spawned_file_identity: child.spawned_file_identity.as_ref().map(|identity| {
                 FileIdentity {
                     device: identity.device,
@@ -1226,6 +1233,30 @@ mod unix {
         })
     }
 
+    /// The digest of the settings that this process was given first, by
+    /// whichever service started it.
+    async fn first_settings(
+        child: &SupervisedChild,
+        runtime: &SupervisorRuntimeConfig,
+        registry: &Registry,
+    ) -> Option<[u8; 32]> {
+        let spawn = child.registration_spawn.as_ref()?;
+        if let Some(handed_over) = spawn.handed_over_settings() {
+            return handed_over;
+        }
+        let connection = registry
+            .get_module(&spawn.module_id)
+            .ok()
+            .flatten()?
+            .connection_id;
+        let owner = &runtime.config_delivery.as_ref()?.0;
+        owner
+            .on_blocking(move |owner| owner.first_settings(connection))
+            .await
+            .ok()
+            .flatten()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn actor_request(
         request: ActorRequest,
@@ -1238,6 +1269,10 @@ mod unix {
     ) {
         match request {
             ActorRequest::Select(reply) => {
+                let settings = match child {
+                    Some(child) => first_settings(child, runtime, registry).await,
+                    None => None,
+                };
                 let selected = child
                     .as_mut()
                     .map(|child| match child.child.try_wait() {
@@ -1247,10 +1282,14 @@ mod unix {
                             Selection::Restarting
                         }
                         Ok(None) => {
-                            select_child(child, registry, runtime.supervisor_handle.as_ref())
-                                .map_or(Selection::Restarting, |witness| {
+                            match select_child(child, registry, runtime.supervisor_handle.as_ref())
+                            {
+                                Some(mut witness) => {
+                                    witness.first_settings_digest = settings.map(HexBytes);
                                     Selection::Carried(Box::new(witness))
-                                })
+                                }
+                                None => Selection::Restarting,
+                            }
                         }
                         _ => Selection::Restarting,
                     })
@@ -3048,6 +3087,12 @@ mod unix {
                 key,
                 witness.spawn_generation,
             );
+            registration.note_handed_over_settings(
+                witness
+                    .first_settings_digest
+                    .as_ref()
+                    .map(|digest| digest.0),
+            );
             let registration_declaration = admission
                 .as_ref()
                 .and_then(|admission| admission.registration_declaration(module_id));
@@ -3116,6 +3161,10 @@ mod unix {
                 spawned_at_ms: witness.spawned_at_ms,
                 spawned_from: spec.program.clone(),
                 launch_spec_digest: LaunchSpecDigest(witness.launch_spec_digest.0),
+                start_digest: witness
+                    .start_digest
+                    .as_ref()
+                    .map(|digest| take_over::StartDigest(digest.0)),
                 spawned_file_identity: witness.spawned_file_identity.as_ref().map(|identity| {
                     SpawnedFileIdentity {
                         device: identity.device,
@@ -3319,6 +3368,8 @@ mod unix {
                 resume_token_sha256: HexBytes([9; 32]),
                 launch_nonce_sha256: None,
                 launch_spec_digest: HexBytes([3; 32]),
+                start_digest: None,
+                first_settings_digest: None,
                 spawned_file_identity: None,
                 program_key: ProgramKey {
                     incarnation: "old-image".into(),

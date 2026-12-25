@@ -67,7 +67,8 @@ fn relay(dir: &Path) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str).expect("fixture mode") {
+    // A module of the standard installation gets no arguments.
+    match args.first().map_or("sleep", String::as_str) {
         "sleep" => sleep_forever(),
         "exit23" => std::process::exit(23),
         "exit17" => std::process::exit(17),

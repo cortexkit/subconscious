@@ -198,7 +198,9 @@ impl ControlHandler {
             }
             let serving = spawn.module_id == owner
                 && spawn.launch_ready()
-                && (!self.supervisor.module_is_gated(owner) || spawn.has_program_binding())
+                && (!self.supervisor.module_is_gated(owner)
+                    || spawn.has_program_binding()
+                    || self.supervisor.awaits_take_over(&spawn))
                 && self
                     .registry
                     .get_module(owner)

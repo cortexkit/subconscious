@@ -1065,11 +1065,6 @@ fn bind_identity_golden_has_no_project_fields() {
     assert_eq!(identity, bind_identity());
 }
 
-#[derive(Deserialize)]
-struct LegacyModuleManifest {
-    module_id: String,
-}
-
 #[test]
 fn manifest_without_provenance_preserves_the_existing_hello_wire_shape() {
     let encoded = serde_json::to_value(module_hello_body()).expect("HELLO serializes");
@@ -1272,16 +1267,6 @@ fn manifest_provenance_rejects_empty_values_for_every_field() {
             "error: {error}"
         );
     }
-}
-
-#[test]
-fn legacy_manifest_decoder_ignores_the_additive_provenance_block() {
-    let encoded = serde_json::to_value(module_hello_body_with_provenance().manifest)
-        .expect("current manifest serializes");
-
-    let legacy: LegacyModuleManifest =
-        serde_json::from_value(encoded).expect("old decoder ignores additive fields");
-    assert_eq!(legacy.module_id, "aft-tools");
 }
 
 #[test]

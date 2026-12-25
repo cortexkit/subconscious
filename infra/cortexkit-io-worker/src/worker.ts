@@ -2,6 +2,7 @@ import { rebuildHealth, rebuildStatus, requestRebuild } from "./coordinator";
 import type { Env } from "./env";
 import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
+import { serveKeyList } from "./key-list";
 import { KV_REFUSALS, loadIndexBundle } from "./rebuild";
 import privacy from "./pages/privacy.html";
 import support from "./pages/support.html";
@@ -72,6 +73,9 @@ export default {
       });
     }
 
+    if (path === "/.well-known/cortexkit-keys.json" && request.method === "GET") {
+      return serveKeyList(request);
+    }
     const page = PAGES[path];
     if (page) return servePage(request.method, page);
 

@@ -40,6 +40,12 @@ type = "Text"
 globs = ["**/*.html"]
 fallthrough = true
 
+# The signed key list is served byte for byte.
+[[rules]]
+type = "Data"
+globs = ["**/*.bin"]
+fallthrough = true
+
 [triggers]
 crons = ["0 4 * * *"]
 

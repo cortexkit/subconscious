@@ -8,7 +8,7 @@ export interface ConfigEditNote {
   after: string | null;
   /** `tool` for a file tool, which is exact. `command` when the file changed while a command ran. */
   by: "tool" | "command";
-  /** The agent's id. Leave it out for a quick session. */
+  /** The agent's id. Leave it out when the session isn't one of a named agent. */
   agent_id?: string;
   /** Whether a worker of this agent made the change. */
   worker?: boolean;

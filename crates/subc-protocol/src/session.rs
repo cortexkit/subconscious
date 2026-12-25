@@ -72,7 +72,7 @@ pub struct ConfigEditNote {
     #[serde(deserialize_with = "present_digest")]
     pub after: Option<Digest>,
     pub by: ConfigEditBy,
-    /// The agent's id. Absent for a quick session.
+    /// The agent's id. Absent when the session isn't one of a named agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     /// Whether a worker of this agent made the change.

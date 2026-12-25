@@ -1,0 +1,470 @@
+{
+  "reply": {
+    "op": "config.plan_get",
+    "view": {
+      "authors": [
+        {
+          "agent_id": "agent_11111111111111111111111111111111",
+          "by": "tool"
+        }
+      ],
+      "base_revision": 5,
+      "digest": "sha256:ee617e2c855a50b3db637e53ac9113034b2c1ba6d6b4c3a2c9febbea7760e771",
+      "field_authors": [
+        {
+          "others": true
+        }
+      ],
+      "field_directions": [
+        {
+          "direction": "tightens",
+          "module_id": "daemon",
+          "path": "/confirm_module_control"
+        }
+      ],
+      "field_texts": [
+        {
+          "from": "Off",
+          "module_id": "daemon",
+          "module_name": "CortexKit service",
+          "path": "/confirm_module_control",
+          "title": "Ask before restarting or stopping modules",
+          "to": "On"
+        }
+      ],
+      "plan": {
+        "active_generations": {
+          "{\"module\":\"a\",\"project\":\"A\"}": 2,
+          "{\"module\":\"a\",\"project\":null}": 2
+        },
+        "base_generation": 2,
+        "base_revision": 5,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "module_transitions": {},
+            "operation": "change",
+            "previous": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "a": {
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"a\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "lines": {
+                            "default": 1,
+                            "description": "An invented setting.",
+                            "title": "Lines",
+                            "type": "integer"
+                          },
+                          "wait": {
+                            "default": 1,
+                            "description": "An invented setting.",
+                            "title": "Waiting time",
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user",
+                          "workspace",
+                          "project"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/a.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"a\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"a\",\"path\":\"/home/example/cortexkit/a.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "lines": 100
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"a\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 25,
+                      "path": "/home/example/program",
+                      "raw": "sha256:744456cdcb787e63f8ca619ec6eaab592abad550190dfed1e22b2dc362cb2b57"
+                    }
+                  }
+                }
+              },
+              "{\"ProjectFile\":{\"module\":\"a\",\"path\":\"/home/example/repos/workspace/.cortexkit/a.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": null
+                  }
+                }
+              },
+              "{\"ProjectTuple\":{\"module\":\"a\",\"project\":\"A\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": null
+                  }
+                }
+              }
+            },
+            "review": {
+              "supervisor_reconcile": true
+            },
+            "reviewed_programs": {
+              "a": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "a": {
+                          "args": [
+                            "--more"
+                          ],
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"a\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "lines": {
+                            "default": 1,
+                            "description": "An invented setting.",
+                            "title": "Lines",
+                            "type": "integer"
+                          },
+                          "wait": {
+                            "default": 1,
+                            "description": "An invented setting.",
+                            "title": "Waiting time",
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user",
+                          "workspace",
+                          "project"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/a.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"a\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "args": [
+                        "--more"
+                      ],
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"a\",\"path\":\"/home/example/cortexkit/a.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "lines": 100
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"daemon\",\"path\":\"/home/example/cortexkit/daemon.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "confirm_module_control": true
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"a\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 25,
+                      "path": "/home/example/program",
+                      "raw": "sha256:744456cdcb787e63f8ca619ec6eaab592abad550190dfed1e22b2dc362cb2b57"
+                    }
+                  }
+                }
+              },
+              "{\"ProjectFile\":{\"module\":\"a\",\"path\":\"/home/example/repos/workspace/.cortexkit/a.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": null
+                  }
+                }
+              },
+              "{\"ProjectTuple\":{\"module\":\"a\",\"project\":\"A\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": null
+                  }
+                }
+              }
+            }
+          },
+          "fields": [
+            {
+              "apply": "live",
+              "module_id": "daemon",
+              "new": {
+                "kind": "value",
+                "value": true
+              },
+              "new_source": "user",
+              "old": {
+                "kind": "value",
+                "value": false
+              },
+              "old_source": "default",
+              "path": "/confirm_module_control",
+              "project_id": null,
+              "reasons": []
+            }
+          ],
+          "launch_manifests": {
+            "a": {
+              "entry": {
+                "new": {
+                  "kind": "value",
+                  "value": {
+                    "args": [
+                      "--more"
+                    ],
+                    "program": "/home/example/program",
+                    "registration_channel": true
+                  }
+                },
+                "old": {
+                  "kind": "value",
+                  "value": {
+                    "program": "/home/example/program",
+                    "registration_channel": true
+                  }
+                }
+              },
+              "origin": "other"
+            }
+          },
+          "policy_changes": [
+            {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "a": {
+                      "args": [
+                        "--more"
+                      ],
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  },
+                  "version": 1
+                }
+              },
+              "old": {
+                "kind": "value",
+                "value": {
+                  "modules": {
+                    "a": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  },
+                  "version": 1
+                }
+              },
+              "path": "subc.jsonc"
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"a\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "module:\"daemon\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "service_file_authors": {
+        "authors": [
+          0
+        ]
+      },
+      "unstamped": false
+    }
+  },
+  "request": {
+    "digest": "sha256:ee617e2c855a50b3db637e53ac9113034b2c1ba6d6b4c3a2c9febbea7760e771",
+    "op": "config.plan_get"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "after": "sha256:b9a1299035b7287338a9038ddb5d7ac1459a4dbab17732f8bf98c8ed8d359a2a",
+  "agent_id": "agent_22222222222222222222222222222222",
+  "before": "sha256:3260cd0c16c94402852013aa6553115d6294758d9befc3e5f462e977802dcd95",
+  "by": "command",
+  "description": "Tidy the settings",
+  "op": "config.edit_note",
+  "path": "/home/example/cortexkit/a.jsonc",
+  "worker": true
+}

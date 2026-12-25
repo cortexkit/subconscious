@@ -84,8 +84,13 @@ impl Notes {
 }
 
 /// The waiting change with its row, as a review by the module gives it.
-fn plan(fixture: &mut Fixture) {
-    let prepared = fixture.owner.prepare(PlanKind::Change).unwrap();
+async fn plan(fixture: &mut Fixture) {
+    let prepared = fixture
+        .owner
+        .prepare_pending_settings()
+        .await
+        .unwrap()
+        .unwrap();
     fixture.plan = fixture
         .owner
         .finish_plan(prepared, |old, new| {
@@ -104,10 +109,29 @@ fn plan(fixture: &mut Fixture) {
         .unwrap();
 }
 
+/// File the service's own card for the plan.
+fn file(
+    fixture: &Fixture,
+) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
+    let (handler, owner) = (fixture.handler.clone(), fixture.owner.clone());
+    let digest = fixture.plan.digest.clone();
+    let token = owner.next_settings_request_order();
+    let attempt = super::super::pending_settings::AutomaticSettingsAttempt {
+        token,
+        feedback: None,
+        replaces: None,
+    };
+    tokio::spawn(async move {
+        handler
+            .request_pending_settings_approval(owner, digest, attempt)
+            .await
+    })
+}
+
 #[tokio::test]
 async fn edit_note_is_taken_only_from_code_tools_itself() {
     let mut fixture = Fixture::new().await;
-    plan(&mut fixture);
+    plan(&mut fixture).await;
     let notes = Notes::new(&fixture);
     let digest = fixture.plan.digest.clone();
     let refused = [
@@ -156,10 +180,10 @@ async fn edit_note_is_taken_only_from_code_tools_itself() {
 #[tokio::test]
 async fn edit_note_after_the_card_shows_in_the_plan_and_changes_nothing_else() {
     let mut fixture = Fixture::new().await;
-    plan(&mut fixture);
+    plan(&mut fixture).await;
     let notes = Notes::new(&fixture);
     let code_tools = notes.connect(35, "aft", Some(NONCE));
-    let apply = fixture.apply();
+    let apply = file(&fixture);
     let (correlation, card) = fixture.request().await;
     assert!(card.authors.is_empty() && card.field_authors.is_empty());
 
@@ -195,9 +219,9 @@ async fn edit_note_before_the_card_names_the_author_on_it() {
     let notes = Notes::new(&fixture);
     let code_tools = notes.connect(35, "aft", Some(NONCE));
     notes.send(code_tools, notes.note()).await;
-    plan(&mut fixture);
+    plan(&mut fixture).await;
     assert_eq!(fixture.plan.authors.len(), 1);
-    let apply = fixture.apply();
+    let apply = file(&fixture);
     let (_, card) = fixture.request().await;
     assert_eq!(card.authors, fixture.plan.authors);
     assert_eq!(card.field_authors, fixture.plan.field_authors);

@@ -57,7 +57,7 @@ impl From<crate::session::ConfigEditBy> for ConfigAuthorBy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConfigPlanAuthor {
-    /// Absent for a quick session.
+    /// Absent when the session wasn't one of a named agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     pub by: ConfigAuthorBy,

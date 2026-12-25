@@ -79,16 +79,20 @@ impl Computer {
     async fn plan(&self) -> ConfigPlanView {
         let mut prepared = self.rig.prepare().await.unwrap();
         let captured = &prepared.candidate.modules["a"];
-        let mut fields: Vec<_> = crate::config_gate::review::expected_fields(
-            "a",
-            &captured.schema,
-            prepared.bases.get("a"),
-            prepared.base_schemas.get("a"),
-            &captured.view,
-        )
-        .unwrap()
-        .into_values()
-        .collect();
+        let mut fields = Vec::new();
+        if prepared.review_modules.contains("a") {
+            fields.extend(
+                crate::config_gate::review::expected_fields(
+                    "a",
+                    &captured.schema,
+                    prepared.bases.get("a"),
+                    prepared.base_schemas.get("a"),
+                    &captured.view,
+                )
+                .unwrap()
+                .into_values(),
+            );
+        }
         let answers: Vec<_> = prepared
             .project_reviews()
             .map(|(tuple, review)| (tuple.clone(), reply(review)))

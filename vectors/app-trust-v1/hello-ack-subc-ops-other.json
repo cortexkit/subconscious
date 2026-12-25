@@ -62,6 +62,7 @@
   "policy_root.get",
   "policy_root.rotate",
   "config.fleet_deliver",
+  "config.edit_note",
   "operator.confirm.review/v1",
   "app.confirm.approve_review"
 ]

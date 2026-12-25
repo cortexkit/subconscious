@@ -26,7 +26,7 @@ use tokio::sync::{watch, Mutex, Notify};
 use super::{
     in_durable, out_durable,
     purge::Purger,
-    store::{unix_secs, ClockWatch, Source, Store},
+    store::{ClockWatch, Source, Store},
     wire::{self, Envelope, Frame, Refusal, Stamp},
     Address, Health, OpenError, Opener, Peer, Peers, RECEIVE_FAMILIES, SEND_DURABLE,
 };
@@ -38,6 +38,11 @@ use crate::{
     },
     federation::leaf::area::log_event,
 };
+
+#[cfg(not(test))]
+use super::store::unix_secs;
+#[cfg(test)]
+use tests::unix_secs;
 
 const ACK_WAIT: Duration = Duration::from_secs(10);
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -815,3 +820,6 @@ async fn publish(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

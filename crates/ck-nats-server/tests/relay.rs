@@ -643,6 +643,32 @@ async fn wrapper_waits_for_an_engine_that_checks_its_messages() {
     fixture.finish().await;
 }
 
+/// An engine that starts without reading stored messages isn't checking any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_does_not_report_a_check_before_the_engine_has_read_a_message_block() {
+    let mut fixture = Fixture::start_mode(true, true).await;
+    fixture.commands.send(BusCommand::Enable).await.unwrap();
+    fixture
+        .lifecycle_events(|events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "state" && e["generation"] == 7)
+        })
+        .await;
+    let listener = json!({"port":7422,"cert_der_b64":"nothing-read"});
+    fixture
+        .commands
+        .send(BusCommand::HubState(8, Some(listener)))
+        .await
+        .unwrap();
+    let call = timeout(LIMIT, fixture.calls.recv()).await.unwrap().unwrap();
+    assert_eq!(call["method"], "ckbus.hub_tls_sign");
+    let report = fixture.health().await;
+    assert_eq!(report["status"], "failing");
+    assert_eq!(report["detail"], "Waiting for engine ready and status.");
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrapper_hub_changed_certificate_or_port_restarts_with_new_listener() {
     let mut fixture = active_hub_fixture().await;

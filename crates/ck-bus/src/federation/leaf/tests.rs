@@ -578,6 +578,27 @@ async fn a_hub_that_lets_the_bridge_in_but_not_the_link_is_asked_for_a_new_jwt()
     assert_eq!(calls(), 2);
 }
 
+/// A link that was up shows that the hub takes the JWT, so a new bridge after it doesn't
+/// ask for another one.
+#[tokio::test]
+async fn a_new_bridge_after_one_that_had_a_link_keeps_the_jwt() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(3_600).await;
+    fixture.at(3_610).await;
+    assert_eq!(fixture.bridges(), 2);
+    fixture.links.reconnected(NEW_PORT);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    for second in 3_611..3_620 {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+    assert_eq!((fixture.bridges(), calls()), (2, 1));
+}
+
 /// Without a connection to the hub computer the question costs nothing and is asked every
 /// five seconds, so the link comes back soon after the connection, however long it was away.
 #[tokio::test]

@@ -199,6 +199,7 @@ pub use upgrade_executor::{
     UpgradeExecutionFailure, UpgradeExecutionReport,
 };
 pub mod app_protection;
+pub mod left_over;
 pub mod operator_prompt;
 pub mod setup_steps;
 

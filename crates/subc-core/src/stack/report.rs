@@ -1,6 +1,8 @@
 use serde::Serialize;
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
+use crate::setup::left_over::{terminal_block, LeftOver};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ManagerState {
@@ -135,6 +137,9 @@ pub struct StackStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_in_use: Option<String>,
     pub modules: Vec<ModuleStatus>,
+    /// What a setup left undone. `ck` fills it in, because it asks more than the
+    /// service manager and the service.
+    pub unfinished: Vec<LeftOver>,
 }
 
 impl StackStatus {
@@ -157,6 +162,7 @@ impl StackStatus {
             manager_error: None,
             port_in_use: None,
             modules: Vec::new(),
+            unfinished: Vec::new(),
         }
     }
 
@@ -192,6 +198,7 @@ impl StackStatus {
             _ => self.summary(),
         };
         lines.push(summary.into());
+        lines.extend(terminal_block(&self.unfinished));
         lines.join("\n")
     }
 

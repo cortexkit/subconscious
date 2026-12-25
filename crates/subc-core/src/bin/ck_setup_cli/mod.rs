@@ -22,8 +22,8 @@ pub(super) mod interaction;
 mod invocation;
 mod operator_prompt;
 mod protection;
-mod recovery;
-mod synapse;
+pub(super) mod recovery;
+pub(super) mod synapse;
 mod update_first;
 use interaction::{ckni_refuses_to_ask, confirm_setup, setup_would_ask};
 pub(super) use invocation::{parent_window_value, stream_invocation};
@@ -784,7 +784,7 @@ fn locked_vault_error(
         vault_lock::Refusal::Unanswered if session.choice_stopping() => {
             return CkError::RenderedExit { exit_code: 130 };
         }
-        vault_lock::Refusal::Unanswered => vault_lock::LOCKED.into(),
+        vault_lock::Refusal::Unanswered => vault_lock::locked(),
     };
     let Some(stream) = session.stream() else {
         return CkError::Message(sentence);

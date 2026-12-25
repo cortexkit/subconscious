@@ -20,6 +20,9 @@ mod operator_prompt;
 mod protection;
 #[path = "setup_stream/proxy.rs"]
 mod proxy;
+#[cfg(target_os = "linux")]
+#[path = "setup_stream/unfinished.rs"]
+mod unfinished;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 

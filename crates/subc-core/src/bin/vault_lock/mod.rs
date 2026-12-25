@@ -16,7 +16,9 @@ use ck_ui::setup::{PasswordAnswer, PasswordForm, PASSWORD_WRONG};
 use serde_json::Value;
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
-    self, presentation,
+    self,
+    left_over::VAULT_LOCKED,
+    presentation,
     vault_password::{self, PasswordPrompt},
 };
 
@@ -25,8 +27,9 @@ use super::{discover_connection_file, find_module, supervisor_list, CkClient};
 const VAULT: &str = "claustrum";
 
 /// What a run without a person says before it changes anything.
-pub(super) const LOCKED: &str =
-    "Your vault is locked since this computer started. Run `ck auth unlock`, then run this again.";
+pub(super) fn locked() -> String {
+    format!("{VAULT_LOCKED} Run `ck auth unlock`, then run this again.")
+}
 const STILL_LOCKED: &str =
     "The vault took the password but is still locked. Run `ck health claustrum` to check it, then run this again.";
 
@@ -49,7 +52,7 @@ pub(super) enum Vault {
 
 /// The vault's program in this installation. A `ck-auth` from anywhere else must
 /// never get the password.
-fn vault_program() -> Option<PathBuf> {
+pub(super) fn vault_program() -> Option<PathBuf> {
     let program = setup::data_directory()
         .ok()?
         .join("bin")
@@ -70,13 +73,7 @@ pub(super) async fn look(subc: Option<&Path>) -> Vault {
     };
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        let report = client
-            .rpc_value(ClientControlRequest::SupervisorHealthProbe {
-                module_id: VAULT.into(),
-            })
-            .await
-            .ok();
-        if let Some(state) = report.as_ref().and_then(state_in) {
+        if let Some(state) = answer(&mut client).await {
             return state;
         }
         let starting = supervisor_list(&mut client).await.is_ok_and(|modules| {
@@ -89,6 +86,17 @@ pub(super) async fn look(subc: Option<&Path>) -> Vault {
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// What the vault itself says now, or `None` if it doesn't run or gives no answer.
+pub(super) async fn answer(client: &mut CkClient) -> Option<Vault> {
+    let report = client
+        .rpc_value(ClientControlRequest::SupervisorHealthProbe {
+            module_id: VAULT.into(),
+        })
+        .await
+        .ok()?;
+    state_in(&report)
 }
 
 /// The state in a health report, or `None` if the vault hasn't reported yet.
@@ -145,7 +153,7 @@ async fn ask_and_unlock<F: Future<Output = bool>>(
     mut is_open: impl FnMut() -> F,
 ) -> Result<(), Refusal> {
     let Some(prompt) = prompt else {
-        return Err(Refusal::Say(LOCKED.into()));
+        return Err(Refusal::Say(locked()));
     };
     let mut form = PasswordForm::unlock_vault();
     for _ in 0..TRIES {
@@ -166,7 +174,7 @@ async fn ask_and_unlock<F: Future<Output = bool>>(
             }
             other => {
                 presentation::log(format!("ck auth unlock didn't open the vault: {other:?}"));
-                return Err(Refusal::Say(LOCKED.into()));
+                return Err(Refusal::Say(locked()));
             }
         }
     }

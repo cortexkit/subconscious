@@ -208,7 +208,8 @@ pub(super) fn locked_vault(
             Layer::Service,
             Severity::Error,
             format!(
-                "Your vault is locked since this computer started. Enter its password: `{COMMAND}`"
+                "{} Enter its password: `{COMMAND}`",
+                crate::setup::left_over::VAULT_LOCKED
             ),
             json!({"locked": locked, "command": COMMAND}),
         )

@@ -636,6 +636,10 @@ fn pass(
         let host = host.clone();
         move || stack_checks::operator_prompt(host.as_ref())
     });
+    let protection = launch(local_deadline, {
+        let host = host.clone();
+        move || stack_checks::program_protection(host.as_ref())
+    });
     let account_deadline = (start + account_checks::BUDGET).min(local_deadline);
     let account_deletion = launch(account_deadline, {
         let host = host.clone();
@@ -764,6 +768,10 @@ fn pass(
         Layer::Service,
         "operator_prompt",
     ));
+    // It reads two files of this computer, so an unfinished look says nothing.
+    if let Check::Finished(finding) = protection.receive() {
+        findings.extend(finding);
+    }
     // Quiet on timeout or failure: never turn a missing or slow `ck-account`
     // into a check_failed or timed_out finding.
     if let Check::Finished(Some(execute_after_ms)) = account_deletion.receive() {

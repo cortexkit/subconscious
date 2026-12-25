@@ -34,7 +34,7 @@ Add `--verbose` to see every figure the module reports. If you see `no supervise
 ck stack status
 ```
 
-It prints the state of the service manager, the service's process and version, and one line per module.
+It prints the state of the service manager, the service's process and version, and one line per module. If a setup left something unfinished, that stands at the end, with the command for it.
 
 ## ck doctor
 

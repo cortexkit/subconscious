@@ -8,10 +8,14 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
+use subc_control::operator_prompt::SETUP_COMMAND;
 use subc_os::{MemoryKind, ResourceUsage};
 
 use crate::{
-    setup::{inspected_network::Obstacle, proxy::Place, AppDamage, DamagedApp},
+    setup::{
+        inspected_network::Obstacle, left_over::without_protection, proxy::Place, AppDamage,
+        DamagedApp,
+    },
     stack::{manager::Job, ManagerState, MarkerState},
 };
 
@@ -384,6 +388,21 @@ pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
         })
         .into_iter()
         .collect()
+}
+
+/// The same setting that setup offers to change, also on a computer without Alfonso.
+pub(super) fn program_protection(host: &dyn DoctorHost) -> Option<Finding> {
+    let alfonso = host.programs_unprotected()?;
+    Some(Finding::new(
+        "service.program_protection",
+        Layer::Service,
+        Severity::Warning,
+        format!(
+            "Other programs on this computer may look into a running one. Until that's off, {}.",
+            without_protection(alfonso)
+        ),
+        json!({"alfonso": alfonso, "command": SETUP_COMMAND}),
+    ))
 }
 
 /// Without a safety level nothing limits what agents may do beyond each module's

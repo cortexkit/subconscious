@@ -1,0 +1,71 @@
+{
+  "daemon_pid": null,
+  "daemon_start_time": null,
+  "daemon_version": "unknown",
+  "login_start": "on",
+  "manager": "running",
+  "manager_error": null,
+  "modules": [
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "aft",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "ckbus",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "claustrum",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "insula",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "nats-hub",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "nats-server",
+      "state": "stopped"
+    },
+    {
+      "detail": null,
+      "health": "unknown",
+      "name": "subc-mcp",
+      "state": "stopped"
+    }
+  ],
+  "roster_error": null,
+  "schema": "ck.stack.status/v1",
+  "source": "manager+roster",
+  "stopped_by_person": false,
+  "stopped_marker": "absent",
+  "unfinished": [
+    {
+      "component": "operator_prompt",
+      "in_setup": true,
+      "name": "Verify it's you",
+      "text": "CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here."
+    },
+    {
+      "component": "operator_prompt",
+      "in_setup": true,
+      "name": "Saved keys",
+      "text": "Your Fonsos' commands can't use your saved keys."
+    }
+  ]
+}

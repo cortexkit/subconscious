@@ -319,7 +319,7 @@ async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
     match vault_lock::open(subc, prompt.as_ref()).await {
         Ok(_) => Ok(()),
         Err(vault_lock::Refusal::Say(sentence)) => Err(CkError::rejected(sentence)),
-        Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::LOCKED.into())),
+        Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::locked())),
     }
 }
 
@@ -766,7 +766,7 @@ async fn apply_command(
         if vault_lock::look(subc).await == vault_lock::Vault::Locked {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
-            let sentence = vault_lock::LOCKED.replace('`', "");
+            let sentence = vault_lock::locked().replace('`', "");
             run.stop("vault_locked", &sentence, true, None);
             return Err(CkError::RenderedExit { exit_code: 2 });
         }

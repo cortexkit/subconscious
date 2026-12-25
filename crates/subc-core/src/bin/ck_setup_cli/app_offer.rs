@@ -5,6 +5,7 @@ use std::path::Path;
 
 use subc_core::setup::{
     self,
+    left_over::LeftOver,
     presentation::{self, SetupEvent, SetupSession},
     AppOffer, Component, SetupBackend, SetupObserved, SetupRequest,
 };
@@ -12,8 +13,6 @@ use subc_core::setup::{
 use super::{ask_on_terminal, safety_cli, setup_preflight_error, CkError};
 
 const APP_MISSING: &str = "Alfonso isn't installed. To install it, run `ck setup alfonso-desktop`.";
-const NO_SAFETY_LEVEL: &str =
-    "No safety level is chosen yet. `ck safety set balanced` sets the recommended one.";
 
 pub(super) struct App {
     look: AppOffer,
@@ -113,6 +112,9 @@ pub(super) async fn say_what_is_missing(
         say(APP_MISSING);
     }
     if !safety_was_told && safety_cli::nobody_was_asked(connection).await {
-        say(NO_SAFETY_LEVEL);
+        say(&format!(
+            "{} `ck safety set balanced` sets the recommended level.",
+            LeftOver::SafetyLevel.problem()
+        ));
     }
 }

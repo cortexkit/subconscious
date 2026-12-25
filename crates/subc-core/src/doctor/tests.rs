@@ -63,6 +63,7 @@ struct Fixture {
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
+    programs_unprotected: Option<bool>,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
     network: Option<Obstacle>,
@@ -116,6 +117,7 @@ impl Fixture {
             install_gate: None,
             disk_gate: None,
             operator_prompt: None,
+            programs_unprotected: None,
             account_deletion_ms: None,
             account_deletion_gate: None,
             network: None,
@@ -315,6 +317,10 @@ impl DoctorHost for Fixture {
 
     fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
         self.operator_prompt.clone()
+    }
+
+    fn programs_unprotected(&self) -> Option<bool> {
+        self.programs_unprotected
     }
 
     fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
@@ -1385,6 +1391,26 @@ fn a_computer_that_cannot_ask_whether_it_is_you_is_a_warning_with_its_command() 
         .findings
         .iter()
         .all(|finding| finding.id != "service.operator_prompt"));
+}
+
+#[test]
+fn programs_that_may_look_into_each_other_are_a_warning_with_or_without_alfonso() {
+    for alfonso in [false, true] {
+        let mut host = Fixture::new("doctor-program-protection");
+        host.programs_unprotected = Some(alfonso);
+        let run = execute(host);
+        let finding = finding(&run, "service.program_protection");
+        assert_eq!(finding.severity, Severity::Warning);
+        assert_eq!(finding.layer, Layer::Service);
+        assert!(finding.summary.contains("can't use your saved keys"));
+        assert_eq!(finding.summary.contains("Alfonso's window"), alfonso);
+        assert_eq!(
+            finding.evidence,
+            json!({"alfonso": alfonso, "command": "ck setup operator-prompt"})
+        );
+    }
+    let run = execute(Fixture::new("doctor-programs-protected"));
+    assert!(!ids(&run).contains(&"service.program_protection"));
 }
 
 #[cfg(unix)]

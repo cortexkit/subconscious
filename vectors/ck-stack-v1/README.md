@@ -10,6 +10,7 @@ code followed by LF.
 | `status-running` | `ck stack status --json` | 0 | A running daemon reports `aft` and `claustrum` healthy. |
 | `status-offline` | `ck stack status --json` | 0 | The service is registered but stopped; the roster names stopped modules with unknown health, and the daemon version is unknown. |
 | `status-not-set-up` | `ck stack status --json` | 0 | The data directory is empty of setup state: no registered service, configuration or roster. |
+| `status-unfinished` | `ck stack status --json` | 0 | The service is stopped, and two things that setup does are missing: "Verify it's you", and the setting for saved keys. |
 | `start-success` | `ck stack start --json --timeout 2` | 0 | Both modules are healthy; the stopped marker was removed. |
 | `start-refusal` | `ck stack start --json` | 2 | The daemon's service file is missing. |
 | `start-failure` | `ck stack start --json --timeout 2` | 1 | `claustrum` is running but unhealthy. |

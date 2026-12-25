@@ -13,10 +13,12 @@ use serde_json::{json, Value};
 use super::{
     listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
 };
-use crate::setup::{first_app::InstalledApp, Component, SetupChecklist, SetupChoiceError};
+use crate::setup::{
+    first_app::InstalledApp, left_over, Component, SetupChecklist, SetupChoiceError,
+};
 
 /// Setup's last part in the stream's `component` members.
-const OPERATOR_PROMPT: &str = "operator_prompt";
+pub(in crate::setup) const OPERATOR_PROMPT: &str = "operator_prompt";
 const MAX_LINE: usize = 64 * 1024;
 const BAD_COMMAND: &str = "That command is not valid for the current setup step.";
 const CANNOT_STOP: &str = "This run can't be stopped from the stream.";
@@ -773,7 +775,7 @@ impl State {
                     "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
                     "limit": part.limit.map(|line| plain(&line, 500)),
                 })).chain(self.plans_operator_prompt.then(|| json!({
-                    "component": OPERATOR_PROMPT, "name": "Verify it's you", "module_id": null,
+                    "component": OPERATOR_PROMPT, "name": left_over::VERIFY, "module_id": null,
                     "action": "configure", "version": null, "from_version": null,
                     "planned": "would set up", "download_bytes": 0, "limit": null,
                 }))).collect::<Vec<_>>();

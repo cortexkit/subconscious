@@ -521,19 +521,20 @@ fn summary_is_one_plain_line_per_outcome() {
 
 #[test]
 fn stream_summary_is_one_actionable_recovery_note() {
+    const NOT_SET_UP: &str = "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.";
+    const PENDING: &str =
+        "A recovery key change isn't finished yet. Open Sign-ins & keys in Alfonso to see it.";
+    const CONFLICT: &str =
+        "Your computers keep different recovery keys. Open Sign-ins & keys in Alfonso to see which.";
     for (summary, kind, text) in [
         (Summary::Created, "text", "Recovery key: created"),
         (Summary::Imported, "text", "Recovery key: imported"),
         (Summary::Kept, "text", "Recovery key: kept already"),
-        (Summary::NotNow, "recovery_key", APP_NOT_SET_UP),
-        (Summary::NotSetUp, "recovery_key", APP_NOT_SET_UP),
-        (Summary::Pending { kept: true }, "recovery_key", APP_PENDING),
-        (
-            Summary::Pending { kept: false },
-            "recovery_key",
-            APP_PENDING,
-        ),
-        (Summary::Conflict, "recovery_key", APP_CONFLICT),
+        (Summary::NotNow, "recovery_key", NOT_SET_UP),
+        (Summary::NotSetUp, "recovery_key", NOT_SET_UP),
+        (Summary::Pending { kept: true }, "recovery_key", PENDING),
+        (Summary::Pending { kept: false }, "recovery_key", PENDING),
+        (Summary::Conflict, "recovery_key", CONFLICT),
     ] {
         assert_eq!(
             summary.stream_note(),

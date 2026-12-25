@@ -132,7 +132,7 @@ fn setup_logs(state: &Path) -> String {
 }
 
 /// Every file of an installation and its settings, to see that nothing changed.
-fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {

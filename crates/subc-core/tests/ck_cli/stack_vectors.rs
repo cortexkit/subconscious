@@ -51,7 +51,12 @@ fn login_disabled(fixture: &SetupFixture) -> PathBuf {
     fixture.home.join("login-disabled")
 }
 
-fn sample(name: &str, output: Output, exit: i32, normalize: impl FnOnce(String) -> String) {
+pub(super) fn sample(
+    name: &str,
+    output: Output,
+    exit: i32,
+    normalize: impl FnOnce(String) -> String,
+) {
     assert_exit(&output, exit);
     assert!(output.stderr.is_empty(), "{}", super::text(&output.stderr));
     let stdout = normalize(String::from_utf8(output.stdout).unwrap());
@@ -130,6 +135,7 @@ async fn run(fixture: &SetupFixture, args: &[&str], daemon: Option<&Path>) -> Ou
         .env("PATH", &fixture.tools)
         .env("SUBC_CONNECTION_FILE", daemon_connection(fixture))
         .env("CK_TEST_STACK_VECTOR_PRESENCE", "1")
+        .env("CK_TEST_OPERATOR_PROMPT", "ready")
         .env("FIXTURE_UNIT", runtime_definition(&fixture.home))
         .env("FIXTURE_LOGIN_DISABLED", login_disabled(fixture))
         .args(args)

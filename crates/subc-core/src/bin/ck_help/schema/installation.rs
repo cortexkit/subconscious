@@ -55,6 +55,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ], detail = RESTART_HELP),
     command!("stack status", "", "report stack status, even offline", true, [
         value("--timeout", "secs", "wait this long for a response (default: 2 s)"),
+        flag("--quick", "don't look for what a setup left unfinished"),
     ]),
 
     command!("upgrade", "", "upgrade managed components", true, [

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, time::Duration};
+use std::{borrow::Cow, path::Path, time::Duration};
 
 use ck_ui::setup::Question;
 use serde_json::{json, Value};
@@ -39,7 +39,7 @@ pub(super) async fn offer(
         presentation::limited(COMPONENT, notice);
     }
     let (mut client, offers) =
-        match time::timeout(CONTROL_RESPONSE_TIMEOUT, available_models()).await {
+        match time::timeout(CONTROL_RESPONSE_TIMEOUT, available_models(None)).await {
             Ok(Ok((client, ModelOptions::Available(offers)))) => (client, offers),
             Ok(Ok((_, ModelOptions::Installed))) => return Ok(()),
             Ok(Ok((_, ModelOptions::Unavailable))) => {
@@ -180,8 +180,17 @@ fn later_command(id: &str) -> String {
     format!("ck synapse models download {id}")
 }
 
-async fn available_models() -> Result<(CkClient, ModelOptions), CkError> {
-    let mut client = CkClient::connect(discover_connection_file(None)?).await?;
+/// Whether Local AI Engine runs here, could use a search model and has none yet, so
+/// that setup asks about them. False when it can't tell.
+pub(in super::super) async fn models_are_missing(connection: Option<&Path>) -> bool {
+    matches!(
+        available_models(connection).await,
+        Ok((_, ModelOptions::Available(_)))
+    )
+}
+
+async fn available_models(connection: Option<&Path>) -> Result<(CkClient, ModelOptions), CkError> {
+    let mut client = CkClient::connect(discover_connection_file(connection)?).await?;
     let health = client
         .rpc_value(ClientControlRequest::SupervisorHealthProbe {
             module_id: COMPONENT.label().into(),

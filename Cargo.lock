@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "block2",
  "cortexkit-log",

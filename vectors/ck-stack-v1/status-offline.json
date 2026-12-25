@@ -23,5 +23,6 @@
   "schema": "ck.stack.status/v1",
   "source": "manager+roster",
   "stopped_by_person": true,
-  "stopped_marker": "present"
+  "stopped_marker": "present",
+  "unfinished": []
 }

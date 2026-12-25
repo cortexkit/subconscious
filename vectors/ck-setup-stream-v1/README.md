@@ -47,9 +47,11 @@ as the small downloader.
 | `operator-prompt-closed-window.jsonl` | Close the system's password window; the same result. An older rule was installed. |
 | `operator-prompt-refused.jsonl` | The administrator's password is refused; the part is limited and setup finished. |
 | `operator-prompt-no-password.jsonl` | It is allowed, but the account has no password that could be asked for. |
-| `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso needs a setting changed: one question and one password for both. |
-| `operator-prompt-alfonso-not-now.jsonl` | Only Alfonso's setting is missing. Leave the question; the state says that Alfonso won't work. |
-| `operator-prompt-all-three.jsonl` | The rule, Alfonso's setting and bubblewrap are missing: one question with numbered headings, and one password. |
+| `operator-prompt-with-alfonso.jsonl` | The rule is missing, and Alfonso and saved keys need a setting changed: one question and one password for both. |
+| `operator-prompt-alfonso-not-now.jsonl` | Only that setting is missing. Leave the question; the state says what doesn't work. |
+| `operator-prompt-saved-keys.jsonl` | The same setting on a computer without Alfonso. The texts speak only of saved keys. |
+| `operator-prompt-saved-keys-not-now.jsonl` | The same, but the question is left. |
+| `operator-prompt-all-three.jsonl` | The rule, the setting for Alfonso and saved keys, and bubblewrap are missing: one question with numbered headings, and one password. |
 | `operator-prompt-packages.jsonl` | Only bubblewrap is missing. After the password, the part stays `working` with a new text while it is installed. |
 | `operator-prompt-packages-not-now.jsonl` | The same, but the question is left. Nothing is installed. |
 | `operator-prompt-packages-limited.jsonl` | bubblewrap is installed, and the module's own doctor still finds that commands aren't kept within their limits. |

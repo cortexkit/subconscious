@@ -22,6 +22,7 @@ pub use screen::{
     search_unavailable_question, terminal_for_question, QuestionLender, ScreenRenderer,
     ScreenSession, SearchModelChoice, SetupSession,
 };
+pub(super) use stream::OPERATOR_PROMPT;
 pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};
 pub(in crate::setup) use stream::{sorted, technical_detail};
 pub(crate) use waiting::{waiting, Wait};

@@ -120,6 +120,10 @@ impl RegistrationSpawn {
     pub(crate) fn set_content_probe_for_test(&self, probe: content_binding::ContentProbe) {
         self.binding.get().unwrap().set_content_probe(probe);
     }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn approve_another_image_for_test(&self, image: subc_os::FileIdentity) {
+        self.binding.get().unwrap().approve_another_image(image);
+    }
     #[cfg(all(test, unix))]
     pub(crate) fn defer_content_kill_for_test(&self) -> impl Drop {
         self.binding.get().unwrap().defer_content_kill_for_test()

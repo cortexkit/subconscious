@@ -15,7 +15,9 @@ use tokio::process::{Child, Command};
 /// The stop returns only once the test lets it, like that of a busy service.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 case "$*" in
-  '--user is-enabled cortexkit-subc.service') echo enabled ;;
+  '--user is-enabled cortexkit-subc.service')
+    if [ -f "$FIXTURE_FOLDER/remove" ]; then /bin/rm -f "$(/bin/cat "$FIXTURE_FOLDER/remove")"; fi
+    echo enabled ;;
   '--user is-active cortexkit-subc.service')
     if [ -f "$SUBC_CONNECTION_FILE" ]; then echo active; else echo inactive; exit 3; fi ;;
   '--user show -p FragmentPath cortexkit-subc.service')
@@ -30,18 +32,18 @@ case "$*" in
   *) printf 'unexpected systemctl arguments: %s\n' "$*" >&2; exit 1 ;;
 esac
 "#;
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
-struct Service {
-    fixture: SetupFixture,
-    folder: PathBuf,
-    connection: PathBuf,
+pub(super) struct Service {
+    pub(super) fixture: SetupFixture,
+    pub(super) folder: PathBuf,
+    pub(super) connection: PathBuf,
     daemon: ScriptedDaemon,
 }
 
 impl Service {
     /// A service that runs, without modules, and answers after its next start.
-    async fn running(name: &str) -> Self {
+    pub(super) async fn running(name: &str) -> Self {
         let fixture = SetupFixture::fresh(name);
         fixture.write_runtime_definition(false);
         write_executable(&fixture.tools.join("systemctl"), SYSTEMCTL);
@@ -71,10 +73,19 @@ impl Service {
         }
     }
 
-    /// `ck stack restart` in a process group of its own, as a shell starts it.
     fn restart(&self, agreed: bool, more: &[&str]) -> Child {
+        let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_ck-under-test")));
+        command.args(["stack", "restart"]).args(more);
+        if agreed {
+            command.env("CK_TEST_STACK_VECTOR_PRESENCE", "1");
+        }
+        command.spawn().unwrap()
+    }
+
+    /// `ck` in a process group of its own, as a shell starts it.
+    pub(super) fn command(&self, ck: &Path) -> Command {
         let fixture = &self.fixture;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        let mut command = Command::new(ck);
         command
             .env_clear()
             .env("HOME", &fixture.home)
@@ -88,23 +99,18 @@ impl Service {
             .env("FIXTURE_UNIT", runtime_definition(&fixture.home))
             .env("FIXTURE_FOLDER", &self.folder)
             .env("FIXTURE_DAEMON", &self.daemon.connection_file_path)
-            .args(["stack", "restart"])
-            .args(more)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        if agreed {
-            command.env("CK_TEST_STACK_VECTOR_PRESENCE", "1");
-        }
-        command.spawn().unwrap()
+        command
     }
 
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         fs::read_to_string(self.folder.join("log")).unwrap_or_default()
     }
 
-    fn let_the_stop_end(&self) {
+    pub(super) fn let_the_stop_end(&self) {
         fs::write(self.folder.join("go"), "").unwrap();
     }
 
@@ -125,18 +131,18 @@ impl Service {
             .collect()
     }
 
-    async fn nothing_is_left(&self) {
+    pub(super) async fn nothing_is_left(&self) {
         until("no process is left", || self.processes().is_empty()).await;
         let left: Vec<_> = fs::read_dir(self.fixture.data_home.join("cortexkit"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.starts_with("stack-restart-"))
+            .filter(|name| name.starts_with("stack-restart-") || name.starts_with("upgrade-undo-"))
             .collect();
         assert_eq!(left, Vec::<String>::new());
     }
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
@@ -144,14 +150,14 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-async fn output(child: Child) -> Output {
+pub(super) async fn output(child: Child) -> Output {
     tokio::time::timeout(PATIENCE, child.wait_with_output())
         .await
         .expect("ck ends")
         .unwrap()
 }
 
-fn pid(child: &Child) -> Pid {
+pub(super) fn pid(child: &Child) -> Pid {
     Pid::from_raw(child.id().unwrap() as i32).unwrap()
 }
 

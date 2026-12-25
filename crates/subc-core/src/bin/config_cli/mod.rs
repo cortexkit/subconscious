@@ -163,6 +163,7 @@ pub(super) async fn run(
     }
     let applies = matches!(request, Request::Apply { .. });
     let places = matches!(request, Request::PlaceProgram { .. });
+    let plans = matches!(request, Request::Plan { .. });
     let words: Option<fn(&Value) -> Option<String>> = match request {
         Request::Status {} => Some(status::text),
         Request::Show { .. } => Some(show::text),
@@ -170,7 +171,7 @@ pub(super) async fn run(
     };
     let timeout = if applies {
         CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET)
-    } else if matches!(request, Request::Plan { .. }) {
+    } else if plans {
         PLAN_RESPONSE_TIMEOUT
     } else {
         CONTROL_RESPONSE_TIMEOUT
@@ -202,12 +203,42 @@ pub(super) async fn run(
     // A summary must not hide files included in the daemon's program-identity
     // check, or any protection gap, from the person reviewing the plan.
     let restart = applies && reply["restart_required"] == true;
+    let waiting = if plans && !json_output.enabled {
+        left_out_text(&reply["view"])
+    } else {
+        Vec::new()
+    };
     print_json(&reply_view(reply, json_output))?;
+    for line in waiting {
+        // Beside the reply, like the hint below.
+        eprintln!("{line}");
+    }
     if restart && !json_output.enabled {
         // Beside the reply, which stays JSON for whoever reads it.
         eprintln!("{RESTART_HINT}");
     }
     Ok(())
+}
+
+/// A sentence for each module whose changed settings the plan leaves out, and one
+/// more if nothing else changed.
+fn left_out_text(view: &Value) -> Vec<String> {
+    let rows = view["waiting_modules"].as_array().into_iter().flatten();
+    let mut lines: Vec<_> = rows
+        .filter_map(|row| {
+            let message = row["message"].as_str()?;
+            Some(match (row["state"].as_str(), row["module_id"].as_str()) {
+                (Some("off" | "stopped" | "failed"), Some(module)) => {
+                    format!("{message} Start it with: ck module start {module}")
+                }
+                _ => message.to_owned(),
+            })
+        })
+        .collect();
+    if view["nothing_to_approve"] == true {
+        lines.push("Nothing else changed, so there is nothing to approve now.".into());
+    }
+    lines
 }
 
 /// `ck` adds this for a reader at a terminal.
@@ -316,6 +347,29 @@ mod tests {
         assert_eq!(reply["waiting"], true);
         let applied = json!({"op":"config.apply","generation":3,"restart_required":false});
         assert_eq!(waiting_text(&applied), None);
+    }
+
+    #[test]
+    fn config_cli_plan_names_each_module_whose_settings_wait() {
+        let row = |module: &str, state: &str, message: &str| {
+            json!({"module_id": module, "name": "Example", "state": state,
+            "files": ["/home/example/.config/cortexkit/example.jsonc"], "message": message})
+        };
+        let mut view = json!({"digest": "sha256:0", "waiting_modules": [
+            row("occipital", "off", "Chat Views is off, so its changed settings wait until it runs again."),
+            row("insula", "starting", "Voice and Media is still starting, so its changed settings wait until it runs."),
+        ]});
+        let lines = [
+            "Chat Views is off, so its changed settings wait until it runs again. Start it with: ck module start occipital",
+            "Voice and Media is still starting, so its changed settings wait until it runs.",
+        ];
+        assert_eq!(left_out_text(&view), lines);
+        view["nothing_to_approve"] = json!(true);
+        assert_eq!(
+            left_out_text(&view).last().unwrap(),
+            "Nothing else changed, so there is nothing to approve now."
+        );
+        assert!(left_out_text(&json!({"digest": "sha256:0"})).is_empty());
     }
 
     #[test]

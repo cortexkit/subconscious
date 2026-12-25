@@ -489,6 +489,7 @@ impl ControlHandler {
                 &status,
                 publication.as_deref(),
                 update_hold_until_ms.is_some(),
+                |module| self.config_runtime.as_ref()?.long_put_off(module),
             );
             let mut entry = SupervisorEntry::new(
                 status.module_id.clone(),
@@ -1036,6 +1037,7 @@ impl ControlHandler {
                     &status,
                     publication.as_deref(),
                     update_hold_until_ms.is_some(),
+                    |module| self.config_runtime.as_ref()?.long_put_off(module),
                 );
                 let health = stopped_reason::reported_health(&status);
                 let module_id = status.module_id;

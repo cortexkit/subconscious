@@ -82,6 +82,7 @@ pub(crate) fn start(
             let start = |pinned: Option<InboxRoute>| {
                 let (callosum, opener, box_js) = (callosum.clone(), opener.clone(), box_js.clone());
                 let (credentials, store, plane, report) = (&credentials, &store, &plane, &report);
+                let linked = leaf.subscribe_link();
                 async move {
                     let connection = connect(credentials, store, plane, pinned.as_ref()).await?;
                     let mover = Mover::new(
@@ -95,6 +96,7 @@ pub(crate) fn start(
                             opener,
                             health: report.clone(),
                             hub: pinned.map(|route| route.hub),
+                            linked,
                             sources: connection.sources.clone(),
                             inbox_floor: connection.inbox_floor,
                         },

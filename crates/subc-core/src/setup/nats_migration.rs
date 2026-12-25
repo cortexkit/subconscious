@@ -7,7 +7,11 @@ use serde_json::{json, Value};
 use subc_jsonc::{read_document, set_member};
 
 use super::{
-    file_modes, inventory::Inventory, retained_binary::RetainedBinary, runtime::CommandRunner,
+    comeback::{Comeback, Verdict},
+    file_modes,
+    inventory::Inventory,
+    retained_binary::RetainedBinary,
+    runtime::CommandRunner,
 };
 
 const ENTRY: &[&str] = &["modules", "nats-server"];
@@ -179,8 +183,21 @@ impl Migration {
         runner: &mut R,
         timeout: Duration,
     ) -> Result<(), String> {
+        self.verify_or_stays_down(ck, runner, timeout, None)
+            .map(drop)
+    }
+
+    /// The same for a server that may not have run before: `comeback` follows
+    /// it then. Returns how the wait ended if it doesn't run properly.
+    pub(super) fn verify_or_stays_down<R: CommandRunner + ?Sized>(
+        &self,
+        ck: &Path,
+        runner: &mut R,
+        timeout: Duration,
+        mut comeback: Option<Comeback>,
+    ) -> Result<Option<Verdict>, String> {
         if !self.enabled {
-            return Ok(());
+            return Ok(None);
         }
         let deadline = Instant::now() + timeout;
         loop {
@@ -197,6 +214,12 @@ impl Migration {
                 .ok()
                 .filter(|r| r.success)
                 .and_then(|r| serde_json::from_str::<Value>(&r.stdout).ok());
+            let trouble = comeback
+                .as_mut()
+                .and_then(|comeback| comeback.trouble(status.as_ref(), Instant::now()));
+            if trouble.is_some() {
+                return Ok(trouble);
+            }
             if status.as_ref().is_some_and(|v| {
                 v["module"]["live"] == true
                     && v["module"]["protocol"] == "subc"
@@ -227,10 +250,17 @@ impl Migration {
                             })
                         && m["daemon_observed"]["running_image"]["status"] == "match"
                 }) {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
             if Instant::now() >= deadline {
+                let trouble = comeback
+                    .as_ref()
+                    .and_then(Comeback::at_deadline)
+                    .filter(|verdict| *verdict != Verdict::Healthy);
+                if trouble.is_some() {
+                    return Ok(trouble);
+                }
                 return Err(format!(
                     "nats-server did not register from {} and become healthy within {} seconds",
                     self.program.display(),
@@ -265,6 +295,46 @@ mod tests {
                 stderr: String::new(),
             })
         }
+    }
+
+    /// A message server that didn't run before the update doesn't have to run
+    /// after it. One that answers has to be the new one all the same.
+    #[test]
+    fn nats_verification_excuses_only_a_server_that_did_not_run_before() {
+        let root = cortexkit_test_support::ScratchDir::new("nats-stays-down");
+        let config = root.join("subc.jsonc");
+        std::fs::write(&config, json!({"modules":{"nats-server":{"program":root.join("bin").join(format!("nats-server{}", if cfg!(windows) { ".exe" } else { "" })),"args":["-c", root.join("server.conf")],"protocol":"none"}}}).to_string()).unwrap();
+        let inventory = Inventory::load(root.join("inventory.json"), "linux-x64").unwrap();
+        let migration = Migration::capture(
+            &config,
+            &root.join("bin"),
+            &root.join("connection.json"),
+            &inventory,
+        )
+        .unwrap()
+        .unwrap();
+        let verify = |status: Value, was_down: bool| {
+            let mut runner = StatusRunner {
+                status,
+                provenance: json!({"modules": [{"module_id": "nats-server"}]}),
+            };
+            migration.verify_or_stays_down(
+                Path::new("ck"),
+                &mut runner,
+                Duration::ZERO,
+                was_down.then(|| Comeback::new(Duration::ZERO)),
+            )
+        };
+        let failed = json!({"module": {"live": false, "state": "failed", "protocol": "subc"}});
+        assert_eq!(
+            verify(failed.clone(), true),
+            Ok(Some(Verdict::Down {
+                process_runs: false
+            }))
+        );
+        verify(failed, false).unwrap_err();
+        let another = json!({"module": {"live": true, "state": "running", "protocol": "subc"}, "health": {"status": "ok"}});
+        verify(another, true).unwrap_err();
     }
 
     #[test]

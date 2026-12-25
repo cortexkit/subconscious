@@ -367,6 +367,13 @@ impl OperatorAppStamp {
         }
     }
 
+    /// Whether this stamp comes from a look at a live launch. No map keeps such
+    /// a stamp, so a later decision has to look again.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_linux_launch(&self) -> bool {
+        self.linux_launch
+    }
+
     /// Which platform switch gates delivering this stamp on `route.bind`.
     /// The switch is checked at delivery without dropping connections.
     pub(crate) fn delivery_enabled(&self, policy: &OperatorAppPolicy) -> bool {
@@ -443,7 +450,13 @@ impl OperatorAppStamp {
         matches!(self.check_requirement(), Ok(true))
     }
 
+    /// Whether both stamps of one connection stand for the same recognition.
+    /// Linux makes a new stamp at every look, so there the launch decides.
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.linux_launch && other.linux_launch {
+            return self.app == other.app && self.launch_incarnation == other.launch_incarnation;
+        }
         std::sync::Arc::ptr_eq(&self.generation, &other.generation)
     }
 

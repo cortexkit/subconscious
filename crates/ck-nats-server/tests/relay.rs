@@ -38,6 +38,8 @@ enum BusCommand {
     Enable,
     State(u64),
     Remove,
+    /// A new ck-bus, whose first state has this number.
+    Restarted(u64),
     HubState(u64, Option<Value>),
     AnswerPortReport(PortAnswer),
 }
@@ -332,11 +334,15 @@ impl Fixture {
     }
 
     async fn wait_health(&mut self, detail: &str) -> Value {
+        self.wait_health_as(detail, "ok").await
+    }
+
+    async fn wait_health_as(&mut self, detail: &str, status: &str) -> Value {
         timeout(LIMIT, async {
             loop {
                 let report = self.health().await;
                 if report["detail"] == detail {
-                    assert_eq!(report["status"], "ok");
+                    assert_eq!(report["status"], status);
                     return report;
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -364,6 +370,9 @@ async fn fake_bus(
     let mut catalog_corr = None;
     let mut leaf_corr = None;
     // An older message bus answers every request it doesn't know like this.
+    let mut first_generation = 7;
+    let mut buses = 1;
+    let mut removed = false;
     let mut port_answer = PortAnswer::Refuse("ckbus_area_not_yet_landed");
     loop {
         tokio::select! {
@@ -372,11 +381,16 @@ async fn fake_bus(
                     available = true;
                     if let Some(corr) = catalog_corr { send(&mut stream,FrameType::StreamData,0,corr,json!({"op":"catalog.watch","generation":2})).await; }
                 }
+                Some(BusCommand::Restarted(generation)) => {
+                    (available, first_generation) = (true, generation);
+                    buses += 1;
+                    send(&mut stream,FrameType::StreamData,0,catalog_corr.unwrap(),json!({"op":"catalog.watch","generation":4})).await;
+                }
                 Some(BusCommand::State(generation)) => push_state(&mut stream,leaf_corr.unwrap(),generation,hub).await,
                 Some(BusCommand::HubState(generation, listener)) => push_hub_state(&mut stream,leaf_corr.unwrap(),generation,listener).await,
                 Some(BusCommand::AnswerPortReport(answer)) => port_answer = answer,
                 Some(BusCommand::Remove) => {
-                    available = false;
+                    (available, removed) = (false, true);
                     send(&mut stream,FrameType::StreamData,0,catalog_corr.unwrap(),json!({"op":"catalog.watch","generation":3})).await;
                 }
                 None => return,
@@ -399,12 +413,15 @@ async fn fake_bus(
                         (FrameType::StreamData,json!({"op":"catalog.watch","generation":1}))
                     }
                     Some("catalog.list") => {
+                        if std::mem::take(&mut removed) {
+                            calls.send(json!("listed without the bus")).await.unwrap();
+                        }
                         let operations = if available {json!([{"name":watch_method,"kind":"query"},{"name":if hub { "ckbus.hub_tls_sign" } else { "ckbus.leaf_sign" },"kind":"query"}])} else { json!([]) };
                         (FrameType::Response,json!({"op":"catalog.list","generation":1,"modules":[{"module_id":"ckbus","ready":true,"roles":[{"role":"management_surface","operations":operations,"config_schema":{},"observability":[],"identity_scope":[],"concurrency":"module_managed"}],"control_ops":[]}],"subc_ops":[]}))
                     }
                     Some("server.describe") => (FrameType::Response,json!({"op":"server.describe","protocol_ver":1,"subc_ops":[],"capabilities":[],"connected_clients":2})),
                     Some("route.open") => {
-                        assert_eq!(opens.fetch_add(1,Ordering::SeqCst),0,"wrapper must reuse one route");
+                        assert!(opens.fetch_add(1,Ordering::SeqCst) < buses,"wrapper must reuse one route");
                         assert_eq!(body["target"]["module_id"],"ckbus");
                         (FrameType::Response,json!({"op":"route.open","route_channel":41,"route_epoch":1}))
                     }
@@ -415,9 +432,9 @@ async fn fake_bus(
                                 assert!(frame.header.flags.is_subscription());
                                 leaf_corr = Some(frame.header.corr);
                                 if lifecycle {
-                                    push_hub_state(&mut stream,frame.header.corr,7,None).await;
+                                    push_hub_state(&mut stream,frame.header.corr,first_generation,None).await;
                                 } else {
-                                    push_state(&mut stream,frame.header.corr,7,hub).await;
+                                    push_state(&mut stream,frame.header.corr,first_generation,hub).await;
                                 }
                                 continue;
                             }
@@ -562,6 +579,93 @@ async fn wrapper_hub_withdrawal_restarts_back_to_idle() {
     );
     fixture.wait_health("Not this computer's hub; idle").await;
     assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+    fixture.finish().await;
+}
+
+/// After the clock was set back, a new ck-bus numbers its states below those that the
+/// engine has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_applies_the_states_of_a_restarted_bus_with_lower_numbers() {
+    let mut fixture = active_hub_fixture().await;
+    fixture.commands.send(BusCommand::Remove).await.unwrap();
+    let listed = timeout(LIMIT, fixture.calls.recv()).await.unwrap();
+    assert_eq!(listed, Some(json!("listed without the bus")));
+    fixture
+        .commands
+        .send(BusCommand::Restarted(3))
+        .await
+        .unwrap();
+    // It withdraws the listener that the engine has under number 8.
+    fixture.wait_health("Not this computer's hub; idle").await;
+    let events = fixture
+        .lifecycle_events(|events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "state" && e["generation"] == 9)
+        })
+        .await;
+    assert!(assert_clean_restart(&events, 9)
+        .get("hub_listener")
+        .is_none());
+    fixture.finish().await;
+}
+
+/// The engine reads its stored messages before it is ready, which takes minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_waits_for_an_engine_that_checks_its_messages() {
+    let mut fixture = Fixture::start_mode(true, true).await;
+    fixture.commands.send(BusCommand::Enable).await.unwrap();
+    fixture
+        .lifecycle_events(|events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "state" && e["generation"] == 7)
+        })
+        .await;
+    let listener = json!({"port":7422,"cert_der_b64":"still-checking"});
+    fixture
+        .commands
+        .send(BusCommand::HubState(8, Some(listener.clone())))
+        .await
+        .unwrap();
+    let checking = "The message hub checks its messages after an unexpected stop. This can take \
+                    a few minutes.";
+    fixture.wait_health_as(checking, "degraded").await;
+    // The next state lets this engine finish.
+    fixture
+        .commands
+        .send(BusCommand::HubState(9, Some(listener)))
+        .await
+        .unwrap();
+    fixture.wait_health("Engine is ready.").await;
+    let events = fixture.lifecycle_events(|_| true).await;
+    assert_eq!(events.iter().filter(|e| e["startup"] == true).count(), 1);
+    fixture.finish().await;
+}
+
+/// An engine that starts without reading stored messages isn't checking any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapper_does_not_report_a_check_before_the_engine_has_read_a_message_block() {
+    let mut fixture = Fixture::start_mode(true, true).await;
+    fixture.commands.send(BusCommand::Enable).await.unwrap();
+    fixture
+        .lifecycle_events(|events| {
+            events
+                .iter()
+                .any(|e| e["type"] == "state" && e["generation"] == 7)
+        })
+        .await;
+    let listener = json!({"port":7422,"cert_der_b64":"nothing-read"});
+    fixture
+        .commands
+        .send(BusCommand::HubState(8, Some(listener)))
+        .await
+        .unwrap();
+    let call = timeout(LIMIT, fixture.calls.recv()).await.unwrap().unwrap();
+    assert_eq!(call["method"], "ckbus.hub_tls_sign");
+    let report = fixture.health().await;
+    assert_eq!(report["status"], "failing");
+    assert_eq!(report["detail"], "Waiting for engine ready and status.");
     fixture.finish().await;
 }
 

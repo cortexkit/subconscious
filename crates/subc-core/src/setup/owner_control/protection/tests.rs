@@ -66,6 +66,15 @@ fn plan(fields: Value) -> (Value, FrameType, Value) {
     )
 }
 
+/// A plan that leaves out the changed settings of a module that is off.
+fn plan_without(module: &str, entries: Value) -> (Value, FrameType, Value) {
+    let mut exchange = plan(entries);
+    exchange.2["view"]["waiting_modules"] = json!([{"module_id": module, "name": "Example",
+        "state": "off", "files": ["/home/example/.config/cortexkit/example.jsonc"],
+        "message": "Example is off, so its changed settings wait until it runs again."}]);
+    exchange
+}
+
 fn apply(ty: FrameType, reply: Value) -> (Value, FrameType, Value) {
     (json!({"op": "config.apply", "digest": DIGEST}), ty, reply)
 }
@@ -172,6 +181,80 @@ fn a_look_makes_one_plan() {
     assert_eq!(standing, Standing::Unknown);
 }
 
+/// Right after an update the modules are still starting. What only says that
+/// passes by itself, also when the service can't make a plan at all yet.
+#[test]
+fn an_update_waits_for_modules_that_are_still_starting() {
+    let starting = |code: &str| {
+        json!({"standard": false, "not_standard": [
+            {"module_id": "aft", "code": code, "message": "Not yet."},
+            {"module_id": "ckbus", "code": "process_not_checked", "message": "Not yet."}]})
+    };
+    let outcome = against(
+        vec![
+            never_on(),
+            (
+                json!({"op": "config.stamp"}),
+                FrameType::Error,
+                json!({"code": "module_review_unavailable", "message": "aft: no active target"}),
+            ),
+            stamp(starting("settings_not_declared")),
+            discard(),
+            stamp(starting("projects_unknown")),
+            discard(),
+            stamp(json!({"standard": true})),
+            applied(),
+        ],
+        |connection| turn_on_at(connection, None),
+    );
+    assert_eq!(outcome, TurnOn::TurnedOn);
+}
+
+/// `ck doctor` looks at a computer in peace, where a module that never ran is a
+/// lasting state. It doesn't wait for it.
+#[test]
+fn doctor_doesnt_wait_for_a_module_that_never_ran() {
+    let found = against(
+        vec![
+            never_on(),
+            stamp(json!({"standard": false, "not_standard": [
+                {"module_id": "aft", "code": "settings_not_declared", "message": "Never ran."}]})),
+            discard(),
+        ],
+        |connection| {
+            with_client(Some(connection), |client| Box::pin(client.standing(None))).unwrap()
+        },
+    );
+    assert_eq!(found, Standing::NotStandard(vec!["Never ran.".into()]));
+}
+
+/// The line on the screen names two reasons at most. The log has all of them,
+/// and says something for every outcome.
+#[test]
+fn the_log_has_every_outcome_with_all_reasons() {
+    let reasons = ["First.", "Second.", "Third."].map(String::from).to_vec();
+    let line = TurnOn::NotStandard(reasons).for_log();
+    assert!(line.ends_with("First. Second. Third."), "{line}");
+    for (outcome, says) in [
+        (TurnOn::TurnedOn, "turned on"),
+        (TurnOn::AlreadyOn, "on already"),
+        (TurnOn::TurnedOff, "somebody turned it off"),
+        (
+            TurnOn::NobodyToAsk("Set a password.".into()),
+            "Set a password.",
+        ),
+        (TurnOn::Failed("plan_expired".into()), "plan_expired"),
+        (TurnOn::Unknown, "didn't answer"),
+        (TurnOn::NotStandard(vec![]), "no reason"),
+    ] {
+        let line = outcome.for_log();
+        assert!(
+            line.starts_with("settings protection: ") && line.contains(says),
+            "{line}"
+        );
+    }
+}
+
 /// `since_ms` is null when the service doesn't know when protection was turned
 /// off. The service's history of approved settings can still tell that it was.
 #[test]
@@ -232,13 +315,45 @@ fn approve(exchanges: Script) -> Approval {
     against(exchanges, |connection| {
         ModuleControl::new(Some(connection), "ck setup")
             .unwrap()
-            .approve_files(None)
+            .approve_files(None, &["broca"])
     })
 }
 
 #[test]
 fn files_that_hold_nothing_new_need_no_question() {
     assert_eq!(approve(vec![plan(json!({}))]), Approval::Nothing);
+}
+
+#[test]
+fn a_module_that_is_off_and_has_nothing_to_do_with_the_step_holds_nothing_up() {
+    let entries = json!({"aft": {}});
+    assert_eq!(
+        approve(vec![plan_without("occipital", entries), applied()]),
+        Approval::Approved {
+            restart_required: false
+        }
+    );
+    // The service keeps no such plan, whatever rows it has.
+    let mut nothing = plan_without("occipital", json!({}));
+    nothing.2["view"]["nothing_to_approve"] = json!(true);
+    nothing.2["view"]["plan"]["changeset"]["policy_changes"] = json!([{"kind": "layer_file"}]);
+    assert_eq!(approve(vec![nothing]), Approval::Nothing);
+    let waits = against(vec![plan_without("occipital", json!({}))], |connection| {
+        ModuleControl::new(Some(connection), "ck upgrade")
+            .unwrap()
+            .files_wait()
+    });
+    assert!(!waits, "an update can bring its own lines into force");
+}
+
+#[test]
+fn a_step_whose_own_module_is_off_is_no_success() {
+    for entries in [json!({}), json!({"aft": {}})] {
+        assert_eq!(
+            approve(vec![plan_without("broca", entries), discard()]),
+            Approval::Refused("Example is off, so its changed settings wait until it runs again. Run the same command again then.".into())
+        );
+    }
 }
 
 #[test]

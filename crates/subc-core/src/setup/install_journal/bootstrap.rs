@@ -243,10 +243,34 @@ pub(in crate::setup) fn recover_locked(
 
 pub(super) fn recover_open(
     manifest: &Path,
-    mut journal: Journal,
+    journal: Journal,
     recovery: &mut impl Recovery,
     extracted_helper: bool,
 ) -> Result<Outcome, String> {
+    let (outcome, handed_over) = recover_unsaid(manifest, journal, recovery, extracted_helper)?;
+    if !handed_over {
+        crate::setup::messages::notice(format!(
+            "Recovered install transaction at {}: {}.",
+            Journal::path(manifest).display(),
+            if outcome == Outcome::Committed {
+                "committed"
+            } else {
+                "rolled back"
+            }
+        ));
+    }
+    Ok(outcome)
+}
+
+/// The same for a caller that tells the person itself what became of the
+/// transaction. Also returns whether it was the hand-over of the first `ck`,
+/// about which everything is said already.
+pub(super) fn recover_unsaid(
+    manifest: &Path,
+    mut journal: Journal,
+    recovery: &mut impl Recovery,
+    extracted_helper: bool,
+) -> Result<(Outcome, bool), String> {
     if let Some(step) = journal.handover().cloned() {
         let root = manifest
             .parent()
@@ -262,7 +286,7 @@ pub(super) fn recover_open(
         if retry || !files::verify(&step)? {
             let outcome = journal.recover(recovery)?;
             if retry {
-                return Ok(outcome);
+                return Ok((outcome, true));
             }
             return Err(format!(
                 "refusal: recovered an interrupted bootstrap of {}; run the installer again",
@@ -309,19 +333,9 @@ pub(super) fn recover_open(
             "Recorded bootstrap executable {}.",
             step.target.display()
         ));
-        return Ok(Outcome::Committed);
+        return Ok((Outcome::Committed, true));
     }
-    let outcome = journal.recover(recovery)?;
-    crate::setup::messages::notice(format!(
-        "Recovered install transaction at {}: {}.",
-        Journal::path(manifest).display(),
-        if outcome == Outcome::Committed {
-            "committed"
-        } else {
-            "rolled back"
-        }
-    ));
-    Ok(outcome)
+    Ok((journal.recover(recovery)?, false))
 }
 
 fn record_binary(

@@ -77,6 +77,16 @@ To see whether settings protection is on and what waits:
 ck config status
 ```
 
+### When a module doesn't take its settings
+
+A module that refuses newly approved settings, or doesn't confirm them in time, goes back to the ones it had before. CortexKit doesn't give it the refused ones again. Right after settings protection goes on, a module has no earlier approved settings to go back to. It then gets the same approved settings once more each time it starts, because it would stay off for good otherwise. If it keeps failing, it stops like any module that keeps failing, and `ck` names the reason. To try again:
+
+```sh
+ck module restart <module>
+```
+
+The other modules and CortexKit itself aren't affected.
+
 ### Turn it off or on
 
 You can turn it off in Alfonso, under Settings, Settings protection, or with:

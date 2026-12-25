@@ -1221,8 +1221,98 @@ pub(crate) fn capture_program(path: &Path) -> Result<(File, CapturedInput)> {
 }
 
 pub(crate) fn capture_program_classified(path: &Path) -> Result<(File, CapturedInput, bool)> {
-    let (file, input, script, _) = capture_program_inner(path, None)?;
+    let (file, input, script, _) = capture_program_inner(path, None, None)?;
     Ok((file, input, script))
+}
+
+/// Like [`capture_program_classified`], for a start that may be tried again.
+pub(super) fn capture_program_for_start(
+    path: &Path,
+    reads: &ProgramReads,
+) -> Result<(File, CapturedInput, bool)> {
+    let (file, input, script, _) = capture_program_inner(path, None, Some(reads))?;
+    Ok((file, input, script))
+}
+
+/// What the tries of one start have read of its program files. A start that was
+/// put off doesn't read an unchanged file again. Within one try every look at a
+/// file still reads it, and the first try of a start knows nothing from before.
+#[derive(Clone, Default)]
+pub(crate) struct ProgramReads(std::sync::Arc<std::sync::Mutex<KeptReads>>);
+
+#[derive(Default)]
+struct KeptReads {
+    current: u64,
+    files: Vec<KeptRead>,
+    #[cfg(test)]
+    fresh: usize,
+}
+
+struct KeptRead {
+    /// The try that read the file.
+    by: u64,
+    version: FileVersion,
+    started: std::time::SystemTime,
+    bytes: ProgramBytes,
+}
+
+impl ProgramReads {
+    fn kept(&self) -> std::sync::MutexGuard<'_, KeptReads> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn begin_try(&self) {
+        self.kept().current += 1;
+    }
+
+    /// The bytes that an earlier try read, if the file is still the same one by
+    /// its place on the disk, size, and times of writing and change.
+    fn earlier(&self, version: &FileVersion) -> Option<ProgramBytes> {
+        let kept = self.kept();
+        kept.files
+            .iter()
+            .find(|read| {
+                read.by < kept.current
+                    && read.version == *version
+                    && read.version.is_clean(read.started)
+            })
+            .map(|read| read.bytes.clone())
+    }
+
+    fn keep(&self, version: FileVersion, started: std::time::SystemTime, bytes: ProgramBytes) {
+        let mut kept = self.kept();
+        #[cfg(test)]
+        {
+            kept.fresh += 1;
+        }
+        let by = kept.current;
+        // The files of earlier versions are of no use any more.
+        kept.files
+            .retain(|read| read.version != version && by.saturating_sub(read.by) <= 1);
+        kept.files.push(KeptRead {
+            by,
+            version,
+            started,
+            bytes,
+        });
+    }
+
+    /// The SHA-256 of an open file, if an earlier try has read this version.
+    // Windows starts a program without comparing its image once more.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn sha256(&self, file: &File) -> Option<[u8; 32]> {
+        let version = FileVersion::from_handle(file).ok()?;
+        self.earlier(&version).map(|bytes| bytes.raw)
+    }
+
+    // Only the Unix tests need it.
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn fresh_reads(&self) -> usize {
+        self.kept().fresh
+    }
 }
 
 #[derive(Clone)]
@@ -1272,7 +1362,7 @@ pub(super) fn capture_program_observed(
     path: &Path,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<(File, CapturedInput, bool, ProgramWitness)> {
-    let (file, input, script, witness) = capture_program_inner(path, Some(check))?;
+    let (file, input, script, witness) = capture_program_inner(path, Some(check), None)?;
     Ok((
         file,
         input,
@@ -1284,6 +1374,7 @@ pub(super) fn capture_program_observed(
 fn capture_program_inner(
     path: &Path,
     observation: Option<&dyn Fn() -> Result<()>>,
+    reads: Option<&ProgramReads>,
 ) -> Result<(File, CapturedInput, bool, Option<ProgramWitness>)> {
     let check = || observation.map_or(Ok(()), |check| check());
     check()?;
@@ -1324,6 +1415,8 @@ fn capture_program_inner(
             .find(|(key, _)| *key == version)
             .map(|(_, bytes)| bytes.clone())
     });
+    let remembered = remembered.or_else(|| reads?.earlier(&version));
+    let started = std::time::SystemTime::now();
     let cache_miss = remembered.is_none();
     let bytes = remembered.map_or_else(
         || {
@@ -1356,6 +1449,9 @@ fn capture_program_inner(
         });
     }
     let bytes = bytes?;
+    if let Some(reads) = reads.filter(|_| cache_miss) {
+        reads.keep(witness.version.clone(), started, bytes.clone());
+    }
     if observation.is_some() && cache_miss {
         if let Ok(mut cache) = program_cache().lock() {
             if cache.len() >= 256 {

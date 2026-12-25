@@ -38,6 +38,11 @@ impl Fixture {
         fs::write(&self.ck, format!(r#"#!/bin/sh
 home=${{0%/*}}
 export XDG_DATA_HOME="$home/data" XDG_CONFIG_HOME="$home/config" XDG_RUNTIME_DIR="$home/runtime" HOME="$home/home"
+if [ "$*" = "upgrade --clean-up" ]; then
+    printf 'cleaned\n' >> "$home/clean-ups"
+    [ ! -e "$home/clean-up-hangs" ] || exec /bin/sleep 600
+    exit 0
+fi
 printf 'started\n' >> "$home/starts"
 {script}
 "#)).unwrap();
@@ -60,7 +65,15 @@ printf 'started\n' >> "$home/starts"
     }
 
     fn starts(&self) -> usize {
-        fs::read_to_string(self.root.join("starts"))
+        self.lines("starts")
+    }
+
+    fn clean_ups(&self) -> usize {
+        self.lines("clean-ups")
+    }
+
+    fn lines(&self, file: &str) -> usize {
+        fs::read_to_string(self.root.join(file))
             .unwrap_or_default()
             .lines()
             .count()
@@ -300,6 +313,35 @@ async fn a_hanging_child_is_killed_and_reaped_at_the_deadline() {
     time::advance(Duration::from_secs(1)).await;
     assert_failure(next(&mut watch).await.as_ref(), "check_timeout", None);
     assert_reaped(pid);
+    checks.shutdown().await;
+}
+
+/// The clean-up belongs to the schedule, not to an update that was found: without
+/// a network the check fails, and on most days there is nothing new.
+#[tokio::test(start_paused = true)]
+async fn every_check_is_followed_by_a_clean_up_whatever_it_found() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let mut nothing_new = future_report(false);
+    nothing_new["updates"] = json!([]);
+    fixture.source(&nothing_new);
+    fixture.ck(r#"/bin/cat "$home/source""#);
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    next(&mut watch).await;
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+
+    fixture.ck("exit 9");
+    for clean_ups in 2..4 {
+        time::advance(CHECK_INTERVAL).await;
+        ready(|| (fixture.clean_ups() == clean_ups).then_some(())).await;
+        assert_eq!(fixture.starts(), clean_ups);
+    }
+
+    // It doesn't hold up a service that stops.
+    fs::write(fixture.root.join("clean-up-hangs"), "").unwrap();
+    time::advance(CHECK_INTERVAL).await;
+    ready(|| (fixture.clean_ups() == 4).then_some(())).await;
     checks.shutdown().await;
 }
 

@@ -462,6 +462,102 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
     }
 }
 
+/// Counts the questions about settings and declines each.
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+#[derive(Default)]
+struct Declines(std::sync::atomic::AtomicUsize);
+
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+impl crate::operator_confirm::OperatorProvider for Declines {
+    fn config_gate_ready(&self) -> bool {
+        true
+    }
+
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn crate::operator_confirm::OperatorWithdraw>) + Send>,
+    ) -> crate::operator_confirm::ProviderResult {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::operator_confirm::ProviderResult::Declined
+    }
+}
+
+/// A released Alfonso that the service opened applies stricter settings without
+/// a question, as on macOS and Windows. For anybody else, a test build included,
+/// this change needs a review on a paired phone, which this computer has not.
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+#[tokio::test]
+async fn config_apply_takes_a_tightening_only_from_a_released_alfonso_on_linux() {
+    use crate::app_open::tests::linux_app::{Build, LinuxApp};
+
+    for case in ["release", "test build", "ended", "other program"] {
+        let (rig, mut handler) = fixture(false);
+        rig.stamp();
+        rig.owner.set_os_prompt_policy_for_tests();
+        let build = if case == "test build" {
+            Build::Test
+        } else {
+            Build::Release
+        };
+        let owner = crate::SupervisorHandle::new();
+        let supervisor = crate::supervise::Supervisor::new_for_test(
+            handler.registry.clone(),
+            Default::default(),
+        )
+        .with_handle(owner.clone());
+        handler = handler.with_supervisor(owner).with_supervisor_rescan(
+            supervisor,
+            rig.root.join("subc.jsonc"),
+            None,
+        );
+        let app = LinuxApp::open(&mut handler, build).await;
+        let (ctx, _rx) = context();
+        let mut _program = None;
+        if case == "other program" {
+            _program = Some(app.connect_other_program(&handler, ctx.connection_id).await);
+        } else {
+            app.connect(&handler, ctx.connection_id);
+        }
+        let provider = Arc::new(Declines::default());
+        handler
+            .forwarding()
+            .operator_confirms()
+            .configure(provider.clone(), Default::default());
+        // This level changes only settings of the service, all to stricter ones.
+        let careful = json!({"op":"config.plan_level","level":"careful"});
+        let reply = call(&handler, &ctx, careful, FrameType::Response).await;
+        let plan = views(&reply).remove(0);
+        assert!(plan.tightening_only, "{plan:?}");
+        handler
+            .config_desktop_review_delivered(ctx.connection_id, plan.clone())
+            .await;
+        if case == "ended" {
+            app.end(&handler).await;
+        }
+
+        let trusted = case == "release";
+        let facts = handler.config_approval_facts(&ctx).await;
+        assert_eq!(facts.attested_operator_app, trusted, "{case}");
+        let status = json!({"op":"config.status"});
+        let status = call(&handler, &ctx, status, FrameType::Response).await;
+        let missing = &status["status"]["missing_approval_surfaces"];
+        let missing = missing.as_array().unwrap();
+        let desktop = json!("desktop (required for stamp)");
+        assert_eq!(!missing.contains(&desktop), trusted, "{case}");
+
+        let apply = request(json!({"op":"config.apply", "digest":plan.digest}));
+        let replies = Box::pin(handler.handle_control_frame(&ctx, apply))
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&replies[0].body).unwrap();
+        let refused = (!trusted).then(|| json!("approval_surface_unavailable"));
+        assert_eq!(reply.get("code"), refused.as_ref(), "{case}: {reply}");
+        let asked = provider.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(asked, 0, "{case}: {reply}");
+    }
+}
+
 const LOWERING_ASKS: &str =
     "You can change the level later in Settings. Lowering it asks you to verify it's you.";
 const ANY_PROGRAM: &str = "You can change the level later in Settings. Without settings protection, any program of yours can change it, too.";

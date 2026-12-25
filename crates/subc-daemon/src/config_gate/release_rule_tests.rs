@@ -745,6 +745,8 @@ async fn a_program_swapped_after_the_check_neither_runs_nor_counts_as_approved()
     computer.install("1.1.0");
     let staged = computer.rig.path.join("racing-program");
     let program = computer.rig.path.join(BINARY);
+    #[cfg(target_os = "linux")]
+    let checked = subc_os::file_identity(&program).unwrap();
     std::fs::copy(&program, &staged).unwrap();
     std::fs::write(&staged, computer.program("swapped in")).unwrap();
     owner.set_spawn_exec_hook_for_test(move || std::fs::rename(staged, program).unwrap());
@@ -754,20 +756,35 @@ async fn a_program_swapped_after_the_check_neither_runs_nor_counts_as_approved()
     )
     .with_config_runtime(owner.clone());
     let module = supervisor.spawn_async(spec(&computer.rig)).await.unwrap();
-    // On macOS the program is compared once more after its start, and ends then.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while module.status().unwrap().state != ModuleState::Stopped {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the swapped program must not stay");
-    assert!(!module.status().unwrap().process_alive);
-    let shown = owner.published.read().unwrap().stopped_reason("a").unwrap();
-    assert_eq!(shown.code, codes::PROGRAM_CHANGED, "{shown:?}");
-    assert!(shown
-        .message
-        .contains("changed while the module was starting"));
+    // Linux starts the very file that was checked. Elsewhere the program is
+    // compared once more after its start, and ends then.
+    #[cfg(target_os = "linux")]
+    {
+        let status = module.status().unwrap();
+        assert_eq!(status.state, ModuleState::Running);
+        let running = format!("/proc/{}/exe", status.pid.unwrap());
+        assert_eq!(
+            subc_os::file_identity(std::path::Path::new(&running)),
+            Some(checked)
+        );
+        module.stop().await.unwrap();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while module.status().unwrap().state != ModuleState::Stopped {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the swapped program must not stay");
+        assert!(!module.status().unwrap().process_alive);
+        let shown = owner.published.read().unwrap().stopped_reason("a").unwrap();
+        assert_eq!(shown.code, codes::PROGRAM_CHANGED, "{shown:?}");
+        assert!(shown
+            .message
+            .contains("changed while the module was starting"));
+    }
     // The next start reads the file again, and it is no release.
     computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");
     assert_eq!(body(&owner).last_generation, 2, "only 1.1.0 was recorded");

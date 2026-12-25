@@ -683,7 +683,8 @@ if a condition no longer holds. The app can see why in `connection.describe`'s
 `linux_app` diagnostic; the module never receives that field. See the
 [Linux launch and stamp reason tables](control-plane.md#linux-operator-app).
 Releases are admitted from version 0.2.0 on. The person's explicit test-build
-approval is separate. Revoking it with `ck app untrust`
+approval is separate. A test build never becomes the trusted desktop reviewer
+for daemon settings; only a release build can. Revoking the approval with `ck app untrust`
 closes every daemon connection of the launch it approved, which ends the
 routes bound on them, and a bind that was verified before the revocation does
 not attach the stamp. A `route.bind` already queued to the module when the

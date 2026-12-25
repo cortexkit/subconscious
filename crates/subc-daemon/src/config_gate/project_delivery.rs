@@ -31,6 +31,25 @@ pub(crate) struct ProjectDeliveryPass {
     pub windows: Vec<(String, DeliveryWindow)>,
 }
 
+impl<'a> DeliveryRecords<'a> {
+    /// The attempt outlives this borrow of the records, as they themselves do.
+    pub(super) fn attempt_for_mut(
+        self,
+        connection: ConnectionId,
+        project: Option<&str>,
+    ) -> Option<&'a mut Attempt> {
+        match project {
+            Some(project) => self
+                .projects
+                .get_mut(&connection)?
+                .get_mut(project)?
+                .attempt
+                .as_mut(),
+            None => self.attempts.get_mut(&connection),
+        }
+    }
+}
+
 impl DeliveryState {
     pub(super) fn attempt_for(
         &self,
@@ -45,22 +64,6 @@ impl DeliveryState {
                 .attempt
                 .as_ref(),
             None => self.attempts.get(&connection),
-        }
-    }
-
-    pub(super) fn attempt_for_mut(
-        &mut self,
-        connection: ConnectionId,
-        project: Option<&str>,
-    ) -> Option<&mut Attempt> {
-        match project {
-            Some(project) => self
-                .projects
-                .get_mut(&connection)?
-                .get_mut(project)?
-                .attempt
-                .as_mut(),
-            None => self.attempts.get_mut(&connection),
         }
     }
 }
@@ -249,7 +252,7 @@ impl RuntimeOwner {
             // the poll RPC is in flight. Leave that observation in place.
             if state == crate::config_store::StoreState::Stamped
                 && body.registry_membership == before
-                && guard.store.replace_registry_membership(Ok(&reply))?
+                && guard.store_update(|store| store.replace_registry_membership(Ok(&reply)))?
             {
                 owner.notify_delivery_changed();
             }
@@ -260,23 +263,18 @@ impl RuntimeOwner {
 
     pub(in crate::config_gate::runtime) fn stamped_project_get(
         &self,
-        state: &mut OwnerState,
+        state: &mut OwnerGuard<'_>,
         connection: ConnectionId,
         module: &str,
-        declaration: &ConfigDeclareRequest,
         request: &ConfigGetRequest,
-        assign: bool,
     ) -> Result<ConfigGetReply> {
         let project = request
             .project_id
             .as_deref()
             .expect("project get has an id");
-        let body = if assign {
-            state.store.delivery_ready()?;
-            state.store.body()?
-        } else {
-            state.store.loaded_admission_state().1
-        };
+        state.check_delivery_ready()?;
+        let declaration = &state.declarations[&connection].1;
+        let body = state.store.loaded_admission_state().1;
         let key = tuple(module, project);
         let versions = body.project_versions(&key);
         let own = versions.and_then(|v| v.active);
@@ -351,13 +349,13 @@ impl RuntimeOwner {
                 .map(|plan| plan.view.digest.clone());
             reply.declaration_pending = Some(marker);
         }
-        if assign && self.project_capture_enabled {
-            let replacement = pending
-                .filter(|id| bound.is_none_or(|b| b.generation != *id))
-                .map(|id| state.delivery.allocate(module, id, Transition::Live))
+        if self.project_capture_enabled {
+            let replaced = pending.filter(|id| bound.is_none_or(|b| b.generation != *id));
+            let mut records = state.delivery_records();
+            let replacement = replaced
+                .map(|id| records.allocate(module, id, Transition::Live))
                 .transpose()?;
-            let slot = state
-                .delivery
+            let slot = records
                 .projects
                 .entry(connection)
                 .or_default()
@@ -375,7 +373,7 @@ impl RuntimeOwner {
     }
 
     pub(super) fn project_view_delivered(
-        state: &mut OwnerState,
+        state: &mut OwnerGuard<'_>,
         connection: ConnectionId,
         module: &str,
         project: &str,
@@ -410,7 +408,7 @@ impl RuntimeOwner {
                 return Err(superseded());
             }
             return state
-                .delivery
+                .delivery_records()
                 .attempt_for_mut(connection, Some(project))
                 .filter(|bound| {
                     bound.generation == view.generation && Some(bound.id) == view.attempt
@@ -527,13 +525,13 @@ impl RuntimeOwner {
         {
             return Ok(pass);
         }
-        let state = &mut *guard;
+        let (state, records) = guard.owner_and_records();
         let body = state.store.loaded_admission_state().1;
         let declaration = &state.declarations[&connection].1;
         let Some(membership) = &body.registry_membership else {
             return Ok(pass);
         };
-        let slots = state.delivery.projects.entry(connection).or_default();
+        let slots = records.projects.entry(connection).or_default();
         for (project, slot) in slots.iter_mut() {
             if !membership.projects.contains_key(project) {
                 *slot = ProjectSlot::default();
@@ -616,7 +614,7 @@ impl RuntimeOwner {
             let notice = hint_notice(&state, connection, module, &project)
                 .filter(|notice| notice.generation() == generation);
             let slot = state
-                .delivery
+                .delivery_records()
                 .projects
                 .entry(connection)
                 .or_default()

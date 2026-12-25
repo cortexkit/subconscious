@@ -68,6 +68,8 @@ fn normalized_view(view: ConfigPlanView, root: &str) -> ConfigPlanView {
     normalized.tightening_only = view.tightening_only;
     normalized.field_directions = view.field_directions;
     normalized.refusals = view.refusals;
+    normalized.waiting_modules = view.waiting_modules;
+    normalized.nothing_to_approve = view.nothing_to_approve;
     normalized.settings_file_change = view.settings_file_change.map(|change| {
         serde_json::from_value(normalize_capture(
             serde_json::to_value(change).unwrap(),
@@ -550,6 +552,7 @@ async fn config_plan_vectors_match_real_handler_bytes() {
         "plan-edit-tightening-map-entry.json",
         tightening_map_entry_edit().await,
     );
+    cases.extend(plans_without_a_module_that_is_off().await);
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
     let directory = if update {
         std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT").map(std::path::PathBuf::from)
@@ -833,6 +836,95 @@ async fn titled_value_edits() -> [(&'static str, Value); 2] {
 
 /// A user edit setting a schedule to a day-of-week past 7. The daemon refuses
 /// it at review with the plain-words problem the apps show under the setting.
+/// Plans while a module that is switched off has changed settings: beside a
+/// change of a module that runs, and alone.
+async fn plans_without_a_module_that_is_off() -> [(&'static str, Value); 2] {
+    let root = cortexkit_test_support::ScratchDir::new("config-plan-waiting-vector");
+    let settings = json!({"limit":{"type":"integer","description":"Limit","default":1}});
+    let (handler, ctx, _rx) = edit_plan_handler(&root, b"{\"limit\":1}", settings.clone());
+    let daemon = json!({"version":1,"modules":{
+        "demo":{"program":root.join("program"),"registration_channel":true},
+        "occipital":{"program":root.join("program"),"registration_channel":true,"enabled":false},
+    }});
+    let daemon_path = root.join("subc.jsonc");
+    std::fs::write(&daemon_path, daemon.to_string()).unwrap();
+    let runtime = handler.config_runtime.clone().unwrap();
+    let off = root.join("cortexkit/occipital.jsonc");
+    std::fs::write(&off, b"{\"limit\":1}").unwrap();
+    runtime
+        .declare(
+            ConnectionId::new(12),
+            "occipital",
+            ConfigDeclareRequest::new(
+                json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object", "unevaluatedProperties": false,
+                    "x-ck-layers": ["user"], "x-ck-apply": "live", "properties": settings,
+                }),
+                off.to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    stamp_and_activate(&handler, &ctx);
+    runtime.disconnected(ConnectionId::new(12));
+
+    let registry = Arc::new(Registry::default());
+    let supervisors = crate::supervise::SupervisorHandle::new();
+    let supervisor = crate::supervise::Supervisor::new_for_test(
+        registry.clone(),
+        crate::supervise::RestartPolicy::default(),
+    )
+    .with_handle(supervisors.clone());
+    let (config, _) =
+        crate::daemon_config::parse_with_activity(&daemon.to_string(), &daemon_path).unwrap();
+    let entry = config
+        .modules
+        .iter()
+        .find(|entry| entry.module_id == "occipital")
+        .unwrap();
+    let _module = supervisor
+        .supervise_configured(entry.module_spec(), entry.enabled)
+        .unwrap();
+    let mut handler = handler.with_supervisor(supervisors);
+    handler
+        .config_review_test_replies
+        .insert("demo".into(), ConfigReviewReply::new(vec![], vec![]));
+
+    let request = json!({"op":"config.plan"});
+    let plan = || async {
+        let reply = call(&handler, &ctx, request.clone()).await;
+        let view = serde_json::from_value(reply["view"].clone()).unwrap();
+        let view = normalized_view(view, root.to_str().unwrap());
+        let sample = json!({"request":request,"reply":{"op":"config.plan","view":view}});
+        normalize_capture(sample, root.to_str().unwrap(), false)
+    };
+    std::fs::write(&off, b"{\"limit\":5}").unwrap();
+    let alone = plan().await;
+    std::fs::write(root.join("cortexkit/demo.jsonc"), b"{\"limit\":4}").unwrap();
+    let beside = plan().await;
+    for sample in [&alone, &beside] {
+        assert_eq!(
+            sample["reply"]["view"]["waiting_modules"],
+            json!([{
+                "module_id": "occipital", "name": "Chat Views", "state": "off",
+                "files": ["/home/example/cortexkit/occipital.jsonc"],
+                "message": "Chat Views is off, so its changed settings wait until it runs again.",
+            }])
+        );
+    }
+    let changes = &beside["reply"]["view"]["plan"]["changeset"]["fields"];
+    assert_eq!(changes.as_array().unwrap().len(), 1);
+    assert_eq!(changes[0]["module_id"], "demo");
+    assert_eq!(alone["reply"]["view"]["nothing_to_approve"], true);
+    assert!(beside["reply"]["view"].get("nothing_to_approve").is_none());
+    [
+        ("plan-waiting-module.json", beside),
+        ("plan-nothing-to-approve.json", alone),
+    ]
+}
+
 async fn schedule_refusal() -> Value {
     let root = cortexkit_test_support::ScratchDir::new("config-plan-vectors-schedule");
     let (mut handler, ctx, _rx) = edit_plan_handler(

@@ -33,7 +33,11 @@ impl StoppedReason {
     pub fn is_refusal(&self) -> bool {
         !matches!(
             self.code.as_str(),
-            codes::SWITCHED_OFF | codes::ENDED | codes::KEEPS_FAILING | codes::UPDATING
+            codes::SWITCHED_OFF
+                | codes::ENDED
+                | codes::KEEPS_FAILING
+                | codes::UPDATING
+                | codes::START_WAITS
         )
     }
 }
@@ -48,6 +52,8 @@ pub mod codes {
     pub const KEEPS_FAILING: &str = "keeps_failing";
     /// `ck upgrade` stopped the module and starts it again.
     pub const UPDATING: &str = "updating";
+    /// The service has put the module's start off for a while and keeps trying.
+    pub const START_WAITS: &str = "start_waits";
     /// The program file isn't the approved one, and none of CortexKit's signed
     /// release lists names it.
     pub const NEEDS_APPROVAL: &str = "needs_approval";

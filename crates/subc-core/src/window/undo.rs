@@ -1,19 +1,130 @@
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    journal::{durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    journal::{self, durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    sweep::{closed_by_sweep, EXPIRED},
     update::{ChangeAction, ChangeState, UpdateMetadata},
     RevertResult, Windows,
 };
-use crate::setup::{
-    self,
-    install_journal::Journal,
-    waiting_app::{self, Removal},
+use crate::{
+    apart::{self, Progress, Request, Seen},
+    setup::{
+        self,
+        install_journal::Journal,
+        runtime::RuntimePlatform,
+        waiting_app::{self, Removal},
+    },
 };
+
+const PREFIX: &str = "upgrade-undo-";
+pub(super) const CHANGED: &str =
+    "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";
+
+/// What an undo came to, ready to print.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct UndoAnswer {
+    pub json: String,
+    pub text: String,
+    pub exit: i32,
+}
+
+impl From<&UndoReport> for UndoAnswer {
+    fn from(report: &UndoReport) -> Self {
+        Self {
+            json: serde_json::to_string(report).expect("an undo report is plain data"),
+            text: report.human(),
+            exit: report.exit(),
+        }
+    }
+}
+
+/// What the person has agreed to: the undo of one update.
+///
+/// It lies in a file of the install home for a moment, and the process that does
+/// the work believes it. That gives nobody a new power: whoever can write there
+/// can also replace CortexKit's programs, which is all that an undo does.
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct Confirmed {
+    update: String,
+    /// The question. `None` if this computer needs none.
+    pub(super) question: Option<String>,
+}
+
+/// An undo that waits for the process that does the work.
+#[derive(Debug)]
+pub struct UndoRequest {
+    request: Request,
+    connection: Option<PathBuf>,
+}
+
+/// How far that process is.
+#[derive(Debug)]
+pub enum UndoProgress {
+    Working,
+    Done(UndoAnswer),
+}
+
+impl UndoRequest {
+    /// Whether `token` can stand in a file name.
+    pub fn is_token(token: &str) -> bool {
+        apart::is_token(token)
+    }
+
+    /// Start `ck` with `args`, to which `for_token` adds the token, as a process
+    /// of its own.
+    pub fn start(
+        &self,
+        ck: &Path,
+        for_token: impl FnOnce(&str) -> Vec<OsString>,
+    ) -> Result<Seen, UndoAnswer> {
+        self.request
+            .start(ck, for_token)
+            .map_err(|error| self.not_begun(&format!("the undo couldn't start: {error}")))
+    }
+
+    /// The answer when no process can do the work. Nothing has changed then.
+    pub fn not_begun(&self, reason: &str) -> UndoAnswer {
+        self.request.let_go();
+        self.refused(format!("Nothing was undone: {reason}."))
+    }
+
+    /// Look once whether `worker` has finished the undo.
+    pub fn look(&self, worker: Seen) -> UndoProgress {
+        UndoProgress::Done(match self.request.look(worker) {
+            Progress::Working => return UndoProgress::Working,
+            Progress::Done(answer) => answer,
+            Progress::Ended { began: true } => self.refused(
+                "The undo ended before it was finished. Run ck upgrade --undo again to finish it."
+                    .into(),
+            ),
+            Progress::Ended { began: false } => self.not_begun("the undo ended before it began"),
+        })
+    }
+
+    /// Nobody waits any longer. Returns whether the undo goes on; otherwise it
+    /// hasn't begun, and doesn't begin any more.
+    pub fn let_go(&self) -> bool {
+        self.request.let_go()
+    }
+
+    fn refused(&self, message: String) -> UndoAnswer {
+        UndoAnswer::from(&UndoReport::refused(self.connection.as_deref(), message))
+    }
+}
+
+/// Which part of an undo this process does.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    /// Only the question, for another process that does the rest.
+    Ask,
+    /// The rest.
+    Work(&'a Confirmed),
+}
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -243,7 +354,7 @@ impl UndoCandidate {
         }) {
             Ok(())
         } else {
-            Err("The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.".into())
+            Err(CHANGED.into())
         }
     }
 }
@@ -258,6 +369,28 @@ impl Windows {
         })
     }
 
+    /// Why the newest update can't be undone any more, if CortexKit itself has
+    /// deleted what an undo would put back.
+    fn copies_deleted(&self) -> Option<String> {
+        let newest = self.ensure_readable().ok()?.into_iter().flatten().next()?;
+        if !matches!(
+            newest.state(Owner::liveness),
+            State::Kept | State::Abandoned
+        ) {
+            return None;
+        }
+        let directory = journal::dir(&self.root, &newest.id).ok()?;
+        let metadata = UpdateMetadata::read(&directory).ok().flatten()?;
+        let since = if metadata.close_reason.as_deref() == Some(EXPIRED) {
+            "it is more than a week old"
+        } else {
+            "the new version has run well for a day"
+        };
+        closed_by_sweep(&metadata).then(|| {
+            format!("The last update can no longer be undone: {since}, so CortexKit has deleted the old programs.")
+        })
+    }
+
     pub(crate) fn undo_offered_update(&self, id: &str) -> RevertResult {
         let candidate = self.undo_candidates().and_then(|candidates| {
             candidates
@@ -269,7 +402,7 @@ impl Windows {
         match candidate {
             Ok(candidate) => {
                 let mut restored = Vec::new();
-                let mut result = self.undo_revert(&candidate, None, &mut restored);
+                let mut result = self.undo_revert(&candidate, None, None, &mut restored);
                 result.set_undo_title(candidate.title());
                 for path in restored {
                     if !result.report.restored.contains(&path) {
@@ -299,21 +432,107 @@ impl UndoReport {
         }
     }
 
+    /// List the open updates or forget them. An undo goes through
+    /// [`ask`](Self::ask) and [`work_for`](Self::work_for).
     pub fn run(connection: Option<&Path>, action: UndoAction) -> Self {
-        Self::run_with(connection, action, None)
-    }
-
-    /// With `in_place`, an undo of CortexKit's own programs doesn't stop the
-    /// service if it can take the earlier version over.
-    pub fn run_with(
-        connection: Option<&Path>,
-        action: UndoAction,
-        in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
-    ) -> Self {
+        debug_assert!(!matches!(action, UndoAction::Undo));
         let mut report = Self::new(action);
-        if let Err(error) = report.execute(connection, in_place) {
+        if let Err(error) = report.execute(connection, None, Part::Ask) {
             report.refuse("refused", error);
         }
+        report
+    }
+
+    /// Both halves of an undo in one process.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn undo_here(connection: Option<&Path>) -> Self {
+        let mut asked = Self::new(UndoAction::Undo);
+        let confirmed = match asked.execute(connection, None, Part::Ask) {
+            Ok(Some(confirmed)) => confirmed,
+            Ok(None) => return asked,
+            Err(error) => {
+                asked.refuse("refused", error);
+                return asked;
+            }
+        };
+        let mut report = Self::new(UndoAction::Undo);
+        if let Err(error) = report.execute(connection, None, Part::Work(&confirmed)) {
+            report.refuse("refused", error);
+        }
+        report
+    }
+
+    /// Ask the person about the undo of the newest update, and leave a request
+    /// for the process that does it. The error is the answer to print instead.
+    /// Nothing has stopped or changed then, unless the newest update was a
+    /// version of the app that waits: that only takes a moment, so it is undone
+    /// here.
+    pub fn ask(
+        connection: Option<&Path>,
+        in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
+    ) -> Result<UndoRequest, UndoAnswer> {
+        let mut report = Self::new(UndoAction::Undo);
+        let requested = report
+            .execute(connection, in_place, Part::Ask)
+            .and_then(|confirmed| {
+                confirmed
+                    .map(|confirmed| {
+                        Request::create(&setup::data_directory()?, PREFIX, &confirmed)
+                            .map_err(|error| format!("Nothing was undone: {error}."))
+                    })
+                    .transpose()
+            });
+        match requested {
+            Ok(Some(request)) => Ok(UndoRequest {
+                request,
+                connection: connection.map(Path::to_owned),
+            }),
+            Ok(None) => Err(UndoAnswer::from(&report)),
+            Err(error) => {
+                report.refuse("refused", error);
+                Err(UndoAnswer::from(&report))
+            }
+        }
+    }
+
+    /// The process that does the work: undo the update that the request with
+    /// `token` names, if it still waits, and leave the answer. Returns whether
+    /// somebody waits for that.
+    pub fn work_for(
+        token: &str,
+        connection: Option<&Path>,
+        in_place: impl FnOnce() -> Option<Box<dyn setup::in_place::InPlaceService>>,
+    ) -> Result<bool, String> {
+        let request = Request::of(&setup::data_directory()?, PREFIX, token);
+        let apart = apart::leave_service_group(RuntimePlatform::current().identifier(), "undo");
+        let Some(confirmed) = request.take::<Confirmed>() else {
+            return Ok(true);
+        };
+        let report = match apart {
+            Ok(()) => {
+                let mut report = Self::new(UndoAction::Undo);
+                if let Err(error) = report.execute(connection, in_place(), Part::Work(&confirmed)) {
+                    report.refuse("refused", error);
+                }
+                report
+            }
+            Err(reason) => Self::refused(
+                connection,
+                format!("Nothing was undone: {reason}. Run ck upgrade --undo in a terminal."),
+            ),
+        };
+        Ok(request.answer(&UndoAnswer::from(&report)))
+    }
+
+    /// The report of an undo that another process didn't do.
+    fn refused(connection: Option<&Path>, message: String) -> Self {
+        let mut report = Self::new(UndoAction::Undo);
+        let newest = Windows::discover(connection)
+            .ok()
+            .and_then(|windows| windows.undo_candidates().ok())
+            .and_then(|candidates| candidates.first().map(UndoCandidate::summary));
+        report.updates.extend(newest);
+        report.refuse("refused", message);
         report
     }
 
@@ -321,7 +540,8 @@ impl UndoReport {
         &mut self,
         connection: Option<&Path>,
         in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
-    ) -> Result<(), String> {
+        part: Part<'_>,
+    ) -> Result<Option<Confirmed>, String> {
         let root = setup::data_directory()?;
         let candidates;
         let windows = match root.symlink_metadata() {
@@ -338,39 +558,62 @@ impl UndoReport {
         if matches!(self.action, UndoAction::List) {
             self.updates = candidates.iter().map(UndoCandidate::summary).collect();
             self.waiting_app = waiting_app::waiting_version(&root);
-            return Ok(());
+            return Ok(None);
         }
         if matches!(self.action, UndoAction::Undo) {
             if let Some(version) = kept_by_itself(&root, candidates.first()) {
-                return self.keep_app_as_it_is(&root, &version, !candidates.is_empty());
+                if matches!(part, Part::Work(_)) {
+                    return Err(CHANGED.into());
+                }
+                return self
+                    .keep_app_as_it_is(&root, &version, !candidates.is_empty())
+                    .map(|()| None);
             }
         }
-        let (Some(windows), Some(newest)) = (windows, candidates.first()) else {
-            self.refuse("none_open", "No open update.".into());
-            return Ok(());
+        let (Some(windows), Some(newest)) = (&windows, candidates.first()) else {
+            let deleted = windows
+                .as_ref()
+                .filter(|_| matches!(self.action, UndoAction::Undo))
+                .and_then(Windows::copies_deleted);
+            self.refuse(
+                "none_open",
+                deleted.unwrap_or_else(|| "No open update.".into()),
+            );
+            return Ok(None);
         };
         self.updates.push(newest.summary());
         newest.require_idle(Owner::liveness)?;
         match self.action {
             UndoAction::Undo => {
                 require_installer_idle(windows.root())?;
-                let result = windows.undo_revert(newest, in_place, &mut self.restored);
+                let update = &newest.snapshot.id;
+                let Part::Work(confirmed) = part else {
+                    let question = windows.ask_undo(newest, in_place, &mut self.restored)?;
+                    return Ok(Some(Confirmed {
+                        update: update.clone(),
+                        question,
+                    }));
+                };
+                if confirmed.update != *update {
+                    return Err(CHANGED.into());
+                }
+                let result =
+                    windows.undo_revert(newest, in_place, Some(confirmed), &mut self.restored);
                 if result.exit() != 0 {
+                    // The clean-up can come first until the undo has its lock.
+                    let message = windows.copies_deleted().or(result.report.message);
                     self.refuse(
                         "refused",
-                        result
-                            .report
-                            .message
-                            .unwrap_or_else(|| "Could not undo the update.".into()),
+                        message.unwrap_or_else(|| "Could not undo the update.".into()),
                     );
                 } else {
                     self.message = result.report.message;
                 }
             }
-            UndoAction::Forget => self.forget(&windows, newest, confirm_forget)?,
+            UndoAction::Forget => self.forget(windows, newest, confirm_forget)?,
             UndoAction::List => unreachable!(),
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Undo an update that only downloaded a new version of the app. Nothing is

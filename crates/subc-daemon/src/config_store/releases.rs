@@ -197,8 +197,8 @@ impl ConfigStore {
     pub(crate) fn commit_admitted_programs(
         &mut self,
         entry: super::HistoryEntry,
-        approved: Snapshot,
-        observed: Snapshot,
+        approved: impl Into<super::StoredSnapshot>,
+        observed: impl Into<super::StoredSnapshot>,
         module: &str,
         records: ReleaseRecords,
     ) -> Result<u64, StoreError> {
@@ -208,8 +208,8 @@ impl ConfigStore {
         ));
         self.commit(
             entry,
-            approved,
-            observed,
+            approved.into(),
+            observed.into(),
             super::ApprovedFiles::default(),
             super::wall_time_ms(),
             Some((module, records)),

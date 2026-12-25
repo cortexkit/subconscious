@@ -34,6 +34,8 @@ allow delivery-authority subscribe ck.box_goldenfixture.live.fusiform.catalog_ch
 allow delivery-authority subscribe ck.box_goldenfixture.live.plexus.plugin_access_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.plexus.plugin_skills_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.striatum.preferences_changed.v1
+allow delivery-authority subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
+allow delivery-authority subscribe ck.box_goldenfixture.live.thalamus-harness.turn_started.v1
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_CORE_WORK
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_EVENT
 allow bus publish $JS.API.CONSUMER.NAMES.CK_BOX_GOLDENFIXTURE_INBOX

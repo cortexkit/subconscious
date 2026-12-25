@@ -503,6 +503,10 @@ struct SupervisedChild {
     /// as for a process from a daemon that didn't hand it over.
     start_digest: Option<take_over::StartDigest>,
     spawned_file_identity: Option<SpawnedFileIdentity>,
+    /// The program file that Linux ran for this process, as the daemon saw it
+    /// at the start. It counts once the process hides its file.
+    #[cfg(target_os = "linux")]
+    image_at_start: Option<subc_os::FileIdentity>,
     process_start_time: Option<u64>,
     process_identity: Option<ProcessIdentity>,
     pid: u32,
@@ -1919,8 +1923,10 @@ pub enum SuperviseError {
         code: String,
         detail: String,
     },
+    /// The start was put off and is tried again shortly.
     ConfigDeliveryDeferred {
         module_id: String,
+        reason: String,
     },
     InvalidSpec {
         reason: String,
@@ -2084,7 +2090,7 @@ impl fmt::Display for SuperviseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ConfigHeld { module_id, code, detail } => write!(f, "{code}: module '{module_id}' held: {detail}"),
-            Self::ConfigDeliveryDeferred { module_id } => write!(f, "config_gated: module '{module_id}' is waiting for its exited delivery target's failure record"),
+            Self::ConfigDeliveryDeferred { module_id, reason } => write!(f, "config_gated: module '{module_id}' has to wait: {reason}"),
             Self::InvalidSpec { reason } => write!(f, "invalid module spec: {reason}"),
             Self::Spawn {
                 program,

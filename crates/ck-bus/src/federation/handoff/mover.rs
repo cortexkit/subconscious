@@ -20,12 +20,13 @@ use cortexkit_bus_naming::{
 };
 use futures_util::{future::join_all, stream::FuturesUnordered, StreamExt as _};
 use serde_json::json;
-use tokio::sync::{Mutex, Notify};
+use subc_uptime::suspend_inclusive_now;
+use tokio::sync::{watch, Mutex, Notify};
 
 use super::{
     in_durable, out_durable,
     purge::Purger,
-    store::{unix_secs, Source, Store},
+    store::{ClockWatch, Source, Store},
     wire::{self, Envelope, Frame, Refusal, Stamp},
     Address, Health, OpenError, Opener, Peer, Peers, RECEIVE_FAMILIES, SEND_DURABLE,
 };
@@ -38,9 +39,16 @@ use crate::{
     federation::leaf::area::log_event,
 };
 
+#[cfg(not(test))]
+use super::store::unix_secs;
+#[cfg(test)]
+use tests::unix_secs;
+
 const ACK_WAIT: Duration = Duration::from_secs(10);
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// The same for a message to the hub, which comes back from an outage all at once.
+const MAX_HUB_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
 const HUB_FULL: jetstream::ErrorCode = jetstream::ErrorCode::STREAM_STORE_FAILED;
 
@@ -57,6 +65,7 @@ pub(crate) struct Mover {
     recipient_changed: Notify,
     receiving: PendingReceipts,
     hub: Option<HubName>,
+    linked: watch::Receiver<bool>,
     purger: Purger,
     open_rate_limit_delay: Duration,
 }
@@ -73,6 +82,8 @@ pub(crate) struct Inputs {
     pub(crate) opener: Arc<dyn Opener>,
     pub(crate) health: Arc<Health>,
     pub(crate) hub: Option<HubName>,
+    /// Whether the link to the hub is up.
+    pub(crate) linked: watch::Receiver<bool>,
     pub(crate) sources: Vec<String>,
     pub(crate) inbox_floor: u64,
 }
@@ -95,6 +106,7 @@ impl Mover {
             recipient_changed: Notify::new(),
             receiving: std::sync::Mutex::new(HashSet::new()),
             hub: input.hub,
+            linked: input.linked,
             purger,
             open_rate_limit_delay: Duration::from_secs(60),
         })
@@ -118,9 +130,16 @@ impl Mover {
 
     async fn run_pruner(&self) {
         let mut ticks = tokio::time::interval(Duration::from_secs(60 * 60));
+        let mut clock = ClockWatch::new(unix_secs(), suspend_inclusive_now());
         loop {
             ticks.tick().await;
-            let result = self.journal.lock().await.prune(unix_secs());
+            let now = unix_secs();
+            let set_forward = clock.set_forward(now, suspend_inclusive_now());
+            let journal = self.journal.lock().await;
+            let result = set_forward
+                .map_or(Ok(()), |seconds| journal.clock_set_forward(seconds, now))
+                .and_then(|()| journal.prune(now));
+            drop(journal);
             let error = result.err().map(|error| error.to_string());
             self.health
                 .state("fed.dedupe_prune_waiting", error.as_deref());
@@ -266,7 +285,15 @@ impl Mover {
         // Once the next hop has stored this message, retry only the ack, not the
         // publish. After a crash the journal and the next hop's dedupe take over.
         let mut settling = None;
+        let mut linked = self.linked.clone();
+        let for_hub = matches!(lane, Lane::Forward(_));
+        let longest = if for_hub {
+            MAX_HUB_BACKOFF
+        } else {
+            MAX_BACKOFF
+        };
         loop {
+            linked.borrow_and_update();
             let result = if let Some(verified) = settling {
                 Ok(verified)
             } else {
@@ -331,11 +358,16 @@ impl Mover {
             if remaining <= 0 {
                 return;
             }
-            tokio::time::sleep(delay.min(Duration::from_secs(remaining as u64))).await;
+            let delay = delay.min(Duration::from_secs(remaining as u64));
+            let link_came_up = wait_or_link(delay, &mut linked, for_hub).await;
             if expiry <= unix_secs() {
                 return;
             }
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+            backoff = if link_came_up {
+                FIRST_BACKOFF
+            } else {
+                (backoff * 2).min(longest)
+            };
         }
     }
 
@@ -712,6 +744,27 @@ impl Retry {
     }
 }
 
+/// Waits for `delay`. With `for_hub`, the wait ends as soon as the link to the hub comes
+/// up, which the answer says.
+pub(super) async fn wait_or_link(
+    delay: Duration,
+    linked: &mut watch::Receiver<bool>,
+    for_hub: bool,
+) -> bool {
+    let comes_up = async {
+        while linked.changed().await.is_ok() {
+            if *linked.borrow_and_update() {
+                return;
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        () = tokio::time::sleep(delay) => false,
+        () = comes_up, if for_hub => true,
+    }
+}
+
 async fn keep_pending(message: &Message) {
     loop {
         tokio::time::sleep(ACK_WAIT / 3).await;
@@ -767,3 +820,6 @@ async fn publish(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

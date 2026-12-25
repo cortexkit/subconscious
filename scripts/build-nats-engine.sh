@@ -26,7 +26,7 @@ mkdir -p "$BUILD/module"
 cp "$MODULE/"*.go "$MODULE/go.mod" "$MODULE/go.sum" "$BUILD/module/"
 cp -R "$UPSTREAM" "$BUILD/module/upstream"
 chmod -R u+w "$BUILD/module/upstream"
-for name in reload-signaturecb consumer-flush; do
+for name in reload-signaturecb consumer-flush recovery-progress source-retry; do
     patch --batch --fuzz=0 -d "$BUILD/module/upstream" -p1 < "$MODULE/$name.patch"
 done
 cd "$BUILD/module"

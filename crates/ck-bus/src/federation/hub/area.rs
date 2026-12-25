@@ -610,8 +610,9 @@ impl HubArea {
                 return false;
             }
             // The engine ignores a state at or below the generation it holds, and it
-            // outlives a ck-bus restart, so a generation is never below wall-clock
-            // milliseconds: a restarted ck-bus is always ahead of its predecessor.
+            // outlives a ck-bus restart. By the clock, a restarted ck-bus is ahead of its
+            // predecessor; if the clock was set back meanwhile, ck-nats-server gives the
+            // engine larger numbers.
             state.generation = (state.generation + 1).max(unix_ms());
             state.listener = listener;
             state.decided = true;

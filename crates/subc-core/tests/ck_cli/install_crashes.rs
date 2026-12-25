@@ -721,28 +721,23 @@ fn a_killed_upgrade_replays_the_previous_config_before_a_failed_index_fetch() {
     );
     assert_ne!(fs::read(&config).unwrap(), before);
     assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
-    // A recorded upgrade that was killed is recovered and finished on the next
-    // run, which then stops without fetching the index.
-    let output = fixture
-        .command(&index, &["upgrade"])
-        .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/missing")
-        .output()
-        .unwrap();
-    assert_exit(&output, 0);
-    assert!(text(&output.stdout).contains("Recovered install transaction"));
-    assert!(text(&output.stdout).contains("Run `ck upgrade` again to continue."));
-    assert_eq!(fs::read(&config).unwrap(), before);
-    assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
-    assert!(!root.join("installer.journal").exists());
-    // The run after it reaches the index fetch, fails there, and changes nothing.
+    // The next upgrade first undoes the one that was killed. It goes on after
+    // that, and here gets no further than the list of releases.
     let output = fixture
         .command(&index, &["upgrade"])
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/missing")
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let said = text(&output.stdout);
+    assert!(
+        said.contains("The last update was cut off. The part at which it stopped has its old version again. The update goes on now."),
+        "{said}"
+    );
+    assert!(!said.contains("again to continue"), "{said}");
     assert_eq!(fs::read(&config).unwrap(), before);
     assert_eq!(fs::read(&manifest).unwrap(), old_inventory);
+    assert!(!root.join("installer.journal").exists());
 }
 
 #[test]

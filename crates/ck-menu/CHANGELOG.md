@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.1.7
 
 - The menu uses less power. While it is closed and nothing runs, it wakes the computer once a second instead of ten times, and reads the state every two minutes instead of every thirty seconds. Clicks, opening the menu and quitting are as quick as before. The icon can show a change up to two minutes later.

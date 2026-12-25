@@ -3,6 +3,7 @@
 
 use super::super::{recorder::Failure, *};
 use crate::setup::{
+    comeback::StillDown,
     interrupted::{CutOff, Unfinished},
     model::{Component, UpgradeOperation, UpgradeTarget},
     needs_approval::{self, When},
@@ -156,6 +157,7 @@ impl Rig {
         let mut outcome = Outcome::new(code, result).with_undo(id, Some(NOW));
         outcome.app = app;
         outcome.needs_approval = self.recorder.left_out.clone();
+        outcome.not_running = self.recorder.not_running.clone();
         self.run.end(&outcome);
     }
 
@@ -305,6 +307,25 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.succeed("waiting", false, true);
     samples.insert("updated-one-protected", rig.stream());
 
+    // One module didn't run before the update either.
+    let mut rig = Rig::approved();
+    rig.run.phase(Phase::Backup);
+    rig.service();
+    rig.module("ck-claustrum");
+    let down = StillDown::new("magic-context", false);
+    rig.started("ck-mc", "rollback-copy");
+    rig.started("ck-mc", "restart-initiation");
+    rig.started("ck-mc", "post-verification");
+    rig.stage(
+        "ck-mc",
+        "post-verification",
+        StageStatus::Ok(format!("verified; module {}", down.as_before())),
+    );
+    rig.ok(APP, KEEP_APP_STAGE);
+    rig.recorder.not_running = vec![down];
+    rig.succeed("waiting", false, true);
+    samples.insert("updated-one-not-running", rig.stream());
+
     let mut rig = Rig::new();
     let only = UpgradePreview {
         parts: vec![preview().parts.remove(1)],
@@ -432,6 +453,18 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.all_parts();
     rig.succeed("waiting", false, false);
     samples.insert("recovered-and-updated", rig.stream());
+
+    // The same from a later `ck`, which says what it did.
+    let mut rig = Rig::new();
+    rig.run.start(Some(DIGEST), None);
+    rig.ask(false, PromptEvent::Approved);
+    rig.run.plan(&rig.preview);
+    rig.run.notice(&Recovered::PutBack.sentence(true));
+    rig.run.phase(Phase::Download(4));
+    rig.recorder.downloaded_before();
+    rig.all_parts();
+    rig.succeed("waiting", false, false);
+    samples.insert("put-back-and-updated", rig.stream());
 
     // The update before it stopped between two parts, with a backup.
     let mut rig = Rig::planned();

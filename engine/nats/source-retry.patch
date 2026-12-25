@@ -1,0 +1,35 @@
+--- a/server/stream.go
++++ b/server/stream.go
+@@ -728,2 +728,3 @@
+ 	sip   bool                // Setup in progress.
++	again chan struct{}       // Ends the setup in progress, so that it starts over.
+ 	rc    bool                // Recreate based on a stream identity mismatch.
+@@ -3408,2 +3409,11 @@
+ 	shouldRetry := func(si *sourceInfo) bool {
++		// A request sent before the link came up gets no answer, so don't wait for one.
++		if si != nil && si.sip && si.again != nil {
++			si.fails = 0
++			select {
++			case si.again <- struct{}{}:
++			default:
++			}
++			return false
++		}
+ 		if si != nil && !si.sip && (si.sub == nil || clientClosed(si.sub.client) || stale(si)) {
+@@ -3776,3 +3786,3 @@
+ 	// Maximum amount we will wait.
+-	retryMaximum = 2 * time.Minute
++	retryMaximum = 10 * time.Second
+ )
+@@ -4534,2 +4544,4 @@
+ 	si.sip = true
++	again := make(chan struct{}, 1)
++	si.again = again
+ 
+@@ -4750,2 +4762,6 @@
+ 			mset.mu.Unlock()
++		case <-again:
++			mset.unsubscribe(crSub)
++			// Not a failure of the source, so without the backoff.
++			retry, recreate = true, true
+ 		case <-time.After(timeout):

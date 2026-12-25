@@ -13,8 +13,8 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.8"
-const patchID = "reload-signaturecb-1+consumer-flush-1"
+const version = "0.1.9"
+const patchID = "reload-signaturecb-1+consumer-flush-1+recovery-progress-1+source-retry-1"
 
 // How often the status is looked at, which wakes an idle computer each time. It is also
 // how late a lost or a new link shows. NATS tries a lost link again only after a second.
@@ -182,7 +182,14 @@ func run(config string, hub bool, in io.Reader, out io.Writer) int {
 	srv.SetLogger(logger.NewStdLogger(true, opts.Debug, opts.Trace, false, true), opts.Debug, opts.Trace)
 	go func() {
 		go srv.Start()
-		if !srv.ReadyForConnections(10*time.Second) || (opts.JetStream && !srv.JetStreamEnabled()) {
+		// A server that can't start ends this process itself.
+		ready, err := waitReady(srv.ReadyForConnections, server.StoredBlocksRead, func(read uint64) error {
+			return writer.send("starting", map[string]any{"blocks_read": read})
+		})
+		if err != nil {
+			log.Print(err)
+		}
+		if !ready || (opts.JetStream && !srv.JetStreamEnabled()) {
 			log.Print("NATS failed to become ready")
 			finish(1, 5*time.Second)
 			return

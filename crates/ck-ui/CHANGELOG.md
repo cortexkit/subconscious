@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.56
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.9.55
 
 - The app uses less power while nobody types: a second after the last key it asks for input ten times a second instead of sixty. The first key after a pause can take up to a tenth of a second.

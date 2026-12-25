@@ -3999,10 +3999,10 @@ async fn mcp_provider_goodbye_removes_tools_notifies_and_fails_inflight_call() {
     harness.shutdown().await;
 }
 
-/// The module opens its tool-call relay connection first, then its
-/// supervision connection, so the relay is the proxy's first connection and
-/// its replacement is the third.
-const PROXIED_RELAY_CONNECTION: usize = 0;
+/// The module opens its supervision connection first. Only a module that has
+/// signed in can prove that its tool-call relay connection is its own. So the
+/// relay is the proxy's second connection and its replacement is the third.
+const PROXIED_RELAY_CONNECTION: usize = 1;
 const PROXIED_CONNECTIONS_AFTER_RELAY_RECONNECT: usize = 3;
 
 /// The daemon closing only the module's relay connection (as an in-place

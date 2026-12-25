@@ -116,6 +116,7 @@ pub use route_open::DEFAULT_ROUTE_BIND_BREAKER_THRESHOLD;
 pub use route_open::DEFAULT_ROUTE_BIND_RELAY_TIMEOUT;
 
 mod server_describe;
+mod start_settings;
 #[cfg(test)]
 use server_describe::subc_ops;
 use server_describe::CAP_ADMISSION_FACTS_RELAY;
@@ -287,14 +288,6 @@ pub struct ControlHandler {
     agent_declarations: agent_commands::Queues,
     list_admission: Arc<tokio::sync::Semaphore>,
     subc_capabilities: Arc<[String]>,
-    /// Daemon-wide route.bind relay budget. Used as the fallback when the
-    /// target module has no per-module override in
-    /// `route_bind_relay_timeouts`.
-    route_bind_relay_timeout: Duration,
-    /// Per-module route.bind relay budget overrides, keyed by module id. When
-    /// `handle_route_open` resolves the deadline for a target module, a
-    /// per-module entry wins over the daemon-wide value above.
-    route_bind_relay_timeouts: BTreeMap<String, Duration>,
     /// Per-target-module bind-relay breaker state. Shared with the forwarding
     /// table, which is where a new module connection resets it.
     route_bind_breakers: RouteBindBreakers,
@@ -312,9 +305,8 @@ pub struct ControlHandler {
     /// How long a breaker stays open before one probe is admitted.
     route_bind_breaker_cooldown: Duration,
     health_probe_timeout: Duration,
-    /// Central storage policy. When set, each registering module receives its
-    /// resolved storage descriptor in HELLO_ACK; `None` leaves the field absent.
-    storage_config: Option<crate::daemon_config::StorageConfig>,
+    /// What the service takes only at its start.
+    start_settings: start_settings::StartSettingsCell,
     #[cfg(windows)]
     pub(crate) pending_app_launches: Option<Arc<module_app_launch::PendingLaunches>>,
     safety_data_directory: PathBuf,
@@ -322,8 +314,6 @@ pub struct ControlHandler {
     /// `server.describe`. Fixed for the daemon's lifetime: `ck machine adopt`
     /// changes the file, never this value. `None` serves no id.
     machine_id: Option<crate::machine_id::MachineId>,
-    admission_facts_carrier_module_id: Option<String>,
-    admission_facts_targets: Option<Vec<String>>,
     /// Scope records with their sync authorities and tombstones; see
     /// `crate::scopes`. Shared by clones of this handler, so every connection
     /// reads and writes one table.
@@ -333,13 +323,6 @@ pub struct ControlHandler {
     /// one. A permit is stored when nothing waits, so no wake is lost.
     scope_deadline_added: Arc<tokio::sync::Notify>,
     scope_expiry_requested: Arc<scope_expiry::ScopeExpiryRequest>,
-    /// The configured `scope_authority_owners`, kept so a rescan can report a
-    /// changed value as needing a daemon restart; rescan never applies it.
-    scope_authority_owners: Vec<String>,
-    flow_scope_authority_owners: Vec<String>,
-    federated_scope_owner: String,
-    /// Fixed at startup so rescan cannot change the policy that guards rescan itself.
-    privileged_operator_prompt: PrivilegedOperatorPrompt,
     /// The local and peer address of each accepted TCP client connection, read
     /// from the daemon's own socket, so a privileged request can name its caller.
     caller_endpoints: Arc<Mutex<HashMap<ConnectionId, (SocketAddr, SocketAddr)>>>,
@@ -584,8 +567,6 @@ impl ControlHandler {
                 #[cfg(target_os = "macos")]
                 subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.to_string(),
             ]),
-            route_bind_relay_timeout: DEFAULT_ROUTE_BIND_RELAY_TIMEOUT,
-            route_bind_relay_timeouts: BTreeMap::new(),
             route_bind_breakers,
             route_bind_concurrency,
             route_outages,
@@ -593,13 +574,11 @@ impl ControlHandler {
             route_bind_breaker_threshold: DEFAULT_ROUTE_BIND_BREAKER_THRESHOLD,
             route_bind_breaker_cooldown: DEFAULT_ROUTE_BIND_BREAKER_COOLDOWN,
             health_probe_timeout: DEFAULT_HEALTH_PROBE_TIMEOUT,
-            storage_config: None,
+            start_settings: Default::default(),
             #[cfg(windows)]
             pending_app_launches: None,
             safety_data_directory: crate::config_gate::default_safety_data_directory(),
             machine_id: None,
-            admission_facts_carrier_module_id: None,
-            admission_facts_targets: None,
             scopes: Arc::new(RwLock::new(
                 ScopeTable::new(crate::daemon_config::default_scope_authority_owners())
                     .with_flow_scope_authority_owners(
@@ -608,11 +587,6 @@ impl ControlHandler {
             )),
             scope_deadline_added: Arc::new(tokio::sync::Notify::new()),
             scope_expiry_requested: Arc::default(),
-            scope_authority_owners: crate::daemon_config::default_scope_authority_owners(),
-            flow_scope_authority_owners: crate::daemon_config::default_flow_scope_authority_owners(
-            ),
-            federated_scope_owner: crate::daemon_config::default_federated_scope_owner(),
-            privileged_operator_prompt: PrivilegedOperatorPrompt::default(),
             caller_endpoints: Arc::new(Mutex::new(HashMap::new())),
             route_openers: Arc::new(Mutex::new(HashMap::new())),
             build_class_warned: Arc::new(Mutex::new(HashSet::new())),
@@ -710,11 +684,10 @@ impl ControlHandler {
     /// Set the central storage policy: registering modules then receive their
     /// resolved storage descriptor in HELLO_ACK.
     pub fn with_storage_config(
-        mut self,
+        self,
         storage_config: Option<crate::daemon_config::StorageConfig>,
     ) -> Self {
-        self.storage_config = storage_config;
-        self
+        self.change_start_settings(|settings| settings.storage_config = storage_config)
     }
 
     /// Set the machine id served to every registering module (HELLO_ACK) and on
@@ -728,56 +701,46 @@ impl ControlHandler {
     /// opaque admission facts. Config-file loading validates this authority;
     /// this builder keeps the same policy available to embedded test daemons.
     pub fn with_admission_facts_config(
-        mut self,
+        self,
         carrier_module_id: Option<String>,
         targets: Option<Vec<String>>,
     ) -> Self {
-        self.admission_facts_carrier_module_id = carrier_module_id;
-        self.admission_facts_targets = targets;
-        self
+        self.change_start_settings(|settings| {
+            settings.admission_facts_carrier_module_id = carrier_module_id;
+            settings.admission_facts_targets = targets;
+        })
     }
 
     /// Set the module ids whose scopes may carry `agent_id` and `delegates`.
     /// Replaces the scope table with an empty one under the new list, so call it
     /// while building the handler, before any module can sync.
-    pub fn with_scope_authority_owners(mut self, owners: Vec<String>) -> Self {
-        self.scopes = Arc::new(RwLock::new(
-            ScopeTable::new(owners.iter().cloned())
-                .with_flow_scope_authority_owners(self.flow_scope_authority_owners.iter().cloned())
-                .with_federated_owner(self.federated_scope_owner.clone()),
-        ));
-        self.scope_authority_owners = owners;
+    pub fn with_scope_authority_owners(self, owners: Vec<String>) -> Self {
+        self.change_start_settings(|settings| settings.scope_authority_owners = owners)
+            .with_empty_scope_table()
+    }
+
+    fn with_empty_scope_table(mut self) -> Self {
+        self.scopes = Arc::new(RwLock::new(self.start_settings.get().scope_table()));
         self
     }
 
     /// Set the module ids with narrow authority over head and ephemeral flow
     /// scopes. Like the full authority list, this replaces an empty table and
     /// must be called before any module can sync.
-    pub fn with_flow_scope_authority_owners(mut self, owners: Vec<String>) -> Self {
-        self.scopes = Arc::new(RwLock::new(
-            ScopeTable::new(self.scope_authority_owners.iter().cloned())
-                .with_flow_scope_authority_owners(owners.iter().cloned())
-                .with_federated_owner(self.federated_scope_owner.clone()),
-        ));
-        self.flow_scope_authority_owners = owners;
-        self
+    pub fn with_flow_scope_authority_owners(self, owners: Vec<String>) -> Self {
+        self.change_start_settings(|settings| settings.flow_scope_authority_owners = owners)
+            .with_empty_scope_table()
     }
 
     /// Set the exclusive federated owner while building the handler, before syncs.
-    pub fn with_federated_scope_owner(mut self, owner: String) -> Self {
-        self.scopes = Arc::new(RwLock::new(
-            ScopeTable::new(self.scope_authority_owners.iter().cloned())
-                .with_flow_scope_authority_owners(self.flow_scope_authority_owners.iter().cloned())
-                .with_federated_owner(owner.clone()),
-        ));
-        self.federated_scope_owner = owner;
-        self
+    pub fn with_federated_scope_owner(self, owner: String) -> Self {
+        self.change_start_settings(|settings| settings.federated_scope_owner = owner)
+            .with_empty_scope_table()
     }
 
     /// Set the startup policy before installing the rescan context or serving requests.
-    pub fn with_privileged_operator_prompt(mut self, mode: PrivilegedOperatorPrompt) -> Self {
-        self.privileged_operator_prompt = mode;
-        self
+    pub fn with_privileged_operator_prompt(self, mode: PrivilegedOperatorPrompt) -> Self {
+        self.change_start_settings(|settings| settings.privileged_operator_prompt = mode)
     }
 
     #[cfg(test)]
@@ -951,6 +914,16 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(connection);
+    }
+
+    /// Connections of this computer's own socket or pipe leave the set as soon
+    /// as they close, before anything that they asked for is withdrawn.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_local_connection(&self, connection: ConnectionId) -> bool {
+        self.local_connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&connection)
     }
 
     pub(crate) fn record_route_opener(
@@ -2094,7 +2067,7 @@ impl ControlHandler {
             .is_some_and(|owner| owner.active_question_details())
     }
 
-    fn service_review(
+    async fn service_review(
         &self,
         connection: ConnectionId,
         operation: Option<PrivilegedOperation<'_>>,
@@ -2119,11 +2092,10 @@ impl ControlHandler {
                 presented_name(id, manifest_name.as_deref().or_else(|| display_name(id)))
                     .map(str::to_owned)
             });
-        let marked_desktop = {
-            let stamps = self.operator_apps.lock().unwrap_or_else(|p| p.into_inner());
-            self.connection_operator_app(stamps.get(&connection))
-                .is_some_and(|app| app.app == "alfonso-desktop")
-        };
+        let marked_desktop = self
+            .operator_app_now(connection)
+            .await
+            .is_some_and(|app| app.app == "alfonso-desktop");
         let computer = self.forwarding.operator_confirms().review_computer_name();
         // Daemon control requests arrive on channel zero, not on the bound
         // module routes that can carry a paired-device harness and fingerprint.
@@ -2194,7 +2166,8 @@ impl ControlHandler {
                     module_control_question(&caller, details),
                     caller.description(),
                     crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id),
-                    self.service_review(ctx.connection_id, None, &caller, details),
+                    self.service_review(ctx.connection_id, None, &caller, details)
+                        .await,
                 )
                 .await;
             let Some(grant) = outcome.module_control_grant else {
@@ -2240,7 +2213,7 @@ impl ControlHandler {
         {
             PrivilegedOperatorPrompt::Enforce
         } else {
-            self.privileged_operator_prompt
+            self.start_settings.get().privileged_operator_prompt
         } {
             PrivilegedOperatorPrompt::Log => {
                 info!(target: "subc_daemon::privileged_prompt", operation = op,
@@ -2279,12 +2252,15 @@ impl ControlHandler {
                             caller.description(),
                             key,
                             shortcut,
-                            Some(self.service_review(
-                                ctx.connection_id,
-                                Some(operation),
-                                &caller,
-                                details,
-                            )),
+                            Some(
+                                self.service_review(
+                                    ctx.connection_id,
+                                    Some(operation),
+                                    &caller,
+                                    details,
+                                )
+                                .await,
+                            ),
                         )
                         .await;
                     if outcome.code != "confirmed" {

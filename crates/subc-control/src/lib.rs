@@ -118,6 +118,8 @@ pub use scope_watch::*;
 
 mod subtree;
 pub use subtree::*;
+mod hub_unreachable;
+pub use hub_unreachable::*;
 mod observed_health;
 pub use observed_health::*;
 mod supervisor_module_control;

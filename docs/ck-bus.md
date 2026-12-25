@@ -533,6 +533,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
 
     The health metric `fed.hub_state` is `ok` when the hub link is up, and otherwise
     reports the reason the link is unavailable. Having no hub does not degrade local-bus health.
+    A hub that can't be reached doesn't either: the status stays `ok`. While
+    `ckbus.hub_status` has `not_connected`, the health `summary` of a bus without a
+    trouble of its own says so in one sentence, without the hub computer's name, which
+    ck-bus doesn't know. `ck hub status` knows it and says the same sentence with it.
     The live health probe also reports `fed.hub_never_linked`, a boolean that is true
     only when ck-bus has no record of a successful link to any hub and its link
     history is readable. `not_set_up` alone does not distinguish a first install
@@ -560,6 +564,15 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the
     digest of the permissions that computer would be issued now. Only that computer gets
     it. It is absent when this computer serves no hub, and from a ck-bus before 0.13.78.
+    While a hub that this computer was linked to before can't be reached (`state` is
+    `unreachable`) and Callosum has refused a bridge to it, the answer also has
+    `"not_connected": {"reason": "signed_out" | "peer_away"}`. `signed_out` means that this
+    computer isn't signed in to the person's CortexKit account; `peer_away` is every other
+    cause. Read an unknown or missing word as `peer_away`. The member comes from the
+    `detail.reason` of the last refused `callosum.leaf_bridge_open`. It goes when the link
+    is up, when the hub changes and when this computer has no hub any more; a bridge that
+    opened turns `signed_out` into `peer_away` until then. A ck-bus before 0.13.99 never
+    sends it.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user
@@ -972,6 +985,13 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   seven-day max-age bound in place. The mover's federation-account grant includes
   `$JS.hub.API.STREAM.INFO.HUB_INBOX_{box}_{hub}` for exactly its own inbox at the
   current pin; it uses this read only to check whether that inbox is empty during a move.
+- **After an outage.** Nothing reports that the hub computer can be reached again. While
+  Callosum has no connection to it (`fed_bridge_unsupported`, answered at once and without
+  using the network), ck-bus asks for a bridge every 5 seconds. After any other failure,
+  and for a new leaf JWT, the wait doubles from 1 second to at most 30. A new hub notice
+  ends the wait. The same reason is logged once. A frame that waits for the hub is tried
+  again at most 30 seconds later, and at once when the link comes up. The engine asks the
+  hub for new inbox frames as soon as the link comes up.
 - **Moving the hub.** If the old link is still up after a hub-row switch, ck-bus keeps
   its old remote published while the hand-off mover drains this computer's old hub
   inbox. ck-bus re-pins once the inbox is empty, the old link goes down, or two minutes
@@ -1037,6 +1057,11 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
     `fed.hub_state` `unreachable` meanwhile. `fed.leaf_reconnect_pending` names why a
     live link still has to be replaced (`grant_changed`, `key_changed`, `expiring` or
     `unknown_credential`), and is null otherwise.
+  - The leaf JWT's life counts from its arrival, on the suspend-inclusive clock
+    (`subc-uptime`), and is the difference between the two times the hub wrote into it. The
+    clocks of the two computers can differ and can be set. If a new bridge opens but no
+    link comes up on it, ck-bus asks for a new JWT, unless the current one is younger than
+    ten minutes: a hub whose clock was set forward refuses the old one.
 - Hub and accounts. A self-hosted hub (the default) or the hosted hub (opt-in) holds
   one account per user. The leaf binds the federation account into it. Routing from a
   per-machine federation account into a per-user hub account is `nats-federation-rig`.

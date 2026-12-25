@@ -193,6 +193,32 @@ fn retries_fleet_status_with_one_waiting_notice_and_never_creates_on_timeout() {
     );
 }
 
+/// On a new Linux server Setup looked once, while the other parts were still
+/// starting, and left the recovery key out.
+#[test]
+fn a_vault_that_is_still_starting_gets_its_recovery_key_all_the_same() {
+    const WAITS: usize = 5;
+    let ask = |answers: &[Option<&str>]| {
+        let (mut looks, mut waits) = (0, 0);
+        let takes = vault_takes_a_key(
+            || {
+                looks += 1;
+                answers[(looks - 1).min(answers.len() - 1)].map(str::to_owned)
+            },
+            || {
+                waits += 1;
+                waits <= WAITS
+            },
+        );
+        (takes, looks)
+    };
+    assert_eq!(ask(&[Some("ok")]), (true, 1));
+    assert_eq!(ask(&[Some("degraded"), None, Some("ok")]), (true, 3));
+    assert_eq!(ask(&[Some("degraded")]), (true, WAITS + 1));
+    assert_eq!(ask(&[Some("unhealthy")]), (false, WAITS + 1));
+    assert_eq!(ask(&[None]), (false, WAITS + 1));
+}
+
 fn nobody_has_a_key() -> Status {
     Status {
         fleet_recovery_key_known: true,

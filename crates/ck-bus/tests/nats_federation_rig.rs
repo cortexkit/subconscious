@@ -1237,7 +1237,7 @@ mod leaf_link {
             leaf::{
                 area::{LeafArea, LeafDeps, Timing},
                 seams::{
-                    AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, LocalHub,
+                    AlwaysQuiet, BridgeRefusal, Callosum, FederationAccounts, LeafLinks, LocalHub,
                     LocalHubIdentity, NoHubCredentials, NoLocalHub, PeerIssuer,
                 },
             },
@@ -1884,14 +1884,7 @@ mod leaf_link {
 
     /// A leaf user JWT issued by the hub account, expiring after `JWT_LIFETIME`.
     fn leaf_user_jwt(account: &KeyPair, leaf_nkey: &str, serial: usize) -> String {
-        // Place the first JWT just before its midpoint. The test jumps only the leaf's
-        // wall clock to reach renewal without waiting for the broker's real clock.
-        let now = unix_now()
-            - if serial == 0 {
-                JWT_LIFETIME / 2 - 60
-            } else {
-                0
-            };
+        let now = unix_now();
         signed_leaf_jwt(
             account,
             leaf_nkey,
@@ -1945,7 +1938,7 @@ mod leaf_link {
             nkey: claims["sub"].as_str().unwrap().to_owned(),
             key_id: String::new(),
         };
-        LeafCredential::accept(jwt, &key, HUB_FINGERPRINT, unix_now())
+        LeafCredential::accept(jwt, &key, HUB_FINGERPRINT, Duration::ZERO)
             .unwrap()
             .grant_digest
     }
@@ -1973,10 +1966,10 @@ mod leaf_link {
             Ok(self.body.clone())
         }
 
-        async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+        async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal> {
             assert_eq!(fingerprint, HUB_FINGERPRINT);
             self.bridge_port
-                .ok_or_else(|| "no peer hub bridge".to_string())
+                .ok_or_else(|| "no peer hub bridge".to_string().into())
         }
     }
 
@@ -2317,11 +2310,17 @@ mod leaf_link {
         }
     }
 
+    /// The leaf computer's time since its start, moved ahead by the test.
+    fn leaf_uptime(offset: &AtomicI64) -> Duration {
+        let ahead = u64::try_from(offset.load(Ordering::SeqCst)).unwrap();
+        subc_uptime::suspend_inclusive_now() + Duration::from_secs(ahead)
+    }
+
     struct Leaf {
         area: Arc<LeafArea>,
         issued: Arc<StdMutex<Vec<String>>>,
         links: Arc<SystemLinks>,
-        wall_offset: Arc<AtomicI64>,
+        uptime_offset: Arc<AtomicI64>,
     }
 
     impl Leaf {
@@ -2356,9 +2355,9 @@ mod leaf_link {
             "spki_sha256": pin,
             "candidates": [{"host": "127.0.0.1", "port": hub_leaf_port, "kind": "lan"}],
         }});
-        let wall_offset = Arc::new(AtomicI64::new(0));
-        let offset = wall_offset.clone();
-        let area = LeafArea::with_clock(
+        let uptime_offset = Arc::new(AtomicI64::new(0));
+        let offset = uptime_offset.clone();
+        let area = LeafArea::with_uptime(
             LeafDeps {
                 callosum: Arc::new(OneHub {
                     body: serde_json::to_vec(&body).unwrap(),
@@ -2381,14 +2380,14 @@ mod leaf_link {
                 tick: Duration::from_millis(200),
                 ..Timing::default()
             },
-            move || unix_now() + offset.load(Ordering::SeqCst),
+            move || leaf_uptime(&offset),
         );
         area.spawn();
         Leaf {
             area,
             issued,
             links,
-            wall_offset,
+            uptime_offset,
         }
     }
 
@@ -2531,7 +2530,7 @@ mod leaf_link {
 
         // Renewal at half life: a second JWT under the same grant leaves the link alone, and
         // the next reconnect, here after a cut, signs with it.
-        leaf.wall_offset.store(60, Ordering::SeqCst);
+        leaf.uptime_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
         let issued = leaf.issued.clone();
         wait_for("the renewal", LIMIT, || {
             let issued = issued.clone();
@@ -3329,6 +3328,9 @@ mod leaf_link {
         bridges_down: std::sync::atomic::AtomicBool,
     }
 
+    /// How much older than it looks a JWT with a short life is.
+    const HIDDEN_AGE: i64 = 3000;
+
     impl ScriptedHub {
         fn grant(&self, publish: &[&str]) {
             *self.publish.lock().unwrap() = publish.iter().map(|s| s.to_string()).collect();
@@ -3337,17 +3339,17 @@ mod leaf_link {
         fn issue_now(&self, leaf_nkey: &str) -> String {
             let mut issued = self.issued.lock().unwrap();
             let now = unix_now();
-            let expires_at = self
-                .next_expiry
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or(now + JWT_LIFETIME);
+            // A JWT that ends soon looks long-lived to the leaf, which measures its life
+            // from its arrival: so it is neither renewed nor refused before the link is up.
+            let times = match self.next_expiry.lock().unwrap().take() {
+                Some(expires_at) => (now - HIDDEN_AGE, expires_at),
+                None => (now, now + JWT_LIFETIME),
+            };
             let jwt = signed_leaf_jwt(
                 &self.signer.lock().unwrap(),
                 leaf_nkey,
                 &format!("box-leaf-{}", issued.len()),
-                (now, expires_at),
+                times,
                 json!({
                     "pub": {"allow": *self.publish.lock().unwrap()},
                     "sub": {"allow": ["_INBOX.>"]},
@@ -3416,9 +3418,9 @@ mod leaf_link {
         }
 
         /// Like callosum's, a bridge port carries one connection and then stops listening.
-        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, String> {
+        async fn leaf_bridge_open(&self, _fingerprint: &str) -> Result<u16, BridgeRefusal> {
             if self.bridges_down.load(Ordering::SeqCst) {
-                return Err("the hub computer is not connected".into());
+                return Err("the hub computer is not connected".to_string().into());
             }
             self.bridges.fetch_add(1, Ordering::SeqCst);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3457,7 +3459,7 @@ mod leaf_link {
         fed: Account,
         vault: Arc<KeyVault>,
         links: Arc<SystemLinks>,
-        wall_offset: Arc<AtomicI64>,
+        uptime_offset: Arc<AtomicI64>,
         self_hub: bool,
         expiry_margin: Duration,
     }
@@ -3534,13 +3536,7 @@ mod leaf_link {
                     creds: operator.sys_user.creds.clone(),
                     system: tokio::sync::Mutex::new(None),
                 }),
-                // The leaf's clock starts behind, so a first JWT with a short life is
-                // neither renewed nor refused before the link is up.
-                wall_offset: Arc::new(AtomicI64::new(if first_expiry.is_some() {
-                    -3000
-                } else {
-                    0
-                })),
+                uptime_offset: Arc::new(AtomicI64::new(0)),
                 self_hub,
                 expiry_margin,
                 root,
@@ -3554,8 +3550,8 @@ mod leaf_link {
         }
 
         fn start_bus(&self) -> BusProcess {
-            let offset = self.wall_offset.clone();
-            let area = LeafArea::with_clock(
+            let offset = self.uptime_offset.clone();
+            let area = LeafArea::with_uptime(
                 LeafDeps {
                     callosum: self.hub.clone(),
                     issuer: self.hub.clone(),
@@ -3573,7 +3569,7 @@ mod leaf_link {
                     expiry_margin: self.expiry_margin,
                     ..Timing::default()
                 },
-                move || unix_now() + offset.load(Ordering::SeqCst),
+                move || leaf_uptime(&offset),
             );
             let row = json!({"hub": {
                 "source": if self.self_hub { "self" } else { "peer" },
@@ -3691,9 +3687,9 @@ mod leaf_link {
         assert!(!rig.crosses(&local, "fed.added").await);
 
         // A renewal under the same grant: a new JWT, the same connection.
-        rig.wall_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
+        rig.uptime_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
         wait_for("the renewal", LIMIT, || async { rig.hub.issues() >= 2 }).await;
-        rig.wall_offset.store(0, Ordering::SeqCst);
+        rig.uptime_offset.store(0, Ordering::SeqCst);
         rig.stays(&first).await;
         let issues = rig.hub.issues();
         assert_eq!(pair.signs().len(), 1);
@@ -3759,9 +3755,9 @@ mod leaf_link {
 
         // Accepted again at the next renewal, on the grant that was refused before.
         *rig.hub.signer.lock().unwrap() = own_signer;
-        rig.wall_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
+        rig.uptime_offset.store(JWT_LIFETIME / 2, Ordering::SeqCst);
         rig.wait_state(&bus, "connected").await;
-        rig.wall_offset.store(0, Ordering::SeqCst);
+        rig.uptime_offset.store(0, Ordering::SeqCst);
         assert!(rig.crosses(&local, "fed.kept").await);
         assert!(!rig.crosses(&local, "fed.later").await);
         assert_ne!(rig.link().await.id, third.id);
@@ -3842,8 +3838,13 @@ mod leaf_link {
         )
         .await;
         assert!(unix_now() < expires_at - 25, "the link came up in time");
-        rig.wall_offset
-            .store(if deliberate { 0 } else { -100 }, Ordering::SeqCst);
+        // Now the leaf learns the JWT's real age, or 100 s less than that.
+        let age = if deliberate {
+            HIDDEN_AGE
+        } else {
+            HIDDEN_AGE - 100
+        };
+        rig.uptime_offset.store(age, Ordering::SeqCst);
         wait_for("the renewal", LIMIT, || async { rig.hub.issues() >= 2 }).await;
         let user = rig.hub_account.public_key();
         let (mut gap, mut down_since) = (Duration::ZERO, None);

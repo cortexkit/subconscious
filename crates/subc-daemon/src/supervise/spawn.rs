@@ -1494,12 +1494,7 @@ pub(super) fn spawn_child_in_slot(
         .transpose()?;
     let _gate = gate
         .as_ref()
-        .map(|gate| {
-            gate.try_lock()
-                .map_err(|_| SuperviseError::ConfigDeliveryDeferred {
-                    module_id: spec.module_id.clone(),
-                })
-        })
+        .map(|gate| gate.try_lock().map_err(|_| module_gate_busy(spec)))
         .transpose()?;
     if let (Some(delivery), Some(admission)) = (config_delivery, &prepared.spawn_admission) {
         delivery.check(spec, admission)?;
@@ -1584,10 +1579,11 @@ pub(super) struct PreparedChild {
     delivery_registration: Option<config_delivery::RegistrationGuard>,
     #[cfg(not(windows))]
     program_binding: Option<SpawnProgramBinding>,
+    /// The open file to run, and its stamp if the launch has to prove its origin.
     #[cfg(target_os = "linux")]
     descriptor_exec: Option<(
         subc_os::child_spawn::DescriptorExecutable,
-        running_image::FileStamp,
+        Option<running_image::FileStamp>,
     )>,
     #[cfg(windows)]
     origin_file_identity: Option<subc_os::RetainedFileIdentity>,
@@ -1735,6 +1731,16 @@ impl SpawnProgramBinding {
 pub(super) fn spawn_plan_stale(spec: &ModuleSpec) -> SuperviseError {
     SuperviseError::ConfigDeliveryDeferred {
         module_id: spec.module_id.clone(),
+        reason: "the program or its approval changed during the start".into(),
+    }
+}
+
+/// Never wait for this gate in a start: its holder can wait for the actor that
+/// makes the start.
+fn module_gate_busy(spec: &ModuleSpec) -> SuperviseError {
+    SuperviseError::ConfigDeliveryDeferred {
+        module_id: spec.module_id.clone(),
+        reason: "the module's settings are being delivered or changed".into(),
     }
 }
 
@@ -1803,6 +1809,24 @@ pub(super) async fn spawn_child_in_slot_async(
     role: SpawnRole,
     alternate_slot: bool,
 ) -> Result<SupervisedChild, SuperviseError> {
+    let result = try_spawn_child_in_slot(spec, runtime, role, alternate_slot).await;
+    if let Some(delivery) = &runtime.config_delivery {
+        match &result {
+            Err(SuperviseError::ConfigDeliveryDeferred { reason, .. }) => {
+                delivery.0.start_put_off(&spec.module_id, reason);
+            }
+            _ => delivery.0.start_settled(&spec.module_id),
+        }
+    }
+    result
+}
+
+async fn try_spawn_child_in_slot(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    role: SpawnRole,
+    alternate_slot: bool,
+) -> Result<SupervisedChild, SuperviseError> {
     let gate = runtime
         .config_delivery
         .as_ref()
@@ -1812,9 +1836,7 @@ pub(super) async fn spawn_child_in_slot_async(
             reason: error.to_string(),
         })?;
     if gate.as_ref().is_some_and(|gate| gate.try_lock().is_err()) {
-        return Err(SuperviseError::ConfigDeliveryDeferred {
-            module_id: spec.module_id.clone(),
-        });
+        return Err(module_gate_busy(spec));
     }
     let prepared_spec = spec.clone();
     let prepared_runtime = runtime.clone();
@@ -1844,20 +1866,17 @@ pub(super) async fn spawn_child_in_slot_async(
     {
         ticket.bind(launch);
     }
-    if let Some(registration) = &prepared.delivery_registration {
-        if !registration.launch_current()? {
+    let current = prepared
+        .delivery_registration
+        .as_ref()
+        .map(|registration| registration.launch_current());
+    if let Some(current) = current {
+        if !current.await? {
             return Err(spawn_plan_stale(spec));
         }
     }
     let _gate = match gate {
-        Some(gate) => {
-            Some(
-                gate.try_lock_owned()
-                    .map_err(|_| SuperviseError::ConfigDeliveryDeferred {
-                        module_id: spec.module_id.clone(),
-                    })?,
-            )
-        }
+        Some(gate) => Some(gate.try_lock_owned().map_err(|_| module_gate_busy(spec))?),
         None => None,
     };
     if let (Some(delivery), Some(admission)) = (runtime.spawn_delivery(), &prepared.spawn_admission)
@@ -1973,9 +1992,9 @@ pub(super) fn prepare_child_in_slot(
     update_nonce_pipe_refusal(handle, spec, role, None);
     require_program_search_path(spec)?;
     let spawn_admission = config_delivery
-        .map(|delivery| delivery.prepare(spec))
+        .map(|delivery| delivery.prepare(spec, asynchronous))
         .transpose()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let gated = spawn_admission
         .as_ref()
         .is_some_and(|admission| admission.approved_base().is_some());
@@ -2153,7 +2172,12 @@ pub(super) fn prepare_child_in_slot(
     let derivation = origin_evidence.map(|delivery| {
         let binding = program_binding.as_ref();
         let program = binding.and_then(|binding| {
-            crate::spawn_authority::CapturedProgram::read(
+            let earlier = spawn_admission
+                .as_ref()
+                .and_then(|admission| admission.launch.as_ref())
+                .and_then(|launch| launch.reads.sha256(&binding._file));
+            crate::spawn_authority::CapturedProgram::read_unless(
+                earlier,
                 &binding.path,
                 &binding.resolved,
                 &binding._file,
@@ -2178,11 +2202,21 @@ pub(super) fn prepare_child_in_slot(
             .as_ref()
             .is_some_and(running_image::OriginDerivation::needs_image_proof)
     });
+    // A gated start always runs the very file that was hashed. A program that
+    // hides its file at once, as the credential vault does, is known only by
+    // the file it was started from.
     #[cfg(target_os = "linux")]
-    let descriptor_exec = proof_file.and_then(|(stamp, binding)| {
-        let exec = subc_os::child_spawn::DescriptorExecutable::new(&binding._file).ok()?;
-        (subc_os::file_identity(exec.path()) == Some(stamp.identity)).then_some((exec, stamp))
-    });
+    let descriptor_exec = program_binding
+        .as_ref()
+        .filter(|binding| {
+            proof_file.is_some()
+                || (gated && spec.script.is_none() && running_image::native_image(&binding._file))
+        })
+        .and_then(|binding| {
+            let exec = subc_os::child_spawn::DescriptorExecutable::new(&binding._file).ok()?;
+            (subc_os::file_identity(exec.path()) == Some(binding.identity))
+                .then_some((exec, proof_file.map(|(stamp, _)| stamp)))
+        });
     #[cfg(target_os = "linux")]
     if let Some((exec, _)) = &descriptor_exec {
         let mut bound = Command::new(exec.path());
@@ -2536,6 +2570,7 @@ pub(super) fn prepare_child_in_slot(
                 registration_spawn
                     .as_ref()
                     .map(|spawn| spawn.authority.clone()),
+                asynchronous,
             )
         })
         .transpose()?
@@ -2738,10 +2773,12 @@ pub(super) fn launch_child_in_slot(
     let program_binding = prepared.program_binding;
     #[cfg(target_os = "linux")]
     let descriptor_exec = prepared.descriptor_exec.map(|(exec, stamp)| {
-        let unchanged_path = program_binding
-            .as_ref()
-            .is_some_and(|binding| stamp.path_agrees(&binding.path));
-        (exec, stamp, unchanged_path)
+        let unchanged = stamp.filter(|stamp| {
+            program_binding
+                .as_ref()
+                .is_some_and(|binding| stamp.path_agrees(&binding.path))
+        });
+        (exec, unchanged)
     });
     #[cfg(target_os = "macos")]
     if let Some(pending) = &mut privacy_exec {
@@ -2986,6 +3023,14 @@ pub(super) fn launch_child_in_slot(
         None
     };
     #[cfg(target_os = "linux")]
+    let recorded_image = recorded_image
+        .filter(|image| image.executable.is_some())
+        .or_else(|| {
+            let (exec, _) = descriptor_exec.as_ref()?;
+            hidden_at_start(process_identity?, exec.file())
+        })
+        .or(recorded_image);
+    #[cfg(target_os = "linux")]
     // An exited child cannot receive HELLO service and has no readable /proc/exe.
     // Keep its real exit for the supervisor instead of turning a crash into a hold.
     let exited_before_binding = expected_image.is_some()
@@ -3015,14 +3060,6 @@ pub(super) fn launch_child_in_slot(
             ),
         });
     }
-    #[cfg(target_os = "linux")]
-    let recorded_image = recorded_image
-        .filter(|image| image.executable.is_some())
-        .or_else(|| {
-            let (exec, _, _) = descriptor_exec.as_ref()?;
-            hidden_at_start(process_identity?, exec.file())
-        })
-        .or(recorded_image);
     #[cfg(not(target_os = "linux"))]
     let _ = expected_image;
     #[cfg(target_os = "macos")]
@@ -3273,6 +3310,8 @@ pub(super) fn launch_child_in_slot(
         launch_spec_digest: LaunchSpecDigest::from_spec(spec),
         start_digest,
         spawned_file_identity,
+        #[cfg(target_os = "linux")]
+        image_at_start: recorded_image.and_then(|image| image.executable),
         process_start_time,
         process_identity,
         pid,
@@ -3450,7 +3489,7 @@ pub(super) fn launch_child_in_slot(
     pending_registration.0.take();
     if let Some(publication) = proof_publication {
         #[cfg(target_os = "linux")]
-        if let Some(((exec, stamp, true), birth)) = descriptor_exec.zip(process_identity) {
+        if let Some(((exec, Some(stamp)), birth)) = descriptor_exec.zip(process_identity) {
             let seen_at_start =
                 roster
                     .retained_view()

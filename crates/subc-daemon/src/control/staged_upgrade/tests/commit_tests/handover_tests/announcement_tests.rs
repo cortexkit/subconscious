@@ -62,7 +62,12 @@ fn approve(store: &mut ConfigStore, kind: CommitKind, port: u16) {
         }),
     };
     store
-        .commit_generation(entry, Default::default(), Default::default(), 1)
+        .commit_generation(
+            entry,
+            crate::config_store::Snapshot::default(),
+            crate::config_store::Snapshot::default(),
+            1,
+        )
         .unwrap();
 }
 

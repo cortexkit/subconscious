@@ -61,7 +61,10 @@ use crate::{
         leaf::{
             area::{LeafArea, LeafDeps, Timing},
             production::ReadyFederationAccounts,
-            seams::{AlwaysQuiet, Callosum, LeafLinks, LocalHub, LocalHubIdentity, PeerIssuer},
+            seams::{
+                AlwaysQuiet, BridgeRefusal, Callosum, LeafLinks, LocalHub, LocalHubIdentity,
+                PeerIssuer,
+            },
         },
         test_support::KeyVault,
     },
@@ -242,7 +245,7 @@ impl Callosum for Rows {
     async fn hub_read(&self) -> Result<Vec<u8>, String> {
         Err("the watch serves the rows".into())
     }
-    async fn leaf_bridge_open(&self, computer: &str) -> Result<u16, String> {
+    async fn leaf_bridge_open(&self, computer: &str) -> Result<u16, BridgeRefusal> {
         if self.slow.load(Ordering::SeqCst) {
             tokio::time::sleep(SLOW_BRIDGE).await;
         }

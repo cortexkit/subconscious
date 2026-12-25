@@ -68,6 +68,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--backup", "back up before the update"),
         flag("--no-backup", "don't back up before the update"),
     ], detail = "Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),
+    command!("upgrade --clean-up", "", "delete the old programs of updates that have run well for a day", false, [], hidden = true),
     command!("upgrade --last", "", "say how the newest update went", true, []),
     command!("upgrade --follow", "<run>", "print an update as JSON lines until it ends", false, []),
     command!("upgrade --stream", "", "update as a process of its own and print JSON lines", false, [

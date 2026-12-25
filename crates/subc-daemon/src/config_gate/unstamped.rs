@@ -196,9 +196,11 @@ impl RuntimeOwner {
             // connection's declaration may still be seen; the guarded recheck
             // below runs before any hint is queued.
             crate::forwarding::assert_forwarding_unlocked("the configuration owner's state");
+            let turn = self.turn();
             let state = self.inner.lock().map_err(|_| {
                 GateError::new("config_unavailable", "configuration owner lock is poisoned")
             })?;
+            drop(turn);
             if state.store.loaded_admission_state().0 != StoreState::Unstamped
                 || state.authority_exit.is_some()
             {

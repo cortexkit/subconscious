@@ -216,6 +216,27 @@ impl CapturedProgram {
         })
     }
 
+    /// [`Self::read`], unless an earlier try of the same start has read this
+    /// version of the file.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn read_unless(
+        earlier: Option<[u8; 32]>,
+        path: &std::path::Path,
+        resolved: &std::path::Path,
+        file: &std::fs::File,
+        identity: subc_os::RetainedFileIdentity,
+    ) -> std::io::Result<Self> {
+        match earlier {
+            Some(sha256) => Ok(Self {
+                path: path.into(),
+                resolved: resolved.into(),
+                sha256,
+                identity,
+            }),
+            None => Self::read(path, resolved, file, identity),
+        }
+    }
+
     /// The SHA-256 as release lists write it.
     pub(crate) fn hex_digest(&self) -> String {
         format!("{:x}", sha2::digest::Output::<Sha256>::from(self.sha256))

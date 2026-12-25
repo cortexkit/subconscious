@@ -179,7 +179,9 @@
         "ck.box_upgradegolden.event.basal.flow_copy_changed.v1",
         "ck.box_upgradegolden.event.cingulate.card_settled.v1.prefrontal",
         "ck.box_upgradegolden.event.plexus.plugin_access_changed.v1",
-        "ck.box_upgradegolden.event.plexus.plugin_skills_changed.v1"
+        "ck.box_upgradegolden.event.plexus.plugin_skills_changed.v1",
+        "ck.box_upgradegolden.event.thalamus-harness.turn_started.v1",
+        "ck.box_upgradegolden.event.thalamus-harness.turn_ended.v1"
       ],
       "max_ack_pending": 1000,
       "max_deliver": -1,

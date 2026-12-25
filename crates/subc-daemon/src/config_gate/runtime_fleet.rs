@@ -556,9 +556,11 @@ impl RuntimeOwner {
     /// Publishes only when a row changed. Returns whether it published.
     pub(crate) fn fleet_recheck(&self, module: &str) -> Result<bool> {
         let has_rows = {
+            let turn = self.turn();
             let state = self.inner.lock().map_err(|_| {
                 GateError::new("config_unavailable", "configuration owner lock is poisoned")
             })?;
+            drop(turn);
             state
                 .store
                 .loaded_fleet_settings()

@@ -18,6 +18,7 @@ use presentation::{SetupEvent, SetupSession};
 const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
 const WAITING: &str = "Checking whether your other computer keeps a recovery key.";
+const VAULT_STARTS: &str = "Waiting until the Credential Vault is ready.";
 const UNHEARD: &str = "Your other computer hasn't said yet whether it keeps a recovery key. Look again later: in Alfonso under Sign-ins & keys, or with \"ck auth status\".";
 const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
@@ -177,6 +178,24 @@ fn retry_fleet_status(mut status: Status, mut read: impl FnMut(bool) -> Option<S
         }
     }
     status
+}
+
+const VAULT_PAUSE: Duration = Duration::from_secs(2);
+
+/// Whether the vault can take a recovery key now. While the other parts of a new
+/// installation start, the vault says for some seconds that it works with a
+/// problem, so this waits for "ok". When the problem stays, the question comes
+/// anyway: such a vault works, and `ck auth recovery-key` says itself what it
+/// can't do. `wait` says whether there is time for another look.
+fn vault_takes_a_key(
+    mut health: impl FnMut() -> Option<String>,
+    mut wait: impl FnMut() -> bool,
+) -> bool {
+    let mut last = health();
+    while last.as_deref() != Some("ok") && wait() {
+        last = health();
+    }
+    matches!(last.as_deref(), Some("ok" | "degraded"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,16 +612,26 @@ impl<'a> Offer<'a> {
     }
 
     fn healthy(&self, timeout: Duration) -> bool {
-        self.read(&["--json", "health", "claustrum"], timeout)
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|report| report.get("status").and_then(|v| v.as_str()) == Some("ok"))
+        self.health(timeout).as_deref() == Some("ok")
+    }
+
+    /// The vault's own word for its health: `ck health` reports a problem with its
+    /// exit code, too.
+    fn health(&self, timeout: Duration) -> Option<String> {
+        let output = self.output(&["--json", "health", "claustrum"], timeout)?;
+        let report: Value = serde_json::from_slice(&output.stdout).ok()?;
+        Some(report.get("status")?.as_str()?.to_owned())
     }
 
     fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+        let output = self.output(args, timeout)?;
+        output.status.success().then_some(output.stdout)
+    }
+
+    fn output(&self, args: &[&str], timeout: Duration) -> Option<std::process::Output> {
         let mut command = tokio::process::Command::from(self.ck());
         command.args(args).stdin(Stdio::null()).kill_on_drop(true);
-        let output = bounded(timeout, command.output())?.ok()?;
-        output.status.success().then_some(output.stdout)
+        bounded(timeout, command.output())?.ok()
     }
 
     fn ck(&self) -> Command {
@@ -619,7 +648,19 @@ impl<'a> Offer<'a> {
         id: Option<&str>,
         membership: Membership,
     ) -> Result<Summary, String> {
-        if !self.healthy(STATUS_TIMEOUT) {
+        let mut deadline = None;
+        let ready = vault_takes_a_key(
+            || self.health(STATUS_TIMEOUT),
+            || {
+                let deadline = *deadline.get_or_insert_with(|| {
+                    self.session.important(VAULT_STARTS);
+                    std::time::Instant::now() + HEALTH_TIMEOUT
+                });
+                std::thread::sleep(VAULT_PAUSE);
+                std::time::Instant::now() < deadline
+            },
+        );
+        if !ready {
             self.session
                 .important("The Credential Vault is not healthy yet.");
             self.important(later_line(if id.is_some() {

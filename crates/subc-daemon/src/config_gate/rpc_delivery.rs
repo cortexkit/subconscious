@@ -25,7 +25,7 @@ impl RuntimeOwner {
             && request.generation.is_none()
             && request.attempt.is_none();
         let before = witness(&state);
-        let reply = self.module_get_locked(&mut state, connection, module, request, true);
+        let reply = self.module_get_locked(&mut state, connection, module, request);
         if reply.is_err() && reads_user_file {
             self.record_refused_get(&mut state, connection, module);
         }
@@ -54,9 +54,13 @@ pub(super) fn record_served_view(
     connection: ConnectionId,
     reply: &ConfigGetReply,
 ) -> bool {
-    state.delivery.refused_gets.remove(&connection);
+    if state.delivery.refused_gets.contains_key(&connection) {
+        state.delivery.refused_gets.remove(&connection);
+    }
     if let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) {
-        state.delivery.note_first_view(connection, view);
+        if state.delivery.first_view(connection).is_none() {
+            state.delivery.note_first_view(connection, view);
+        }
     }
     let vector = (
         reply.active.as_ref().map(|view| view.generation),

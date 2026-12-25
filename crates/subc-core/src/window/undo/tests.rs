@@ -97,3 +97,49 @@ fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
         );
     }
 }
+
+/// Only what CortexKit deleted by itself gets a reason. After an undo, or after
+/// the person gave the copies up, there is just nothing to undo.
+#[test]
+fn only_the_clean_up_explains_why_the_newest_update_cannot_be_undone() {
+    for (reason, begun, said) in [
+        (
+            "healthy",
+            false,
+            Some("the new version has run well for a day"),
+        ),
+        (
+            "healthy",
+            true,
+            Some("the new version has run well for a day"),
+        ),
+        ("expired", false, Some("it is more than a week old")),
+        ("forgotten", false, None),
+        ("no-backup", false, None),
+    ] {
+        let root = ScratchDir::new("upgrade-undo-too-late");
+        let windows = Windows::at(&root, None).unwrap();
+        for (id, time, reason) in [(OLDER, 0, "healthy"), (NEWER, 1000, reason)] {
+            let dir = windows.root().join("windows").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            journal::create(&dir, id, time, None).unwrap();
+            let mut metadata = UpdateMetadata::new(id.into(), None);
+            metadata.finished_ms = Some(time);
+            metadata.close_reason = Some(reason.into());
+            metadata.write(&dir).unwrap();
+            let mut locked = Locked::open(windows.root(), id).unwrap();
+            if begun {
+                let mut owner = Owner::current().unwrap();
+                owner.start_time += 1;
+                locked.append(Record::RevertStart { owner }).unwrap();
+            }
+            let record = locked.snapshot().keeping();
+            locked.append(record).unwrap();
+        }
+        let deleted = windows.copies_deleted();
+        assert_eq!(deleted.is_some(), said.is_some(), "{reason}: {deleted:?}");
+        if let Some(said) = said {
+            assert!(deleted.unwrap().contains(said));
+        }
+    }
+}

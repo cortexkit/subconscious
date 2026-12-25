@@ -68,6 +68,7 @@ use cortexkit_bus_naming::{
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use subc_control::HubUnreachableReason;
 
 use crate::{
     bootstrap::{
@@ -206,11 +207,17 @@ pub struct HubStatus {
     pub hub: Option<HubReference>,
     pub linked: bool,
     pub state: &'static str,
+    /// Set while a hub that this computer was linked to before can't be reached.
+    pub not_connected: Option<HubUnreachableReason>,
 }
 
 impl HubStatus {
     pub fn to_json(&self) -> Value {
-        json!({ "hub": self.hub.as_ref().map(HubReference::to_json), "linked": self.linked, "state": self.state })
+        let mut status = json!({ "hub": self.hub.as_ref().map(HubReference::to_json), "linked": self.linked, "state": self.state });
+        if let Some(reason) = self.not_connected {
+            status["not_connected"] = json!({ "reason": reason.as_str() });
+        }
+        status
     }
 }
 

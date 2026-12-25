@@ -1,4 +1,4 @@
-//! Owns the update check schedule and the snapshots shared by status and watch.
+//! Owns the schedule of the update check and of the clean-up after updates, and the snapshots shared by status and watch.
 
 mod child;
 #[cfg(test)]
@@ -22,7 +22,7 @@ use tokio::time::{self, Instant};
 use tracing::warn;
 
 pub(crate) use child::{ck_places, run_ck};
-use child::{run_check, CheckFailure};
+use child::{run_check, run_clean_up, CheckFailure};
 
 use crate::{update_runs, waiting_app};
 
@@ -265,6 +265,10 @@ impl Updates {
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
             save_report(status, &report_file).await;
+            // Whatever the check found, and also when it failed.
+            if run_clean_up(self.ck(), &mut stopped).await.is_none() {
+                return;
+            }
         }
     }
 

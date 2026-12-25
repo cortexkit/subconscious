@@ -1622,7 +1622,7 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
             status: Health::Healthy,
             sampled_ms: now,
             first_unhealthy_ms: Some(now - 1000),
-            healthy_since_ms: None,
+            healthy_ms: 0,
         },
     );
     let mut b = UpdateMetadata::new("Latest upgrade".into(), None);
@@ -2187,6 +2187,7 @@ fn doctor_keeps_a_completed_sweep_result_when_the_window_read_times_out() {
             title: "Unverified backup".into(),
             free_bytes: 4096,
         }),
+        ..SweepReport::default()
     }));
 
     let result = execute_with_limits(

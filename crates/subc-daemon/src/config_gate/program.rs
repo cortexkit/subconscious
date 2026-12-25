@@ -2,7 +2,8 @@
 
 use super::{
     capture::{
-        capture_program, capture_program_classified, capture_program_observed, ProgramWitness,
+        capture_program, capture_program_classified, capture_program_for_start,
+        capture_program_observed, ProgramReads, ProgramWitness,
     },
     settings_fingerprint::FileVersion,
     CapturedInput, GateError, InputKey, Result,
@@ -44,6 +45,8 @@ pub(crate) struct ProgramLaunch {
     pub(crate) image: subc_os::RetainedFileIdentity,
     pub(crate) script: Option<crate::supervise::script::ScriptBytes>,
     bindings: Vec<(std::path::PathBuf, subc_os::RetainedFileIdentity)>,
+    /// What this start and its earlier tries have read of the files.
+    pub(crate) reads: ProgramReads,
     #[cfg(windows)]
     _windows_files: Vec<File>,
 }
@@ -77,7 +80,7 @@ impl ProgramLaunch {
                 module: self.spec.module_id.clone(),
                 path: path.to_string_lossy().into_owned(),
             };
-            let (_, actual) = capture_program(path).map_err(|error| {
+            let (_, actual, _) = capture_program_for_start(path, &self.reads).map_err(|error| {
                 let code = if definite_capture_error(&error) {
                     "program_refused"
                 } else {
@@ -253,6 +256,22 @@ pub(crate) fn capture(spec: &ModuleSpec, covered: &[String]) -> Result<ProgramLa
     )
 }
 
+/// [`capture`] for a start that may be tried again.
+pub(crate) fn capture_for_start(
+    spec: &ModuleSpec,
+    covered: &[String],
+    reads: &ProgramReads,
+) -> Result<ProgramLaunch> {
+    let mut launch = capture_with(
+        spec,
+        covered,
+        |path| capture_program_for_start(path, reads),
+        crate::supervise::script::ScriptBytes::read,
+    )?;
+    launch.reads = reads.clone();
+    Ok(launch)
+}
+
 pub(super) struct ProgramObservation<'a> {
     check: &'a dyn Fn() -> Result<()>,
     programs: Vec<ProgramWitness>,
@@ -417,6 +436,7 @@ fn capture_with(
     Ok(ProgramLaunch {
         spec: launch,
         inputs,
+        reads: ProgramReads::default(),
         files,
         image,
         script,

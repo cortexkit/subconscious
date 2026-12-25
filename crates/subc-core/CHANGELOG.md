@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.25.40
+
+- Settings protection goes on without a standstill and without a card about nothing, and CortexKit's parts all start after a restart of the computer (`subc-daemon` 0.75.0).
+- The first `ck upgrade` turns Settings protection on where it left it off without a word before: it also waits, for up to 20 seconds, for parts that are still starting and for the list of projects. The log of a setup and of an update has the outcome with every reason.
+- `ck hub status` says why this computer isn't connected to your main computer, for example because it is signed out of CortexKit, and what to do. It said "hub link unknown". This needs `ck-bus` 0.13.99; with an older one, the words stay as they were. With `--json`, the sentence is the new optional member `message` of this computer's row.
+- Windows: after a setup or an update in a window that runs as administrator, `ck upgrade` waits for Alfonso as usual, `ck doctor` can call its helper, and an update can be taken back. Windows gives such files to the administrators, and `ck` refused them as somebody else's.
+- Setup and updates no longer fail because some other module is off and its settings have changed. They said `module_review_unavailable`, although they had nothing to do with that module. If setup changes a module that is off itself, it still stops, and now says so in words.
+- `ck config plan` works while a module with changed settings is off. It shows the other changes and says which module's settings wait, for example: "Chat Views is off, so its changed settings wait until it runs again. Start it with: ck module start occipital". It also says when there is nothing else to approve.
+- CortexKit deletes the old programs and the backup of an update by itself once the new version has run well for a day (with `subc-daemon` 0.75.0). They stayed until somebody ran `ck upgrade` or `ck doctor` again, about 600 MB for each update. What was deleted is in a log in setup's log folder.
+- "A day" is time in which the updated parts were seen running well. A computer that was asleep or switched off no longer loses the way back before the new version has run, and one that is switched off every evening gets to its day as well. If a part is off or not well, the copies go after a week in which CortexKit ran for at least a day.
+- The update says that you can go back until the new version has run well for a day. It said 24 hours.
+- When the old programs are already deleted, an undo says that and why. It said "No open update."
+- Windows: when a saved file is still open, the others are deleted all the same, and this one the next time.
+- New argument for the service: `ck upgrade --clean-up`.
+- Linux: approvals in Alfonso that ask "Verify it's you" work again, and ordinary settings changes in Alfonso ask no more often than on a Mac (`subc-daemon` 0.75.0).
+- `ck upgrade` no longer fails because of a part that didn't run before the update, such as the Local AI Engine on a computer whose graphics card it can't use. It installs the new version and starts it, because that may be the repair. If the part still doesn't run after 20 seconds, the update says so, goes on with the next part and ends as finished. Until now it waited three minutes, failed, and left all later parts at their old version. With `--json`, the new optional member `not_running` names such parts, also at the end of `ck upgrade --stream`. A part that ran before the update still has to become healthy.
+- `ck upgrade --undo` finishes also when the command itself is cut off in the middle: by Ctrl-C, by a closed terminal, or because a Fonso ran it. With Ctrl-C, it says that the undo goes on. Until now CortexKit could stay off with only some of its files put back.
+- After a power loss in the middle of an update, `ck upgrade --last` and Alfonso say that this update was cut off. They named the update before it, because the new one's record hadn't reached the disk. The record is saved now before the first program is exchanged, and an empty one counts as an update that was cut off.
+- After an update that was cut off, `ck upgrade` goes on in the same call. It says that the last update was cut off and that the part at which it stopped has its old version again or is finished now. Until now it only said "rolled back" and asked for a second `ck upgrade`. If `ck` itself was put back, that one does the rest.
+- After `ck upgrade --check` named a new version, the look at that update (`ck upgrade --dry-run`, or in Alfonso) could show the list from before for up to ten minutes. Starting the update then said that the list had changed.
+- Setup on a new Linux server no longer leaves out the recovery key. It looked once whether the Credential Vault was ready, while the other parts were still starting, and then said only "The Credential Vault is not healthy yet." It waits up to a minute now.
+
 ## 0.25.39
 
 - When setup updates an older CortexKit and you say that this is your first computer, it offers to make a recovery key. It told you to bring the key from your other computer.

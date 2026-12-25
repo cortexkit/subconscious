@@ -478,6 +478,7 @@ pub(super) async fn supervise_loop(
                     active_child.drain_stderr(&spec.module_id).await;
 
                     let delivery=runtime.config_delivery.clone();
+                    let closing=runtime.child_roster.is_closed();
                     let exited_spawn=active_child.spawned_at;
                     let spawn=active_child.config_delivery.clone();
                     let refusal=active_child.spawn_failure.as_deref().filter(|detail|detail.starts_with("program_refused:") && !active_child.live_program_binding.as_ref().is_some_and(|binding|binding.is_refused())).zip(active_child.admission_base.clone()).map(|(detail,base)|(base,subc_config::raw_digest(detail.as_bytes())));
@@ -489,7 +490,9 @@ pub(super) async fn supervise_loop(
                     let observed=async move {
                         if let Some(delivery)=delivery {
                             delivery.0.on_blocking(move |owner| {
-                                if let Some(spawn)=spawn { owner.delivery_child_exited(&spawn)?; }
+                                // A module that the service stops at its own end hasn't
+                                // refused the settings that it was just getting.
+                                if let Some(spawn)=spawn.filter(|_| !closing) { owner.delivery_child_exited(&spawn)?; }
                                 if let Some((base,identity))=refusal {owner.record_program_refusal(&module_id,&base,identity)?;}
                                 // A file that is still refused has its record already.
                                 else if !refused_now {let _=owner.end_refusal_if_resolved(&module_id);}
@@ -508,7 +511,7 @@ pub(super) async fn supervise_loop(
                                  let Some(command)=command else {containment::terminate(&runtime.child_roster.containment).await;return;};
                                  #[cfg(any(target_os = "linux", target_os = "macos"))]
                                  let Some(command) = live_upgrade::defer_exit_publication_command(command, &mut requeued) else { continue; };
-                                 let deferred=||SuperviseError::ConfigDeliveryDeferred {module_id:spec.module_id.clone()};
+                                 let deferred=||SuperviseError::ConfigDeliveryDeferred {module_id:spec.module_id.clone(),reason:"its last exit is being recorded".into()};
                                  let command=match command {
                                     SupervisorCommand::Restart {reply,..}|SupervisorCommand::Reload {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
                                     SupervisorCommand::Swap {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
@@ -802,7 +805,7 @@ pub(super) async fn supervise_loop(
                             debug!(module_id = %spec.module_id, "supervised module restarted after crash");
                         }
                         Err(SuperviseError::ConfigDeliveryDeferred { .. }) => {
-                            pending_respawn = Some(PendingRespawn { deadline:Instant::now()+CONFIG_ADMISSION_RETRY_DELAY, ..pending });
+                            pending_respawn = Some(PendingRespawn { deadline:Instant::now()+config_delivery::start_retry_delay(&runtime, &spec.module_id), ..pending });
                             let _ = update_snapshot(&snapshot, Some(&spec.module_id), |state| state.respawn_pending = true);
                         }
                         Err(SuperviseError::ConfigHeld { .. }) => {

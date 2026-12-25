@@ -21,6 +21,7 @@ use project_work::ModuleProjectWork;
 mod recovery;
 mod route_policy;
 mod settings;
+mod waiting_modules;
 mod widening;
 
 /// Settings reads and user-layer edit plans are served together.
@@ -1767,22 +1768,16 @@ impl ControlHandler {
         };
         let prepared = match edits {
             Some((base, edits)) => runtime.prepare_control_edits(base, edits).await?,
+            None if kind == PlanKind::Change => {
+                let view = self.plan_changed_files(runtime).await?;
+                return Ok(ConfigControlResponse::Plan { view });
+            }
             None => {
-                if kind == PlanKind::Change {
-                    // What an update wrote needs no approval, so it must not
-                    // be in this plan.
-                    let taken = runtime.on_blocking(|owner| owner.adopt_standard_entries());
-                    if let Err(error) = taken.await {
-                        tracing::info!(code = %error.code, detail = %error.detail, "entries of a release can't be taken over");
-                    }
-                }
-                let prepared = runtime.prepare_capture(kind).await?;
+                let prepared = runtime.prepare_capture_beside(kind, None).await?;
                 // Preparing a plan can record observations that delivery reads.
                 runtime.notify_delivery_changed();
                 if kind == PlanKind::Stamp {
                     let prepared = self.describe_plan_programs(&runtime, prepared).await?;
-                    runtime.judge_installation(prepared).await?
-                } else if kind == PlanKind::Change {
                     runtime.judge_installation(prepared).await?
                 } else {
                     prepared
@@ -1901,9 +1896,17 @@ impl ControlHandler {
                 continue;
             }
             let base = prepared.bases.get(module);
-            let reply = self
-                .review_config_tuple(runtime, module, base, &captured.view)
-                .await;
+            // Without protection the files count as they are, so nobody's check of them can hold
+            // that up. Otherwise a module that is off would keep protection on.
+            let reply = if prepared.kind == PlanKind::Unstamp {
+                let nothing_refused = subc_protocol::config::ConfigReviewReply::new(vec![], vec![]);
+                serde_json::to_vec(&nothing_refused).map_err(|_| {
+                    GateError::new("config_unavailable", "could not encode an empty review")
+                })
+            } else {
+                self.review_config_tuple(runtime, module, base, &captured.view)
+                    .await
+            };
             let reply = match reply {
                 Ok(reply) => reply,
                 // A re-review the new program cannot answer now stays
@@ -2207,7 +2210,10 @@ impl ControlHandler {
             });
             #[cfg(not(test))]
             let trusted = false;
-            trusted || self.has_cached_config_desktop_stamp_for_status(ctx.connection_id)
+            trusted
+                || self
+                    .has_config_desktop_stamp_for_status(ctx.connection_id)
+                    .await
         };
         self.config_surface_facts(ctx, phone, desktop, os_policy)
             .await

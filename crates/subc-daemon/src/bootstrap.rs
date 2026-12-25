@@ -1902,6 +1902,9 @@ async fn serve_bound_daemon(
         // `None` here leaves the ControlHandler's 12s default in place.
         control = control.with_route_bind_relay_timeout(Duration::from_millis(ms));
     }
+    if configuration_unavailable {
+        control = control.with_start_in_recovery();
+    }
     if let Some(config_path) = daemon_config_path {
         control = control.with_supervisor_rescan(supervisor.clone(), config_path, configured_port);
         control = control.with_supervisor_rescan_entries(&configured_modules);
@@ -3575,8 +3578,8 @@ mod tests {
         store
             .commit_generation(
                 approved_port_entry(kind, port),
-                Default::default(),
-                Default::default(),
+                crate::config_store::Snapshot::default(),
+                crate::config_store::Snapshot::default(),
                 1,
             )
             .unwrap();
@@ -3622,7 +3625,7 @@ mod tests {
     }
 
     #[test]
-    fn config_stamped_boot_enters_recovery_when_anchor_retry_fails_at_start() {
+    fn config_stamped_boot_goes_on_when_anchor_retry_fails_at_start() {
         use crate::config_store::{CommitKind, ConfigStore, StoreRoot, StoreState, TestStoreKey};
         let scratch = unique_temp_dir("stamped-boot-anchor-pending");
         let root = scratch.join("store");
@@ -3638,12 +3641,13 @@ mod tests {
         approve_port(&mut store, CommitKind::Stamp, 41001);
         // Crash between publication and anchor: the bytes are renamed into
         // place but the anchor never catches up, and keeps failing at start.
+        // The store is proven all the same, so its settings count.
         key.fail_anchor(true);
         assert!(store
             .commit_generation(
                 approved_port_entry(CommitKind::Approved, 41001),
-                Default::default(),
-                Default::default(),
+                crate::config_store::Snapshot::default(),
+                crate::config_store::Snapshot::default(),
                 2,
             )
             .is_err());
@@ -3653,13 +3657,11 @@ mod tests {
         assert_eq!(status.state, StoreState::Stamped);
         assert!(status.anchor_pending);
         let config = stamped_boot(&scratch, &mut store);
-        assert_eq!(config.port, DEFAULT_SUBC_PORT);
-        assert!(config.configured_modules.is_empty());
-        assert!(
-            config.configuration_unavailable,
-            "an empty list in recovery must not read as a daemon without modules"
-        );
-        assert_eq!(store.status().state, StoreState::StoreUnverified);
+        assert_eq!(config.port, 41001);
+        assert!(!config.configuration_unavailable);
+        let status = store.status();
+        assert_eq!(status.state, StoreState::Stamped);
+        assert!(status.anchor_pending);
     }
 
     #[test]

@@ -2891,16 +2891,20 @@ async fn config_admission_post_exec_hashes_a_protocol_none_child() {
     );
 }
 
+/// Linux starts the very file that was checked, so exchanging it in the last
+/// moment doesn't bring another one to run.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn config_admission_unix_replacement_between_check_and_exec_is_killed_and_held() {
+async fn config_admission_linux_runs_the_checked_file_when_its_path_gets_another() {
     let rig = rig();
     let owner = Arc::new(rig.owner("exec-race"));
     rig.stamp(&owner);
     let program = rig.path.join("program");
     let replacement = rig.path.join("racing-program");
     std::fs::copy(&program, &replacement).unwrap();
-    owner.set_spawn_exec_hook_for_test(move || std::fs::rename(replacement, program).unwrap());
+    let checked = subc_os::file_identity(&program).unwrap();
+    let in_place = program.clone();
+    owner.set_spawn_exec_hook_for_test(move || std::fs::rename(replacement, in_place).unwrap());
     let supervisor = Supervisor::new_for_test(
         Arc::new(crate::Registry::default()),
         RestartPolicy::default(),
@@ -2908,18 +2912,18 @@ async fn config_admission_unix_replacement_between_check_and_exec_is_killed_and_
     .with_config_runtime(owner.clone());
     let module = supervisor.spawn_async(spec(&rig)).await.unwrap();
     let status = module.status().unwrap();
-    assert_eq!(status.state, ModuleState::Stopped);
-    assert!(!status.process_alive);
-    assert_eq!(status.spawn_generation, 0);
-    assert_eq!(status.restart_count, 0);
+    assert_eq!(status.state, ModuleState::Running);
+    let running = format!("/proc/{}/exe", status.pid.unwrap());
+    assert_ne!(subc_os::file_identity(&program), Some(checked));
     assert_eq!(
-        owner
-            .take_activities()
-            .iter()
-            .filter(|activity| activity.event == "config.refused")
-            .count(),
-        1
+        subc_os::file_identity(std::path::Path::new(&running)),
+        Some(checked)
     );
+    assert!(owner
+        .take_activities()
+        .iter()
+        .all(|activity| activity.event != "config.refused"));
+    module.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -3105,7 +3109,7 @@ async fn config_admission_approving_a_refused_program_starts_its_enabled_held_ac
 }
 
 #[test]
-fn config_admission_final_check_keeps_the_pending_exit_fence_then_holds_without_an_active_vector() {
+fn config_admission_final_check_keeps_the_pending_exit_fence_then_admits_the_same_generation() {
     let rig = rig();
     let owner = rig.owner("pending-exit");
     rig.declare(&owner, 10);
@@ -3128,10 +3132,10 @@ fn config_admission_final_check_keeps_the_pending_exit_fence_then_holds_without_
     let exit = owner.delivery_exits().unwrap().pop().unwrap();
     owner.delivery_record_exit(&exit).unwrap();
     owner.delivery_release_exit(&exit).unwrap();
-    assert_eq!(
-        owner.prepare_spawn(&spec(&rig)).err().unwrap().code,
-        "config_gated"
-    );
+    // The module has no other version, so its next start gets this one again.
+    let next = owner.prepare_spawn(&spec(&rig)).unwrap();
+    assert_eq!(next.generation(), 1);
+    owner.check_spawn("a", &next).unwrap();
 }
 
 #[test]
@@ -3266,6 +3270,104 @@ async fn config_admission_exited_before_binding_keeps_its_real_exit_without_admi
     assert_eq!(status.spawn_generation, 1);
     assert!(!status.process_alive);
     assert!(!handle.has_live_verified_program_binding_for_test("a", &nonce));
+}
+
+/// A program with secrets, such as the credential vault, tells Linux first of
+/// all that nobody may look into it. Its file can't be read from then on, not
+/// even by the daemon that started it.
+#[cfg(target_os = "linux")]
+async fn hidden_program(
+    hide_before_the_first_look: bool,
+) -> (Rig, SupervisorHandle, crate::supervise::SupervisedModule) {
+    let rig = rig();
+    rig.write_native_program("hide-sleep");
+    let (go, hidden) = (rig.path.join("go"), rig.path.join("hidden"));
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(rig.path.join("subc.jsonc")).unwrap()).unwrap();
+    doc["modules"]["a"]["protocol"] = json!("subc");
+    doc["modules"]["a"]["registration_channel"] = json!(true);
+    doc["modules"]["a"]["args"] = json!([go, hidden]);
+    std::fs::write(
+        rig.path.join("subc.jsonc"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+    let owner = Arc::new(rig.owner("hides-its-file"));
+    rig.stamp(&owner);
+    let handle = channel_handle();
+    let supervisor = Supervisor::new_for_test(
+        Arc::new(crate::Registry::default()),
+        RestartPolicy::new(0, Duration::ZERO),
+    )
+    .with_handle(handle.clone())
+    .with_config_runtime(owner);
+    let wait_until_hidden = {
+        let (go, hidden) = (go.clone(), hidden.clone());
+        move || {
+            std::fs::write(&go, "").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !hidden.exists() {
+                assert!(std::time::Instant::now() < deadline, "it never hid itself");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    if hide_before_the_first_look {
+        let wait_until_hidden = wait_until_hidden.clone();
+        supervisor.set_admission_hook_for_test(move |_, stage, _| {
+            if stage == "before_image_binding" {
+                wait_until_hidden();
+            }
+            true
+        });
+    }
+    let module = supervisor.spawn_async(spec(&rig)).await.unwrap();
+    wait_until_hidden();
+    let pid = module.status().unwrap().pid.expect("it runs");
+    if !rustix::process::geteuid().is_root() {
+        // Some computers show only one's own open processes in /proc.
+        let looked = std::fs::File::open(format!("/proc/{pid}/exe"));
+        assert!(
+            matches!(
+                looked.as_ref().map_err(std::io::Error::kind),
+                Err(std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound)
+            ),
+            "the fixture must hide its file, or this test shows nothing"
+        );
+    }
+    (rig, handle, module)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn config_admission_knows_a_program_that_hides_its_file_by_what_was_started() {
+    for hide_before_the_first_look in [true, false] {
+        let (_rig, handle, module) = hidden_program(hide_before_the_first_look).await;
+        let status = module.status().unwrap();
+        assert!(status.process_alive, "{status:?}");
+        assert_eq!(status.spawn_generation, 1);
+        let proof = handle.registration_proof_for_test("a").unwrap();
+        assert!(handle.has_live_verified_program_binding_for_test("a", &proof));
+        // Asked again at the sign-in and at each later use of it.
+        let registration = handle.registration_for_test("a").unwrap();
+        assert_eq!(registration.check(), Ok(()));
+        assert_eq!(registration.verdict(), Ok(()));
+        module.stop().await.unwrap();
+    }
+}
+
+/// Only the file that the daemon saw at the start speaks for such a program.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn config_admission_refuses_a_hidden_program_that_was_started_from_another_file() {
+    let (_rig, handle, module) = hidden_program(true).await;
+    let registration = handle.registration_for_test("a").unwrap();
+    assert_eq!(registration.check(), Ok(()));
+    registration.approve_another_image_for_test(
+        subc_os::file_identity(&std::env::current_exe().unwrap()).unwrap(),
+    );
+    assert!(registration.verdict().is_err());
+    module.stop().await.unwrap();
 }
 
 #[cfg(target_os = "linux")]

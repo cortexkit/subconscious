@@ -110,10 +110,11 @@ impl FileKeyStore {
             return Err(KeychainError::Unavailable);
         }
         // One writer per rig: the pending file is never the authoritative item.
+        // A killed writer leaves its own behind, which the keychain wouldn't.
         let pending = self.path.with_extension("pending");
         let result = (|| {
             let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
+            options.write(true).create(true).truncate(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;

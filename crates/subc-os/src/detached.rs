@@ -9,8 +9,8 @@ use std::{ffi::OsString, io, path::Path};
 /// - Unix: it leads a session of its own.
 /// - macOS: it also answers for itself when the system asks about privacy, and
 ///   not under the app that this process belongs to.
-/// - Windows: it leaves this process's job. The start fails if the job forbids
-///   that.
+/// - Windows: it leaves this process's job. When the job forbids that, it stays
+///   in it, and ends with it if the job is ended.
 ///
 /// It doesn't leave this process's control group on Linux; see
 /// `user_scope::enter`.
@@ -185,13 +185,21 @@ mod platform {
             .parent()
             .ok_or_else(|| io::Error::other("the program has no folder"))?;
         // This passes only a null device as the standard streams.
-        let mut child = spawn_app(
-            program,
-            args.iter().map(OsString::as_os_str),
-            &environment,
-            folder,
-            CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP,
-        )?;
+        let start = |flags| {
+            spawn_app(
+                program,
+                args.iter().map(OsString::as_os_str),
+                &environment,
+                folder,
+                flags | CREATE_NEW_PROCESS_GROUP,
+            )
+        };
+        // Windows answers "Access is denied" when the job lets nobody leave. A
+        // program that this account can't start fails the second time, too.
+        let mut child = match start(CREATE_BREAKAWAY_FROM_JOB) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => start(0),
+            result => result,
+        }?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("the started program has no id"))?;
@@ -268,5 +276,54 @@ mod tests {
         drop(reader);
         assert!(ended, "the detached program holds the pipe");
         assert!(spawn_detached(Path::new("sleep"), &[]).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use windows_sys::Win32::System::{
+        JobObjects::{AssignProcessToJobObject, CreateJobObjectW},
+        Threading::GetCurrentProcess,
+    };
+
+    /// GitHub's runners, and the shells that agents run commands in, keep their
+    /// programs in such a job.
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_detached_program_starts_also_from_a_job_that_nobody_may_leave() {
+        // A process never leaves a job again, so this happens in one of its own.
+        const CHILD: &str = "SUBC_OS_TEST_DETACHED_JOB";
+        if std::env::var_os(CHILD).is_none() {
+            let name =
+                "detached::windows_tests::a_detached_program_starts_also_from_a_job_that_nobody_may_leave";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        // SAFETY: an unnamed job with default limits, which forbid leaving it.
+        // Its handle stays open until this process ends.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null());
+            assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+        }
+        let system = std::env::var_os("SystemRoot").unwrap();
+        let program = Path::new(&system).join("System32").join("cmd.exe");
+        assert_ne!(
+            spawn_detached(&program, &["/c".into(), "exit".into()]).unwrap(),
+            0
+        );
+        let missing = Path::new(&system).join("no-such-program.exe");
+        assert!(spawn_detached(&missing, &[]).is_err());
     }
 }

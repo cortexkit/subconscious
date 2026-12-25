@@ -61,6 +61,9 @@ mod nvidia_tests;
 #[cfg(test)]
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
+#[cfg(all(test, unix))]
+#[path = "upgrade/still_down_tests.rs"]
+mod still_down_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "upgrade/stop_tests.rs"]
 mod stop_tests;
@@ -411,6 +414,23 @@ pub enum Recovered {
     PutBack,
 }
 
+impl Recovered {
+    /// What the person reads before the update goes on. `update` says that it was
+    /// an update that had been cut off, and not a setup.
+    pub fn sentence(self, update: bool) -> String {
+        let what = if update {
+            "The last update"
+        } else {
+            "The last change to CortexKit"
+        };
+        let part = match self {
+            Self::Finished => "is finished now",
+            Self::PutBack => "has its old version again",
+        };
+        format!("{what} was cut off. The part at which it stopped {part}. The update goes on now.")
+    }
+}
+
 fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
@@ -450,6 +470,9 @@ fn recover_upgrade_with_control(
         &super::model::PlatformObservation::current().to_string(),
     )?;
     super::install_journal::bootstrap::refuse_legacy(&manifest, &inventory)?;
+    if let Some(recovered) = recovered {
+        super::messages::notice(recovered.sentence(finished.is_some()));
+    }
     Ok(finished)
 }
 
@@ -1803,7 +1826,9 @@ impl SystemUpgradeBackend {
             .expected_versions
             .get(target.label())
             .expect("a completed upgrade has an expected version");
-        if self.module_left_stopped(target) {
+        if let Some(down) = self.module_still_down(target) {
+            down.result_line()
+        } else if self.module_left_stopped(target) {
             format!(
                 "upgraded {}; left stopped",
                 super::model::version_transition(&target.to_string(), &from, to)
@@ -2130,6 +2155,7 @@ impl SystemUpgradeBackend {
             .parent()
             .ok_or("installer manifest has no parent")?
             .join("nats");
+        let mut control = health::BusAsBefore::new(control, &self.health_before);
         let result = bus::configure(
             &bus::BusPaths {
                 nats_dir: &nats_dir,
@@ -2141,9 +2167,10 @@ impl SystemUpgradeBackend {
             connection,
             &mut self.inventory,
             &mut *self.runner,
-            control,
+            &mut control,
             thread::sleep,
         )?;
+        let still_down = control.finish(&mut self.health_before);
         let (changed, detail) = match result {
             bus::BusOutcome::Configured(true) => (true, "Configured the message bus".to_string()),
             bus::BusOutcome::Configured(false) => {
@@ -2152,6 +2179,10 @@ impl SystemUpgradeBackend {
             bus::BusOutcome::HandMade(message) => (false, message),
         };
         self.lines.completed(detail.clone());
+        for down in still_down {
+            self.lines
+                .completed(format!("{} {}.", down.name, down.as_before()));
+        }
         Ok((changed, detail))
     }
 }
@@ -2161,6 +2192,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         target
             .module_id()
             .is_some_and(|id| self.left_stopped.contains(id))
+    }
+
+    fn still_down(&self) -> Vec<super::StillDown> {
+        self.health_before.all_still_down()
     }
 
     fn needs_approval(
@@ -2389,6 +2424,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 "CortexKit is stopped, so the message bus could not be given its keys. Run ck setup to finish".into(),
             ));
         }
+        self.note_health_for_the_bus();
+        if self.vault_stays_down() {
+            let detail = "The Credential Vault isn't running, so the message bus could not be given its keys. Run ck setup when it runs again".to_string();
+            self.lines.completed(detail.clone());
+            return Ok((false, detail));
+        }
         let auth = self.target(target)?.destination.clone();
         self.lines
             .completed(super::message_plane::GRANT_STEP.into());
@@ -2408,6 +2449,13 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok((
                 false,
                 "CortexKit is stopped, so the message bus could not be set up. Run ck setup to finish".into(),
+            ));
+        }
+        self.note_health_for_the_bus();
+        if self.vault_stays_down() {
+            return Ok((
+                false,
+                "The Credential Vault isn't running, so the message bus could not be set up. Run ck setup when it runs again".into(),
             ));
         }
         self.publish_index_once()?;
@@ -2430,6 +2478,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .parent()
             .ok_or("installed program has no parent folder")?
             .to_owned();
+        self.note_health_for_the_bus();
+        let comeback = self.health_before.comeback(local_mcp::MODULE);
         self.publish_index_once()?;
         let paths = self.runtime_paths()?;
         let mut recovery = super::install_journal::system::SystemRecovery {
@@ -2444,7 +2494,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             paths: &paths,
             runner: &mut self.runner,
         };
-        let installed = local_mcp::apply(
+        let (installed, trouble) = local_mcp::apply_or_stays_down(
             &local_mcp::Install {
                 index: self.assets.signed_index(),
                 target: self.platform,
@@ -2454,10 +2504,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             },
             &mut self.inventory,
             &mut recovery,
+            comeback,
         )?;
         if !installed {
             return Ok((false, local_mcp::OWN_ENTRY_NOTE.into()));
         }
+        self.health_before.ended(local_mcp::MODULE, trouble);
         let pending = self
             .targets
             .values()
@@ -2568,7 +2620,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.rollback.started.insert(target.label());
-        let result = self.start_after_placement(target);
+        let result = self
+            .start_after_placement(target)
+            .or_else(|error| self.start_failed_as_before(target, error));
         self.forget_refused_start(target);
         result
     }
@@ -2683,6 +2737,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 self.left_stopped.insert(module_id.into());
                 return Ok("module left stopped; restart no longer applies".into());
             }
+            if code.as_deref() == Some("config_gated") {
+                return self.start_failed_as_before(target, message);
+            }
             return Err(message);
         }
         Ok("initiation acknowledged".into())
@@ -2717,6 +2774,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 say(line);
             }
             if wait.expired(Instant::now()) {
+                if self.excused(target, &mut settling) {
+                    break;
+                }
                 return Err(format!(
                     "completion did not become healthy within {} seconds",
                     completion_timeout.as_secs()
@@ -2725,7 +2785,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             thread::sleep(Duration::from_millis(250));
         }
         Ok(format!(
-            "module is live and {} {:.0}s after restart (budget {}s)",
+            "module {} {:.0}s after restart (budget {}s)",
             settling.outcome(),
             started.elapsed().as_secs_f64(),
             completion_timeout.as_secs()
@@ -2833,7 +2893,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Ok(format!("inode={inode}; binary SHA-256=verified"));
         }
-        let left_stopped = self.module_left_stopped(target);
+        let still_down = self.module_still_down(target).is_some()
+            || (self.is_module_supervised(target) && self.fell_back(target)?);
+        let left_stopped = self.module_left_stopped(target) || still_down;
         if left_stopped
             && inventory_string(&self.inventory, &destination, "sha256").as_deref()
                 != Some(sha256_file(&destination)?.as_str())
@@ -2921,14 +2983,22 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         })?;
         if target.is_daemon() {
             if let Some(nats) = &self.core_cut.nats {
-                nats.verify(
+                let server = super::bus_monitoring::NATS_SERVER_MODULE;
+                let trouble = nats.verify_or_stays_down(
                     &self.executable,
                     &mut self.runner,
                     super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+                    self.health_before.comeback(server),
                 )?;
+                self.health_before.ended(server, trouble);
             }
         }
-        if left_stopped {
+        if let Some(down) = self.module_still_down(target) {
+            Ok(format!(
+                "{detail}; binary SHA-256 verified; module {}",
+                down.as_before()
+            ))
+        } else if left_stopped {
             Ok(format!(
                 "{detail}; binary SHA-256 verified; module left stopped"
             ))

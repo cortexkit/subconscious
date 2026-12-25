@@ -3,7 +3,6 @@
 
 use std::{
     ffi::OsString,
-    future::pending,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -12,13 +11,10 @@ use subc_core::stack::{
     RestartAnswer, RestartProgress, RestartRequest, RestartWorker, Stack, StackResult,
 };
 
-use super::super::{running_executable, CkError, JsonOutput};
-
-/// Stands before the token in the arguments of the process that does the work.
-pub(super) const DETACHED: &str = "detached";
-const LOOK_EVERY: Duration = Duration::from_millis(100);
-/// Ctrl-C, as a shell reports it.
-const INTERRUPTED: i32 = 130;
+use super::{
+    super::{running_executable, CkError, JsonOutput},
+    apart::{self, DETACHED},
+};
 
 pub(super) async fn run(
     timeout: Duration,
@@ -38,40 +34,30 @@ pub(super) async fn run(
     let answer = match requested {
         Err(refused) => refused,
         Ok(request) => {
-            let work = restart(&request, timeout, connection.as_deref());
-            tokio::select! {
-                // Waits for the signal before the work can begin.
-                biased;
-                () = interrupted() => {
-                    eprintln!("{}", if request.let_go() {
+            let answer = apart::answer(
+                || start(&request, timeout, connection.as_deref()),
+                |worker| match request.look(*worker) {
+                    RestartProgress::Working => None,
+                    RestartProgress::Done(answer) => Some(answer),
+                },
+            );
+            let Some(answer) = answer.await else {
+                eprintln!(
+                    "{}",
+                    if request.let_go() {
                         "\nThe restart goes on. Run ck stack status to see how CortexKit is."
                     } else {
                         "\nNothing was restarted."
-                    });
-                    return Err(CkError::StackWindowExit { exit_code: INTERRUPTED });
-                }
-                answer = work => answer,
-            }
+                    }
+                );
+                return Err(CkError::StackWindowExit {
+                    exit_code: apart::INTERRUPTED,
+                });
+            };
+            answer
         }
     };
     output.completion(&answer.result, answer.exit.into(), || answer.text.clone())
-}
-
-async fn restart(
-    request: &RestartRequest,
-    timeout: Duration,
-    connection: Option<&Path>,
-) -> RestartAnswer {
-    let worker = match start(request, timeout, connection) {
-        Ok(worker) => worker,
-        Err(refused) => return refused,
-    };
-    loop {
-        if let RestartProgress::Done(answer) = request.look(worker) {
-            return answer;
-        }
-        tokio::time::sleep(LOOK_EVERY).await;
-    }
 }
 
 fn start(
@@ -94,14 +80,6 @@ fn worker_args(token: &str, timeout: Duration, connection: Option<&Path>) -> Vec
     args.extend(["stack", "restart", DETACHED, token, "--timeout"].map(OsString::from));
     args.push(timeout.as_secs().to_string().into());
     args
-}
-
-/// Until the person presses Ctrl-C. Where the signal can't be caught, it ends
-/// this `ck` at once, and the restart goes on all the same.
-async fn interrupted() {
-    if tokio::signal::ctrl_c().await.is_err() {
-        pending::<()>().await;
-    }
 }
 
 #[cfg(test)]

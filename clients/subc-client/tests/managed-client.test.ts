@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +22,7 @@ import {
   DaemonUnavailableError,
   SubcClient,
   type BindIdentity,
+  type ConnectOptions,
   type CatalogEntry,
   type CatalogEventDeclaration,
   type Frame,
@@ -36,10 +37,24 @@ const DAEMON_ID = Uint8Array.from(Array(16).fill(0x7d));
 const SERVER_NONCE = Uint8Array.from(Array.from({ length: 32 }, (_, i) => 0xa0 + i));
 const IDENTITY: BindIdentity = { project_root: "/tmp/subc-client-test", harness: "bun", session: "managed" };
 const BACKOFF = { baseMs: 5, capMs: 10, maxAttempts: 4 };
-const DAEMON_UNAVAILABLE_MESSAGE = "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
+const DAEMON_UNAVAILABLE_MESSAGE = "CortexKit isn't answering on this computer. This tool call was not sent. Try again once later; CortexKit may still be starting. If it still doesn't answer, ask the person using this computer to check it with `ck doctor`.";
 
 const tempDirs: string[] = [];
 const daemons: FakeDaemon[] = [];
+
+// Let restart tests spend time in retry pauses without sleeping in real time.
+function fakeClock() {
+  let t = 0;
+  const sleeps: number[] = [];
+  return {
+    now: () => t,
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+      t += ms;
+    },
+    sleeps,
+  };
+}
 
 interface FakeStats {
   routeOpens: number;
@@ -65,6 +80,7 @@ interface FakeStats {
 interface FakeDaemonOptions {
   stats: FakeStats;
   listenPath?: string;
+  silentHandshake?: boolean;
   // Daemon-side HMAC key — a daemon started with a different key models the
   // key rotation that happens on every real daemon restart.
   key?: Uint8Array;
@@ -280,6 +296,307 @@ describe("daemon unavailable", () => {
       message: DAEMON_UNAVAILABLE_MESSAGE,
       cause: { code: "ECONNREFUSED" },
     });
+  });
+});
+
+describe("managed calls across a service restart", () => {
+  const target = { kind: "management_surface", module_id: "m" } as const;
+  const unclaimed = { consumerIdentity: null };
+
+  async function disconnected(options: Partial<ConnectOptions> = {}) {
+    const { connFile } = tempConnectionFile();
+    const first = await startFakeDaemon({ stats: newStats() });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...options });
+    await first.stop();
+    await waitFor(() => clientClosedErr(client) !== null, "the first daemon to disconnect");
+    rmSync(connFile);
+    return { client, connFile };
+  }
+
+  function holdRetry() {
+    let resume: (() => void) | undefined;
+    return {
+      sleep: () => new Promise<void>((resolve) => { resume = resolve; }),
+      paused: () => waitFor(() => resume !== undefined, "reconnect to pause between attempts"),
+      resume: () => resume?.(),
+    };
+  }
+
+  test("a refused request does not reconnect after the replacement route opens but its resend cannot be queued", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const first = await startFakeDaemon({ stats, dataMode: "unknown-channel-once" });
+    const nextStats = newStats();
+    const next = await startFakeDaemon({ stats: nextStats });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    const send = client["managedRequest"].bind(client);
+    let attempts = 0;
+    client["managedRequest"] = async (...args) => {
+      // Drop after route.open succeeded but before the client can queue the resend.
+      if (++attempts === 2) {
+        writeConnectionFile(connFile, next.port);
+        await first.stop();
+        await waitFor(() => clientClosedErr(client) !== null, "the replacement route's connection to drop");
+      }
+      return send(...args);
+    };
+    try {
+      const error = await rejectionOf(client.call("m", "change", {}));
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+      expect(nextStats.connections).toBe(0);
+    } finally { client.close(); }
+  });
+
+  test("a refused request does not reconnect if the connection drops while reopening its route", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const nextStats = newStats();
+    const next = await startFakeDaemon({ stats: nextStats });
+    const first = await startFakeDaemon({ stats, dataMode: "unknown-channel-once", onRouteOpen: (_moduleId, answer) => {
+      if (stats.routeOpens === 1) void answer();
+      else {
+        writeConnectionFile(connFile, next.port);
+        void first.stop();
+      }
+    } });
+    writeConnectionFile(connFile, first.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      const error = await rejectionOf(client.call("m", "change", {}));
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+      expect(nextStats.connections).toBe(0);
+    } finally { client.close(); }
+  });
+
+  test("waits through the restart and rereads the new connection file for both callers", async () => {
+    const clock = fakeClock();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const { client, connFile } = await disconnected({ now: clock.now, sleep: async (ms) => {
+      await clock.sleep(ms);
+      if (clock.now() >= 58_000) writeConnectionFile(connFile, next.port);
+    } });
+    try {
+      expect(await Promise.all([client.call("m", "first", {}), client.call("m", "second", {})])).toEqual([
+        { method: "first", params: {} }, { method: "second", params: {} },
+      ]);
+      expect(clock.now()).toBeGreaterThanOrEqual(58_000);
+      expect(clock.now()).toBeLessThan(59_000);
+      expect(Math.max(...clock.sleeps)).toBeLessThan(1_000);
+      expect(stats.connections).toBe(1);
+      expect(stats.routeOpens).toBe(1);
+    } finally { client.close(); }
+  });
+
+  test("only the caller whose two-second deadline elapsed stops waiting", async () => {
+    const clock = fakeClock();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const { client, connFile } = await disconnected({ now: clock.now, sleep: async (ms) => {
+      await clock.sleep(ms);
+      if (clock.now() >= 5_000) writeConnectionFile(connFile, next.port);
+    } });
+    try {
+      const short = rejectionOf(client.call("m", "short", {}, { timeoutMs: 2_000 }));
+      const patient = client.call("m", "patient", {});
+      expect(await short).toMatchObject({ kind: "not_sent", code: "request_deadline", message: DAEMON_UNAVAILABLE_MESSAGE });
+      expect(clock.now()).toBe(2_000);
+      expect(await patient).toEqual({ method: "patient", params: {} });
+      expect(stats.dataRequests).toBe(1);
+    } finally { client.close(); }
+  });
+
+  test("reports a minute only after spending the default reconnect budget", async () => {
+    const clock = fakeClock();
+    const { client } = await disconnected({ now: clock.now, sleep: clock.sleep });
+    try {
+      const error = await rejectionOf(client.call("m", "echo", {}));
+      expect(clock.now()).toBe(60_000);
+      expect(error).toBeInstanceOf(DaemonUnavailableError);
+      expect(error).toMatchObject({ kind: "not_sent", code: "ENOENT", recovery: "user_action_required" });
+      expect((error as Error).message).toContain("hasn't answered on this computer for a minute");
+      expect((error as Error).message).toContain("This tool call was not sent. Try again once later");
+      expect((error as Error).message).toContain("`ck doctor`");
+    } finally { client.close(); }
+  });
+
+  test("aborting one caller settles it before the next retry without stopping the others", async () => {
+    let resume: (() => void) | undefined;
+    const { client, connFile } = await disconnected({ sleep: () => new Promise<void>((resolve) => { resume = resolve; }) });
+    const abort = new AbortController();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    try {
+      const stopped = rejectionOf(client.call("m", "aborted", {}, { signal: abort.signal }));
+      const patient = client.call("m", "patient", {});
+      await waitFor(() => resume !== undefined, "reconnect to pause between attempts");
+      abort.abort();
+      expect(await stopped).toMatchObject({ kind: "not_sent", message: expect.stringContaining("aborted") });
+      writeConnectionFile(connFile, next.port);
+      resume!();
+      expect(await patient).toEqual({ method: "patient", params: {} });
+      expect(stats.connections).toBe(1);
+      expect(stats.dataRequests).toBe(1);
+    } finally { client.close(); resume?.(); }
+  });
+
+  test("aborting the last caller stops reconnect attempts even if a daemon becomes available", async () => {
+    const retry = holdRetry();
+    const { client, connFile } = await disconnected({ sleep: retry.sleep });
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const abort = new AbortController();
+    try {
+      const call = rejectionOf(client.call("m", "change", {}, { signal: abort.signal }));
+      await retry.paused();
+      abort.abort();
+      const error = await call;
+      expect(error).toMatchObject({ kind: "not_sent" });
+      expect((error as Error).message).toContain("aborted");
+      writeConnectionFile(connFile, next.port);
+      retry.resume();
+      await waitFor(() => client["reconnecting"] === null, "reconnect to finish");
+      expect(stats.connections).toBe(0);
+    } finally { client.close(); retry.resume(); }
+  });
+
+  test("closing a managed route during a reconnect pause prevents it from opening after restart", async () => {
+    const retry = holdRetry();
+    const { client, connFile } = await disconnected({ sleep: retry.sleep });
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    try {
+      const call = rejectionOf(client.call("m", "change", {}, unclaimed));
+      await retry.paused();
+      await client.closeManagedRoute(target, IDENTITY, unclaimed);
+      writeConnectionFile(connFile, next.port);
+      retry.resume();
+      expect(await call).toMatchObject({ kind: "not_sent", code: "route_closed" });
+      expect(stats.connections).toBe(1);
+      expect(stats.routeOpens).toBe(0);
+      expect(stats.dataRequests).toBe(0);
+    } finally { client.close(); retry.resume(); }
+  });
+
+  test("the request timer after reconnect uses only the unspent part of the call timeout", async () => {
+    const clock = fakeClock();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    const { client, connFile } = await disconnected({
+      now: clock.now,
+      reconnectBackoff: { baseMs: 2_000, capMs: 2_000, maxAttempts: 2 },
+      sleep: async (ms) => {
+        await clock.sleep(ms);
+        writeConnectionFile(connFile, next.port);
+      },
+    });
+    const arm = client["armRequestTimeout"].bind(client);
+    const requestTimers: number[] = [];
+    client["armRequestTimeout"] = (...args) => {
+      const [, , channel, , ms] = args;
+      if (channel !== 0) requestTimers.push(ms);
+      arm(...args);
+    };
+    try {
+      expect(await client.call<unknown>("m", "echo", {}, { timeoutMs: 5_000 })).toEqual({ method: "echo", params: {} });
+      expect(clock.sleeps).toEqual([2_000]);
+      expect(requestTimers).toEqual([3_000]);
+    } finally { client.close(); }
+  });
+
+  test("a waiting managed route is still closable after the old connection is cleared a second time", async () => {
+    const { client, connFile } = await disconnected();
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats });
+    writeConnectionFile(connFile, next.port);
+    const replace = client["replaceConnection"].bind(client);
+    let closing: Promise<void> | undefined;
+    client["replaceConnection"] = (opened) => {
+      replace(opened);
+      // Replacement clears the old connection again. Close the route after that
+      // cleanup but before its waiting caller resumes on the new connection.
+      closing = client.closeManagedRoute(target, IDENTITY, unclaimed);
+    };
+    try {
+      expect(await rejectionOf(client.call("m", "change", {}, unclaimed)))
+        .toMatchObject({ kind: "not_sent", code: "route_closed" });
+      expect(closing).toBeDefined();
+      await closing;
+      expect(stats.connections).toBe(1);
+      expect(stats.routeOpens).toBe(0);
+      expect(stats.dataRequests).toBe(0);
+    } finally { client.close(); }
+  });
+
+  test("a call starts a full new wait after the background attempts give up", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const first = await startFakeDaemon({ stats, onHeldData: () => { rmSync(connFile); void first.stop(); } });
+    writeConnectionFile(connFile, first.port);
+    const clock = fakeClock();
+    const nextStats = newStats();
+    const next = await startFakeDaemon({ stats: nextStats });
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now,
+      sleep: async (ms) => {
+        await clock.sleep(ms);
+        if (clock.now() >= 61_000) writeConnectionFile(connFile, next.port);
+      } });
+    try {
+      expect(await rejectionOf(client.call("m", "hold", {}))).toMatchObject({ kind: "outcome_unknown" });
+      await waitFor(() => (client as unknown as { reconnecting: unknown }).reconnecting === null, "background reconnect to give up");
+      expect(clock.sleeps).toEqual([100, 200, 400, 800, 1_600]);
+      expect(await client.call<unknown>("m", "fresh", {})).toEqual({ method: "fresh", params: {} });
+      expect(clock.sleeps[5]).toBe(100);
+      expect(stats.dataRequests).toBe(1);
+      expect(nextStats.dataBodies).toEqual([{ method: "fresh", params: {} }]);
+    } finally { client.close(); }
+  });
+
+  test("close clears the real retry pause and both callers' deadline timers", async () => {
+    const pause = 42_123;
+    const { client } = await disconnected({ reconnectBackoff: { baseMs: pause, capMs: pause, maxAttempts: 2 } });
+    const set = spyOn(globalThis, "setTimeout");
+    const clear = spyOn(globalThis, "clearTimeout");
+    try {
+      const first = rejectionOf(client.call("m", "first", {}, { timeoutMs: 50_000 }));
+      const second = rejectionOf(client.call("m", "second", {}, { timeoutMs: 55_000 }));
+      await waitFor(() => set.mock.calls.some(([, ms]) => ms === pause), "real reconnect pause to be scheduled");
+      client.close();
+      for (const result of await Promise.all([first, second])) {
+        expect(result).toBeInstanceOf(SubcCallError);
+        expect((result as Error).message).toContain("closed");
+      }
+      const timers = set.mock.calls.flatMap(([, ms], i) =>
+        ms !== undefined && ms >= pause ? [{ ms, handle: set.mock.results[i]?.value }] : []);
+      expect(timers.some(({ ms }) => ms === pause)).toBe(true);
+      expect(timers.some(({ ms }) => ms > pause && ms <= 50_000)).toBe(true);
+      expect(timers.some(({ ms }) => ms > 50_000 && ms <= 55_000)).toBe(true);
+      const cleared = clear.mock.calls.map(([timer]) => timer);
+      for (const { handle } of timers) expect(cleared).toContain(handle as ReturnType<typeof setTimeout>);
+    } finally { client.close(); clear.mockRestore(); set.mockRestore(); }
+  });
+
+  test("a deadline doesn't wait for a silent handshake, and close ends that handshake", async () => {
+    const stats = newStats();
+    const next = await startFakeDaemon({ stats, silentHandshake: true });
+    const { client, connFile } = await disconnected({ handshakeTimeoutMs: 30_000 });
+    writeConnectionFile(connFile, next.port);
+    try {
+      const patient = rejectionOf(client.call("m", "patient", {}));
+      await waitFor(() => stats.connections === 1, "the reconnect handshake to start");
+      const short = rejectionOf(client.call("m", "short", {}, { timeoutMs: 40 }));
+      expect(await short).toMatchObject({ kind: "not_sent", code: "request_deadline" });
+      expect(stats.closedConnections).toBe(0);
+      client.close();
+      expect(await patient).toMatchObject({ kind: "not_sent", message: expect.stringContaining("closed") });
+      await waitFor(() => stats.closedConnections === 1, "the reconnect socket to close");
+    } finally { client.close(); }
   });
 });
 
@@ -1764,21 +2081,6 @@ describe("tool provider calls", () => {
 });
 
 describe("managed route.open across a module restart", () => {
-  // A clock that only moves when the client sleeps, so a minute of module
-  // restart runs in milliseconds and the deadline arithmetic is exact.
-  function fakeClock(): { now: () => number; sleep: (ms: number) => Promise<void>; sleeps: number[] } {
-    let t = 0;
-    const sleeps: number[] = [];
-    return {
-      now: () => t,
-      sleep: async (ms) => {
-        sleeps.push(ms);
-        t += ms;
-      },
-      sleeps,
-    };
-  }
-
   // A stand-in for a module that restarts: every route.open is refused with
   // module_reloading until the fake clock reaches `backAtMs`.
   async function restartingDaemon(clock: { now: () => number }, backAtMs: number): Promise<string> {
@@ -2648,6 +2950,7 @@ async function startFakeDaemon(options: FakeDaemonOptions): Promise<FakeDaemon> 
       sockets.delete(socket);
       options.stats.closedConnections += 1;
     });
+    if (options.silentHandshake) { socket.resume(); return; }
     void handleFakeConnection(socket, options).catch(() => socket.destroy());
   });
   await new Promise<void>((resolve, reject) => {

@@ -25,6 +25,9 @@ pub(crate) enum Action {
         index: usize,
     },
     End(String),
+    /// Delete what earlier updates replaced, once nobody needs it. The service
+    /// runs this, so it says nothing.
+    CleanUp,
 }
 
 pub(super) fn parse(flag: &OsStr, args: &[OsString]) -> Result<Action, CkError> {
@@ -36,6 +39,7 @@ pub(super) fn parse(flag: &OsStr, args: &[OsString]) -> Result<Action, CkError> 
                 owner: options.owner()?,
             })
         }
+        (Some("--clean-up"), []) => Ok(Action::CleanUp),
         (Some("--record-current"), []) => Ok(Action::Current),
         (Some("--record-step"), [kind, flags @ ..]) => parse_record(kind, flags),
         (Some("--record-done"), [index, flags @ ..]) => {
@@ -204,6 +208,10 @@ pub(crate) async fn run(action: Action, connection: Option<PathBuf>) -> Result<(
 }
 
 fn execute(action: Action, connection: Option<PathBuf>) -> Result<(), CkError> {
+    if matches!(action, Action::CleanUp) {
+        // Unlike a record, this doesn't need an installation.
+        return Windows::clean_up(connection.as_deref()).map_err(CkError::Message);
+    }
     let windows = Windows::discover(connection.as_deref()).map_err(window_error)?;
     match action {
         Action::Begin { title, owner } => {
@@ -228,6 +236,7 @@ fn execute(action: Action, connection: Option<PathBuf>) -> Result<(), CkError> {
             .record_done(&id, owner, index)
             .map_err(window_error)?,
         Action::End(id) => windows.record_end(&id).map_err(window_error)?,
+        Action::CleanUp => unreachable!("done above"),
     }
     Ok(())
 }

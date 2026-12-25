@@ -1642,6 +1642,8 @@ impl ControlHandler {
             subc_ops: self.module_subc_ops(),
             subc_capabilities: self.module_hello_capabilities(advertise_app_launch),
             storage: self
+                .start_settings
+                .get()
                 .storage_config
                 .as_ref()
                 .map(|cfg| cfg.descriptor_for(module_id)),

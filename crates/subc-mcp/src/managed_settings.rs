@@ -36,7 +36,12 @@ pub(super) struct GatewaySettings {
 #[derive(Default)]
 struct SettingsState {
     startup_error: Option<String>,
-    supports_projects: bool,
+    /// The service delivers settings.
+    delivers: bool,
+    /// The service names project settings when the module signs in.
+    projects_at_sign_in: bool,
+    /// It names them in `server.describe`.
+    projects_described: bool,
     delivery_status: Option<String>,
     delivery_error: Option<String>,
     views: BTreeMap<Option<String>, SettingsView>,
@@ -103,20 +108,30 @@ impl SettingsView {
     }
 }
 
+impl SettingsState {
+    fn supports_projects(&self) -> bool {
+        self.delivers && (self.projects_at_sign_in || self.projects_described)
+    }
+}
+
 impl GatewaySettings {
     fn lock(&self) -> std::sync::MutexGuard<'_, SettingsState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     fn startup_check(&self) -> Result<()> {
-        let state = self.lock();
-        if let Some(error) = &state.startup_error {
-            return Err(other_error(error));
-        }
-        if !state.supports_projects {
+        self.conversion_check()?;
+        if !self.lock().supports_projects() {
             return Err(other_error(SETTINGS_UNSUPPORTED));
         }
         Ok(())
+    }
+
+    fn conversion_check(&self) -> Result<()> {
+        match &self.lock().startup_error {
+            Some(error) => Err(other_error(error)),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn snapshot(
@@ -160,7 +175,7 @@ impl GatewaySettings {
         serde_json::json!({
             "status": state.delivery_status,
             "startup_error": state.startup_error.as_deref().or_else(||
-                (!state.supports_projects).then_some(SETTINGS_UNSUPPORTED)),
+                (!state.supports_projects()).then_some(SETTINGS_UNSUPPORTED)),
             "delivery_error": state.delivery_error,
             "project_notes": notes,
         })
@@ -207,15 +222,9 @@ impl ModuleHandler for GatewayModule {
                 .iter()
                 .any(|value| value == capability)
         };
-        let supported = supports(CONFIG_GATE_CAPABILITY)
-            && (supports(CONFIG_SETTINGS_PROJECTS_CAPABILITY)
-                || daemon_advertises_projects(&self.subc)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::warn!("could not check daemon project settings support: {error}");
-                        false
-                    }));
-        self.subc.settings.lock().supports_projects = supported;
+        let mut state = self.subc.settings.lock();
+        state.delivers = supports(CONFIG_GATE_CAPABILITY);
+        state.projects_at_sign_in = supports(CONFIG_SETTINGS_PROJECTS_CAPABILITY);
     }
 
     fn config_declaration(&self) -> Option<ConfigDeclareRequest> {
@@ -231,9 +240,11 @@ impl ModuleHandler for GatewayModule {
     }
 
     async fn config_apply(&self, view: ConfigView) -> std::result::Result<(), Vec<String>> {
+        // The settings can come before the connection that tells whether the
+        // service has project settings. Each session asks for that itself.
         self.subc
             .settings
-            .startup_check()
+            .conversion_check()
             .map_err(|error| vec![error.to_string()])?;
         let mut settings =
             SettingsView::from_layers(&view.layers).map_err(|error| vec![error.to_string()])?;
@@ -277,6 +288,24 @@ impl ModuleHandler for GatewayModule {
         }
         report
     }
+}
+
+/// Look whether the service has project settings. Older services tell that only
+/// over the connection for the tool calls, so this follows each new one.
+pub(super) async fn check_project_support(subc: &SubcClient) {
+    {
+        let state = subc.settings.lock();
+        if !state.delivers || state.projects_at_sign_in {
+            return;
+        }
+    }
+    let described = daemon_advertises_projects(subc)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!("could not check daemon project settings support: {error}");
+            false
+        });
+    subc.settings.lock().projects_described = described;
 }
 
 async fn daemon_advertises_projects(subc: &SubcClient) -> Result<bool> {

@@ -31,6 +31,8 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_bus_naming::federation::HubName;
 use serde_json::{json, Map, Value};
+use subc_control::HubUnreachableReason;
+use subc_uptime::suspend_inclusive_now;
 use tokio::{
     sync::{mpsc, watch, Notify},
     time::Instant,
@@ -53,6 +55,16 @@ use crate::{
 };
 
 const INBOX_DRAIN_LIMIT: Duration = Duration::from_secs(120);
+
+/// The longest wait before the hub computer is tried again. Computers come back from being
+/// offline all day long, and their messages wait for this.
+const HUB_RETRY_LIMIT: Duration = Duration::from_secs(30);
+/// Callosum's code for a bridge to a computer that it has no connection with. It answers
+/// that at once, without a try over the network.
+const NO_CONNECTION: &str = "fed_bridge_unsupported";
+/// How often to ask again meanwhile. Nothing reports that the connection is back, so the
+/// answer to this question is the sign.
+const CONNECTION_POLL: Duration = Duration::from_secs(5);
 
 /// How often things happen. Production uses `Timing::default()`; tests shorten it.
 #[derive(Debug, Clone)]
@@ -190,6 +202,10 @@ struct SignedConnect {
     key_id: String,
     grant_digest: String,
     expires_at: i64,
+    /// `expires_at` as time since the computer started, which setting the clock doesn't
+    /// change. Older versions wrote none. The record holds only for a connection of the
+    /// same run of the local server, so it never outlives a restart of the computer.
+    expires_at_uptime: Option<Duration>,
     /// The connection it opened, once a leaf report has shown it. A live connection with
     /// another id was signed by some other ck-bus (an older version, for example), so
     /// this record says nothing about it.
@@ -202,6 +218,7 @@ impl SignedConnect {
             "key_id": self.key_id,
             "grant_digest": self.grant_digest,
             "expires_at": self.expires_at,
+            "expires_at_uptime_s": self.expires_at_uptime.map(|at| at.as_secs()),
             "link": self.link.as_ref().map(|(server_id, id)| json!({
                 "server_id": server_id,
                 "id": id,
@@ -232,6 +249,9 @@ impl SignedConnect {
             expires_at: value["expires_at"]
                 .as_i64()
                 .ok_or("expires_at is missing or not a number")?,
+            expires_at_uptime: value["expires_at_uptime_s"]
+                .as_u64()
+                .map(Duration::from_secs),
             link,
         })
     }
@@ -273,6 +293,10 @@ impl Retry {
 
     fn failed(&mut self, now: Instant) {
         self.at = Some(now + self.backoff.failed());
+    }
+
+    fn failed_within(&mut self, now: Instant, longest: Duration) {
+        self.at = Some(now + self.backoff.failed().min(longest));
     }
 
     /// A failure that may be the vault refusing a key.
@@ -331,7 +355,13 @@ struct Inner {
     grant_check: Retry,
     grant_check_failure: Option<String>,
     bridge: Option<u16>,
+    /// Whether the link was up on this bridge.
+    bridge_linked: bool,
     bridge_retry: Retry,
+    /// Why callosum last opened no bridge, until the link is up.
+    bridge_refused: Option<HubUnreachableReason>,
+    /// Why the last bridge couldn't be opened, which is logged once.
+    bridge_failure: Option<String>,
     link: LinkTrack,
     /// The live connection the last usable leaf report showed.
     seen_link: Option<LinkId>,
@@ -379,7 +409,10 @@ impl Inner {
             grant_check: Retry::default(),
             grant_check_failure: None,
             bridge: None,
+            bridge_linked: false,
             bridge_retry: Retry::default(),
+            bridge_refused: None,
+            bridge_failure: None,
             link: LinkTrack::default(),
             seen_link: None,
             signed,
@@ -419,6 +452,13 @@ impl Inner {
             // An established link is down, or Callosum stopped answering after a link.
             hub_unavailable_reason::UNREACHABLE
         }
+    }
+
+    /// Why the hub can't be reached. Only for a hub this computer was linked to before: a
+    /// first link or a move that is still being set up isn't a connection that was lost.
+    fn not_connected(&self) -> Option<HubUnreachableReason> {
+        self.bridge_refused
+            .filter(|_| self.hub_state() == hub_unavailable_reason::UNREACHABLE)
     }
 
     fn never_linked(&self) -> bool {
@@ -471,7 +511,7 @@ impl Inner {
 
     /// Why the live connection has to be replaced, if it has to. `None` also when no
     /// connection is up: the next connect presents the current JWT anyway.
-    fn reconnect_reason(&self, unix: i64, expiry_margin: Duration) -> Option<&'static str> {
+    fn reconnect_reason(&self, uptime: Duration, expiry_margin: Duration) -> Option<&'static str> {
         let credential = self.credential.as_ref()?;
         let link = self.live_link()?;
         let Some(signed) = &self.signed else {
@@ -486,10 +526,20 @@ impl Inner {
         if signed.grant_digest != credential.grant_digest {
             return Some("grant_changed");
         }
-        let margin = i64::try_from(expiry_margin.as_secs()).unwrap_or(i64::MAX);
-        (credential.expires_at > signed.expires_at
-            && signed.expires_at.saturating_sub(margin) <= unix)
-            .then_some(EXPIRING)
+        let (newer, soon) = match signed.expires_at_uptime {
+            Some(expires) => (
+                credential.expires_at_uptime() > expires,
+                expires.saturating_sub(expiry_margin) <= uptime,
+            ),
+            None => {
+                let margin = i64::try_from(expiry_margin.as_secs()).unwrap_or(i64::MAX);
+                (
+                    credential.expires_at > signed.expires_at,
+                    signed.expires_at.saturating_sub(margin) <= unix_secs(),
+                )
+            }
+        };
+        (newer && soon).then_some(EXPIRING)
     }
 
     /// Forgets everything tied to the previous hub computer. What the live connection was
@@ -512,6 +562,8 @@ impl Inner {
         self.forget_grant();
         self.bridge = None;
         self.bridge_retry = Retry::default();
+        self.bridge_refused = None;
+        self.bridge_failure = None;
         self.link = LinkTrack::default();
         self.kick = None;
         self.reconnect_retry = Retry::default();
@@ -526,20 +578,24 @@ pub struct LeafArea {
     published: watch::Sender<LeafState>,
     inbox_route: watch::Sender<Option<InboxRoute>>,
     inbox_drain: watch::Sender<Option<InboxDrain>>,
+    /// Whether the link to the hub is up.
+    linked: watch::Sender<bool>,
     /// Wakes the driving task early, for example when a signature shows the key moved.
     wake: Notify,
-    wall_clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// The time since the computer started, sleep included. Unlike the clock, nobody sets
+    /// it.
+    uptime: Box<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl LeafArea {
     pub fn new(deps: LeafDeps, timing: Timing) -> Arc<Self> {
-        Self::with_clock(deps, timing, unix_secs)
+        Self::with_uptime(deps, timing, suspend_inclusive_now)
     }
 
-    pub(crate) fn with_clock(
+    pub(crate) fn with_uptime(
         deps: LeafDeps,
         timing: Timing,
-        wall_clock: impl Fn() -> i64 + Send + Sync + 'static,
+        uptime: impl Fn() -> Duration + Send + Sync + 'static,
     ) -> Arc<Self> {
         let leaf_key_id = RootCredential::BusLeaf
             .credential_id()
@@ -581,8 +637,9 @@ impl LeafArea {
             published,
             inbox_route: watch::channel(None).0,
             inbox_drain: watch::channel(None).0,
+            linked: watch::channel(false).0,
             wake: Notify::new(),
-            wall_clock: Box::new(wall_clock),
+            uptime: Box::new(uptime),
         })
     }
 
@@ -608,6 +665,10 @@ impl LeafArea {
 
     pub(crate) fn subscribe_drain(&self) -> watch::Receiver<Option<InboxDrain>> {
         self.inbox_drain.subscribe()
+    }
+
+    pub(crate) fn subscribe_link(&self) -> watch::Receiver<bool> {
+        self.linked.subscribe()
     }
 
     pub(crate) fn report_inbox_drained(&self, drain: &InboxDrain) {
@@ -643,7 +704,15 @@ impl LeafArea {
             hub,
             linked: state == "ok",
             state,
+            not_connected: inner.not_connected(),
         }
+    }
+
+    /// What health tells a person while the hub can't be reached. Callosum doesn't tell
+    /// ck-bus the names of the computers.
+    pub fn health_summary(&self) -> Option<String> {
+        let reason = self.inner().not_connected()?;
+        Some(reason.sentence(None))
     }
 
     /// The `fed.` entries health carries. They never change the module's status: the
@@ -664,7 +733,7 @@ impl LeafArea {
         );
         metrics.insert(
             "fed.leaf_reconnect_pending".into(),
-            json!(inner.reconnect_reason((self.wall_clock)(), self.timing.expiry_margin)),
+            json!(inner.reconnect_reason((self.uptime)(), self.timing.expiry_margin)),
         );
         metrics
     }
@@ -741,6 +810,9 @@ impl LeafArea {
                 }
             }
         }
+        // Something about the hub changed, a new address for example, so a bridge that
+        // couldn't be opened before may open now.
+        inner.bridge_retry = Retry::default();
         log_event(
             "ckbus.federation.hub",
             match &view {
@@ -892,6 +964,12 @@ impl LeafArea {
     pub async fn step(&self, now: Instant) {
         self.close_ended_credentials(false).await;
         self.advance(now).await;
+        let linked = self.inner().has_hub_link();
+        self.linked.send_if_modified(|was| {
+            let changed = *was != linked;
+            *was = linked;
+            changed
+        });
         self.save_linked_hub(now);
     }
 
@@ -934,6 +1012,16 @@ impl LeafArea {
             _ => return,
         };
         if !self.ensure_credential(now, &hub, &key, pin).await {
+            // The credential comes from the hub computer, so without a way there it fails
+            // first, and that failure can't say why. A refused bridge does. After a restart
+            // this computer holds no credential and would otherwise never learn the reason.
+            if let HubView::Peer { fingerprint, .. } = &hub {
+                let linked_before =
+                    self.inner().last_linked_hub.as_deref() == Some(fingerprint.as_str());
+                if linked_before {
+                    self.ensure_bridge(now, fingerprint, false).await;
+                }
+            }
             return self.settle("waiting_credential", false);
         }
         let polled = self.poll_link(now, &account).await;
@@ -1060,8 +1148,9 @@ impl LeafArea {
                 return false;
             }
             // The engine ignores a state at or below the generation it holds, and it
-            // outlives a ck-bus restart, so a generation is never below wall-clock
-            // milliseconds: a restarted ck-bus is always ahead of its predecessor.
+            // outlives a ck-bus restart. By the clock, a restarted ck-bus is ahead of its
+            // predecessor; if the clock was set back meanwhile, ck-nats-server gives the
+            // engine larger numbers.
             state.generation = (state.generation + 1).max(unix_ms());
             state.remotes = remotes;
             state.decided = true;
@@ -1231,7 +1320,7 @@ impl LeafArea {
                 || inner
                     .credential
                     .as_ref()
-                    .is_some_and(|credential| credential.renew_in((self.wall_clock)()) == 0);
+                    .is_some_and(|credential| credential.renew_in((self.uptime)()).is_zero());
             if (inner.credential.is_some() && !renewing) || !inner.issue_retry.due(now) {
                 return inner.credential.is_some();
             }
@@ -1245,22 +1334,27 @@ impl LeafArea {
                 .await
                 .map_err(KeyFailure::from),
         };
-        let unix = (self.wall_clock)();
+        let uptime = (self.uptime)();
         let accepted = issued.and_then(|jwt| {
-            LeafCredential::accept(&jwt, key, &fingerprint, unix).map_err(KeyFailure::from)
+            LeafCredential::accept(&jwt, key, &fingerprint, uptime).map_err(KeyFailure::from)
         });
         let mut inner = self.inner();
         match accepted {
             Ok(credential) => {
                 let replaces = inner.credential.is_some();
-                let renew_in = credential.renew_in(unix);
+                if !replaces {
+                    // The hub computer has just answered, so a wait after refused bridges
+                    // is out of date.
+                    inner.bridge_retry = Retry::default();
+                }
+                let renew_in = credential.renew_in(uptime);
                 log_event(
                     "ckbus.federation.leaf_credential",
                     json!({
                         "hub": fingerprint,
                         "leaf_nkey": key.nkey,
                         "expires_at": credential.expires_at,
-                        "renew_in_s": renew_in,
+                        "renew_in_s": renew_in.as_secs(),
                         "replaces": replaces,
                         "grant_digest": credential.grant_digest,
                     }),
@@ -1270,7 +1364,7 @@ impl LeafArea {
                         inner.unmatched_grant = Some(wanted);
                     }
                 }
-                inner.renew_due = Some(now + Duration::from_secs(renew_in));
+                inner.renew_due = Some(now + renew_in);
                 inner.credential = Some(credential);
                 inner.issue_retry.succeeded();
             }
@@ -1279,7 +1373,11 @@ impl LeafArea {
                     "ckbus.federation.leaf_credential_failed",
                     json!({ "hub": fingerprint, "reason": reason.message }),
                 );
-                inner.issue_retry.failed_key(now, &reason);
+                if reason.refused {
+                    inner.issue_retry.failed_key(now, &reason);
+                } else {
+                    inner.issue_retry.failed_within(now, HUB_RETRY_LIMIT);
+                }
             }
         }
         inner.credential.is_some()
@@ -1302,7 +1400,9 @@ impl LeafArea {
                 if let Some(port) = inner.bridge {
                     if inner.link.reaches_loopback(port) {
                         inner.link.bridge_down_since = None;
+                        inner.bridge_linked = true;
                         inner.bridge_retry.succeeded();
+                        inner.bridge_refused = None;
                     } else {
                         inner.link.bridge_down_since.get_or_insert(now);
                     }
@@ -1349,7 +1449,7 @@ impl LeafArea {
                 inner.bridge.map(|_| "link_down")
             }
         };
-        if let Some(reason) = reopen_reason {
+        if let Some(reason) = reopen_reason.filter(|_| self.inner().bridge_failure.is_none()) {
             log_event(
                 "ckbus.federation.bridge_reopening",
                 json!({ "hub": fingerprint, "reason": reason }),
@@ -1363,17 +1463,46 @@ impl LeafArea {
                     "ckbus.federation.bridge_opened",
                     json!({ "hub": fingerprint, "port": port }),
                 );
-                inner.bridge = Some(port);
+                if inner.bridge.replace(port).is_some() && !inner.bridge_linked {
+                    // The hub computer let the last bridge in, but not this link.
+                    let uptime = (self.uptime)();
+                    if let Some(credential) = &mut inner.credential {
+                        credential.doubt(uptime);
+                    }
+                }
+                inner.bridge_linked = false;
                 inner.bridge_retry.succeeded();
+                inner.bridge_failure = None;
+                // The hub computer answers, so what failed without it is worth a try now.
+                if inner.issue_retry.at.is_some() {
+                    inner.issue_retry = Retry::default();
+                }
                 // The new port gets its own grace period to bring the link up.
                 inner.link.bridge_down_since = Some(now);
+                if inner.bridge_refused.is_some() {
+                    // The hub computer was reached, so if the link still doesn't come up,
+                    // this computer's account isn't the cause.
+                    inner.bridge_refused = Some(HubUnreachableReason::PeerAway);
+                }
             }
-            Err(reason) => {
-                log_event(
-                    "ckbus.federation.bridge_unavailable",
-                    json!({ "hub": fingerprint, "reason": reason }),
-                );
-                inner.bridge_retry.failed(now);
+            Err(refusal) => {
+                if refusal.message.contains(NO_CONNECTION) {
+                    inner.bridge_retry.failed_within(now, CONNECTION_POLL);
+                } else {
+                    inner.bridge_retry.failed_within(now, HUB_RETRY_LIMIT);
+                }
+                if inner.bridge_failure.as_ref() != Some(&refusal.message) {
+                    log_event(
+                        "ckbus.federation.bridge_unavailable",
+                        json!({
+                            "hub": fingerprint,
+                            "reason": refusal.message,
+                            "not_connected": refusal.reason.as_str(),
+                        }),
+                    );
+                    inner.bridge_failure = Some(refusal.message);
+                }
+                inner.bridge_refused = Some(refusal.reason);
             }
         }
     }
@@ -1449,8 +1578,8 @@ impl LeafArea {
     async fn reconnect_if_due(&self, now: Instant, hub: &HubView) {
         let (reason, link, old_bridge) = {
             let mut inner = self.inner();
-            let unix = (self.wall_clock)();
-            let Some(reason) = inner.reconnect_reason(unix, self.timing.expiry_margin) else {
+            let uptime = (self.uptime)();
+            let Some(reason) = inner.reconnect_reason(uptime, self.timing.expiry_margin) else {
                 inner.kick = None;
                 inner.reconnect_retry.succeeded();
                 return;
@@ -1489,14 +1618,15 @@ impl LeafArea {
                 Ok(port) if Some(port) != old_bridge => {
                     log("bridge", "opened");
                     inner.bridge = Some(port);
+                    inner.bridge_linked = false;
                     inner.link.bridge_down_since = Some(now);
                     return;
                 }
                 // The same port again gives the engine nothing to apply, so the server
                 // has to close the connection itself.
                 Ok(_) => {}
-                Err(error) => {
-                    log("bridge", &error);
+                Err(refusal) => {
+                    log("bridge", &refusal.message);
                     inner.reconnect_retry.failed(now);
                     return;
                 }
@@ -1549,7 +1679,7 @@ impl LeafArea {
                 "nonce_b64 must be the 15-character base64url nonce nats-server sends",
             ));
         }
-        let (jwt, key_id, grant_digest, expires_at) = {
+        let (jwt, key_id, grant_digest, expires_at, expires_at_uptime) = {
             let inner = self.inner();
             let published = self.published.borrow();
             let Some(remote) = published.remotes.iter().find(|r| r.name == remote) else {
@@ -1568,12 +1698,13 @@ impl LeafArea {
                     "no leaf JWT is held for the hub",
                 ));
             };
-            self.check_sign_expiry(credential.expires_at)?;
+            self.check_sign_expiry(credential.expires_at_uptime())?;
             (
                 credential.jwt.clone(),
                 credential.key_id.clone(),
                 credential.grant_digest.clone(),
                 credential.expires_at,
+                credential.expires_at_uptime(),
             )
         };
         let signed = tokio::time::timeout(
@@ -1611,7 +1742,7 @@ impl LeafArea {
                 "the leaf key changed since its JWT was issued; a new JWT is being requested",
             ));
         }
-        self.check_sign_expiry(expires_at)?;
+        self.check_sign_expiry(expires_at_uptime)?;
         {
             let mut inner = self.inner();
             inner.signs += 1;
@@ -1619,6 +1750,7 @@ impl LeafArea {
                 key_id,
                 grant_digest,
                 expires_at,
+                expires_at_uptime: Some(expires_at_uptime),
                 link: None,
             });
             self.store_signed(&mut inner);
@@ -1629,8 +1761,8 @@ impl LeafArea {
         }))
     }
 
-    fn check_sign_expiry(&self, expires_at: i64) -> Result<(), SignRefusal> {
-        if expires_at <= (self.wall_clock)().saturating_add(60) {
+    fn check_sign_expiry(&self, expires_at: Duration) -> Result<(), SignRefusal> {
+        if expires_at <= (self.uptime)() + Duration::from_secs(60) {
             self.wake.notify_one();
             return Err(SignRefusal::new(
                 sign_code::NO_CREDENTIAL,

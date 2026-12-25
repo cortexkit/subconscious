@@ -92,7 +92,7 @@ pub struct HistoryEntry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_outcomes: ByProject<ProjectOutcome>,
     /// Approved configuration only; program bytes are never rollback artifacts.
-    pub configuration: Snapshot,
+    pub configuration: super::StoredSnapshot,
     /// Approved byte-exact inputs for delivery, never diagnostic plan/history
     /// output. Vault reference strings are allowed; literal secrets are not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,13 +332,13 @@ pub struct StoreBody {
     pub last_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_daemon_version: Option<String>,
-    pub approved: Snapshot,
+    pub approved: super::StoredSnapshot,
     pub generations: BTreeMap<u64, HistoryEntry>,
     pub versions: Vec<(Tuple, Versions)>,
     pub pruned: BTreeMap<u64, PrunedGeneration>,
     pub proposal: Option<Proposal>,
     /// Retained to recompute a proposal against the next approved base.
-    pub observed: Option<Snapshot>,
+    pub observed: Option<super::StoredSnapshot>,
     pub daemon: DaemonPointers,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_membership: Option<RegistryMembership>,
@@ -422,6 +422,29 @@ fn bootable(entry: &HistoryEntry) -> bool {
 }
 
 impl StoreBody {
+    /// The settings and declarations approved last. A release that only records
+    /// its own declarations changes no setting and carries none of them.
+    pub(crate) fn approved_delivery(&self) -> Option<&DeliverySnapshot> {
+        self.generations
+            .values()
+            .rev()
+            .find(|entry| !(entry.is_release() && entry.delivery.is_none()))?
+            .delivery
+            .as_ref()
+    }
+
+    /// Most generations hold the same approved inputs. Keep one copy of them.
+    pub(super) fn share_snapshots(&mut self) {
+        let mut last = self.approved.clone();
+        for entry in self.generations.values_mut().rev() {
+            entry.configuration.share_with(&last);
+            last = entry.configuration.clone();
+        }
+        if let Some(observed) = &mut self.observed {
+            observed.share_with(&self.approved);
+        }
+    }
+
     /// Turn settings approval on or off. Approving everything again while it's
     /// on doesn't switch anything.
     pub(super) fn switch_approval(
@@ -477,6 +500,39 @@ impl StoreBody {
         self.versions.iter().find_map(|(key, versions)| {
             (key.module == module && key.project.is_none()).then_some(versions)
         })
+    }
+
+    /// The generation that a new start of `module` gets once more.
+    ///
+    /// A failed generation is never delivered again, because the module falls
+    /// back to an earlier one. A module that failed its first generation has
+    /// none, and would stay off for good. So each new start tries the newest
+    /// approved generation, unless the service itself failed with it.
+    pub(crate) fn delivered_again(&self, module: &str) -> Option<u64> {
+        let versions = self.user_versions(module)?;
+        if [versions.active, versions.recovery, versions.pending]
+            .iter()
+            .any(Option::is_some)
+        {
+            return None;
+        }
+        self.newest_approved_for(module)
+    }
+
+    /// The newest approved generation, if it has settings of `module` and the
+    /// service didn't fail with it.
+    pub(crate) fn newest_approved_for(&self, module: &str) -> Option<u64> {
+        let (&id, entry) = self.generations.iter().rev().find(|(_, entry)| {
+            !matches!(
+                entry.kind,
+                CommitKind::Development | CommitKind::DeclarationApproval
+            )
+        })?;
+        let delivery = entry.delivery.as_ref()?;
+        (bootable(entry)
+            && delivery.declarations.contains_key(module)
+            && delivery.modules.contains_key(module))
+        .then_some(id)
     }
 
     pub(crate) fn project_versions(&self, tuple: &Tuple) -> Option<&Versions> {

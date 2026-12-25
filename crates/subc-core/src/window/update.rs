@@ -31,6 +31,12 @@ pub struct UpdateMetadata {
     pub modules: Vec<String>,
     #[serde(default)]
     pub health: BTreeMap<String, Observation>,
+    /// How long the service was seen running since the update.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) seen_running_ms: u64,
+    /// The newest look at which the service answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_look: Option<Look>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) native_stores: BTreeMap<String, NativeStores>,
     /// Modules whose databases go back together with their old program when the
@@ -113,8 +119,17 @@ pub struct Observation {
     pub status: Health,
     pub sampled_ms: u64,
     pub first_unhealthy_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub healthy_since_ms: Option<u64>,
+    /// How long the module was seen healthy since the update.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub healthy_ms: u64,
+}
+
+/// When a look happened, by the time since the computer started. That includes
+/// sleep, and setting the clock doesn't change it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Look {
+    pub boot: Option<String>,
+    pub uptime_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -198,6 +213,8 @@ impl UpdateMetadata {
             unbacked_committed: false,
             modules: Vec::new(),
             health: BTreeMap::new(),
+            seen_running_ms: 0,
+            last_look: None,
             native_stores: BTreeMap::new(),
             put_data_back: BTreeSet::new(),
             close_reason: None,
@@ -236,4 +253,8 @@ impl UpdateMetadata {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

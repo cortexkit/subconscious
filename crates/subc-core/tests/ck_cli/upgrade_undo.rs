@@ -704,7 +704,13 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             .env("CK_TEST_UPGRADE_UNDO_EXIT_AT", "before-undo-mark")
             .output()
             .unwrap();
-        assert_exit(&stopped, 86);
+        // The process that does the work ended there.
+        assert_exit(&stopped, 2);
+        assert!(
+            text(&stopped.stderr).contains("The undo ended before it was finished."),
+            "{}",
+            text(&stopped.stderr)
+        );
         let list = command(&fixture, &new, &["--json", "upgrade", "--undo", "--list"])
             .output()
             .unwrap();
@@ -1282,7 +1288,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     status: Health::Unhealthy,
                     sampled_ms: NOW,
                     first_unhealthy_ms: Some(NOW),
-                    healthy_since_ms: None,
+                    healthy_ms: 0,
                 },
             );
             metadata.changes.push(Change {

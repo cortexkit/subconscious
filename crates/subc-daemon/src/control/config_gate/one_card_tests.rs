@@ -246,6 +246,37 @@ async fn config_one_card_replacement_applies_with_one_yes() {
     stop(fixture, worker).await;
 }
 
+/// The same as `config.plan` does: the others go on without the module that
+/// doesn't run, and it gets its turn once it runs.
+#[tokio::test]
+async fn config_one_card_comes_without_the_module_that_is_off() {
+    let mut fixture = rig(true).await;
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .config_review_test_replies
+        .remove("b");
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    write(&fixture, B, "{\"limit\":3}");
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(300)).await;
+    assert_eq!(modules(&card), ["a"]);
+    let base = fixture.owner.polled_status().unwrap().base_revision;
+    reply(&fixture, corr, &card, ConsentDecision::Approved);
+    let owner = fixture.owner.clone();
+    wait_for("the yes must count", Duration::from_secs(60), || {
+        owner.polled_status().unwrap().base_revision > base
+    })
+    .await;
+    assert!(
+        next_frame(&mut fixture, HOUR).await.is_none(),
+        "no card for a module that can't look at it"
+    );
+    let approved = fixture.owner.approved_snapshot().unwrap();
+    assert_eq!(approved.modules["b"].effective["limit"], 1);
+    assert_eq!(read(&fixture, B), "{\"limit\":3}");
+    stop(fixture, worker).await;
+}
+
 async fn waiting_changes(fixture: &Fixture) -> u64 {
     let snapshot = fixture.owner.observed_snapshot().unwrap();
     let status = fixture.owner.polled_status_from(snapshot).await.unwrap();

@@ -149,6 +149,18 @@ impl RuntimeOwner {
     }
 }
 
+/// Whether [`RuntimeOwner::adopt_release_settings`] has anything to look at.
+pub(super) fn adoption_due(state: &OwnerState, connection: ConnectionId, module: &str) -> bool {
+    let (store, body) = state.store.loaded_admission_state();
+    store == StoreState::Stamped
+        && (body
+            .releases
+            .modules
+            .get(module)
+            .is_some_and(|releases| releases.settings_due.is_some())
+            || first_settings_due(state, connection, module).is_some())
+}
+
 /// A module that was just added says which settings it has when it runs for the
 /// first time, and that is after its entry was approved. If a release of ours
 /// says it, that needs no question: the module starts with its built-in values.
@@ -160,8 +172,11 @@ fn first_settings_due(
 ) -> Option<DueSettings> {
     let (_, body) = state.store.loaded_admission_state();
     let has_declaration = approved_delivery(body)?.declarations.contains_key(module)
-        || GateSnapshot::from_store(&body.approved)
+        || body
+            .approved
+            .parsed()
             .ok()?
+            .whole
             .inputs
             .contains_key(&InputKey::Declaration(module.into()));
     (!has_declaration && state.delivery.is_release(connection)).then(|| DueSettings {
@@ -1077,7 +1092,7 @@ impl<'a> Update<'a> {
                 outcome: "approved".into(),
                 tuples,
                 project_outcomes: BTreeMap::new(),
-                configuration: configuration.clone(),
+                configuration: configuration.clone().into(),
                 delivery: Some(delivery),
             },
             approved: configuration,

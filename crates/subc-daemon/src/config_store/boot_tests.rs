@@ -46,6 +46,63 @@ fn config_daemon_boot_skips_newest_generation_awaiting_restart() {
     assert_eq!(restarted.body().unwrap().restart_candidate(), Some(3));
 }
 
+/// Power was lost between the store and its anchor, and the keychain refuses at
+/// the next start. The service starts all the same, and changes nothing before
+/// the anchor has followed.
+#[test]
+fn config_daemon_boots_from_a_store_whose_anchor_has_to_follow() {
+    for (version, restart) in [("2", false), ("2", true)] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        approve(&mut store, CommitKind::Stamp, "1", false);
+        if restart {
+            approve(&mut store, CommitKind::Approved, version, true);
+        }
+        rig.key.lock().unwrap().fail = true;
+        let last = if restart {
+            // The operator asks for the restart into generation 2.
+            store.assign_daemon_restart()
+        } else {
+            let entry = daemon_entry(CommitKind::Approved, version, false);
+            store
+                .commit_generation(entry, snapshot(1, 1), snapshot(1, 1), 12)
+                .map(Some)
+        };
+        error_code(last, StoreErrorCode::AnchorPending);
+        let bytes = rig.bytes();
+
+        let mut restarted = rig.open(true);
+        assert!(restarted.status().anchor_pending);
+        let expected = if restart { 1 } else { 2 };
+        assert_eq!(restarted.select_boot_generation().unwrap(), expected);
+        assert_eq!(rig.bytes(), bytes);
+        error_code(restarted.delivery_ready(), StoreErrorCode::AnchorPending);
+
+        rig.key.lock().unwrap().fail = false;
+        restarted.retry_anchor().unwrap();
+        restarted.delivery_ready().unwrap();
+        // The restart that had to wait comes with the next start.
+        assert_eq!(rig.open(true).select_boot_generation().unwrap(), 2);
+    }
+}
+
+/// A store that doesn't follow its anchor is still refused.
+#[test]
+fn config_daemon_doesnt_boot_from_a_store_that_the_anchor_doesnt_know() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    approve(&mut store, CommitKind::Stamp, "1", false);
+    let old = rig.bytes();
+    approve(&mut store, CommitKind::Approved, "2", false);
+    rig.replace(&old);
+    rig.key.lock().unwrap().fail = true;
+    let mut restarted = rig.open(true);
+    error_code(
+        restarted.select_boot_generation(),
+        StoreErrorCode::StoreUnverified,
+    );
+}
+
 #[test]
 fn config_daemon_boot_takes_a_committed_generation_without_restart_fields() {
     let rig = Rig::new();

@@ -288,7 +288,7 @@ impl ControlHandler {
                             let hold = matches!(
                                 disposition,
                                 AppliedDisposition::Failed { restore: None, .. }
-                            );
+                            ) && owner.check_module_hold(&module).is_err();
                             tasks.spawn(async move {
                                 // Restarting after a rejected configuration
                                 // spends one crash-budget entry: the module

@@ -13,6 +13,9 @@ use tokio::sync::mpsc;
 
 #[path = "app_confirm_tests.rs"]
 mod app_confirm_tests;
+#[cfg(target_os = "linux")]
+#[path = "linux_app_tests.rs"]
+mod linux_app_tests;
 #[path = "module_control_tests.rs"]
 mod module_control_tests;
 #[path = "no_password_tests.rs"]
@@ -337,7 +340,7 @@ impl OperatorProvider for Immediate {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn approve_immediately(handler: &ControlHandler) {
     handler.forwarding().operator_confirms().configure(
         Arc::new(Immediate(ProviderResult::Approved)),

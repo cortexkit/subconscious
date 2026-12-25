@@ -224,9 +224,8 @@ async fn attempt(
             (live, None)
         }
     };
-    let running = child.process_identity;
     let checked = live.clone();
-    blocking(&owner, move |_| check_running(&checked, running)).await?;
+    blocking(&owner, move |_| check_running(&checked)).await?;
 
     let gate = owner
         .module_gate(&spec.module_id)
@@ -342,29 +341,9 @@ fn admit(
 }
 
 /// Look at the running program itself, as at the start under an approval.
-fn check_running(
-    live: &content_binding::LiveProgramBinding,
-    running: Option<ProcessIdentity>,
-) -> Result<(), NotTaken> {
-    let Err(error) = live.verdict() else {
-        return Ok(());
-    };
-    // Linux shows nobody the program of a process that hides its memory, such
-    // as the credential vault. The proof from its launch counts then: this
-    // very process was seen running the approved file before it hid.
-    #[cfg(target_os = "linux")]
-    if error.code == "config_delivery_deferred"
-        && running
-            .is_some_and(|running| program_binding::hides_image(running.pid, running.start_time))
-    {
-        return Ok(());
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = running;
-    Err(NotTaken::from_gate(
-        &error,
-        "it doesn't run the approved program",
-    ))
+fn check_running(live: &content_binding::LiveProgramBinding) -> Result<(), NotTaken> {
+    live.verdict()
+        .map_err(|error| NotTaken::from_gate(&error, "it doesn't run the approved program"))
 }
 
 async fn blocking<T: Send + 'static>(

@@ -76,7 +76,7 @@ fn main() {
         outcome: "pending".into(),
         tuples: BTreeSet::new(),
         project_outcomes: Default::default(),
-        configuration: Snapshot::default(),
+        configuration: Default::default(),
     };
     let result = store.commit_generation(entry, Snapshot::default(), Snapshot::default(), 1);
     if mode == "fail-anchor" {

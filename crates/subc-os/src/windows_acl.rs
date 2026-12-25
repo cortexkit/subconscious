@@ -782,7 +782,8 @@ pub(crate) fn verify_private_dir_handle(file: &File) -> io::Result<()> {
 }
 
 /// Check the owner of a regular file or directory without following its final
-/// component or requiring a private access control list. Only the token user is accepted.
+/// component or requiring a private access control list. Accepts the token user, and
+/// SYSTEM and Administrators, who own what this user's elevated programs made.
 pub fn verify_current_owner(path: &Path, directory: bool) -> io::Result<()> {
     let security = if directory {
         Security::query(open_directory(path, READ_CONTROL)?.0)?
@@ -800,12 +801,7 @@ pub fn verify_current_owner(path: &Path, directory: bool) -> io::Result<()> {
         }
         Security::query(handle)?
     };
-    let user = User::current()?;
-    // SAFETY: Both security identifiers belong to live Win32 token/security buffers.
-    if security.owner.is_null() || unsafe { EqualSid(security.owner, user.sid()) } == 0 {
-        return Err(insecure("owner is not the current user"));
-    }
-    Ok(())
+    security.verify_owner(&User::current()?)
 }
 
 #[cfg(any(test, feature = "test-support"))]

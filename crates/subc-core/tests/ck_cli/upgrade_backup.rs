@@ -5,37 +5,157 @@ use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-#[test]
-fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
+/// A finished update that began at 1700000000000, with a folder for its copies.
+fn add_finished_update(
+    root: &Path,
+    nonce: u16,
+    title: &str,
+    modules: Vec<String>,
+    finished: u64,
+) -> PathBuf {
     use std::io::Write;
     use subc_core::window::journal::Record;
 
+    let id = format!("20231114-221320-{nonce:04x}");
+    let directory = root.join("windows").join(&id);
+    fs::create_dir_all(directory.join("saved")).unwrap();
+    let mut journal = create_private_journal(&directory.join("journal"));
+    writeln!(
+        journal,
+        "{}",
+        serde_json::to_string(&Record::Begin {
+            version: 1,
+            id,
+            began_ms: 1_700_000_000_000,
+            unprotected: true,
+            note: None,
+        })
+        .unwrap()
+    )
+    .unwrap();
+    let mut meta = UpdateMetadata::new(title.into(), None);
+    meta.finished_ms = Some(finished);
+    meta.modules = modules;
+    meta.write(&directory).unwrap();
+    directory
+}
+
+/// What a day of looks by the service leaves in the update's record.
+fn seen_running_for_a_day(update: &Path) {
+    let path = update.join("update.json");
+    let mut meta: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    meta["seen_running_ms"] = json!(24 * 60 * 60 * 1000);
+    meta["health"] = json!({"module": {
+        "status": "healthy", "sampled_ms": 0, "first_unhealthy_ms": null,
+        "healthy_ms": 24 * 60 * 60 * 1000,
+    }});
+    fs::write(&path, meta.to_string()).unwrap();
+}
+
+/// What the service runs. It deletes in silence and leaves a line in the log, and
+/// an undo then says why there is nothing to go back to.
+#[test]
+fn a_clean_up_waits_for_other_commands_and_an_undo_then_says_why_it_is_too_late() {
+    let (fixture, index, root, _, _) = setup();
+    // An installation is private to its owner once an update has run.
+    let first = run(&fixture, &index, &["--no-backup"], GIB);
+    assert_exit(&first, 0);
+    fs::remove_dir_all(root.join("windows")).unwrap();
+    let update = add_finished_update(
+        &root,
+        1,
+        "Previous backup",
+        vec!["module".into()],
+        1_700_000_000_000,
+    );
+    fs::write(update.join("saved/copy"), b"old program").unwrap();
+    let ck = |args: &[&str]| {
+        let command = fixture.command(&index, args);
+        let environment = command.get_envs();
+        ck_command()
+            .args(args)
+            .envs(environment.filter_map(|(key, value)| Some((key, value?))))
+            .env("CK_TEST_UPGRADE_NOW_MS", "1700000000001")
+            .output()
+            .unwrap()
+    };
+    let clean_up = || {
+        let output = ck(&["upgrade", "--clean-up"]);
+        assert_exit(&output, 0);
+        assert_eq!(text(&output.stdout) + &text(&output.stderr), "");
+    };
+    clean_up();
+    assert!(update.join("saved/copy").is_file(), "deleted before a day");
+
+    seen_running_for_a_day(&update);
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("installer.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    clean_up();
+    assert!(
+        update.join("saved/copy").is_file(),
+        "deleted beside an update"
+    );
+    drop(lock);
+    // A check may run at any time, and changes nothing.
+    assert_exit(&ck(&["upgrade", "--check"]), 0);
+    assert!(update.join("saved/copy").is_file(), "deleted by a check");
+    clean_up();
+    assert!(!update.join("saved").exists());
+
+    let logs = files_named(&fixture.home, |name| name.ends_with(".log"));
+    let logged: Vec<_> = logs
+        .iter()
+        .flat_map(|path| {
+            let log = fs::read_to_string(path).unwrap();
+            log.lines().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .filter(|line| line.contains("Previous backup"))
+        .collect();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].contains("1 file(s), 11 bytes"), "{logged:?}");
+
+    let sentence = "The last update can no longer be undone: the new version has run well for a day, so CortexKit has deleted the old programs.";
+    let undo = ck(&["upgrade", "--undo"]);
+    assert_exit(&undo, 2);
+    assert_eq!(text(&undo.stderr).trim_end(), sentence);
+    let undo = ck(&["--json", "upgrade", "--undo"]);
+    assert_exit(&undo, 2);
+    let undo: Value = serde_json::from_slice(&undo.stdout).unwrap();
+    assert_eq!(
+        undo["error"],
+        json!({"code": "none_open", "message": sentence})
+    );
+}
+
+fn files_named(folder: &Path, wanted: fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_named(&path, wanted));
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(wanted)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
     let (fixture, index, root, _, _) = setup();
     let start = 1_700_000_000_000_u64;
     let day = 24 * 60 * 60 * 1000;
-    let add = |nonce, title: &str, modules: Vec<String>, finished| {
-        let id = format!("20231114-221320-{nonce:04x}");
-        let directory = root.join("windows").join(&id);
-        fs::create_dir_all(directory.join("saved")).unwrap();
-        let mut journal = create_private_journal(&directory.join("journal"));
-        writeln!(
-            journal,
-            "{}",
-            serde_json::to_string(&Record::Begin {
-                version: 1,
-                id,
-                began_ms: start,
-                unprotected: true,
-                note: None,
-            })
-            .unwrap()
-        )
-        .unwrap();
-        let mut meta = UpdateMetadata::new(title.into(), None);
-        meta.finished_ms = Some(finished);
-        meta.modules = modules;
-        meta.write(&directory).unwrap();
-        directory
+    let add = |nonce, title: &str, modules, finished| {
+        add_finished_update(&root, nonce, title, modules, finished)
     };
     let run_at = |args: &[&str], now: u64, free: u64, use_override| {
         let fixture_command = fixture.command(&index, args);
@@ -65,6 +185,7 @@ fn doctor_sweeps_but_an_override_and_undo_list_do_not() {
     assert_exit(&upgrade, 0);
     assert_eq!(result(&upgrade)["backup"], true);
     assert!(old.join("saved").is_dir());
+    seen_running_for_a_day(&old);
     let doctor = run_at(&["--json", "doctor"], next, 10 * GIB, false);
     // The fixture has no running daemon, so a completed diagnosis exits 1.
     assert_exit(&doctor, 1);

@@ -157,6 +157,11 @@ impl ProgramBindingRetirement {
 }
 
 impl ProgramBindingPublication {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn approve_another_image(&self, image: subc_os::FileIdentity) {
+        let live = self.live.lock().unwrap().upgrade().unwrap();
+        live.approve_another_image(image);
+    }
     #[cfg(all(test, unix))]
     pub(super) fn set_content_probe(&self, probe: content_binding::ContentProbe) {
         self.live

@@ -578,9 +578,8 @@ impl ControlHandler {
 
     /// Override the route.bind relay timeout. Used by tests that assert the
     /// timeout path so they don't block on the production-safe default.
-    pub fn with_route_bind_relay_timeout(mut self, timeout: Duration) -> Self {
-        self.route_bind_relay_timeout = timeout;
-        self
+    pub fn with_route_bind_relay_timeout(self, timeout: Duration) -> Self {
+        self.change_start_settings(|settings| settings.route_bind_relay_timeout = timeout)
     }
 
     /// Install per-module route.bind relay budget overrides. A module id
@@ -589,11 +588,12 @@ impl ControlHandler {
     /// from `subc.jsonc` (per-module > daemon-wide > absent), so callers pass
     /// the same `Duration` the bind path will use.
     pub fn with_route_bind_relay_timeouts(
-        mut self,
+        self,
         timeouts: impl IntoIterator<Item = (String, Duration)>,
     ) -> Self {
-        self.route_bind_relay_timeouts = timeouts.into_iter().collect();
-        self
+        self.change_start_settings(|settings| {
+            settings.route_bind_relay_timeouts = timeouts.into_iter().collect();
+        })
     }
 
     /// Resolve the route.bind relay budget for a specific target module id.
@@ -602,10 +602,12 @@ impl ControlHandler {
     /// fallback. Exposed so config-aware callers (bootstrap, tests) can audit
     /// the same resolution `handle_route_open` will use.
     pub fn route_bind_relay_timeout_for(&self, module_id: &str) -> Duration {
-        self.route_bind_relay_timeouts
+        let settings = self.start_settings.get();
+        settings
+            .route_bind_relay_timeouts
             .get(module_id)
             .copied()
-            .unwrap_or(self.route_bind_relay_timeout)
+            .unwrap_or(settings.route_bind_relay_timeout)
     }
 
     /// Override the per-module bind-relay breaker policy.
@@ -1745,8 +1747,10 @@ impl ControlHandler {
         }
 
         if admission_facts.is_some() {
+            let settings = self.start_settings.get();
             let carrier_matches = caller_module_id.is_some()
-                && self.admission_facts_carrier_module_id.as_deref() == caller_module_id.as_deref();
+                && settings.admission_facts_carrier_module_id.as_deref()
+                    == caller_module_id.as_deref();
             if !carrier_matches {
                 return Ok(vec![self.route_open_refusal_frame(
                     ctx,
@@ -1759,7 +1763,7 @@ impl ControlHandler {
                 )?]);
             }
 
-            let target_allowed = self
+            let target_allowed = settings
                 .admission_facts_targets
                 .as_ref()
                 .is_some_and(|targets| targets.iter().any(|id| id == &target_module_id));

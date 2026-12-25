@@ -326,6 +326,7 @@ pub(super) async fn finish_reload_child(
             defer_config_spawn(spec, runtime, snapshot, RespawnKind::Reload, &failure)?;
             return Err(SuperviseError::ConfigDeliveryDeferred {
                 module_id: spec.module_id.clone(),
+                reason: "the approval changed during the start".into(),
             });
         }
         Err(err) => {

@@ -121,6 +121,8 @@ The Message Bus adds no commands of its own. These commands of `ck` belong to it
 
 **`ck health ckbus` says "Message bus is down."** The server may still be starting, or the Credential Vault isn't available. Check `ck health nats-server` and `ck health claustrum`. If both are fine and the bus is still down after a minute, read `ck module logs ckbus`.
 
+**"Not connected to your main computer."** `ck health ckbus` and `ck hub status` say this while the hub can't be reached, and `ck hub status` names the computer. The bus on this computer works, so its status stays `ok`. If the sentence says that this computer is signed out, run `ck account login`: without your account, it only reaches computers on the same network. Otherwise turn the hub computer on and check its internet connection. This computer connects by itself within a few minutes.
+
 **`ck health nats-server` says "A leaf is not connected".** "Leaf" means the connection from this computer to the hub, and it is down. Modules on this computer still exchange messages. Check that the hub computer is on, then run `ck hub status`.
 
 **`ck health nats-hub` says "Another program uses port …, which the message hub needs."** You don't have to do anything. The hub looks again for 15 seconds and then moves to two other ports by itself. Your other computers find it there. If the message stays for more than a few minutes, read `ck module logs ckbus`.

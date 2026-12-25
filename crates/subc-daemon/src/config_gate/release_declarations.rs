@@ -11,7 +11,7 @@ use crate::spawn_authority::SpawnAuthorityRecord;
 
 /// Record the declarations that the marked release `spawn` got, once, when
 /// they differ from those of the release before it.
-pub(super) fn record(state: &mut OwnerState, spawn: &SpawnAuthorityRecord) -> Result<()> {
+pub(super) fn record(state: &mut OwnerGuard<'_>, spawn: &SpawnAuthorityRecord) -> Result<()> {
     if state.store.loaded_admission_state().0 != StoreState::Stamped {
         return Ok(());
     }
@@ -19,13 +19,16 @@ pub(super) fn record(state: &mut OwnerState, spawn: &SpawnAuthorityRecord) -> Re
         return Ok(());
     };
     let module = spawn.module_id();
-    let body = state.store.body()?;
-    let mut records = body.releases.clone();
-    let releases = records.modules.entry(module.to_owned()).or_default();
-    if releases.declarations == declared.digests {
+    let body = state.checked_body()?;
+    let recorded = body.releases.modules.get(module);
+    if recorded.is_some_and(|releases| releases.declarations == declared.digests)
+        || recorded.is_none() && declared.digests.is_empty()
+    {
         spawn.note_declarations_recorded();
         return Ok(());
     }
+    let mut records = body.releases.clone();
+    let releases = records.modules.entry(module.to_owned()).or_default();
     releases.declarations = declared.digests;
     let mut changeset = Changeset::new();
     changeset.launch_manifests.insert(

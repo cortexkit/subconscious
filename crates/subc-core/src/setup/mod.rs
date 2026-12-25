@@ -17,6 +17,9 @@ mod bus_monitoring;
 pub mod callosum;
 mod ckni;
 mod cli_faces;
+mod comeback;
+#[doc(hidden)]
+pub use comeback::StillDown;
 mod components;
 mod config;
 mod conversion;
@@ -207,6 +210,8 @@ pub use upgrade_executor::{
     execute_upgrade, RollbackDecision, UpgradeEvidence, UpgradeExecutionBackend,
     UpgradeExecutionFailure, UpgradeExecutionReport,
 };
+#[doc(hidden)]
+pub use upgrade_verification::destination_inode;
 pub mod app_protection;
 pub mod left_over;
 pub mod operator_prompt;
@@ -322,6 +327,11 @@ impl bus::BusControl for SystemBusControl {
             live,
             healthy: matches!(health["status"].as_str(), Some("ok" | "healthy")),
         }))
+    }
+
+    fn full_status(&mut self, module: &str) -> Option<serde_json::Value> {
+        let output = self.run(&["--json", "module", "status", module]).ok()?;
+        Self::json(output).ok()
     }
 
     fn provenance(&mut self, module: &str) -> Result<Option<u32>, String> {

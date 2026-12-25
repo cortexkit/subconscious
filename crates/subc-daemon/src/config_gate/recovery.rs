@@ -62,7 +62,7 @@ impl RuntimeOwner {
     }
     pub(crate) fn pending_authority_exit(&self) -> Result<Option<u64>> {
         let mut state = self.lock()?;
-        if state.authority_exit.is_some() && state.store_read(ConfigStore::delivery_ready).is_ok() {
+        if state.authority_exit.is_some() && state.check_delivery_ready().is_ok() {
             Ok(state.authority_exit)
         } else {
             Ok(None)
@@ -88,7 +88,7 @@ impl RuntimeOwner {
     /// along with the other configuration views before the owner is released.
     pub(crate) fn check_recovery(&self) -> Result<bool> {
         let mut state = self.lock()?;
-        let _ = state.store_read(ConfigStore::check);
+        let _ = state.store_read(ConfigStore::check_recent);
         Ok(Published::control_recovery(
             &state.store,
             state.recovery_exit_hold,
@@ -97,9 +97,11 @@ impl RuntimeOwner {
 
     pub(crate) fn poll_store_integrity(&self) -> Result<()> {
         crate::forwarding::assert_forwarding_unlocked("the configuration owner's state");
+        let turn = self.turn();
         let mut state = self.inner.lock().map_err(|_| {
             GateError::new("config_unavailable", "configuration owner lock is poisoned")
         })?;
+        drop(turn);
         let before = store_witness(&state.store);
         state.store.poll_integrity();
         if store_witness(&state.store) != before {
@@ -174,11 +176,11 @@ impl RuntimeOwner {
             .find(|entry| entry.module_id == module)
         {
             state
-                .reconciled_entries
+                .reconciled_entries_mut()
                 .insert(module.to_owned(), entry.clone())
                 != Some(entry)
         } else {
-            state.reconciled_entries.remove(module).is_some()
+            state.reconciled_entries_mut().remove(module).is_some()
         };
         drop(state);
         if changed {
@@ -385,7 +387,7 @@ pub(super) fn active_view(
 
 pub(super) fn changed_file_views(
     owner: &RuntimeOwner,
-    state: &mut OwnerState,
+    state: &OwnerState,
     current: &CapturedConfiguration,
 ) -> Vec<ConnectionId> {
     let connections: Vec<_> = state
@@ -397,15 +399,7 @@ pub(super) fn changed_file_views(
         .into_iter()
         .filter_map(|(module, connection)| {
             let next = &current.modules.get(&module)?.view;
-            let old = owner
-                .module_get_locked(
-                    state,
-                    connection,
-                    &module,
-                    subc_protocol::config::ConfigGetRequest::new(),
-                    false,
-                )
-                .ok();
+            let old = owner.loaded_module_get(state, connection, &module).ok();
             let old = old.and_then(|reply| reply.active.or(reply.pending));
             (old.is_none_or(|old| old.layers != next.layers)).then_some(connection)
         })

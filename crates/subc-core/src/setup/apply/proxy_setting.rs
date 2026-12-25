@@ -149,7 +149,7 @@ impl SetupBackend {
             Ok(()) => {
                 let control = self.module_control.clone();
                 let question = question(&proxy.address);
-                match control.map(|control| control.approve_files(Some(&question))) {
+                match control.map(|control| control.approve_files(Some(&question), &[])) {
                     None => Some("Nobody could be asked about the proxy.".into()),
                     Some(Approval::Refused(reason)) => Some(reason),
                     Some(Approval::Waits) => {

@@ -6,7 +6,8 @@ pub(super) fn prepare(
     state: &mut OwnerState,
     id: u64,
 ) -> Result<(CapturedConfiguration, GateSnapshot)> {
-    let mut target = GateSnapshot::from_store(&state.store.rollback_configuration(id)?)?;
+    let configuration = state.store.rollback_configuration(id)?;
+    let mut target = GateSnapshot::from_store(&configuration)?;
     // A rollback restores user-level settings only; project layers stay as they are.
     target.inputs.retain(|key, _| !key.is_project());
     target.strip_daemon_authority();

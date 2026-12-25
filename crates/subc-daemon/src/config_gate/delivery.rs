@@ -15,6 +15,31 @@ mod projects;
 
 pub(crate) const CONFIG_LIVE_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CONFIG_WARMUP_SLACK: Duration = Duration::from_secs(10);
+/// A module may declare its settings long after its start: a vault on a server
+/// waits for a person to type its password. From then on it has at least this
+/// long, because the health probe that must follow can be half a minute away.
+pub(crate) const CONFIG_LATE_DECLARATION: Duration = Duration::from_secs(60);
+
+/// What the module gave as its reasons, short enough for one line. The text is
+/// the module's own, so it's marked as such.
+fn refusal_text(request: &ConfigAppliedRequest) -> String {
+    const LONGEST: usize = 200;
+    let mut reasons: String = request
+        .reasons
+        .join("; ")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(LONGEST + 1)
+        .collect();
+    if reasons.chars().count() > LONGEST {
+        reasons.pop();
+        reasons.push('…');
+    }
+    match reasons.trim() {
+        "" => "it refused them without a reason".into(),
+        reasons => format!("it refused them, saying \"{reasons}\""),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn allocate_spawn(
@@ -279,6 +304,8 @@ pub(super) struct DeliveryState {
     unregistered_children: HashMap<(String, bool), DeliverySpawn>,
     recoveries: Vec<(ConnectionId, String, AppliedDisposition)>,
     exited: HashMap<String, ExitedDelivery>,
+    /// Why each module didn't take its settings the last time, for a person.
+    failures: HashMap<String, String>,
     // Transport cleanup may precede the process-exit observation. Retain the
     // last active child's assigned generation, not an unattempted deferred one.
     last_target_attempt: HashMap<String, (u64, u64)>,
@@ -286,10 +313,7 @@ pub(super) struct DeliveryState {
     /// the first-party mark. Unlike the rest of this state it survives
     /// `reset_for_authority_exit`, so a committed unstamp still finds the
     /// spawns whose marks must be lowered.
-    mark_records: Vec<(
-        std::sync::Weak<crate::spawn_authority::SpawnAuthorityRecord>,
-        MarkAdmission,
-    )>,
+    mark_records: MarkRecords,
 }
 
 // A resume is tracked under the forwarding lock, before the authority record
@@ -298,6 +322,128 @@ pub(super) struct DeliveryState {
 pub(super) enum MarkAdmission {
     Unstamped,
     Stamped(Option<std::sync::Arc<super::admission::AdmittedProgram>>),
+}
+
+/// The delivery records that no published view is made from, so changing them
+/// publishes nothing. A field that such a view starts to read must leave this
+/// struct; tests compare the published views at every release of the owner.
+pub(super) struct DeliveryRecords<'a> {
+    next_attempt: &'a mut u64,
+    attempts: &'a mut HashMap<ConnectionId, Attempt>,
+    projects: &'a mut HashMap<ConnectionId, BTreeMap<String, projects::ProjectSlot>>,
+    healthy_children: &'a mut HashSet<(ConnectionId, u64)>,
+    readiness_observed: &'a mut HashSet<(ConnectionId, u64)>,
+    last_target_attempt: &'a mut HashMap<String, (u64, u64)>,
+    /// Looked through at every release of the owner, whether it publishes or not.
+    mark_records: &'a mut MarkRecords,
+}
+
+type MarkRecords = Vec<(
+    std::sync::Weak<crate::spawn_authority::SpawnAuthorityRecord>,
+    MarkAdmission,
+)>;
+
+impl DeliveryRecords<'_> {
+    fn allocate(
+        &mut self,
+        module: &str,
+        generation: u64,
+        transition: Transition,
+    ) -> Result<Attempt> {
+        allocate_attempt(self.next_attempt, module, generation, transition)
+    }
+
+    pub(super) fn track_mark(&mut self, spawn: &DeliverySpawn) {
+        track_mark(self.mark_records, spawn);
+    }
+}
+
+impl OwnerGuard<'_> {
+    pub(super) fn delivery_records(&mut self) -> DeliveryRecords<'_> {
+        self.owner_and_records().1
+    }
+
+    /// The owner's state to read, beside the records to change.
+    pub(super) fn owner_and_records(&mut self) -> (OwnerView<'_>, DeliveryRecords<'_>) {
+        let OwnerState {
+            store,
+            declarations,
+            delivery,
+            ..
+        } = &mut *self.state;
+        (
+            OwnerView {
+                store,
+                declarations,
+            },
+            DeliveryRecords {
+                next_attempt: &mut delivery.next_attempt,
+                attempts: &mut delivery.attempts,
+                projects: &mut delivery.projects,
+                healthy_children: &mut delivery.healthy_children,
+                readiness_observed: &mut delivery.readiness_observed,
+                last_target_attempt: &mut delivery.last_target_attempt,
+                mark_records: &mut delivery.mark_records,
+            },
+        )
+    }
+}
+
+pub(super) struct OwnerView<'a> {
+    store: &'a ConfigStore,
+    declarations: &'a HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
+}
+
+fn allocate_attempt(
+    next_attempt: &mut u64,
+    module: &str,
+    generation: u64,
+    transition: Transition,
+) -> Result<Attempt> {
+    *next_attempt = next_attempt.checked_add(1).ok_or_else(|| {
+        GateError::new(
+            "delivery_attempt_exhausted",
+            "delivery attempt ids exhausted",
+        )
+    })?;
+    Ok(Attempt {
+        module: module.into(),
+        generation,
+        id: *next_attempt,
+        transition,
+        ready: transition == Transition::Live,
+        acknowledged: false,
+        delivered: false,
+        deadline: None,
+        catchup: false,
+        write_deadline: None,
+        policy_probe_requested: false,
+        spawn: None,
+        mark_only: false,
+        declaration_fallback: false,
+    })
+}
+
+/// Remember a spawn with an authority record admitted under either mark rule.
+fn track_mark(records: &mut MarkRecords, spawn: &DeliverySpawn) {
+    let Some(record) = spawn
+        .authority
+        .as_ref()
+        .filter(|_| spawn.stamped || spawn.admitted_unstamped)
+    else {
+        return;
+    };
+    if !records
+        .iter()
+        .any(|(known, _)| std::ptr::eq(known.as_ptr(), std::sync::Arc::as_ptr(record)))
+    {
+        let admission = if spawn.admitted_unstamped {
+            MarkAdmission::Unstamped
+        } else {
+            MarkAdmission::Stamped(spawn.program.clone().map(std::sync::Arc::new))
+        };
+        records.push((std::sync::Arc::downgrade(record), admission));
+    }
 }
 
 impl DeliveryState {
@@ -310,28 +456,28 @@ impl DeliveryState {
             ..Self::new(generation)
         };
     }
-    /// Remember a spawn with an authority record admitted under either mark rule.
     pub(super) fn track_mark(&mut self, spawn: &DeliverySpawn) {
-        let Some(record) = spawn
-            .authority
-            .as_ref()
-            .filter(|_| spawn.stamped || spawn.admitted_unstamped)
-        else {
-            return;
-        };
-        if !self
-            .mark_records
-            .iter()
-            .any(|(known, _)| std::ptr::eq(known.as_ptr(), std::sync::Arc::as_ptr(record)))
-        {
-            let admission = if spawn.admitted_unstamped {
-                MarkAdmission::Unstamped
-            } else {
-                MarkAdmission::Stamped(spawn.program.clone().map(std::sync::Arc::new))
-            };
-            self.mark_records
-                .push((std::sync::Arc::downgrade(record), admission));
-        }
+        track_mark(&mut self.mark_records, spawn);
+    }
+    /// Whether `spawn` is the process that is made next in its slot, and no
+    /// earlier exit of the module is waiting for its record.
+    pub(super) fn is_next_spawn(&self, spawn: &DeliverySpawn, active: bool) -> bool {
+        self.unregistered_children
+            .get(&(spawn.module.clone(), active))
+            .is_some_and(|current| current.id == spawn.id)
+            && !self.exited.contains_key(&spawn.module)
+    }
+    pub(super) fn failures(&self) -> &HashMap<String, String> {
+        &self.failures
+    }
+    fn note_failure(&mut self, module: &str, generation: u64, why: &str) {
+        tracing::warn!(
+            module_id = module,
+            generation,
+            reason = why,
+            "the module didn't take its approved settings"
+        );
+        self.failures.insert(module.to_owned(), why.to_owned());
     }
     /// The program that the process on `connection` was started from.
     pub(super) fn program_of(
@@ -458,6 +604,10 @@ pub struct DeliveryProbe {
 impl DeliveryProbe {
     pub(crate) fn connection(&self) -> ConnectionId {
         self.connection
+    }
+    /// Whether settings were on their way to the module at the probe.
+    pub(crate) fn has_attempt(&self) -> bool {
+        self.attempt.is_some()
     }
     pub(crate) fn owns_failure(&self) -> bool {
         self.route_readiness
@@ -602,28 +752,7 @@ impl DeliveryState {
         generation: u64,
         transition: Transition,
     ) -> Result<Attempt> {
-        self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(|| {
-            GateError::new(
-                "delivery_attempt_exhausted",
-                "delivery attempt ids exhausted",
-            )
-        })?;
-        Ok(Attempt {
-            module: module.into(),
-            generation,
-            id: self.next_attempt,
-            transition,
-            ready: transition == Transition::Live,
-            acknowledged: false,
-            delivered: false,
-            deadline: None,
-            catchup: false,
-            write_deadline: None,
-            policy_probe_requested: false,
-            spawn: None,
-            mark_only: false,
-            declaration_fallback: false,
-        })
+        allocate_attempt(&mut self.next_attempt, module, generation, transition)
     }
 }
 
@@ -650,7 +779,7 @@ pub(super) fn visible_reply(
 }
 
 pub(super) fn bind_get(
-    state: &mut OwnerState,
+    state: &mut OwnerGuard<'_>,
     connection: ConnectionId,
     module: &str,
     request: &ConfigGetRequest,
@@ -700,7 +829,10 @@ pub(super) fn bind_get(
             .transpose()?
             .flatten()
         {
-            state.delivery.attempts.insert(connection, attempt);
+            state
+                .delivery_records()
+                .attempts
+                .insert(connection, attempt);
             reply.pending = reply.active.clone();
             if let Some(view) = &mut reply.pending {
                 view.status = ConfigStatus::Pending;
@@ -714,9 +846,10 @@ pub(super) fn bind_get(
             .get(&connection)
             .is_some_and(|bound| bound.module == module && bound.generation == pending.generation);
         if !matches {
-            let mut attempt = state
-                .delivery
-                .allocate(module, pending.generation, transition)?;
+            let mut attempt =
+                state
+                    .delivery_records()
+                    .allocate(module, pending.generation, transition)?;
             if transition.requires_spawn() {
                 attempt.ready = state
                     .delivery
@@ -727,11 +860,18 @@ pub(super) fn bind_get(
                     .children
                     .get(&connection)
                     .filter(|warmup| warmup.generation == pending.generation)
-                    .map(|warmup| warmup.deadline);
+                    .map(|warmup| {
+                        let declared = tokio::time::Instant::now();
+                        warmup.deadline.max(declared + CONFIG_LATE_DECLARATION)
+                    });
             }
-            attempt.ready &= super::route_policy::ready(state, module, pending.generation)?;
+            // The caller has checked the store.
+            attempt.ready &= super::route_policy::ready_loaded(state, module, pending.generation);
             attempt.spawn = state.delivery.children.get(&connection).cloned();
-            state.delivery.attempts.insert(connection, attempt);
+            state
+                .delivery_records()
+                .attempts
+                .insert(connection, attempt);
         }
         pending.attempt = state
             .delivery
@@ -747,13 +887,13 @@ pub(super) fn bind_get(
             if let Some(spawn) = state.delivery.children.get(&connection) {
                 let id = spawn.id;
                 state
-                    .delivery
+                    .delivery_records()
                     .last_target_attempt
                     .insert(module.into(), (id, pending.generation));
             }
         }
     } else {
-        state.delivery.attempts.remove(&connection);
+        state.delivery_records().attempts.remove(&connection);
     }
     if request
         .generation
@@ -768,7 +908,7 @@ pub(super) fn bind_get(
 }
 
 pub(super) fn bind_declaration_fallback(
-    state: &mut OwnerState,
+    state: &mut OwnerGuard<'_>,
     connection: ConnectionId,
     module: &str,
     request: &ConfigGetRequest,
@@ -813,13 +953,17 @@ pub(super) fn bind_declaration_fallback(
         // Serve only the daemon's approved bytes: a module-owned copy could be
         // edited without approval. Re-applying them is connection-local catch-up,
         // never an activation of a generation under the unapproved declaration.
-        let mut attempt = state
-            .delivery
-            .allocate(module, active.generation, Transition::Live)?;
+        let mut attempt =
+            state
+                .delivery_records()
+                .allocate(module, active.generation, Transition::Live)?;
         attempt.catchup = true;
         attempt.declaration_fallback = true;
         attempt.spawn = state.delivery.children.get(&connection).cloned();
-        state.delivery.attempts.insert(connection, attempt);
+        state
+            .delivery_records()
+            .attempts
+            .insert(connection, attempt);
     }
     active.attempt = state
         .delivery
@@ -844,7 +988,7 @@ pub(super) fn bind_declaration_fallback(
 /// unchanged. A refusal or timeout leaves the spawn unmarked and starts no
 /// recovery.
 fn mark_acknowledgement(
-    state: &mut OwnerState,
+    state: &mut OwnerGuard<'_>,
     connection: ConnectionId,
     module: &str,
     generation: u64,
@@ -876,7 +1020,7 @@ fn mark_acknowledgement(
         return Ok(None);
     }
     let mut attempt = state
-        .delivery
+        .delivery_records()
         .allocate(module, generation, Transition::Live)?;
     attempt.catchup = true;
     attempt.mark_only = true;
@@ -898,19 +1042,18 @@ impl RuntimeOwner {
             || bound.policy_probe_requested
             || state.active_declarations.get(&module) != Some(&connection)
             || !state
-                .store
-                .body()?
+                .checked_body()?
                 .generations
                 .get(&generation)
                 .is_some_and(|entry| {
                     super::route_policy::required(&entry.generation.changeset, &module)
                 })
-            || !super::route_policy::ready(&mut state, &module, generation)?
+            || !super::route_policy::ready_loaded(&state, &module, generation)
         {
             return Ok(None);
         }
         state
-            .delivery
+            .delivery_records()
             .attempts
             .get_mut(&connection)
             .unwrap()
@@ -933,7 +1076,7 @@ impl RuntimeOwner {
             && bound.id == attempt
             && !bound.ready
             && state.active_declarations.get(&module) == Some(&connection)
-            && super::route_policy::ready(&mut state, &module, generation)?)
+            && state.route_policy_ready(&module, generation)?)
     }
     pub(crate) fn delivery_health_probe(
         &self,
@@ -958,8 +1101,7 @@ impl RuntimeOwner {
         });
         let route_readiness = match generation {
             Some(generation) if attempt.is_some() => state
-                .store
-                .body()?
+                .checked_body()?
                 .generations
                 .get(&generation)
                 .is_some_and(|entry| {
@@ -1015,10 +1157,11 @@ impl RuntimeOwner {
                 .filter(|bound| !bound.mark_only)
                 .map(|bound| bound.id);
             if !healthy
-                && (!super::route_policy::ready(&mut state, &probe.module, probe.generation)?
+                && (!state.route_policy_ready(&probe.module, probe.generation)?
                     || !state
                         .store
-                        .body()?
+                        .loaded_admission_state()
+                        .1
                         .generations
                         .get(&probe.generation)
                         .is_some_and(|entry| {
@@ -1064,8 +1207,8 @@ impl RuntimeOwner {
 
     pub(crate) fn pending_config_restarts(&self) -> Result<Vec<(String, u64)>> {
         let mut state = self.lock()?;
-        state.store_read(ConfigStore::delivery_ready)?;
-        let body = state.checked_body()?;
+        state.check_delivery_ready()?;
+        let body = state.store.loaded_admission_state().1;
         body.versions
             .iter()
             .filter(|(tuple, _)| tuple.project.is_none())
@@ -1091,7 +1234,7 @@ impl RuntimeOwner {
         spawn: Option<&DeliverySpawn>,
     ) -> Result<Option<u64>> {
         let mut state = self.lock()?;
-        state.store.delivery_ready()?;
+        state.check_delivery_ready()?;
         Self::requires_fresher_spawn_loaded(&state, module, spawn)
     }
 
@@ -1128,8 +1271,7 @@ impl RuntimeOwner {
     pub(crate) fn delivery_child_exited(&self, spawn: &DeliverySpawn) -> Result<()> {
         let mut state = self.lock()?;
         let pending = state
-            .store
-            .body()?
+            .checked_body()?
             .versions
             .iter()
             .find(|(tuple, _)| tuple.module == spawn.module && tuple.project.is_none())
@@ -1219,6 +1361,11 @@ impl RuntimeOwner {
         }
         if versions.pending == Some(exited.generation) {
             state.restore_route_policy(&exited.module, exited.generation);
+            state.delivery.note_failure(
+                &exited.module,
+                exited.generation,
+                "it ended before it had taken them",
+            );
             let result = state
                 .store
                 .record_delivery(&tuple, exited.generation, false);
@@ -1231,7 +1378,11 @@ impl RuntimeOwner {
                 attempt.module != exited.module || attempt.generation != exited.generation
             });
         }
-        Ok(versions.active.is_none())
+        // Without a hold, the exit is a failed start like any other one.
+        Ok(versions.active.is_none()
+            && super::admission::AdmissionCache::from_state(&state)
+                .spawn_generation(&exited.module)
+                .is_err_and(|error| error.code != "config_delivery_deferred"))
     }
 
     #[cfg(all(test, unix))]
@@ -1299,36 +1450,6 @@ impl RuntimeOwner {
         drained
     }
 
-    /// The full authority check and reservation ran on a blocking worker while
-    /// the caller owned the module gate. Recheck only that exact witness here;
-    /// contention asks the async caller to wait off the runtime thread.
-    pub(crate) fn delivery_launch_current(
-        &self,
-        spawn: &DeliverySpawn,
-        active: bool,
-    ) -> Result<Option<bool>> {
-        let state = match self.inner.try_lock() {
-            Ok(state) => state,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(_) => {
-                return Err(GateError::new(
-                    "config_unavailable",
-                    "configuration owner lock is poisoned",
-                ))
-            }
-        };
-        Ok(Some(
-            super::admission::AdmissionCache::from_state(&state)
-                .spawn_generation(&spawn.module)
-                .is_ok_and(|generation| generation == spawn.generation)
-                && state
-                    .delivery
-                    .unregistered_children
-                    .get(&(spawn.module.clone(), active))
-                    .is_some_and(|current| current.id == spawn.id)
-                && !state.delivery.exited.contains_key(&spawn.module),
-        ))
-    }
     #[cfg(test)]
     pub(crate) fn pause_spawn_preflight_for_test(&self) {
         let hook = self.spawn_preflight_hook.lock().unwrap().take();
@@ -1361,6 +1482,7 @@ impl RuntimeOwner {
         self.lock().unwrap().delivery.unregistered_children.len()
     }
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn delivery_spawned_for_admission_in_slot(
         &self,
         module: &str,
@@ -1371,22 +1493,38 @@ impl RuntimeOwner {
         active: bool,
         authority: Option<std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>>,
     ) -> Result<Option<DeliverySpawn>> {
-        let mut state = OwnerGuard::new(
-            self.inner.try_lock().map_err(|error| {
-                if matches!(error, std::sync::TryLockError::Poisoned(_)) {
-                    return GateError::new("config_unavailable", "configuration owner is poisoned");
-                }
-                GateError::new(
-                    "config_delivery_deferred",
-                    "configuration publication is busy",
-                )
-            })?,
-            self,
-        );
-        state.store.check()?;
+        self.delivery_spawned_for_start(
+            module, admission, at, register, health, active, authority, false,
+        )
+    }
+
+    /// `wait` is for a thread that may block: the start then waits for the owner.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn delivery_spawned_for_start(
+        &self,
+        module: &str,
+        admission: &super::admission::SpawnAdmission,
+        at: tokio::time::Instant,
+        register: Duration,
+        health: Duration,
+        active: bool,
+        authority: Option<std::sync::Arc<crate::spawn_authority::SpawnAuthorityRecord>>,
+        wait: bool,
+    ) -> Result<Option<DeliverySpawn>> {
+        let mut state = self.lock_for_start(wait)?;
+        // The start checked the whole store before it read the program.
+        state.store_read(ConfigStore::check_recent)?;
         let (store, _) = state.store.loaded_admission_state();
         let stamped = admission.gated() && store == StoreState::Stamped;
         let admitted_unstamped = store == StoreState::Unstamped;
+        // In the same step as the start, so that each start gets one delivery.
+        if stamped && state.store_update(|store| store.deliver_again(module))? {
+            tracing::info!(
+                module_id = module,
+                generation = admission.generation(),
+                "the module gets its approved settings once more, because it has no others"
+            );
+        }
         let spawn = allocate_spawn(
             &mut state.delivery,
             module,
@@ -1547,7 +1685,7 @@ impl RuntimeOwner {
     ) -> Result<()> {
         if let Some(bound) = self
             .lock()?
-            .delivery
+            .delivery_records()
             .attempt_for_mut(connection, project)
             .filter(|bound| {
                 bound.generation == generation && bound.id == attempt && !bound.delivered
@@ -1630,7 +1768,7 @@ impl RuntimeOwner {
             .filter(|bound| bound.module == spawn.module && bound.generation == spawn.generation)
         {
             if bound.transition.requires_spawn() {
-                bound.deadline = Some(spawn.deadline);
+                bound.deadline = bound.deadline.max(Some(spawn.deadline));
             }
         }
         Ok(())
@@ -1773,13 +1911,13 @@ impl RuntimeOwner {
                 .is_some_and(|warmup| warmup.generation == generation);
             if started_for_generation {
                 state
-                    .delivery
+                    .delivery_records()
                     .healthy_children
                     .insert((connection, generation));
             }
-            let policy_ready = super::route_policy::ready(&mut state, module, generation)?;
-            let Some(bound) = state
-                .delivery
+            let policy_ready = state.route_policy_ready(module, generation)?;
+            let records = state.delivery_records();
+            let Some(bound) = records
                 .attempts
                 .get_mut(&connection)
                 .filter(|bound| bound.module == module && bound.generation == generation)
@@ -1792,10 +1930,7 @@ impl RuntimeOwner {
             bound.ready = policy_ready;
             let acknowledged = bound.ready && bound.acknowledged;
             let id = bound.id;
-            state
-                .delivery
-                .readiness_observed
-                .insert((connection, generation));
+            records.readiness_observed.insert((connection, generation));
             acknowledged.then_some(id)
         };
         attempt
@@ -1971,7 +2106,7 @@ impl RuntimeOwner {
     ) -> Result<bool> {
         let mut state = self.lock()?;
         let bound = state
-            .delivery
+            .delivery_records()
             .attempts
             .get_mut(&connection)
             .filter(|bound| bound.generation == generation && bound.id == attempt)
@@ -2000,6 +2135,9 @@ impl RuntimeOwner {
         request: ConfigAppliedRequest,
         timed_out: bool,
     ) -> Result<AppliedDisposition> {
+        // The module's time counts until its answer is here, not until the owner
+        // is free to look at it.
+        let answered = tokio::time::Instant::now();
         let mut state = self.lock()?;
         if !state
             .declarations
@@ -2050,10 +2188,8 @@ impl RuntimeOwner {
             .find(|(key, _)| key == &tuple)
             .map(|(_, versions)| versions.clone())
             .unwrap_or_default();
-        let ack = request.result.is_ack()
-            && !bound
-                .deadline
-                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline);
+        let ack =
+            request.result.is_ack() && !bound.deadline.is_some_and(|deadline| answered >= deadline);
         if bound.declaration_fallback {
             let declaration = &state.declarations[&connection].1;
             if versions.active != Some(bound.generation)
@@ -2148,6 +2284,12 @@ impl RuntimeOwner {
         }
         if !ack {
             state.restore_route_policy(module, bound.generation);
+            let why = if request.result.is_ack() || timed_out {
+                "it didn't confirm them in time".to_owned()
+            } else {
+                refusal_text(&request)
+            };
+            state.delivery.note_failure(module, bound.generation, &why);
         }
         let result = state.store.record_delivery(&tuple, bound.generation, ack);
         if self.project_capture_enabled {

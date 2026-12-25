@@ -239,7 +239,8 @@ it does not invent PID, uptime or build fields from other sources.
 
 ```text
 {computers:[{name:string, fingerprint:string, this_computer:boolean,
-             state:string, hub_id:string|null, entorhinal_state:string|null}],
+             state:string, message?:string, hub_id:string|null,
+             entorhinal_state:string|null}],
  new_hub_id:string|null, hub_fingerprint?:string}
 ```
 
@@ -257,6 +258,9 @@ are blocked and need operator attention, or `backfill_incomplete` when the
 local registry copy has not caught up.
 `join_pending` means the computer is waiting to join a fleet. The
 `entorhinal_state` field is null if no answer was read.
+`message` (since `ck` 0.25.40) is a finished sentence for a person that says why
+this computer isn't connected to its hub. Only the local computer's row can have
+it, with the state `unknown`, and only when the Message Bus gave the reason.
 
 | `state` | Meaning |
 | --- | --- |
@@ -1331,7 +1335,9 @@ service shows "Verify it's you", and it isn't told about a window.
 
 The update is a process of its own that belongs to nobody. It writes each line to
 `updates/<run id>.jsonl` in the installation folder, readable only by its owner,
-and flushes it. `--stream` only prints that file. The update goes on when the app
+and flushes it. The first line is on the disk before anything changes. A file
+that is empty or can't be read, as after a power loss, is that of a run that was
+cut off, and its name says when it began. `--stream` only prints that file. The update goes on when the app
 closes, when `--stream` is ended, when the service restarts, and when it replaces
 `ck` itself. There is one update at a time on a computer, also when it runs in a
 terminal or in the full-screen `ck`; every one of them writes such a file. The
@@ -1350,12 +1356,12 @@ codes and phases can come later; ignore what you don't know.
 | `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
-| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
-| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. |
-| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. |
+| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
+| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
-| `error` | Can have `detail`, as described above. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+| `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
@@ -1662,6 +1668,7 @@ prints one object to stdout once the command has been accepted:
         needs_approval?:[object]}|null,
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
+ not_running?:[{module_id:string, name:string, sentence:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -1687,6 +1694,15 @@ which stays out itself. With `--dry-run`, the list says what would happen, as fa
 as the signed release list tells: nothing is downloaded yet, so a file can still
 turn out differently. After an upgrade it says what happened. The member is
 absent when there is no such module, and for `--check`.
+
+`not_running` names modules that didn't run before the update and don't after it
+either, for example because this computer lacks something they need. The update
+installs their new version and starts it, and if the trouble is still there, it
+goes on with the next part. The exit status stays 0. A module that runs but
+reports a failure or doesn't answer counts as well. `sentence` is for the person.
+The member is absent when there is no such module, and for `--check` and
+`--dry-run`. A module that ran before the update still has to become healthy, or
+the update fails.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is
@@ -1927,8 +1943,13 @@ confirm it. The next `undo` then concerns the update before it. If the version
 was installed in the meantime, `undo` succeeds with neither member and changes
 nothing.
 
+Once the person has agreed, `undo` runs in a process of its own and goes on when
+the command that started it ends. After Ctrl-C, the command prints nothing to
+stdout and exits 130.
+
 Exit 0 means success (`error:null`); exit 2 means refusal. `none_open`
-means there is no open update to undo or forget; `refused` covers other
+means there is no open update to undo or forget. If CortexKit has already
+deleted the old programs of the newest update, `message` says so. `refused` covers other
 failures, including an interrupted undo. Check `restored` for any paths
 reported before a failure. Neither JSON mode nor a flag bypasses
 confirmation. Prompts and diagnostics stay off stdout. Usage errors are

@@ -697,7 +697,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let waiting = data.join("setup/app-next");
     assert_eq!(fs::read_dir(&waiting).unwrap().count(), 1);
     assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
-    let undo = crate::window::UndoReport::run(None, crate::window::UndoAction::Undo);
+    let undo = crate::window::UndoReport::undo_here(None);
     assert_eq!(undo.exit(), 0, "{}", undo.human());
     assert_eq!(
         undo.human(),

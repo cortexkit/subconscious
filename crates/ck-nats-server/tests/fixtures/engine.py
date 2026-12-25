@@ -55,8 +55,19 @@ for line in sys.stdin:
             next_listener = frame.get("hub_listener")
             if listener is not None:
                 assert listener == next_listener, "wrapper must restart before replacing a listener"
+                if listener["cert_der_b64"] == "still-checking":
+                    send("ready", version="0.1.2", nats_version="2.15.3", patch="reload-signaturecb-1")
             elif next_listener is not None:
                 listener = next_listener
+                if listener["cert_der_b64"] == "still-checking":
+                    send("starting", blocks_read=0)
+                    send("starting", blocks_read=3)
+                    continue
+                if listener["cert_der_b64"] == "nothing-read":
+                    send("starting", blocks_read=0)
+                    # The test sees this request only after the wrapper has read the line above.
+                    send("tls_sign", id=1, message_b64="aGVsbG8", scheme="ed25519")
+                    continue
                 send("ready", version="0.1.2", nats_version="2.15.3", patch="reload-signaturecb-1")
             send("applied", generation=generation)
             if listener is not None:

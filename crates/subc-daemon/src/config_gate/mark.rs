@@ -138,7 +138,7 @@ impl RuntimeOwner {
             return Ok(());
         };
         let mut state = self.lock()?;
-        state.delivery.track_mark(spawn);
+        state.delivery_records().track_mark(spawn);
         record.note_ready();
         evaluate(self, &state, spawn);
         if let Err(error) = release_declarations::record(&mut state, record) {
@@ -165,7 +165,7 @@ impl RuntimeOwner {
             return Ok(());
         }
         let mut state = self.lock()?;
-        state.delivery.track_mark(spawn);
+        state.delivery_records().track_mark(spawn);
         evaluate(self, &state, spawn);
         Ok(())
     }

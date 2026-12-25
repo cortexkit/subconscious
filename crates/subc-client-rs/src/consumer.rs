@@ -7281,7 +7281,7 @@ mod tests {
         let error = ConsumerError::claim(crate::ClaimError::Unavailable);
         assert_eq!(
             error.to_string(),
-            "subc claim failed before connecting: claim authentication failed"
+            "subc claim failed before connecting: claim authentication failed: the module's own connection isn't open"
         );
         assert!(
             matches!(error, ConsumerError::Connect { path, endpoint, .. } if path.as_os_str().is_empty() && endpoint.is_empty())
@@ -7291,11 +7291,19 @@ mod tests {
     #[test]
     fn claim_binding_failure_after_connect_retains_endpoint_and_file() {
         let error = ConsumerError::claim_after_connect(
-            crate::ClaimError::Unavailable,
+            crate::ClaimError::Refused {
+                code: "claim_invalid".into(),
+            },
             Path::new("connection.json"),
             "127.0.0.1:1234".into(),
         );
-        assert_eq!(error.to_string(), "subc claim failed for endpoint 127.0.0.1:1234 from 'connection.json': claim authentication failed");
+        assert_eq!(error.to_string(), "subc claim failed for endpoint 127.0.0.1:1234 from 'connection.json': claim authentication failed: claim_invalid");
+        // What isn't a code word could be anything, also the claim itself.
+        for code in ["Zq3v_secret", "claim invalid", "", &"a".repeat(65)] {
+            let error = crate::ClaimError::Refused { code: code.into() };
+            let text = error.to_string();
+            assert_eq!(text, "claim authentication failed: refused", "{code}");
+        }
         assert!(
             matches!(error, ConsumerError::Connect { path, endpoint, .. } if path == Path::new("connection.json") && endpoint == "127.0.0.1:1234")
         );

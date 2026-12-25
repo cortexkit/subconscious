@@ -181,8 +181,8 @@ jobs:
       # letters that no single old Windows code page knows together. The skipped test
       # compiles C# there itself, which Windows PowerShell can't do. The folder lies in
       # the account's own one, because setup refuses a home that other accounts can open.
-      # Started from Git's shell, like the step before, new files belong to the account
-      # and not to all administrators.
+      # Started from PowerShell and not from Git's shell, new files belong to the
+      # administrators, as with a setup that runs as administrator.
       - name: Set up and undo an update in a folder with other letters
         if: ${{ matrix.platform == 'windows' }}
         shell: pwsh
@@ -196,8 +196,7 @@ jobs:
             @('--lib', '--', 'setup::', '--skip', 'has_no_console_window'),
             @('--test', 'ck_cli', '--', 'upgrade_undo')
           )) {
-            & "$env:ProgramFiles\Git\bin\bash.exe" -c 'cargo test -p subc-core --locked "$@"' bash @tests 2>&1 |
-              Tee-Object -FilePath $log
+            & cargo test -p subc-core --locked @tests 2>&1 | Tee-Object -FilePath $log
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not (Select-String -Path $log -Pattern 'test result: ok\. [1-9][0-9]* passed;')) {
               throw "These tests did not run: $tests"

@@ -1759,6 +1759,45 @@ after later approvals and without an open settings page, and makes no card from
 that user or workspace file before it succeeded. A project's own file, which gets
 no card, isn't written later.
 
+**Modules that don't run.** Only the module itself can check its settings, in
+`config.review`. A capture plan therefore leaves out the changed files of a module
+that isn't running, its user file and its files in projects and workspaces, and
+goes on with the rest. `view.waiting_modules` names each such module:
+
+```json
+"waiting_modules": [{"module_id": "occipital", "name": "Chat Views", "state": "off",
+  "files": ["/home/example/.config/cortexkit/occipital.jsonc"],
+  "message": "Chat Views is off, so its changed settings wait until it runs again."}]
+```
+
+- `state` is `off`, `stopped`, `failed`, `starting`, or `not_running` where the
+  service doesn't know more. More can follow, so show `message`.
+- Applying the plan changes nothing about these files. The content approved last
+  stays in force, also if the module starts before the plan is applied. The change
+  keeps waiting, and the next plan has it once the module runs.
+- If nothing else changed, the view has `"nothing_to_approve": true`. The service
+  then keeps no plan: `config.apply` of its digest answers `plan_unknown` and asks
+  nobody.
+- A module that runs and refuses the change, answers too late or gives an answer
+  that can't be used still stops the whole plan, with `module_review_refused`,
+  `config_review_timeout`, `module_review_invalid` or `module_review_unavailable`.
+- The cards that the service files itself leave out the same files: the change of a
+  module that doesn't run gets one when the module runs again.
+- Only the plan of changed files, a `config.plan` without `edits`, can have
+  `waiting_modules`. An edit plan never has it: it holds the change that was asked
+  for and nothing about other modules' files.
+- Edit plans and the plans of `config.stamp` and `config.rollback` leave nothing
+  out. They fail with `module_review_unavailable` if they need a module that
+  doesn't run.
+- The plan of `config.unstamp` asks no module. Without Settings protection the
+  files count as they are, so a module that is off, or that would refuse its file,
+  can't keep protection on. A file that isn't valid JSON still stops the plan, with
+  the file's path.
+
+Both members are for display and outside the digest, and an older service has
+neither. Samples are `plan-waiting-module.json` and `plan-nothing-to-approve.json`
+in [`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md).
+
 **What an edit plan shows.** A client that reviews an edit plan can rely on
 these members of `plan.changeset`. They are inside the digest. The samples in
 `vectors/config-settings-v1/` show user (`plan-edit.json`), workspace
@@ -2363,10 +2402,12 @@ the message starts with `<reason>: `. A missing install still answers
 | The in-memory file cannot be created, sealed or executed, or the launch handoff fails. Before Linux 6.5, the handoff also fails when the local socket's accept loop does not answer within 3 seconds, because the app could then not be recognised. | `memfd_exec_denied` |
 
 A local socket peer is a candidate only if its socket peer PID matches a
-pending or live app launch entry. Both `connection.describe` and eligible
-`route.bind` calls check the same conditions afresh. Each call waits briefly
-for a pending launch to finish so an app that connects immediately can be
-recognised.
+pending or live app launch entry. Every use of the mark checks the same
+conditions afresh, not only `connection.describe` and eligible `route.bind`
+calls: `app.confirm` before its question and again after the answer, a review
+answer, a settings approval, an operator shortcut, and the name in a question.
+Each check waits briefly for a pending launch to finish so an app that connects
+immediately can be recognised.
 
 | Stamp condition (in order) | Reason when it fails |
 | --- | --- |

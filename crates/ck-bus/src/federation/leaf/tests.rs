@@ -4,7 +4,7 @@
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -15,6 +15,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use nkeys::KeyPair;
 use serde_json::{json, Value};
 use subc_client_rs::{HandlerOutcome, ModuleHandler, RequestCtx};
+use subc_control::HubUnreachableReason;
 use subc_protocol::{
     manifest::ModuleManifest,
     session::{HealthReport, HealthStatus},
@@ -27,8 +28,8 @@ use super::{
     handler::{admitted, advertise, LeafHandler},
     hub::{Candidate, HubView},
     seams::{
-        AlwaysQuiet, Callosum, FederationAccounts, LeafLinks, LocalHub, LocalHubIdentity,
-        NoLocalHub, OutboundQuiet, PeerIssuer,
+        AlwaysQuiet, BridgeRefusal, Callosum, FederationAccounts, LeafLinks, LocalHub,
+        LocalHubIdentity, NoLocalHub, OutboundQuiet, PeerIssuer,
     },
     sign_code,
 };
@@ -73,6 +74,7 @@ struct FakeCallosum {
     watch_up: AtomicBool,
     reads: AtomicUsize,
     bridges: Mutex<Vec<String>>,
+    /// A refusal's text is also the reason word it carries.
     bridge_results: Mutex<VecDeque<Result<u16, &'static str>>>,
 }
 
@@ -97,14 +99,17 @@ impl Callosum for FakeCallosum {
         Ok(br#"{"hub":null}"#.to_vec())
     }
 
-    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, String> {
+    async fn leaf_bridge_open(&self, fingerprint: &str) -> Result<u16, BridgeRefusal> {
         self.bridges.lock().unwrap().push(fingerprint.to_string());
         self.bridge_results
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or(Ok(49152))
-            .map_err(str::to_string)
+            .map_err(|text| BridgeRefusal {
+                reason: HubUnreachableReason::read(Some(&json!({ "reason": text }))),
+                message: text.to_string(),
+            })
     }
 }
 
@@ -325,7 +330,10 @@ struct Fixture {
     links: Arc<FakeLinks>,
     module_credentials: Arc<ModuleCredentials>,
     t0: Instant,
+    /// The hub's clock.
     clock: Arc<AtomicI64>,
+    /// The seconds since this computer started, sleep included.
+    uptime: Arc<AtomicU64>,
     store_dir: tempfile::TempDir,
 }
 
@@ -397,8 +405,11 @@ impl Fixture {
             link_poll: Duration::ZERO,
             ..Timing::default()
         };
-        let area_clock = clock.clone();
-        let area = LeafArea::with_clock(deps, timing, move || area_clock.load(Ordering::SeqCst));
+        let uptime = Arc::new(AtomicU64::new(0));
+        let area_uptime = uptime.clone();
+        let area = LeafArea::with_uptime(deps, timing, move || {
+            Duration::from_secs(area_uptime.load(Ordering::SeqCst))
+        });
         module_credentials.area.set(Arc::downgrade(&area)).unwrap();
         Self {
             area,
@@ -409,6 +420,7 @@ impl Fixture {
             module_credentials,
             t0: Instant::now(),
             clock,
+            uptime,
             store_dir,
         }
     }
@@ -416,6 +428,7 @@ impl Fixture {
     async fn at(&self, seconds: u64) {
         self.clock
             .store(WALL_START + seconds as i64, Ordering::SeqCst);
+        self.uptime.store(seconds, Ordering::SeqCst);
         self.connect().await;
         self.area.step(self.t0 + Duration::from_secs(seconds)).await;
     }
@@ -491,24 +504,209 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn wall_clock_jump_refuses_leaf_signature_and_renews_without_monotonic_advance() {
+async fn sleep_refuses_leaf_signature_and_renews_without_a_timer_running() {
     let fixture = Fixture::new();
     fixture.area.apply_hub(peer(&[("10.0.0.1", 7422)]));
     fixture.at(0).await;
     let first = fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
 
-    fixture
-        .clock
-        .store(WALL_START + JWT_LIFE - 60, Ordering::SeqCst);
+    // Timers stand still while the computer sleeps.
+    fixture.uptime.store(JWT_LIFE as u64 - 60, Ordering::SeqCst);
     let refused = fixture.area.sign(&name(&fixture), NONCE).await.unwrap_err();
     assert_eq!(refused.code, sign_code::NO_CREDENTIAL);
-    fixture
-        .clock
-        .store(WALL_START + JWT_LIFE + 1, Ordering::SeqCst);
+    fixture.uptime.store(JWT_LIFE as u64 + 1, Ordering::SeqCst);
     fixture.area.step(fixture.t0).await;
     let renewed = fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
     assert_ne!(first["jwt"], renewed["jwt"]);
     assert_eq!(fixture.issuer.calls.lock().unwrap().len(), 2);
+}
+
+/// This computer's clock is never asked, so a JWT whose times lie hours before or after it
+/// is used and renewed as usual.
+#[tokio::test]
+async fn a_hub_whose_clock_is_hours_off_gets_the_usual_renewals() {
+    for hours in [-30, 30] {
+        let fixture = Fixture::new();
+        let hub_time = unix_now() + hours * 3_600;
+        fixture.area.apply_hub(peer(&[]));
+        fixture.clock.store(hub_time, Ordering::SeqCst);
+        fixture.area.step(fixture.t0).await;
+        fixture.area.sign(&name(&fixture), NONCE).await.unwrap();
+        let mut issued = Vec::new();
+        for second in [1, HALF_LIFE - 1, HALF_LIFE, HALF_LIFE + 1] {
+            fixture
+                .clock
+                .store(hub_time + second as i64, Ordering::SeqCst);
+            fixture.uptime.store(second, Ordering::SeqCst);
+            fixture
+                .area
+                .step(fixture.t0 + Duration::from_secs(second))
+                .await;
+            issued.push(fixture.issuer.calls.lock().unwrap().len());
+        }
+        assert_eq!(issued, [1, 1, 2, 2], "{hours} hours");
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The hub's clock was set, so it takes no JWT from before. The bridges open, but no link
+/// comes up on them.
+#[tokio::test]
+async fn a_hub_that_lets_the_bridge_in_but_not_the_link_is_asked_for_a_new_jwt() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Ok(NEW_PORT), Ok(NEW_PORT + 1), Ok(NEW_PORT + 2)]);
+    // The first new bridge says nothing: the old link may just have broken.
+    fixture.at(3_600).await;
+    fixture.at(3_610).await;
+    assert_eq!((fixture.bridges(), calls()), (2, 1));
+    fixture.at(3_620).await;
+    fixture.at(3_621).await;
+    assert_eq!((fixture.bridges(), calls()), (3, 2));
+    // The new JWT is young, so it isn't replaced again and again.
+    for second in 3_622..3_700 {
+        fixture.at(second).await;
+    }
+    assert_eq!(calls(), 2);
+}
+
+/// A link that was up shows that the hub takes the JWT, so a new bridge after it doesn't
+/// ask for another one.
+#[tokio::test]
+async fn a_new_bridge_after_one_that_had_a_link_keeps_the_jwt() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(3_600).await;
+    fixture.at(3_610).await;
+    assert_eq!(fixture.bridges(), 2);
+    fixture.links.reconnected(NEW_PORT);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    for second in 3_611..3_620 {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+    assert_eq!((fixture.bridges(), calls()), (2, 1));
+}
+
+/// Without a connection to the hub computer the question costs nothing and is asked every
+/// five seconds, so the link comes back soon after the connection, however long it was away.
+#[tokio::test]
+async fn the_bridge_opens_within_five_seconds_after_hours_without_a_connection() {
+    super::area::LOGGED.with_borrow_mut(Vec::clear);
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let mut link = fixture.area.subscribe_link();
+    assert!(*link.borrow_and_update());
+    fixture.links.up.store(false, Ordering::SeqCst);
+    let away = "callosum.leaf_bridge_open on callosum: fed_bridge_unsupported: no session";
+    fixture.next_bridges(&vec![Err(away); 5_000]);
+    let two_hours = 7_200;
+    let mut opens = fixture.bridges();
+    for second in 2..two_hours {
+        fixture.at(second).await;
+    }
+    assert!(!*link.borrow_and_update());
+    opens = fixture.bridges() - opens;
+    assert!((1_400..=1_450).contains(&opens), "{opens} tries");
+    let logged = super::area::LOGGED.with_borrow(|logged| {
+        let failures = |line: &&Value| line["event"] == "ckbus.federation.bridge_unavailable";
+        logged.iter().filter(failures).count()
+    });
+    assert_eq!(logged, 1);
+
+    // The connection is back.
+    fixture.callosum.bridge_results.lock().unwrap().clear();
+    fixture.links.reconnected(49152);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    for second in two_hours..two_hours + 6 {
+        fixture.at(second).await;
+    }
+    assert_eq!(fixture.metric("fed.remote_state"), "connected_via_bridge");
+    assert!(link.has_changed().unwrap() && *link.borrow());
+}
+
+/// Any other failure costs a try over the network, so the wait grows, but not beyond 30
+/// seconds. News about the hub ends it.
+#[tokio::test]
+async fn other_bridge_failures_wait_at_most_thirty_seconds_and_news_ends_the_wait() {
+    let fixture = Fixture::new();
+    fixture.next_bridges(&vec![Err("the relay didn't answer"); 1_000]);
+    fixture.area.apply_hub(peer(&[]));
+    let mut tries = Vec::new();
+    for second in 0..200 {
+        let before = fixture.bridges();
+        fixture.at(second).await;
+        if fixture.bridges() > before {
+            tries.push(second);
+        }
+    }
+    assert_eq!(tries, [0, 1, 3, 7, 15, 31, 61, 91, 121, 151, 181]);
+    fixture.area.apply_hub(peer(&[("10.0.0.2", 7422)]));
+    fixture.at(200).await;
+    assert_eq!(fixture.bridges(), tries.len() + 1);
+}
+
+/// Asking the hub for a JWT needs the network, too, so it waits like a bridge that failed.
+#[tokio::test]
+async fn a_jwt_that_the_hub_does_not_give_is_asked_for_every_thirty_seconds() {
+    let fixture = Fixture::new();
+    *fixture.issuer.failures.lock().unwrap() = 1_000;
+    fixture.area.apply_hub(peer(&[]));
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    let mut tries = Vec::new();
+    for second in 0..130 {
+        let before = calls();
+        fixture.at(second).await;
+        if calls() > before {
+            tries.push(second);
+        }
+    }
+    assert_eq!(tries, [0, 1, 3, 7, 15, 31, 61, 91, 121]);
+}
+
+/// A bridge that opens shows that the hub computer answers again, so a renewal that waits
+/// for it is asked for at once.
+#[tokio::test]
+async fn a_new_bridge_ends_the_wait_for_a_renewal() {
+    let fixture = Fixture::new();
+    fixture.linked(&["ck.a"]).await;
+    let calls = || fixture.issuer.calls.lock().unwrap().len();
+    fixture.links.up.store(false, Ordering::SeqCst);
+    let away = "callosum.leaf_bridge_open on callosum: fed_bridge_unsupported: no session";
+    fixture.next_bridges(&vec![Err(away); 5_000]);
+    *fixture.issuer.failures.lock().unwrap() = 5_000;
+    let renewal_due = 43_200;
+    let mut second = renewal_due;
+    while second < renewal_due + 200 {
+        fixture.at(second).await;
+        second += 1;
+    }
+    // Right after a try that failed, the hub computer comes back. The next one would be due
+    // in 30 seconds.
+    let before = calls();
+    while calls() == before {
+        fixture.at(second).await;
+        second += 1;
+    }
+    fixture.callosum.bridge_results.lock().unwrap().clear();
+    *fixture.issuer.failures.lock().unwrap() = 0;
+    let before = calls();
+    for _ in 0..8 {
+        fixture.at(second).await;
+        second += 1;
+    }
+    assert_eq!(calls(), before + 1);
 }
 
 fn peer(candidates: &[(&str, u16)]) -> HubView {
@@ -1647,6 +1845,151 @@ fn the_watch_is_advertised_as_a_watch() {
         subc_protocol::manifest::ProviderRole::ManagementSurface { operations, .. }
             if operations.iter().any(|op| op.name == "ckbus.leaf_sign")
     )));
+}
+
+/// What a person reads about a bus that itself works.
+async fn summary(fixture: &Fixture) -> Option<String> {
+    let report = LeafHandler::new(Up, fixture.area.clone(), "ckbus".into())
+        .health()
+        .await;
+    assert_eq!(
+        report.status,
+        HealthStatus::Ok,
+        "the bus works without its hub"
+    );
+    report.summary
+}
+
+const SIGNED_OUT: &str = "Not connected to your main computer. This computer is signed out of CortexKit, so it only reaches computers on the same network. To sign in, run ck account login.";
+const PEER_AWAY: &str = "Not connected to your main computer. Projects shared with it don't change here until it can be reached again.";
+
+#[tokio::test]
+async fn a_refused_bridge_says_why_until_the_link_is_back() {
+    let fixture = Fixture::new();
+    fixture.linked(&[]).await;
+    assert_eq!(summary(&fixture).await, None);
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.next_bridges(&[Err("signed_out"), Err("a_later_word"), Err("signed_out")]);
+    fixture.at(2).await;
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(summary(&fixture).await, None, "no bridge was refused yet");
+
+    fixture.at(12).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({
+            "hub": {"id": PIN, "generation": "7"}, "linked": false, "state": "unreachable",
+            "not_connected": {"reason": "signed_out"},
+        })
+    );
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+    // A bus that doesn't work is the worse problem.
+    let failing = LeafHandler::new(Inner, fixture.area.clone(), "ckbus".into())
+        .health()
+        .await;
+    assert_eq!(failing.status, HealthStatus::Failing);
+    assert_eq!(failing.summary, None);
+
+    fixture.at(13).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(PEER_AWAY));
+    fixture.at(15).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+
+    // The next bridge opens. Until it carries the link, only the account is ruled out.
+    fixture.next_bridges(&[Ok(NEW_PORT)]);
+    fixture.at(19).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json()["not_connected"],
+        json!({"reason": "peer_away"})
+    );
+    fixture.links.reconnected(NEW_PORT);
+    fixture.links.up.store(true, Ordering::SeqCst);
+    fixture.at(20).await;
+    assert_eq!(
+        fixture.area.hub_status().to_json(),
+        json!({"hub": {"id": PIN, "generation": "7"}, "linked": true, "state": "ok"})
+    );
+    // The next interruption starts without the reason of the last one.
+    fixture.links.up.store(false, Ordering::SeqCst);
+    fixture.at(21).await;
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    assert_eq!(summary(&fixture).await, None);
+}
+
+/// A restarted bus holds no credential from the hub computer, and gets none while that
+/// computer can't be reached.
+#[tokio::test]
+async fn a_restarted_bus_says_why_without_a_credential_and_forgets_it_with_the_hub() {
+    let store_dir = tempfile::tempdir().unwrap();
+    Store::new(store_dir.path().to_path_buf())
+        .write_last_linked_hub(HUB)
+        .unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    let refuse = || fixture.next_bridges(&[Err("signed_out")]);
+    refuse();
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(fixture.metric("fed.remote_state"), "waiting_credential");
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+
+    fixture.area.apply_hub(HubView::None);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    fixture.area.apply_hub(peer(&[]));
+    assert_eq!(fixture.area.hub_status().state, "unreachable");
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+
+    refuse();
+    fixture.at(1).await;
+    assert_eq!(summary(&fixture).await.as_deref(), Some(SIGNED_OUT));
+    move_to_peer(&fixture);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+}
+
+/// Once the hub computer has issued the credential it can be reached, so the bridge is
+/// opened at once and not after the wait of the refusals before.
+#[tokio::test]
+async fn a_new_credential_ends_the_wait_after_refused_bridges() {
+    let store_dir = tempfile::tempdir().unwrap();
+    Store::new(store_dir.path().to_path_buf())
+        .write_last_linked_hub(HUB)
+        .unwrap();
+    let fixture = Fixture::with_store(Arc::new(NoLocalHub), Arc::new(AlwaysQuiet), store_dir);
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    fixture.next_bridges(&[Err("signed_out"), Err("signed_out")]);
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    fixture.at(1).await;
+    assert_eq!(fixture.bridges(), 2);
+    assert_eq!(fixture.remotes().len(), 0);
+    fixture.at(3).await;
+    assert_eq!(fixture.remotes().len(), 1);
+}
+
+/// A first link that is still being set up is nothing a person has lost.
+#[tokio::test]
+async fn a_first_link_that_is_refused_says_nothing() {
+    let fixture = Fixture::new();
+    *fixture.issuer.failures.lock().unwrap() = 1;
+    fixture.next_bridges(&[Err("signed_out")]);
+    fixture.area.apply_hub(peer(&[]));
+    fixture.at(0).await;
+    assert_eq!(fixture.bridges(), 0, "no bridge before the credential");
+    fixture.at(1).await;
+    assert_eq!(fixture.bridges(), 1);
+    assert_eq!(fixture.area.hub_status().not_connected, None);
+    assert_eq!(summary(&fixture).await, None);
+}
+
+/// A bus without a trouble of its own.
+struct Up;
+
+#[async_trait]
+impl ModuleHandler for Up {
+    async fn handle(&self, _ctx: RequestCtx, _body: Vec<u8>) -> HandlerOutcome {
+        unreachable!()
+    }
 }
 
 struct Inner;

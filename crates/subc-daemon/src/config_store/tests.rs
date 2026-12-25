@@ -260,7 +260,7 @@ fn entry(kind: CommitKind) -> HistoryEntry {
         outcome: "pending".into(),
         tuples: BTreeSet::from([tuple()]),
         project_outcomes: BTreeMap::new(),
-        configuration: snapshot(1, 1),
+        configuration: snapshot(1, 1).into(),
     }
 }
 fn commit(store: &mut ConfigStore, kind: CommitKind) -> u64 {
@@ -961,7 +961,7 @@ fn config_store_history_bounds_protected_versions_pruned_audit_and_rollback() {
         store.rollback_configuration(3),
         StoreErrorCode::GenerationPruned,
     );
-    assert_eq!(store.rollback_configuration(1).unwrap(), snapshot(1, 1));
+    assert_eq!(*store.rollback_configuration(1).unwrap(), snapshot(1, 1));
     let mut restarted = rig.open(false);
     assert!(restarted.body().unwrap().pruned.contains_key(&3));
     assert_eq!(commit(&mut restarted, CommitKind::Rollback), 33);
@@ -1002,10 +1002,12 @@ fn config_store_atomic_owner_only_and_failed_staging_keeps_previous() {
 
 fn byte_limit_entry(kind: CommitKind) -> HistoryEntry {
     let mut entry = entry(kind);
-    entry.configuration.insert(
+    let mut padded = (*entry.configuration).clone();
+    padded.insert(
         "history-padding".into(),
         RecordedValue::new(serde_json::json!("p".repeat(4096))),
     );
+    entry.configuration = padded.into();
     entry
 }
 
@@ -1321,10 +1323,10 @@ fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_author
         commit(&mut store, CommitKind::Unstamp);
         let mut retained: Envelope = serde_json::from_slice(&rig.bytes()).unwrap();
         retained.body.stamped = true;
-        retained.body.approved = snapshot(666, 666);
+        retained.body.approved = snapshot(666, 666).into();
         rig.replace(&serde_json::to_vec(&retained).unwrap());
         assert_eq!(store.status().state, StoreState::Unstamped);
-        assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+        assert_eq!(*store.body().unwrap().approved, snapshot(1, 1));
         rig.replace(b"arbitrary edit");
         assert_eq!(store.status().state, StoreState::Unstamped);
         fs::remove_file(rig.path.join(STORE_FILE)).unwrap();
@@ -1336,7 +1338,7 @@ fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_author
         store
             .commit_generation(entry(CommitKind::Stamp), snapshot(8, 9), snapshot(8, 9), 1)
             .unwrap();
-        assert_eq!(store.body().unwrap().approved, snapshot(8, 9));
+        assert_eq!(*store.body().unwrap().approved, snapshot(8, 9));
         assert_eq!(store.status().revision, if sealed { 3 } else { 1 });
         rig.replace(b"same edit while stamped");
         error_code(store.check(), StoreErrorCode::StoreTampered);
@@ -1408,7 +1410,7 @@ fn config_store_a_keychain_error_refuses_each_use_and_is_not_remembered() {
             }
             assert_eq!(store.loaded_status().state, state);
             rig.key.lock().unwrap().load_error = None;
-            assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+            assert_eq!(store.body().unwrap().approved, snapshot(1, 1).into());
             assert_eq!(tamper_reports(&mut store), 0);
         }
     }
@@ -1448,7 +1450,7 @@ fn config_store_a_failed_read_refuses_one_use_and_changed_bytes_stay_tampering()
                 );
             }
         });
-        assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+        assert_eq!(store.body().unwrap().approved, snapshot(1, 1).into());
         assert_eq!(tamper_reports(&mut store), 0);
         with_unreadable_store(&rig, || {
             error_code(store.check(), StoreErrorCode::Io);
@@ -1522,10 +1524,10 @@ fn config_store_a_write_that_fails_before_the_rename_fails_only_that_commit() {
         assert!(error.detail.contains("BeforeRename"), "{error}");
         assert_eq!(rig.bytes(), before);
         assert_eq!(store.publication_sequence(), sequence);
-        assert_eq!(store.body().unwrap().approved, snapshot(1, 1));
+        assert_eq!(store.body().unwrap().approved, snapshot(1, 1).into());
         store.clear_test_publication_failure();
         assert_eq!(next(&mut store).unwrap(), 2);
-        assert_eq!(store.body().unwrap().approved, snapshot(2, 1));
+        assert_eq!(store.body().unwrap().approved, snapshot(2, 1).into());
         assert_eq!(tamper_reports(&mut store), 0);
         assert_eq!(rig.open(sealed).status().state, StoreState::Stamped);
     }

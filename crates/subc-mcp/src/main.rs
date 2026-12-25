@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog_feed;
+mod connecting;
 mod connection_publish;
 mod doctor;
 mod held_call;
@@ -15,6 +16,7 @@ mod settings;
 mod tasks;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
+use connecting::{connect_authenticated, connect_to_daemon, ConnectionService, DaemonLink};
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
 use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
@@ -1593,7 +1595,7 @@ struct SubcConnection {
     relay: Arc<ReverseRelay>,
     connection_token: u64,
     writer_shutdown: watch::Sender<bool>,
-    daemon_origin_trusted: bool,
+    link: DaemonLink,
 }
 
 impl SubcConnection {
@@ -1602,24 +1604,18 @@ impl SubcConnection {
     /// keeps so health metrics and ack-only bindings survive a reconnect.
     fn start(
         stream: TcpStream,
-        daemon_origin_trusted: bool,
+        link: DaemonLink,
         events: broadcast::Sender<SubcEvent>,
         predecessor: Option<&ReverseRelay>,
     ) -> (Arc<Self>, JoinHandle<()>) {
         let (read_half, write_half) = stream.into_split();
-        Self::start_on(
-            read_half,
-            write_half,
-            daemon_origin_trusted,
-            events,
-            predecessor,
-        )
+        Self::start_on(read_half, write_half, link, events, predecessor)
     }
 
     fn start_on<R, W>(
         read_half: R,
         write_half: W,
-        daemon_origin_trusted: bool,
+        link: DaemonLink,
         events: broadcast::Sender<SubcEvent>,
         predecessor: Option<&ReverseRelay>,
     ) -> (Arc<Self>, JoinHandle<()>)
@@ -1655,7 +1651,7 @@ impl SubcConnection {
                 relay,
                 connection_token,
                 writer_shutdown,
-                daemon_origin_trusted,
+                link,
             }),
             reader,
         )
@@ -1767,7 +1763,24 @@ impl SubcClient {
     #[cfg(test)]
     fn start(stream: TcpStream) -> Self {
         let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-        let (connection, _reader) = SubcConnection::start(stream, false, events.clone(), None);
+        let (connection, _reader) =
+            SubcConnection::start(stream, DaemonLink::default(), events.clone(), None);
+        Self::with_connection(connection, events)
+    }
+
+    /// A relay without a connection yet, which refuses requests as not sent.
+    /// The module needs one before it signs in, and can prove a connection
+    /// only after that.
+    fn unconnected() -> Self {
+        let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
+        let (connection, _reader) = SubcConnection::start_on(
+            tokio::io::empty(),
+            tokio::io::sink(),
+            DaemonLink::default(),
+            events.clone(),
+            None,
+        );
+        connection.closed.store(true, Ordering::Release);
         Self::with_connection(connection, events)
     }
 
@@ -1776,20 +1789,16 @@ impl SubcClient {
     /// backoff, re-reading the connection file on every attempt so a daemon
     /// that rewrote it is found. The module's lifetime is owned by its
     /// supervision connection, not by this one.
-    async fn connect(connection_file_path: &Path) -> Result<Self> {
-        let (stream, daemon_origin_trusted) =
-            connect_authenticated_with_origin(connection_file_path, ConnectionService::Daemon)
-                .await?;
-        let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-        let (connection, reader) =
-            SubcConnection::start(stream, daemon_origin_trusted, events.clone(), None);
-        let client = Self::with_connection(connection, events);
+    async fn connect(&self, connection_file_path: &Path) -> Result<()> {
+        let (stream, link) = connect_to_daemon(connection_file_path).await?;
+        let (connection, reader) = SubcConnection::start(stream, link, self.events.clone(), None);
+        self.current.send_replace(connection);
         tokio::spawn(maintain_subc_connection(
-            client.clone(),
+            self.clone(),
             connection_file_path.to_owned(),
             reader,
         ));
-        Ok(client)
+        Ok(())
     }
 
     fn with_connection(
@@ -1836,6 +1845,7 @@ impl SubcClient {
         };
         let connected = !connection.is_closed();
         metrics["relay_connected"] = serde_json::Value::Bool(connected);
+        metrics["relay_proven"] = serde_json::Value::Bool(connection.link.proven);
         if connected {
             return HealthReport {
                 metrics: Some(metrics),
@@ -1998,13 +2008,16 @@ impl SubcClient {
     /// Sends route.open on the live connection. Returns the answer with the
     /// token of the connection that carried it: the route it opens exists
     /// only on that connection.
+    /// `frame` makes the request for the connection that carries it, because
+    /// what proves the gateway there depends on the connection.
     async fn request_route_open(
         &self,
-        frame: SubcFrame,
+        frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,
         wait: Duration,
         route_session: Arc<RelaySession>,
     ) -> Result<(SubcFrame, u64)> {
         let connection = self.live_connection().await?;
+        let frame = frame(connection.link)?;
         let response = await_terminal(&connection, frame, wait, Some(route_session)).await?;
         Ok((response, connection.connection_token))
     }
@@ -2069,14 +2082,9 @@ async fn maintain_subc_connection(
         };
 
         let mut backoff = SUBC_RECONNECT_BACKOFF_INITIAL;
-        let (stream, daemon_origin_trusted) = loop {
+        let (stream, link) = loop {
             client.outage().reconnect_attempts += 1;
-            match connect_authenticated_with_origin(
-                &connection_file_path,
-                ConnectionService::Daemon,
-            )
-            .await
-            {
+            match connect_to_daemon(&connection_file_path).await {
                 Ok(stream) => break stream,
                 Err(error) => {
                     tracing::warn!("subc relay reconnect failed, retrying in {backoff:?}: {error}");
@@ -2085,15 +2093,12 @@ async fn maintain_subc_connection(
                 }
             }
         };
-        let (connection, next_reader) = SubcConnection::start(
-            stream,
-            daemon_origin_trusted,
-            client.events.clone(),
-            Some(&dead.relay),
-        );
+        let (connection, next_reader) =
+            SubcConnection::start(stream, link, client.events.clone(), Some(&dead.relay));
         client.current.send_replace(connection);
         *client.outage() = RelayOutage::default();
         tracing::info!("subc relay connection re-established");
+        managed_settings::check_project_support(&client).await;
         reader = next_reader;
     }
 }
@@ -2233,9 +2238,13 @@ async fn run_shim(args: ShimArgs) -> Result<()> {
 }
 
 async fn run_module(args: ModuleArgs) -> Result<()> {
-    let subc = SubcClient::connect(&args.subc_connection_file).await?;
+    // The module signs in first: only then can it prove that the connection for
+    // the tool calls is its own.
+    let subc = SubcClient::unconnected();
     let mut supervision_task =
         Some(start_supervision_connection(&args.subc_connection_file, subc.clone()).await?);
+    subc.connect(&args.subc_connection_file).await?;
+    managed_settings::check_project_support(&subc).await;
 
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
         .await
@@ -2680,19 +2689,21 @@ async fn open_scoped_route(
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
 ) -> Result<RouteHandle> {
-    let request = ClientControlRequest::RouteOpen {
-        busy_refusals: None,
-        target,
-        identity: identity.clone(),
-        consumer_identity: consumer_identity_from_env(),
-        consumer_capabilities,
-        role_versions: None,
-        admission_facts: None,
-        scope,
-    };
-    let body = serde_json::to_vec(&request)?;
     let corr = subc.next_corr()?;
-    let frame = build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)?;
+    let frame = |link: DaemonLink| {
+        let request = ClientControlRequest::RouteOpen {
+            busy_refusals: None,
+            target,
+            identity: identity.clone(),
+            consumer_identity: consumer_identity_from_env().filter(|_| !link.proven),
+            consumer_capabilities,
+            role_versions: None,
+            admission_facts: None,
+            scope,
+        };
+        let body = serde_json::to_vec(&request)?;
+        build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)
+    };
     let (response, connection_token) = subc
         .request_route_open(frame, SUBC_RESPONSE_TIMEOUT, route_session)
         .await?;
@@ -2734,14 +2745,16 @@ async fn open_scoped_route(
     }
 }
 
-/// Refuse to serve without daemon spawn attestation. The MCP facade fronts
-/// remote-model callers, so its route binds must reach providers stamped as the
-/// attested `reserved:<module_id>` principal (which provider policy distrusts),
-/// never as `direct` (which it trusts). Both env vars are injected by the
-/// daemon on spawn; a facade started any other way (manual launch, a supervisor
-/// that stopped injecting the nonce, an SDK regression dropping the attach)
-/// would silently bind as a trusted first-party — the exact downgrade this
-/// guard turns into a loud startup failure.
+/// Refuse to serve unless the daemon started this process as its module. The MCP
+/// facade fronts remote-model callers, so its route binds must reach providers
+/// stamped as the attested `reserved:<module_id>` principal (which provider policy
+/// distrusts), never as `direct` (which it trusts). A facade started any other way
+/// (by hand, or by a supervisor that stopped handing over its proof) would
+/// silently bind as a trusted first-party. This makes that a loud startup failure.
+///
+/// The proof is the inherited registration channel, or a launch nonce from a
+/// daemon that has no approved settings. With approved settings there is only the
+/// channel.
 fn require_spawn_attestation() -> Result<()> {
     let module_id_present = env::var(SUBC_MODULE_ID_ENV)
         .map(|value| !value.trim().is_empty())
@@ -2757,15 +2770,15 @@ fn require_spawn_attestation() -> Result<()> {
             ))
         })?
         .is_some();
-    if module_id_present && nonce_present {
+    if module_id_present && (nonce_present || subc_os::registration_channel::supervised()) {
         return Ok(());
     }
     Err(other_error(format!(
         "subc-mcp module requires daemon spawn attestation: {SUBC_MODULE_ID_ENV} and \
-         {SUBC_LAUNCH_NONCE_ENV} must both be set (they are injected when subc spawns \
-         the module). Run it as a supervised module from subc.jsonc; an unattested \
-         facade would bind with the trusted 'direct' principal instead of \
-         'reserved:<module_id>'."
+         {SUBC_LAUNCH_NONCE_ENV} or a registration channel must be set (they are \
+         injected when subc spawns the module). Run it as a supervised module from \
+         subc.jsonc; an unattested facade would bind with the trusted 'direct' \
+         principal instead of 'reserved:<module_id>'."
     )))
 }
 
@@ -5276,7 +5289,8 @@ impl SubcMcpServer {
             .subc
             .connection_for_route(route)
             .map_err(relay_error_to_mcp)?
-            .daemon_origin_trusted;
+            .link
+            .origin_trusted;
         let frames = self
             .subc
             .request_route_frames(route, frame)
@@ -6287,103 +6301,6 @@ async fn pipe_stdio(stream: TcpStream) -> Result<()> {
     }
 
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum ConnectionService {
-    Gateway,
-    Daemon,
-}
-
-impl ConnectionService {
-    fn unavailable_message(self) -> &'static str {
-        match self {
-            Self::Gateway => GATEWAY_UNAVAILABLE_MESSAGE,
-            Self::Daemon => DAEMON_UNAVAILABLE_MESSAGE,
-        }
-    }
-
-    fn unavailable_diagnostic(self) -> String {
-        let message = self.unavailable_message();
-        if matches!(self, Self::Gateway) {
-            // Shim hosts may only surface stderr, not the gateway's log file.
-            eprintln!("subc-mcp: {message}");
-        }
-        format!("{message} ")
-    }
-}
-
-async fn connect_authenticated(
-    connection_file_path: &Path,
-    service: ConnectionService,
-) -> Result<TcpStream> {
-    let (stream, _) = connect_authenticated_with_origin(connection_file_path, service).await?;
-    Ok(stream)
-}
-
-async fn connect_authenticated_with_origin(
-    connection_file_path: &Path,
-    service: ConnectionService,
-) -> Result<(TcpStream, bool)> {
-    let conn = connection_file::read_for_client(connection_file_path).map_err(|source| {
-        let recovery = if matches!(&source, connection_file::ConnectionFileError::Io { source, .. } if source.kind() == stdio::ErrorKind::NotFound) {
-            service.unavailable_diagnostic()
-        } else {
-            String::new()
-        };
-        other_error(format!(
-            "{recovery}failed to read connection file {}: {source}",
-            connection_file_path.display()
-        ))
-    })?;
-    let endpoint = conn.endpoints.first().ok_or_else(|| {
-        other_error(format!(
-            "connection file {} has no endpoints",
-            connection_file_path.display()
-        ))
-    })?;
-    let endpoint_label = format!("{}:{}", endpoint.host, endpoint.port);
-    let ip: IpAddr = endpoint.host.parse().map_err(|source| {
-        other_error(format!(
-            "connection file {} endpoint {endpoint_label} is not an IP address: {source}",
-            connection_file_path.display()
-        ))
-    })?;
-    if !ip.is_loopback() {
-        return Err(other_error(format!(
-            "connection file {} endpoint {endpoint_label} is not a loopback address",
-            connection_file_path.display()
-        )));
-    }
-    let mut stream = TcpStream::connect(SocketAddr::new(ip, endpoint.port))
-        .await
-        .map_err(|source| {
-            let recovery = if source.kind() == stdio::ErrorKind::ConnectionRefused {
-                service.unavailable_diagnostic()
-            } else {
-                String::new()
-            };
-            other_error(format!(
-                "{recovery}failed to connect to {} from {}: {source}",
-                endpoint_label,
-                connection_file_path.display()
-            ))
-        })?;
-    // Otherwise the system can hold back the request after the handshake.
-    let _ = stream.set_nodelay(true);
-    authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
-        .await
-        .map_err(|source| {
-            other_error(format!(
-                "failed to authenticate to {} from {}: {source}",
-                endpoint_label,
-                connection_file_path.display()
-            ))
-        })?;
-    // Authentication checked the connected daemon's id against this file.
-    // Retain its version now: a replacement file may name a different daemon.
-    let daemon_origin_trusted = subc_client_rs::consumer::trusts_daemon_origin(&conn.daemon_ver);
-    Ok((stream, daemon_origin_trusted))
 }
 
 fn resolve_project_root() -> Result<PathBuf> {
@@ -8395,8 +8312,12 @@ mod tests {
 
         let (second_client, _second_server) = connected_tcp_stream_pair().await;
         let dead = subc.connection();
-        let (replacement, _reader) =
-            SubcConnection::start(second_client, false, subc.events.clone(), Some(&dead.relay));
+        let (replacement, _reader) = SubcConnection::start(
+            second_client,
+            DaemonLink::default(),
+            subc.events.clone(),
+            Some(&dead.relay),
+        );
         subc.current.send_replace(replacement);
         assert_ne!(subc.connection_token(), old_route.connection_token);
 
@@ -8464,8 +8385,12 @@ mod tests {
         let waiting = subc.live_connection();
         let replace = async {
             tokio::task::yield_now().await;
-            let (replacement, _reader) =
-                SubcConnection::start(second_client, false, subc.events.clone(), None);
+            let (replacement, _reader) = SubcConnection::start(
+                second_client,
+                DaemonLink::default(),
+                subc.events.clone(),
+                None,
+            );
             subc.current.send_replace(Arc::clone(&replacement));
             replacement
         };

@@ -1,0 +1,15 @@
+--- a/server/filestore.go
++++ b/server/filestore.go
+@@ -9010 +9010,7 @@
+-// Used to load in the block contents.
++// StoredBlocksRead counts the message blocks that this process has read from disk. While
++// the server recovers its streams it grows, so it shows that the start goes on.
++func StoredBlocksRead() uint64 { return storedBlocksRead.Load() }
++
++var storedBlocksRead atomic.Uint64
++
++// Used to load in the block contents.
+@@ -9056 +9062,2 @@
+-		mb.rbytes = uint64(n)
++		mb.rbytes = uint64(n)
++		storedBlocksRead.Add(1)

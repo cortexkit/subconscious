@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.9
+
+- After a power cut, the message server comes back on a slow computer too. It reads all its stored messages again then, and used to give up after ten seconds and start over, so with many messages it never came up. Now it goes on as long as it reads.
+- When this computer is online again, messages from your other computers arrive within a few seconds. Now and then it took half a minute or more.
+
 ## 0.1.8
 
 - The message server writes far less to the disk while messages flow. It saves how far each reader has read once a second instead of ten times. After a crash, a reader can get the messages of the last second a second time, where it was a tenth of a second; none is lost. A normal stop still saves everything.

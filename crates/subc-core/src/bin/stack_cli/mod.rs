@@ -14,6 +14,7 @@ use subc_core::{
 
 use super::{CkError, Command, JsonOutput};
 
+pub(super) mod apart;
 mod restart;
 mod unfinished;
 
@@ -57,7 +58,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     if let ("restart", [word, token, flags @ ..]) = (&*verb.to_string_lossy(), flags) {
         if let Some(token) = token
             .to_str()
-            .filter(|token| word == restart::DETACHED && RestartRequest::is_token(token))
+            .filter(|token| word == apart::DETACHED && RestartRequest::is_token(token))
         {
             let mut command = with_timeout(flags, Restart::asked_for, START_TIMEOUT, None)?;
             if let Command::Stack(Action::Restart(restart)) = &mut command {

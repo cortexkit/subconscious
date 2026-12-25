@@ -54,7 +54,7 @@ const STATE_MISMATCH: LaunchError = (
 
 pub(crate) struct PendingLaunches {
     dir: PathBuf,
-    roots: Vec<(&'static str, PathBuf)>,
+    roots: std::sync::RwLock<Vec<(&'static str, PathBuf)>>,
     live: Mutex<LaunchTable>,
 }
 
@@ -105,7 +105,26 @@ impl Record {
     }
 }
 
+/// Where the module that asks for launches keeps its data.
+fn module_data(storage: Option<&StorageConfig>, data: &Path) -> PathBuf {
+    match storage {
+        Some(StorageConfig::Sqlite { data_home }) => {
+            data_home.join("cortexkit").join(APP_LAUNCH_MODULE)
+        }
+        None => data.join(APP_LAUNCH_MODULE),
+    }
+}
+
 impl PendingLaunches {
+    /// The service learnt only after its start where modules keep their data.
+    pub(crate) fn protect_module_data(&self, storage: Option<&StorageConfig>) {
+        let data = daemon_config::default_data_home().join("cortexkit");
+        self.roots
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(("requesting module data folder", module_data(storage, &data)));
+    }
+
     pub(crate) fn at_startup(
         storage: Option<&StorageConfig>,
         config: Option<&Path>,
@@ -113,12 +132,7 @@ impl PendingLaunches {
         let run = daemon_config::daemon_run_dir().map_err(io::Error::other)?;
         let data = daemon_config::default_data_home().join("cortexkit");
         let config_home = daemon_config::default_config_home().join("cortexkit");
-        let module_data = match storage {
-            Some(StorageConfig::Sqlite { data_home }) => {
-                data_home.join("cortexkit").join(APP_LAUNCH_MODULE)
-            }
-            None => data.join(APP_LAUNCH_MODULE),
-        };
+        let module_data = module_data(storage, &data);
         let mut roots = vec![
             ("user temp folder", std::env::temp_dir()),
             ("CortexKit staging folder", data.join("staging")),
@@ -143,7 +157,7 @@ impl PendingLaunches {
         windows_acl::verify_private_dir(&dir)?;
         let manager = Self {
             dir,
-            roots,
+            roots: std::sync::RwLock::new(roots),
             live: Mutex::default(),
         };
         manager.sweep()?;
@@ -161,7 +175,11 @@ impl PendingLaunches {
                 "could not verify every name of the app image",
             )
         })?;
-        for (rule, root) in &self.roots {
+        for (rule, root) in &*self
+            .roots
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
             if names.any_beneath(root).map_err(|error| {
                 warn!(%error, rule, "could not resolve an app launch floor rule");
                 (

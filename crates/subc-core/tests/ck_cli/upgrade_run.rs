@@ -665,11 +665,88 @@ fn upgrade_run_that_was_killed_is_interrupted_and_blocks_nobody() {
         .unwrap();
     let said = lines(&output.stdout);
     assert_exit(&output, 0);
-    assert_eq!(types(&said)[..2], ["start", "plan"]);
+    assert_eq!(types(&said)[..3], ["start", "plan", "notice"]);
+    assert_eq!(said[2]["text"], PUT_BACK);
+    assert_texts_are_for_people(&said);
     assert_eq!(said.last().unwrap()["upgrade"]["result"], "updated");
     assert!(install.companion().is_file());
     assert!(!install.root.join("installer.journal").exists());
     assert_eq!(install.last(&index)["state"], "succeeded");
+}
+
+const PUT_BACK: &str = "The last update was cut off. The part at which it stopped has its old version again. The update goes on now.";
+
+/// The person starts the command once.
+#[test]
+fn upgrade_run_at_a_terminal_goes_on_after_an_update_that_was_cut_off() {
+    let install = Install::new();
+    let index = release_with_app(false);
+    cut_off(&install, &index);
+    let output = install.run(&index, &["upgrade", "--no-backup"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.matches(PUT_BACK).count(), 1, "{stdout}");
+    for unwanted in ["again to continue", "transaction"] {
+        assert!(!stdout.contains(unwanted), "{stdout}");
+    }
+    assert!(install.companion().is_file());
+    assert_eq!(install.last(&index)["result"], "updated");
+}
+
+/// A release that, after `release_with_app(false)`, has nothing new but `ck` itself.
+fn new_ck(install: &Install) -> (SignedIndex, Vec<u8>) {
+    let mut image = fs::read(install.root.join("bin").join(platform_binary("ck"))).unwrap();
+    image.extend_from_slice(b"\nck-test-release:new-ck");
+    let archive = stored_zip(&[(&platform_binary("ck"), &image)]);
+    let index = serve_signed_index(|base| {
+        let (mut document, mut assets) = release(base, true, true);
+        document["components"]["core"]["assets"][host_target()]["ck"] = fixture_asset(
+            format!("{base}/new-ck.zip"),
+            sha256_hex(&archive),
+            archive.len() as u64,
+            None,
+        );
+        assets.insert("/new-ck.zip".into(), archive.clone());
+        (document, assets)
+    });
+    (index, image)
+}
+
+/// The program that the person started is the one that the recovery takes away.
+/// The one that it puts back does the update, and does it once.
+#[test]
+fn upgrade_run_that_puts_ck_itself_back_hands_over_to_it_once() {
+    for handed_over in [false, true] {
+        let install = Install::new();
+        let ck = install.root.join("bin").join(platform_binary("ck"));
+        let old = fs::read(&ck).unwrap();
+        let first = install.run(&release_with_app(false), &["upgrade", "--no-backup"]);
+        assert_exit(&first, 0);
+        let (index, new) = new_ck(&install);
+        // The review takes the list that the last check has read.
+        assert_exit(&install.run(&index, &["upgrade", "--check"]), 0);
+        cut_off(&install, &index);
+        assert!(fs::read(&ck).unwrap() == new, "it was cut off at ck");
+        let before = install.runs().len();
+
+        let mut command = install.command(&index, &["upgrade", "--no-backup"]);
+        if handed_over {
+            command.env("CK_UPGRADE_HANDED_OVER", "1");
+        }
+        let output = command.output().unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert_eq!(stdout.matches(PUT_BACK).count(), 1, "{stdout}");
+        assert!(fs::read(&ck).unwrap() == new && old != new);
+        // Each program that worked on it wrote a file of its own.
+        let runs = install.runs();
+        assert_eq!(runs.len() - before, if handed_over { 1 } else { 2 });
+        if !handed_over {
+            let first = lines(&install.file(&runs[before]));
+            assert_eq!(error_codes(&first), ["recovered"]);
+        }
+        assert_eq!(install.last(&index)["result"], "updated");
+    }
 }
 
 /// Cut off an update after it has replaced a file, and give the digest of its
@@ -682,7 +759,12 @@ fn cut_off(install: &Install, index: &SignedIndex) -> String {
         .env("CK_TEST_INSTALL_CRASH_POINT", "file-act")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
-    until("a file is replaced", || marker.exists());
+    let deadline = Instant::now() + BOUND;
+    while !marker.exists() {
+        let said = follower.said();
+        assert!(Instant::now() < deadline, "no file was replaced: {said:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     end_run(install, &marker);
     assert_eq!(follower.wait().0, Some(1));
     digest
@@ -1063,6 +1145,18 @@ fn upgrade_review_answers_from_the_last_check_while_that_is_fresh() {
     let late = soon + 10 * 60 * 1000;
     assert_eq!(at(late)["plan"]["checked_at_ms"], late);
     assert_eq!(count(), 3);
+}
+
+/// `ck upgrade --check` names a new version, so the review right after it can't
+/// show the plan of the list before.
+#[test]
+fn upgrade_review_shows_no_older_list_than_the_last_check() {
+    let install = Install::new();
+    let old = install.digest(&release_with_app(false));
+    let (newer, _) = new_ck(&install);
+    assert_eq!(install.digest(&newer), old, "the kept list is fresh");
+    assert_exit(&install.run(&newer, &["upgrade", "--check"]), 0);
+    assert_ne!(install.digest(&newer), old);
 }
 
 #[test]

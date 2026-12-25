@@ -223,6 +223,7 @@ async fn reaping_a_child_does_not_treat_missing_cgroup_events_as_empty() {
         launch_spec_digest: LaunchSpecDigest([0; 32]),
         start_digest: None,
         spawned_file_identity: None,
+        image_at_start: None,
         process_start_time: None,
         process_identity: None,
         pid,

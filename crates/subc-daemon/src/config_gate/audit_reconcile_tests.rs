@@ -377,7 +377,7 @@ async fn approval_reconcile_latched_module_does_not_withhold_generation_completi
 }
 
 #[tokio::test]
-async fn approval_latched_failure_is_reported_while_another_cutover_is_pending() {
+async fn approval_latched_failure_is_reported_while_another_replacement_waits() {
     let fixture = legacy().await;
     let path = fixture.rig.path.join("subc.jsonc");
     let mut config: serde_json::Value =
@@ -411,11 +411,11 @@ async fn approval_latched_failure_is_reported_while_another_cutover_is_pending()
     fixture.module.stop().await.unwrap();
     b.stop().await.unwrap();
     assert_eq!(a_state, ModuleState::Restarting);
-    assert!(cutover_pending);
-    assert_eq!(exit, Some(generation));
+    assert!(!cutover_pending, "a start that waits holds nothing up");
+    assert_eq!(exit, None);
     assert_eq!(b_state, ModuleState::Failed);
     assert!(latched);
-    let error = result.expect_err("a pending cutover cannot hide b's known launch failure");
+    let error = result.expect_err("a waiting start cannot hide b's known launch failure");
     assert_eq!(error.code, "rescan_failed");
     assert!(error.detail.starts_with("b: "), "{error}");
 }

@@ -140,8 +140,8 @@ export class SubcSocket {
     return this.sock.localPort ?? null;
   }
 
-  static connect(host: string, port: number, deadlineMs: number): Promise<SubcSocket> {
-    return SubcSocket.connectTo({ host, port }, `${host}:${port}`, deadlineMs);
+  static connect(host: string, port: number, deadlineMs: number, signal?: AbortSignal): Promise<SubcSocket> {
+    return SubcSocket.connectTo({ host, port }, `${host}:${port}`, deadlineMs, signal);
   }
 
   /** Adopt an already validated, uniquely owned registration transport. */

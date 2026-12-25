@@ -8,7 +8,8 @@
 //! `name` and `version` (what `--version` and the manifest report) and
 //! `settings` (`none`, `old` or `new`). The new settings have one more, and
 //! another built-in value for `pace`. With `broken` instead, the module ends as
-//! soon as the service starts it.
+//! soon as the service starts it. While a file `<module id>.deaf` lies in the
+//! settings folder, the module never says that it has taken its settings.
 
 #[cfg(not(target_os = "macos"))]
 use std::{
@@ -129,6 +130,13 @@ impl ModuleHandler for Module {
     }
 
     async fn config_apply(&self, view: ConfigView) -> Result<(), Vec<String>> {
+        if self
+            .settings_folder
+            .join(format!("{}.deaf", self.id))
+            .exists()
+        {
+            std::future::pending::<()>().await;
+        }
         self.first
             .lock()
             .unwrap()

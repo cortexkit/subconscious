@@ -16,9 +16,11 @@ mod fleet;
 pub(crate) use fleet::FLEET_STORE_BYTES_FOR_TEST;
 mod writer_lock;
 pub use writer_lock::{StoreWriterLock, WriterLockError};
+mod parsed_daemons;
 mod records;
 mod release_settings;
 mod releases;
+mod stored_snapshot;
 #[cfg(feature = "test-support")]
 pub mod testing;
 #[cfg(test)]
@@ -27,6 +29,7 @@ mod tests;
 pub use records::*;
 pub use release_settings::*;
 pub use releases::*;
+pub use stored_snapshot::StoredSnapshot;
 
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -214,13 +217,19 @@ struct Envelope {
     mac: Option<[u8; 32]>,
 }
 impl Envelope {
-    fn authenticate(&self, key: &StoreKey) -> Result<[u8; 32], StoreError> {
-        // Hash the complete envelope without its MAC. This binds the mode and
-        // format as well as the body in the crash window before anchoring.
-        let mut unsigned = self.clone();
-        unsigned.mac = None;
-        let body = serde_json::to_vec(&unsigned).map_err(StoreError::serialization)?;
-        Ok(self.mac_over_bytes(key, &body))
+    /// Serialize the envelope and seal it. The format writes the MAC as the last
+    /// member, and it covers exactly the bytes without it. That binds the mode
+    /// and format as well as the body in the crash window before anchoring.
+    fn sealed_bytes(&mut self, key: Option<&StoreKey>) -> Result<Vec<u8>, StoreError> {
+        self.mac = None;
+        let mut bytes = serde_json::to_vec(self).map_err(StoreError::serialization)?;
+        if let Some(key) = key {
+            let mac = self.mac_over_bytes(key, &bytes);
+            bytes.pop();
+            bytes.extend(mac_member(&mac));
+            self.mac = Some(mac);
+        }
+        Ok(bytes)
     }
     fn mac_over_bytes(&self, key: &StoreKey, body: &[u8]) -> [u8; 32] {
         let mut mac =
@@ -237,19 +246,24 @@ impl Envelope {
         let Some(saved) = self.mac else {
             return false;
         };
-        // The format writes the MAC as the final field. Authenticate the exact
-        // preceding bytes, not a deserialized/reserialized body: unknown fields
-        // and changed whitespace must not disappear during crash recovery.
-        let mut suffix = b",\"mac\":".to_vec();
-        suffix.extend(serde_json::to_vec(&saved).expect("fixed byte array serializes"));
-        suffix.push(b'}');
-        let Some(prefix) = bytes.strip_suffix(suffix.as_slice()) else {
+        // Authenticate the exact bytes before the MAC, not a deserialized and
+        // reserialized body: unknown fields and changed whitespace must not
+        // disappear during crash recovery.
+        let Some(prefix) = bytes.strip_suffix(mac_member(&saved).as_slice()) else {
             return false;
         };
         let mut unsigned = prefix.to_vec();
         unsigned.push(b'}');
         bool::from(saved.ct_eq(&self.mac_over_bytes(key, &unsigned)))
     }
+}
+
+/// The MAC as the last member of the envelope, with the bracket that closes it.
+fn mac_member(mac: &[u8; 32]) -> Vec<u8> {
+    let mut member = b",\"mac\":".to_vec();
+    member.extend(serde_json::to_vec(mac).expect("fixed byte array serializes"));
+    member.push(b'}');
+    member
 }
 
 enum Backend {
@@ -413,6 +427,7 @@ pub struct ConfigStore {
     /// This daemon serves its booted generation, but the store doesn't say so
     /// yet, because the write failed.
     ready_unrecorded: bool,
+    parsed_daemons: parsed_daemons::ParsedDaemons,
     #[cfg(test)]
     byte_limit: usize,
     #[cfg(test)]
@@ -474,6 +489,14 @@ impl ConfigStore {
         body.generations.get_mut(&generation).unwrap().delivery = None;
         self.publish(body, false, wall_time_ms()).unwrap();
     }
+
+    /// As after a restart into `generation` that never became ready.
+    #[cfg(all(test, unix))]
+    pub(crate) fn fail_daemon_for_test(&mut self, generation: u64) {
+        let mut body = self.envelope.body.clone();
+        mark_daemon_failed(body.generations.get_mut(&generation).unwrap());
+        self.publish(body, false, wall_time_ms()).unwrap();
+    }
     /// A verified loaded view for gate-locked admission. The owner performs
     /// `check` outside the module gate before preparing the launch witness.
     pub(crate) fn loaded_admission_state(&self) -> (StoreState, &StoreBody) {
@@ -490,6 +513,28 @@ impl ConfigStore {
     /// Observe the anchor barrier without repeating disk or keychain checks.
     pub(crate) fn loaded_anchor_pending(&self) -> bool {
         self.pending_anchor.is_some()
+    }
+
+    /// [`Self::delivery_ready`] right after a successful [`Self::check`] under
+    /// the same owner lock.
+    pub(crate) fn checked_delivery_ready(&self) -> Result<(), StoreError> {
+        self.usable()?;
+        if self.pending_anchor.is_some() {
+            return Err(StoreError::new(
+                StoreErrorCode::AnchorPending,
+                "anchor update pending",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The service's own settings that `delivery` holds, parsed. `None` if they
+    /// are absent or invalid.
+    pub(crate) fn daemon_config(
+        &self,
+        delivery: &DeliverySnapshot,
+    ) -> Option<std::sync::Arc<crate::daemon_config::DaemonConfig>> {
+        self.parsed_daemons.get(delivery.daemon.as_ref()?)
     }
     #[cfg(test)]
     pub(crate) fn observe_io_threads(&mut self, threads: IoThreads) {
@@ -548,6 +593,7 @@ impl ConfigStore {
             unanchored_ack: None,
             booted_generation: None,
             ready_unrecorded: false,
+            parsed_daemons: Default::default(),
             #[cfg(test)]
             byte_limit: STORE_BYTE_LIMIT,
             #[cfg(test)]
@@ -630,7 +676,10 @@ impl ConfigStore {
         // not a well-formed store is corruption, never evidence of an install
         // that was never stamped, with or without a sealed anchor.
         let envelope = match serde_json::from_slice::<Envelope>(&bytes) {
-            Ok(envelope) if envelope.revision > 0 => envelope,
+            Ok(mut envelope) if envelope.revision > 0 => {
+                envelope.body.share_snapshots();
+                envelope
+            }
             _ => {
                 return Err(StoreError::new(
                     StoreErrorCode::StoreUnverified,
@@ -663,6 +712,7 @@ impl ConfigStore {
                         self.envelope.body.stamped,
                     ));
                     if let Err(error) = self.retry_anchor() {
+                        tracing::warn!(%error, "the approved settings aren't anchored yet; the service tries again");
                         self.warnings.push(error.to_string());
                     }
                 }
@@ -760,13 +810,19 @@ impl ConfigStore {
         }
     }
     pub(crate) fn poll_integrity(&mut self) {
-        // File changes are checked on the settings poller's 2 s cadence. The
-        // native keychain item has no file fingerprint, so verify it at least
-        // every 5 min even when all watched files stay unchanged.
-        const FULL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         if self.ready_unrecorded {
             let _ = self.record_daemon_ready();
         }
+        let _ = self.check_recent();
+    }
+
+    /// [`Self::check`] for a look that writes, starts and approves nothing. It
+    /// trusts an unchanged file: size, place on the disk, and the times of
+    /// writing and change.
+    pub(crate) fn check_recent(&mut self) -> Result<(), StoreError> {
+        // The native keychain item has no file fingerprint, so verify it at
+        // least every 5 min even when all watched files stay unchanged.
+        const FULL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         let now = tokio::time::Instant::now();
         let fingerprint = self.integrity_fingerprint().ok();
         if self.degraded_key.is_none()
@@ -775,15 +831,17 @@ impl ConfigStore {
                 fingerprint.as_ref() == Some(last) && now.duration_since(*at) < FULL_CHECK_INTERVAL
             })
         {
-            return;
+            return Ok(());
         }
         // Cache the fingerprint taken before verification, so a change while
-        // verification is in progress cannot hide from the next poll.
-        self.last_integrity_poll = if self.check().is_ok() && self.degraded_key.is_none() {
+        // verification is in progress cannot hide from the next look.
+        let checked = self.check();
+        self.last_integrity_poll = if checked.is_ok() && self.degraded_key.is_none() {
             fingerprint.map(|files| (files, now))
         } else {
             None
         };
+        checked
     }
 
     fn integrity_fingerprint(&self) -> io::Result<IntegrityFingerprint> {
@@ -797,7 +855,7 @@ impl ConfigStore {
         })
     }
 
-    /// Re-check before every authority use, including after delivery writes.
+    /// Re-check before every write, every start of a module and every approval.
     pub fn check(&mut self) -> Result<(), StoreError> {
         self.usable()?;
         if let Some(previous) = self.degraded_key.take() {
@@ -1025,12 +1083,13 @@ impl ConfigStore {
     /// Forget the refusals of a module whose program may start again.
     pub(crate) fn clear_program_refusals(&mut self, module: &str) -> Result<(), StoreError> {
         self.delivery_ready()?;
+        let refusals = &self.envelope.body.program_refusals;
+        if refusals.iter().all(|refusal| refusal.module != module) {
+            return Ok(());
+        }
         let mut body = self.envelope.body.clone();
         body.program_refusals
             .retain(|refusal| refusal.module != module);
-        if body.program_refusals.len() == self.envelope.body.program_refusals.len() {
-            return Ok(());
-        }
         self.publish(body, false, wall_time_ms())
     }
     /// No approval/delivery may rely on a pending revision before this succeeds.
@@ -1212,11 +1271,7 @@ impl ConfigStore {
         #[cfg(not(test))]
         let limit = STORE_BYTE_LIMIT;
         let bytes = loop {
-            envelope.mac = key
-                .as_ref()
-                .map(|key| envelope.authenticate(&key.key))
-                .transpose()?;
-            let bytes = serde_json::to_vec(&envelope).map_err(StoreError::serialization)?;
+            let bytes = envelope.sealed_bytes(key.as_ref().map(|key| &key.key))?;
             if bytes.len() <= limit {
                 break bytes;
             }
@@ -1285,8 +1340,8 @@ impl ConfigStore {
     pub fn commit_generation(
         &mut self,
         entry: HistoryEntry,
-        approved: Snapshot,
-        observed: Snapshot,
+        approved: impl Into<StoredSnapshot>,
+        observed: impl Into<StoredSnapshot>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
         self.commit_generation_with_project_files(
@@ -1303,19 +1358,26 @@ impl ConfigStore {
     pub(crate) fn commit_generation_with_project_files(
         &mut self,
         entry: HistoryEntry,
-        approved: Snapshot,
-        observed: Snapshot,
+        approved: impl Into<StoredSnapshot>,
+        observed: impl Into<StoredSnapshot>,
         files: impl Into<ApprovedFiles>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
-        self.commit(entry, approved, observed, files.into(), now_ms, None)
+        self.commit(
+            entry,
+            approved.into(),
+            observed.into(),
+            files.into(),
+            now_ms,
+            None,
+        )
     }
 
     fn commit(
         &mut self,
         entry: HistoryEntry,
-        approved: Snapshot,
-        observed: Snapshot,
+        approved: StoredSnapshot,
+        observed: StoredSnapshot,
         files: ApprovedFiles,
         now_ms: u64,
         admitted: Option<(&str, ReleaseRecords)>,
@@ -1342,8 +1404,8 @@ impl ConfigStore {
     fn commit_in_mode(
         &mut self,
         mut entry: HistoryEntry,
-        approved: Snapshot,
-        observed: Snapshot,
+        approved: StoredSnapshot,
+        observed: StoredSnapshot,
         files: ApprovedFiles,
         now_ms: u64,
         admitted: Option<(&str, ReleaseRecords)>,
@@ -1381,6 +1443,7 @@ impl ConfigStore {
         entry.generation.id = id;
         entry.bind_project_bases(&self.envelope.body);
         entry.initialize_project_outcomes();
+        entry.configuration.share_with(&approved);
         let mut body = self.envelope.body.clone();
         if let Some(floor) = floor {
             body.raise_version_floor(floor);
@@ -1514,7 +1577,7 @@ impl ConfigStore {
     pub fn recovery_exit(
         &mut self,
         entry: HistoryEntry,
-        snapshot: Snapshot,
+        snapshot: impl Into<StoredSnapshot>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
         self.keep_mode_unless_published(|store| {
@@ -1525,7 +1588,7 @@ impl ConfigStore {
     fn recovery_exit_in_mode(
         &mut self,
         mut entry: HistoryEntry,
-        snapshot: Snapshot,
+        snapshot: impl Into<StoredSnapshot>,
         now_ms: u64,
     ) -> Result<u64, StoreError> {
         if !matches!(
@@ -1554,7 +1617,7 @@ impl ConfigStore {
             base_revision: revision,
             last_generation: 1,
             min_daemon_version: floor.map(str::to_owned),
-            approved: snapshot,
+            approved: snapshot.into(),
             daemon: DaemonPointers {
                 active: 1,
                 awaiting_restart: None,
@@ -1593,7 +1656,7 @@ impl ConfigStore {
     pub fn observe(&mut self, snapshot: Snapshot) -> Result<bool, StoreError> {
         self.delivery_ready()?;
         let mut body = self.envelope.body.clone();
-        body.observed = Some(snapshot);
+        body.observed = Some(snapshot.into());
         let changed = body.rebase_proposal()?;
         let identity_changed = body.proposal != self.envelope.body.proposal;
         if self.state == StoreState::Stamped && identity_changed {
@@ -1670,7 +1733,7 @@ impl ConfigStore {
             adopted = true;
         }
         if adopted {
-            body.observed = Some(observed.to_store()?);
+            body.observed = Some(observed.to_store()?.into());
             let changed = body.rebase_proposal()?;
             self.publish(body, false, wall_time_ms())?;
             if changed {
@@ -1732,6 +1795,10 @@ impl ConfigStore {
     /// never within one run and never after its failure is anchored. The crash
     /// window and persistent-keychain-failure proof is
     /// `config_delivery_anchor_pending_restart_before_failure_anchor_may_redeliver_once`.
+    ///
+    /// A module without any other version is the exception: it can't fall back
+    /// to one and would stay off for good, so [`Self::deliver_again`] gives each
+    /// new start of it one more try.
     pub fn record_delivery(
         &mut self,
         tuple: &Tuple,
@@ -1795,7 +1862,10 @@ impl ConfigStore {
         result
     }
 
-    pub fn rollback_configuration(&mut self, generation: u64) -> Result<Snapshot, StoreError> {
+    pub fn rollback_configuration(
+        &mut self,
+        generation: u64,
+    ) -> Result<StoredSnapshot, StoreError> {
         let body = self.body()?;
         if body.pruned.contains_key(&generation) {
             return Err(StoreError::new(
@@ -1811,6 +1881,41 @@ impl ConfigStore {
 }
 
 impl ConfigStore {
+    /// Make [`StoreBody::delivered_again`] the pending generation of a module
+    /// that is about to start. Returns whether there is one.
+    pub(crate) fn deliver_again(&mut self, module: &str) -> Result<bool, StoreError> {
+        let Some(generation) = self.loaded_admission_state().1.delivered_again(module) else {
+            return Ok(false);
+        };
+        self.delivery_ready()?;
+        let mut body = self.envelope.body.clone();
+        for (tuple, versions) in &mut body.versions {
+            if tuple.module == module && tuple.project.is_none() {
+                versions.pending = Some(generation);
+            }
+        }
+        // Until the module answers, no generation counts as failed for it.
+        for entry in body.generations.values_mut() {
+            if entry
+                .generation
+                .never_redeliver
+                .iter()
+                .any(|id| id == module)
+            {
+                entry.generation.never_redeliver.retain(|id| id != module);
+                entry
+                    .generation
+                    .module_states
+                    .insert(module.to_owned(), subc_config::GenerationState::Pending);
+            }
+        }
+        if let Some(entry) = body.generations.get_mut(&generation) {
+            entry.outcome = "resumed".into();
+        }
+        self.publish(body, false, wall_time_ms())?;
+        Ok(true)
+    }
+
     /// Persist a resumed attempt before notifying a module after daemon restart.
     /// Never-redeliver and superseded targets cannot be resumed.
     pub fn resume_delivery(&mut self, tuple: &Tuple, generation: u64) -> Result<bool, StoreError> {
@@ -1872,11 +1977,24 @@ impl ConfigStore {
     /// attempted durably before its generation boots, so a start that finds an
     /// attempted intent knows the warm-up never became ready: that generation
     /// is marked failed and the last active one boots instead.
+    ///
+    /// A power cut can come between writing the store and moving its anchor in
+    /// the keychain, and the keychain may refuse for a moment at the next start.
+    /// The store is proven then all the same: its MAC holds and it directly
+    /// follows the anchored one. So the service boots from it. Nothing new is
+    /// delivered or written until the anchor has followed.
     pub(crate) fn select_boot_generation(&mut self) -> Result<u64, StoreError> {
-        self.delivery_ready()?;
+        self.check()?;
         let mut body = self.envelope.body.clone();
         let mut warm_up = None;
         let restart = match body.daemon.restart {
+            Some(intent) if self.pending_anchor.is_some() => {
+                tracing::warn!(
+                    generation = intent.generation,
+                    "the restart into newly approved settings waits: the approved store isn't anchored yet"
+                );
+                None
+            }
             Some(intent) if self.ensure_history_writable().is_err() => {
                 tracing::warn!(
                     generation = intent.generation,

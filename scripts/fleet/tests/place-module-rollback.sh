@@ -277,6 +277,7 @@ case_bad_store_restores_current_files() {
   printf 'CURRENT_DATABASE_BYTES\n' >"$store"
   printf 'CURRENT_WAL_BYTES\n' >"$store-wal"
   printf 'CURRENT_SHM_BYTES\n' >"$store-shm"
+  printf 'CURRENT_JOURNAL_BYTES\n' >"$store-journal"
   printf 'GARBAGE_DATABASE\n' >"$STAGING/demo.store.db.rollback-$STAMP"
   before=$(shasum -a 256 "$DEST" | awk '{print $1}')
   if output=$(invoke --place --restore-store "$store" 2>&1); then fail "garbage store snapshot unexpectedly succeeded"; fi
@@ -284,6 +285,7 @@ case_bad_store_restores_current_files() {
   assert test "$(<"$store")" = CURRENT_DATABASE_BYTES
   assert test "$(<"$store-wal")" = CURRENT_WAL_BYTES
   assert test "$(<"$store-shm")" = CURRENT_SHM_BYTES
+  assert test "$(<"$store-journal")" = CURRENT_JOURNAL_BYTES
   assert test "$(shasum -a 256 "$DEST" | awk '{print $1}')" = "$before"
   assert test "$(<"$CASE_DIR/ck-calls")" = "stop demo"
   assert test "$(wc -l <"$CASE_DIR/sqlite-calls" | tr -d ' ')" = 1
@@ -297,6 +299,7 @@ case_good_store_restarts_module() {
   printf 'CURRENT_DATABASE_BYTES\n' >"$store"
   printf 'CURRENT_WAL_BYTES\n' >"$store-wal"
   printf 'CURRENT_SHM_BYTES\n' >"$store-shm"
+  printf 'CURRENT_JOURNAL_BYTES\n' >"$store-journal"
   printf 'VALID_DATABASE_SNAPSHOT\n' >"$STAGING/demo.store.db.rollback-$STAMP"
   output=$(invoke --place --restore-store "$store" 2>&1) \
     || { printf '%s\n' "$output" >&2; fail "valid store rollback failed"; }
@@ -314,6 +317,9 @@ case_good_store_restarts_module() {
   assert test -f "$saved_dir/demo.store.db"
   assert test -f "$saved_dir/demo.store.db-wal"
   assert test -f "$saved_dir/demo.store.db-shm"
+  # SQLite would roll a journal that stays into the restored store.
+  assert test -f "$saved_dir/demo.store.db-journal"
+  assert test ! -e "$store-journal"
   printf 'PASS: %s\n' "$CASE_NAME"
 }
 

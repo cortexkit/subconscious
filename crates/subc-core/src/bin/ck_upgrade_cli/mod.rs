@@ -1,7 +1,6 @@
-#[cfg(feature = "test-support")]
-use std::env;
 use std::{
     collections::BTreeSet,
+    env,
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
@@ -92,7 +91,7 @@ async fn upgrade_catalog(
 
 pub(super) fn help() -> String {
     format!(
-        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints the update report that the service reads."
+        "{UPGRADE_HELP}\n\n  ck --json upgrade --check --report prints the update report that the service reads.\n  The service also runs ck upgrade --clean-up. It deletes the old programs of an\n  update once the new version has run well for a day."
     )
 }
 
@@ -117,9 +116,12 @@ pub(super) async fn show(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Undo {
     Restore,
+    /// Do the work of another `ck` that has asked the person. It left the
+    /// request with this token.
+    Finish(String),
     List,
     Forget,
 }
@@ -138,9 +140,18 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         return Ok(Command::UpgradeShow(Show::Last));
     }
     if let Some((flag, args)) = tail.split_first() {
-        if flag.as_encoded_bytes().starts_with(b"--record-") {
+        if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
             return record::parse(flag, args).map(Command::UpgradeRecord);
         }
+    }
+    if let Some(token) = undo_command::request_of(tail) {
+        return Ok(Command::Upgrade {
+            check: false,
+            dry_run: false,
+            verbose: false,
+            backup: None,
+            undo: Some(Undo::Finish(token)),
+        });
     }
     let (mut check, mut dry_run, mut verbose, mut undo, mut list, mut forget) =
         (false, false, false, false, false, false);
@@ -213,8 +224,11 @@ struct Report {
     updates: Vec<CheckUpdate>,
     left_stopped: BTreeSet<String>,
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
+    not_running: Vec<setup::StillDown>,
     /// The review of a dry run: its `plan`, or its `error`.
     review: Option<Result<Value, Value>>,
+    /// The `ck` on the disk isn't the running one any more, and has to go on.
+    hand_over: bool,
     /// Why this Mac can't have any update.
     unsupported: Option<setup::MacosTooOld>,
 }
@@ -258,8 +272,9 @@ pub(super) async fn upgrade_command(
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
     if let Some(undo) = undo {
+        let restores = matches!(undo, Undo::Restore);
         let result = undo_command::run(subc, undo, options.json).await;
-        if matches!(undo, Undo::Restore) {
+        if restores {
             super::app_cli::tell_service(subc).await;
         }
         return result;
@@ -301,6 +316,10 @@ pub(super) async fn upgrade_command(
             }
         }
     };
+    if report.hand_over {
+        // The run of this process has ended, and its lock is free by now.
+        return hand_over(executable);
+    }
     if options.json {
         let mut output = answer(
             report.backup,
@@ -313,6 +332,9 @@ pub(super) async fn upgrade_command(
         if options.check {
             output["updates"] = serde_json::json!(report.updates);
         }
+        if !report.not_running.is_empty() {
+            output["not_running"] = serde_json::json!(report.not_running);
+        }
         if let Some(old) = &report.unsupported {
             output["error"] = old.update_error();
         }
@@ -322,6 +344,33 @@ pub(super) async fn upgrade_command(
         println!("{output}");
     }
     result
+}
+
+/// Set for the `ck` that goes on with an update after a recovery has replaced the
+/// one that began it. That happens once, so the two can't go on for ever.
+const HANDED_OVER: &str = "CK_UPGRADE_HANDED_OVER";
+
+/// Whether the recovery exchanged the file of this program, which was `before`.
+/// The program that lies there now fits the other parts, so it does the rest.
+fn replaced_by_recovery(executable: &Path, before: Option<&str>) -> bool {
+    // Started under the name `ckni`, this program never asks anything. The `ck`
+    // that would take over could ask.
+    let ckni = env::args_os()
+        .next()
+        .is_some_and(|name| super::invoked_as_ckni(Path::new(&name)));
+    let now = setup::destination_inode(executable).ok();
+    !ckni
+        && env::var_os(HANDED_OVER).is_none()
+        && before.is_some()
+        && now.is_some()
+        && now.as_deref() != before
+}
+
+/// Run the same command again, with the `ck` that lies on the disk now.
+fn hand_over(executable: &Path) -> Result<(), CkError> {
+    let mut command = std::process::Command::new(executable);
+    command.args(env::args_os().skip(1)).env(HANDED_OVER, "1");
+    super::ck_external::become_program(command)
 }
 
 /// Get a locked vault open before the run begins, if a person can enter its
@@ -801,32 +850,51 @@ async fn apply_command(
         Some(run) => introduce(run, approved, &request, flag).await?,
         None => true,
     };
+    let running = setup::destination_inode(executable).ok();
     let mut planning = planning::plan(&request).await;
     let mut recovered = None;
-    if approved.is_some() {
-        if let Ok(Planning::Recovered {
-            recovered: end,
-            authorization,
-            ..
-        }) = &mut planning
-        {
-            // Nobody is there to start the command again. If the recovery
-            // changed what there is to update, the comparison below notices it.
-            recovered = *end;
-            let again = Request {
-                authorization: authorization.take(),
-                ..request
-            };
+    // What the person has read about that already.
+    let mut said = None;
+    if let Ok(Planning::Recovered {
+        backup,
+        recovered: end,
+        authorization,
+    }) = &mut planning
+    {
+        recovered = *end;
+        said = end.map(|end| end.sentence(true));
+        summary.backup = *backup;
+        if approved.is_none() && replaced_by_recovery(executable, running.as_deref()) {
             if let Some(run) = run {
-                run.set_recovering(false);
+                run.stop(
+                    "recovered",
+                    "The last update was cut off and is in order again. The update goes on as a new run.",
+                    false,
+                    None,
+                );
             }
-            planning = planning::plan(&again).await;
+            summary.hand_over = true;
+            return Ok(());
         }
+        // With an approved plan, the comparison below notices it if the recovery
+        // changed what there is to update.
+        let again = Request {
+            authorization: authorization.take(),
+            ..request
+        };
+        if let Some(run) = run {
+            run.set_recovering(false);
+        }
+        planning = planning::plan(&again).await;
     }
     if let (Some(run), Ok(Planning::Planned(planned)), false) = (run, &planning, introduced) {
         run.set_recovering(false);
         recovered = recovered.or(planned.recovered);
+        said = said.or(planned.recovered.map(|end| end.sentence(false)));
         settle(run, approved, planned, flag, recovered)?;
+        if let Some(said) = &said {
+            run.notice(said);
+        }
     }
     if let (Some(run), Ok(Planning::Planned(planned))) = (run, &planning) {
         if planned.completed {
@@ -836,7 +904,7 @@ async fn apply_command(
     let planned = match planning {
         Ok(Planning::Planned(planned)) => planned,
         Ok(Planning::Recovered { backup, .. }) => {
-            summary.backup = backup;
+            summary.backup |= backup;
             if let Some(run) = run {
                 run.stop(
                     "recovered",
@@ -1092,7 +1160,7 @@ async fn apply_command(
     if let (Some(run), Some(line)) = (run, backend.removed_nvidia_part()) {
         run.notice(line);
     }
-    summary.backup = execution.recorded;
+    summary.backup |= execution.recorded;
     let finished = execution.finished_ms;
     summary.finished_record = finished.is_some();
     if let Some(recorder) = &mut recorder {
@@ -1157,6 +1225,7 @@ async fn apply_command(
             if !person_stopped && app_failure.is_none() {
                 protect(subc, summary, run, out);
             }
+            name_not_running(report, summary, out);
             let undo_refused = undo_refusal().is_some();
             if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
@@ -1185,6 +1254,7 @@ async fn apply_command(
                 }
                 None => setup::render_execution_report(&failure.report, json),
             }
+            name_not_running(&failure.report, summary, out);
             let undo_refused = undo_refusal().is_some();
             let error = failure.to_string();
             drop(install_hold);
@@ -1199,6 +1269,9 @@ async fn apply_command(
 /// this is a standard installation and nobody has ever turned it off.
 fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: Out) {
     if matches!(summary.hub_step, Some(ck_hub_setup::HubStep::Failed { .. })) {
+        setup::presentation::log(
+            "settings protection: not looked at, because a part of this update isn't finished",
+        );
         return;
     }
     if let Some(line) = setup::settings_protection::turn_on_after_update(subc) {
@@ -1206,6 +1279,15 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
         if let Some(run) = run {
             run.turned_protection_on();
         }
+    }
+}
+
+/// Name the parts that don't run after the update, as before it, once more at
+/// the end.
+fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report, out: Out) {
+    summary.not_running = report.still_down().to_vec();
+    for down in &summary.not_running {
+        out.line(down.advice());
     }
 }
 

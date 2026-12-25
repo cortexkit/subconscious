@@ -4,7 +4,7 @@
 {"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"downloading 1 part","total_bytes":null,"type":"part"}
 {"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":237,"type":"part"}
 {"component":"claustrum","done_bytes":237,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":237,"type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"saving a backup, so that you can go back for 24 hours","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"saving a backup, so that you can go back until the new version has run well for a day","total_bytes":null,"type":"part"}
 {"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"installing","total_bytes":null,"type":"part"}
 {"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"checking that every part works","total_bytes":null,"type":"part"}
 {"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":10,"title":"Your computers","type":"question"}

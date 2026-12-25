@@ -350,7 +350,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
                 backup: *backup,
                 json: args.json,
             },
-            *undo,
+            undo.clone(),
         )
         .await;
     }

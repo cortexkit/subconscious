@@ -884,8 +884,14 @@ impl RuntimeOwner {
         self: &Arc<Self>,
         matches: BTreeMap<PathBuf, u64>,
     ) -> Result<()> {
+        if matches.is_empty() {
+            return Ok(());
+        }
         self.on_blocking(move |owner| {
-            if owner.lock()?.store.adopt_project_write_backs(&matches)? {
+            if owner
+                .lock()?
+                .store_update(|store| store.adopt_project_write_backs(&matches))?
+            {
                 owner.notify_delivery_changed();
             }
             Ok(())

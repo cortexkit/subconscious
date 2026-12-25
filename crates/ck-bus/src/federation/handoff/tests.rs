@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ed25519_dalek::{Signer as _, SigningKey};
 use hpke::{
     aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable as _, OpModeR,
@@ -6,7 +8,7 @@ use rand_core::{CryptoRng, RngCore};
 
 use super::{
     production::start_when_possible,
-    store::{unix_secs, Source, Store},
+    store::{unix_secs, ClockWatch, Source, Store},
     wire::{self, Envelope, Frame, Refusal, SizeLimit, Stamp},
     Address, BoxId, Health,
 };
@@ -115,6 +117,34 @@ fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
     store.prune(now + 9 * 86_400).unwrap();
     assert!(!store.seen(&a, 71, 3).unwrap());
     assert_eq!(store.received(&a, 71, 6).unwrap(), None);
+}
+
+/// A receipt is kept for eight days. A clock that is set forward by years doesn't make it
+/// eight days old, so a message that comes again is still known.
+#[test]
+fn handoff_receipts_survive_a_clock_set_forward() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&directory.path().join("handoff.sqlite3")).unwrap();
+    let a = BoxId::parse(A).unwrap();
+    store.received(&a, 71, 1).unwrap();
+    let before = unix_secs();
+    let mut clock = ClockWatch::new(before, Duration::from_secs(500));
+    let hour = |n: u64| Duration::from_secs(500 + n * 3_600);
+    // An hour in which a time server moved the clock by a few seconds.
+    assert_eq!(clock.set_forward(before + 3_605, hour(1)), None);
+    // Then somebody sets it back and forth.
+    assert_eq!(clock.set_forward(before - 7_200, hour(2)), None);
+    let years = 5 * 365 * 86_400;
+    let now = before - 7_200 + 3_600 + years;
+    assert_eq!(clock.set_forward(now, hour(3)), Some(years));
+
+    store.clock_set_forward(years, now).unwrap();
+    store.prune(now).unwrap();
+    assert!(store.seen(&a, 71, 1).unwrap());
+    store.prune(now + 7 * 86_400).unwrap();
+    assert!(store.seen(&a, 71, 1).unwrap());
+    store.prune(now + 9 * 86_400).unwrap();
+    assert!(!store.seen(&a, 71, 1).unwrap());
 }
 
 #[test]

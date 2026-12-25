@@ -321,6 +321,7 @@ impl BoxServer {
                 opener: vault.clone(),
                 health: health.clone(),
                 hub: Some(self.hub.clone()),
+                linked: tokio::sync::watch::channel(true).1,
                 sources: self.purge_sources.clone(),
                 inbox_floor: 0,
             },
@@ -1605,6 +1606,7 @@ async fn handoff_starts_at_once_when_a_hub_credential_request_gets_the_key() {
             hub: None,
             linked: true,
             state: "ok",
+            not_connected: None,
         }),
     };
     for (root, pair) in [

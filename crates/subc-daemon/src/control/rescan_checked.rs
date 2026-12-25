@@ -945,13 +945,7 @@ pub(super) struct SupervisorRescanContext {
     pub(super) supervisor: Supervisor,
     pub(super) config_path: PathBuf,
     pub(super) configured_port: Option<u16>,
-    pub(super) storage_config: Option<crate::daemon_config::StorageConfig>,
-    pub(super) admission_facts_carrier_module_id: Option<String>,
-    pub(super) admission_facts_targets: Option<Vec<String>>,
-    pub(super) scope_authority_owners: Vec<String>,
-    pub(super) flow_scope_authority_owners: Vec<String>,
-    federated_scope_owner: String,
-    pub(super) privileged_operator_prompt: PrivilegedOperatorPrompt,
+    pub(super) start_settings: super::start_settings::StartSettingsCell,
     /// Counts executed rescans that set out to change the supervised modules'
     /// staged or applied configuration, counted before the first change so a
     /// rescan that fails partway still counts. With the daemon incarnation it
@@ -973,13 +967,7 @@ impl ControlHandler {
             supervisor,
             config_path: config_path.into(),
             configured_port,
-            storage_config: self.storage_config.clone(),
-            admission_facts_carrier_module_id: self.admission_facts_carrier_module_id.clone(),
-            admission_facts_targets: self.admission_facts_targets.clone(),
-            scope_authority_owners: self.scope_authority_owners.clone(),
-            flow_scope_authority_owners: self.flow_scope_authority_owners.clone(),
-            federated_scope_owner: self.federated_scope_owner.clone(),
-            privileged_operator_prompt: self.privileged_operator_prompt,
+            start_settings: self.start_settings.clone(),
             generation: Arc::default(),
             rescan_lock: Arc::default(),
             module_entries: Arc::default(),
@@ -1087,27 +1075,28 @@ impl ControlHandler {
         // changed" sends the operator back to diffing their own file, which is
         // the work this is meant to save.
         let mut restart_required = Vec::new();
+        let current = context.start_settings.get();
         for section in RestartRequiredSection::ALL {
             let changed = match section {
                 RestartRequiredSection::Port => configured_port != context.configured_port,
-                RestartRequiredSection::Storage => storage_config != context.storage_config,
+                RestartRequiredSection::Storage => storage_config != current.storage_config,
                 RestartRequiredSection::AdmissionFactsCarrierModuleId => {
-                    admission_facts_carrier_module_id != context.admission_facts_carrier_module_id
+                    admission_facts_carrier_module_id != current.admission_facts_carrier_module_id
                 }
                 RestartRequiredSection::AdmissionFactsTargets => {
-                    admission_facts_targets != context.admission_facts_targets
+                    admission_facts_targets != current.admission_facts_targets
                 }
                 RestartRequiredSection::ScopeAuthorityOwners => {
-                    scope_authority_owners != context.scope_authority_owners
+                    scope_authority_owners != current.scope_authority_owners
                 }
                 RestartRequiredSection::FlowScopeAuthorityOwners => {
-                    flow_scope_authority_owners != context.flow_scope_authority_owners
+                    flow_scope_authority_owners != current.flow_scope_authority_owners
                 }
                 RestartRequiredSection::FederatedScopeOwner => {
-                    federated_scope_owner != context.federated_scope_owner
+                    federated_scope_owner != current.federated_scope_owner
                 }
                 RestartRequiredSection::PrivilegedOperatorPrompt => {
-                    privileged_operator_prompt != context.privileged_operator_prompt
+                    privileged_operator_prompt != current.privileged_operator_prompt
                 }
             };
             if changed {

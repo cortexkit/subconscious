@@ -145,6 +145,16 @@ impl InstallHold {
         )?))
     }
 
+    /// Take the lock of an existing install for work that can wait for another
+    /// time. `None` means that another command has it.
+    pub(crate) fn take_if_free(manifest: &Path, command: &str) -> Result<Option<Self>, String> {
+        match Self::take_now(manifest, command) {
+            Ok(hold) => Ok(Some(hold)),
+            Err(Refusal::Held { .. }) => Ok(None),
+            Err(Refusal::Failed(error)) => Err(error),
+        }
+    }
+
     pub(super) fn take_first_install(manifest: &Path) -> Result<Self, String> {
         Ok(Self::register(InstallLock::acquire(
             manifest,

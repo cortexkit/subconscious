@@ -401,6 +401,28 @@ struct PendingPlan {
 }
 
 impl PendingPlan {
+    /// Whether a person would find nothing in the plan. A file that was saved
+    /// again with the same content is a changed input, and a settings file even
+    /// has a row then, but it's no change.
+    /// Comparing the values is a second safeguard: a file with another value
+    /// always has a changed field or a row whose two sides differ, too.
+    fn changes_nothing(&self, approved: &GateSnapshot) -> bool {
+        let changes = &self.view.plan.changeset;
+        let same_settings = |key: &InputKey| {
+            matches!(key, InputKey::Daemon | InputKey::Layer { .. })
+                && approved.inputs.get(key).map(|input| &input.value)
+                    == self.snapshot.inputs.get(key).map(|input| &input.value)
+        };
+        self.changed.iter().all(same_settings)
+            && changes.fields.is_empty()
+            && changes.affected_projects.is_empty()
+            && changes
+                .policy_changes
+                .iter()
+                .all(|row| row["kind"] == "layer_file" && row["old"] == row["new"])
+            && changes.launch_manifests.is_empty()
+    }
+
     fn targets(&self) -> Result<BTreeSet<Tuple>> {
         let targets = targets::checked(&self.view.plan)?;
         // Approving more provider declarations for a development build does
@@ -559,7 +581,8 @@ impl ConfigGate {
         }
         let mut rollback_programs = Vec::new();
         if let PlanKind::Rollback(id) = kind {
-            let mut target = GateSnapshot::from_store(&store.rollback_configuration(id)?)?;
+            let configuration = store.rollback_configuration(id)?;
+            let mut target = GateSnapshot::from_store(&configuration)?;
             target.strip_daemon_authority();
             runtime::policy_root::preserve_root_on_rollback(store.body()?, id, &mut target)?;
             if target
@@ -1045,7 +1068,8 @@ impl ConfigGate {
         current_programs: &GateSnapshot,
         review: impl FnOnce(&GateSnapshot, &GateSnapshot) -> Result<Changeset>,
     ) -> Result<ConfigPlanView> {
-        let mut target = GateSnapshot::from_store(&store.rollback_configuration(generation)?)?;
+        let configuration = store.rollback_configuration(generation)?;
+        let mut target = GateSnapshot::from_store(&configuration)?;
         runtime::policy_root::preserve_root_on_rollback(store.body()?, generation, &mut target)?;
         target.inputs.retain(|key, _| !key.is_project());
         target.strip_daemon_authority();
@@ -1168,7 +1192,7 @@ impl ConfigGate {
             outcome: "approved".into(),
             tuples,
             project_outcomes: BTreeMap::new(),
-            configuration: snapshot.clone(),
+            configuration: snapshot.clone().into(),
             delivery: plan.delivery.clone(),
         };
         let base_before = store.status().base_revision;
@@ -1212,8 +1236,10 @@ impl ConfigGate {
                         observed.inputs.insert(key.clone(), input.clone());
                     }
                 }
-                for key in observed.inputs.keys().cloned().collect::<Vec<_>>() {
-                    if matches!(&key, InputKey::Layer { module, .. } if capture.held_user.contains(module))
+                // A file that isn't approved yet is only in the last observation.
+                let keys = observed.inputs.keys().chain(previous.inputs.keys());
+                for key in keys.cloned().collect::<BTreeSet<_>>() {
+                    if matches!(&key, InputKey::Layer { module, .. } if capture.held_user.contains(module) || capture.not_running.contains(module))
                     {
                         if let Some(input) = previous.inputs.get(&key) {
                             observed.inputs.insert(key, input.clone());

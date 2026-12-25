@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.3
+
+- When CortexKit restarts, a tool call that hasn't been sent can now wait up to
+  a minute for the service to return. A shorter call deadline or cancellation
+  still ends that call's wait without stopping other calls. Calls already sent
+  are not repeated after a dropped connection.
+- If CortexKit still doesn't answer, the error says the call wasn't sent. Try
+  again once later, or run `ck doctor` if CortexKit still doesn't answer.
+
 ## 0.30.2
 
 - A managed call no longer fails because another call had a shorter `timeoutMs`.

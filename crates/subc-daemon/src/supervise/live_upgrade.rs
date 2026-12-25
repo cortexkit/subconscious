@@ -3557,6 +3557,13 @@ mod unix {
                         inode: identity.inode,
                     }
                 }),
+                #[cfg(target_os = "linux")]
+                image_at_start: recorded.child.executable.as_ref().map(|image| {
+                    subc_os::FileIdentity {
+                        device: image.device,
+                        inode: image.inode,
+                    }
+                }),
                 process_start_time: Some(start),
                 process_identity: Some(ProcessIdentity {
                     pid,
@@ -5336,7 +5343,8 @@ mod unix {
         }
 
         async fn wait_until(mut condition: impl FnMut() -> bool) {
-            timeout(Duration::from_secs(5), async {
+            // A start alone may wait five seconds for the settings owner.
+            timeout(Duration::from_secs(20), async {
                 while !condition() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }

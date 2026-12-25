@@ -318,7 +318,7 @@ async fn refusal_members_block_config_apply() {
                 outcome: "approved".into(),
                 tuples: base.tuples.clone(),
                 project_outcomes: BTreeMap::new(),
-                configuration: configuration.clone(),
+                configuration: configuration.clone().into(),
                 delivery: Some(delivery),
             };
             state
@@ -639,7 +639,7 @@ async fn replaces_invalid_layer_sentences_never_repeat_broken_file() {
                     project: None,
                 }]),
                 project_outcomes: BTreeMap::new(),
-                configuration: configuration.clone(),
+                configuration: configuration.clone().into(),
                 delivery: Some(delivery),
             };
             state

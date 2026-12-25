@@ -22,6 +22,8 @@ pub(super) struct LiveProgramBinding {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     adopted: Option<std::sync::Weak<live_upgrade::VerifiedChild>>,
     start: u64,
+    #[cfg(target_os = "linux")]
+    image_at_start: Option<subc_os::FileIdentity>,
     owner: Arc<crate::config_gate::runtime::RuntimeOwner>,
     base: subc_config::Digest,
     refused: AtomicBool,
@@ -61,6 +63,8 @@ impl LiveProgramBinding {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             adopted: child.child.verified_adoptee().map(Arc::downgrade),
             start: child.process_start_time?,
+            #[cfg(target_os = "linux")]
+            image_at_start: child.image_at_start,
             owner,
             base,
             refused: AtomicBool::new(false),
@@ -84,6 +88,10 @@ impl LiveProgramBinding {
         self.refused.load(Ordering::Acquire)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn approve_another_image(&self, image: subc_os::FileIdentity) {
+        self.launch.lock().unwrap().image = image;
+    }
     #[cfg(all(test, unix))]
     pub(super) fn set_content_probe(&self, probe: ContentProbe) {
         *self.content_probe.lock().unwrap() = Some(probe);
@@ -152,7 +160,10 @@ impl LiveProgramBinding {
         if self.is_refused() {
             return Err(GateError::new("program_refused", "spawn image was refused"));
         }
-        self.check_current(&launch)?;
+        let current = self.check_current(&launch);
+        #[cfg(target_os = "linux")]
+        let current = current.or_else(|error| self.check_hidden(&launch).ok_or(error));
+        current?;
         #[cfg(not(windows))]
         launch.check_files(true)?;
         Ok(())
@@ -162,6 +173,18 @@ impl LiveProgramBinding {
         if let Ok(mut launch) = self.launch.lock() {
             launch.release_hello_handles();
         }
+    }
+    /// Whether this process hides its program file, as the credential vault
+    /// does, and was started with the approved one.
+    ///
+    /// Linux then shows the file to nobody but root. The daemon hashed the
+    /// approved file before the start and saw at the start which file this very
+    /// process runs. Linux lets nobody write to a file while it runs.
+    #[cfg(target_os = "linux")]
+    fn check_hidden(&self, launch: &ProgramLaunch) -> Option<()> {
+        (self.image_at_start == Some(launch.image)
+            && program_binding::hides_image(self.process.pid(), self.start))
+        .then_some(())
     }
     fn check_current(&self, launch: &ProgramLaunch) -> Result<(), GateError> {
         #[cfg(all(test, unix))]

@@ -67,6 +67,8 @@ struct Daemon {
     running: Option<String>,
     pid: u64,
     healthy: bool,
+    /// It ends as soon as it is started.
+    crashes: bool,
     calls: Vec<String>,
 }
 
@@ -112,7 +114,9 @@ impl CommandRunner for Daemon {
             }
             (_, ["module", "start", MODULE]) => {
                 self.enabled = Some(true);
-                self.start();
+                if !self.crashes {
+                    self.start();
+                }
                 String::new()
             }
             (_, ["module", "rescan"]) => {
@@ -165,6 +169,7 @@ impl Host {
             running: None,
             pid: 100,
             healthy: true,
+            crashes: false,
             calls: Vec::new(),
         };
         Self {
@@ -181,12 +186,23 @@ impl Host {
     }
 
     fn apply_with(&mut self, index: &SignedIndex, lifecycle: Lifecycle) -> Result<bool, String> {
+        self.apply_after(index, lifecycle, false)
+            .map(|(installed, _)| installed)
+    }
+
+    /// `was_down` says that the adapter didn't run before this step.
+    fn apply_after(
+        &mut self,
+        index: &SignedIndex,
+        lifecycle: Lifecycle,
+        was_down: bool,
+    ) -> Result<(bool, Option<Verdict>), String> {
         let paths = RuntimePaths {
             definition: self.root.join("unit"),
             daemon: self.bin.join("ck-subc"),
             config_store_root: self.root.join("store"),
         };
-        apply(
+        apply_or_stays_down(
             &Install {
                 index,
                 target: TARGET,
@@ -204,6 +220,7 @@ impl Host {
                 paths: &paths,
                 runner: &mut self.daemon,
             },
+            was_down.then(|| Comeback::new(Duration::ZERO)),
         )
     }
 
@@ -307,6 +324,35 @@ fn local_mcp_replaces_both_programs_while_the_adapter_is_stopped() {
     assert_eq!(host.installed(), pair("1.1.0"));
     assert_eq!(host.settings(), settings);
     assert_eq!(host.daemon.calls, ["stop", "start"]);
+}
+
+/// The new adapter may be the repair, so it stays and got its start.
+#[test]
+fn local_mcp_that_did_not_run_before_is_updated_and_may_stay_down() {
+    let mut host = Host::new("local-mcp-stays-down");
+    host.apply(&release(&host.root, "1.0.0")).unwrap();
+    let new = release(&host.root, "1.1.0");
+    host.daemon.crashes = true;
+    host.daemon.running = None;
+    host.daemon.calls.clear();
+    let down = Verdict::Down {
+        process_runs: false,
+    };
+    assert_eq!(
+        host.apply_after(&new, Lifecycle::Normal, true),
+        Ok((true, Some(down)))
+    );
+    assert_eq!(host.installed(), pair("1.1.0"));
+    assert_eq!(host.daemon.calls, ["stop", "start"]);
+    assert!(!Journal::exists(host.inventory.manifest()).unwrap());
+
+    host.daemon.crashes = false;
+    let newer = release(&host.root, "1.2.0");
+    assert_eq!(
+        host.apply_after(&newer, Lifecycle::Normal, true),
+        Ok((true, None))
+    );
+    assert_eq!(host.installed(), pair("1.2.0"));
 }
 
 #[test]

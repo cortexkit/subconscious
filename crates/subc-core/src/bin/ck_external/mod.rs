@@ -525,11 +525,18 @@ fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
     let mut command = process::Command::new(path);
     command.args(tail);
     #[cfg(unix)]
+    super::ck_terminal_confirm::hand_over(&mut command);
+    become_program(command)
+}
+
+/// The same for any program.
+pub(super) fn become_program(mut command: process::Command) -> Result<(), CkError> {
+    let path = PathBuf::from(command.get_program());
+    #[cfg(unix)]
     {
         use std::io::Write as _;
         use std::os::unix::process::CommandExt;
 
-        super::ck_terminal_confirm::hand_over(&mut command);
         let _ = io::stdout().flush();
         let _ = io::stderr().flush();
         Err(CkError::Message(format!(

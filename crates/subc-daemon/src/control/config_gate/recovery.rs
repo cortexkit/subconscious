@@ -186,6 +186,7 @@ impl ControlHandler {
                 "configuration exit requires the supervisor owner",
             )
         })?;
+        self.take_missing_start_settings(&config);
         // Every reserved id and prefix must be closed before the recovery hold
         // can be released, including disabled modules that have never spawned.
         for module in &config.modules {
@@ -323,14 +324,11 @@ impl ControlHandler {
                 let status = module
                     .status()
                     .map_err(|error| GateError::new("config_unavailable", error.to_string()))?;
-                let parked = !status.process_alive
-                    && matches!(
-                        status.state,
-                        crate::supervise::ModuleState::Stopped
-                            | crate::supervise::ModuleState::Failed
-                            | crate::supervise::ModuleState::Disabled
-                    );
-                if !(parked || (status.process_alive && !status.legacy_registration_spawn)) {
+                // The cutover is over when no process runs any more that was
+                // started without the approval. Every start from now on is made
+                // under it, so a module that can't start yet, or keeps failing,
+                // doesn't hold up the others.
+                if status.process_alive && status.legacy_registration_spawn {
                     // Cutover may finish asynchronously, but a known launch
                     // failure must still reach the approval caller now.
                     if !failed_modules.is_empty() {

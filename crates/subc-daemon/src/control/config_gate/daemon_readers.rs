@@ -209,6 +209,7 @@ impl ControlHandler {
         approved: &DaemonConfig,
     ) -> Result<Differences, GateError> {
         let mut rows = vec![];
+        let start = self.start_settings.get();
         difference(
             &mut rows,
             None,
@@ -220,19 +221,26 @@ impl ControlHandler {
             &mut rows,
             None,
             "route_bind_relay_timeout_ms",
-            &self.route_bind_relay_timeout,
+            &start.route_bind_relay_timeout,
             &approved
                 .route_bind_relay_timeout_ms
                 .map(Duration::from_millis)
                 .unwrap_or(DEFAULT_ROUTE_BIND_RELAY_TIMEOUT),
         );
         if let Some(context) = &self.rescan {
+            difference(
+                &mut rows,
+                None,
+                "port",
+                &context.configured_port,
+                &approved.port,
+            );
             macro_rules! field {
                 ($($label:literal => $current:ident => $next:ident),+ $(,)?) => {$(
-                    difference(&mut rows, None, $label, &context.$current, &approved.$next);
+                    difference(&mut rows, None, $label, &start.$current, &approved.$next);
                 )+};
             }
-            field!("port" => configured_port => port, "storage" => storage_config => storage,
+            field!("storage" => storage_config => storage,
                 "admission_facts_carrier_module_id" => admission_facts_carrier_module_id => admission_facts_carrier_module_id,
                 "admission_facts_targets" => admission_facts_targets => admission_facts_targets,
                 "scope_authority_owners" => scope_authority_owners => scope_authority_owners,

@@ -239,7 +239,8 @@ impl SystemUpgradeBackend {
         let Some(&index) = self.journal_activations.get(target.label()) else {
             return Ok(());
         };
-        if self.module_left_stopped(target) {
+        if self.module_left_stopped(target) || self.module_still_down(target).is_some() {
+            // There is no process that could prove which program it runs.
             let transaction = self
                 .inventory
                 .transaction()

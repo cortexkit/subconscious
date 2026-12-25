@@ -452,6 +452,7 @@ jobs:
             supervise::cgroup_containment_tests::linux_teardown_reaps_the_grandchild
             supervise::cgroup_containment_tests::linux_shutdown_straggler_reaps_the_grandchild
             supervise::cgroup_containment_tests::linux_subtree_memory_covers_module_children
+            caller_placement::tests::unix::a_control_group_holds_what_left_its_parents_and_opened_a_terminal
           )
           for test_name in "${tests[@]}"; do
             "$test_binary" "$test_name" --exact --list | grep -Fx "$test_name: test" > /dev/null

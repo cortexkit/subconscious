@@ -4262,6 +4262,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "subc-cgroup",
  "subc-client-rs",
  "subc-config",

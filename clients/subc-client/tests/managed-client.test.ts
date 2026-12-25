@@ -28,6 +28,7 @@ import {
   type ManifestProvenance,
   type RouteScope,
 } from "../src/index.js";
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "../src/client.js";
 import { rejectionOf } from "./settle.js";
 
 const KEY = Uint8Array.from(Array(32).fill(0x4c));
@@ -113,6 +114,8 @@ interface FakeDaemonOptions {
   // This connection goes deaf at its first route.open, as "half-open" does at the
   // first data request. Later connections serve normally.
   deafAtRouteOpenOnConnection?: number;
+  // The same, at the first catalog.watch.
+  deafAtWatchOnConnection?: number;
   closeAfterDataResponses?: number;
   // Before answering catalog.list, emit daemon-originated channel-0 control
   // pushes: first a well-formed route.closing, then one with an UNPARSEABLE
@@ -2103,6 +2106,48 @@ describe("managed routes after a service restart", () => {
   });
 });
 
+describe("restoring the cached routes", () => {
+  test("a refused restore keeps the route that a call is opening meanwhile", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const answers: Parameters<NonNullable<FakeDaemonOptions["onRouteOpen"]>>[1][] = [];
+    const daemon = await startFakeDaemon({
+      stats,
+      // The test answers the first three; a fourth would be the second route that must not come.
+      onRouteOpen: (_moduleId, answer) => { if (answers.push(answer) > 3) void answer(); },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF });
+    const REFUSAL = { code: "unknown_module", message: "no such module" };
+    try {
+      // A refused call leaves an entry without a route in the cache.
+      const first = rejectionOf(client.call("m", "echo", { n: 1 }));
+      await waitFor(() => answers.length === 1, "the first route.open");
+      await answers[0]!(REFUSAL);
+      expect(await first).toMatchObject({ code: "unknown_module" });
+
+      const restored = client["reopenCachedRoutes"]();
+      await waitFor(() => answers.length === 2, "the restore's route.open");
+      const call = client.call<unknown>("m", "echo", { n: 2 });
+      await waitFor(() => answers.length === 3, "the call's route.open");
+      await answers[1]!(REFUSAL);
+      await restored;
+      await answers[2]!();
+      expect(await call).toEqual({ method: "echo", params: { n: 2 } });
+
+      expect(await client.call<unknown>("m", "echo", { n: 3 })).toEqual({ method: "echo", params: { n: 3 } });
+      expect(stats.routeOpens).toBe(3);
+      expect(client["liveRoutes"].size).toBe(1);
+      await client.closeManagedRoute({ kind: "management_surface", module_id: "m" }, IDENTITY);
+      await waitFor(() => stats.goodbyes.length === 1, "the route to be closed");
+      expect(stats.goodbyes).toEqual([41]);
+      expect(client["liveRoutes"].size).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
 describe("a route.open without an answer", () => {
   const FAST = { reconnectBackoff: BACKOFF, timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40 };
 
@@ -2155,6 +2200,35 @@ describe("a route.open without an answer", () => {
       }
     });
   }
+
+  test("a watch without a first answer delays the check only as long as a request may take", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, deafAtWatchOnConnection: 1 });
+    writeConnectionFile(connFile, daemon.port);
+    let ahead = 0;
+    const client = await SubcClient.connect({
+      connectionFile: connFile, identity: IDENTITY, ...FAST, now: () => Date.now() + ahead,
+    });
+    try {
+      // One call while the service still answers, so that the calls below ask only for a route.
+      await client.call("earlier", "echo", {});
+      const watch = client.catalogWatch(() => {});
+      watch.closed.catch(() => undefined);
+      expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({ code: "request_deadline" });
+      // Outlast the 40 ms a check would take: the watch may still be answered.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(clientClosedErr(client)).toBeNull();
+
+      ahead = DEFAULT_REQUEST_TIMEOUT_MS;
+      expect(await rejectionOf(client.call("m", "echo", { n: 2 }, { timeoutMs: 150 }))).toMatchObject({ code: "request_deadline" });
+      expect(await client.call<unknown>("m", "echo", { n: 3 }, { timeoutMs: 2_000 })).toEqual({ method: "echo", params: { n: 3 } });
+      expect(await watch.ended).toEqual({ kind: "connection_lost" });
+      expect(stats.connections).toBe(2);
+    } finally {
+      client.close();
+    }
+  });
 
   test("behind a control request the service works on in its loop, the connection isn't checked", async () => {
     const { connFile } = tempConnectionFile();
@@ -2577,6 +2651,10 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
           deadline,
         );
       } else if (request.op === "catalog.watch") {
+        if (connectionNumber === options.deafAtWatchOnConnection) {
+          deaf = true;
+          continue;
+        }
         // The daemon answers a watch at once with the current generation.
         const event = encodeJson({ op: "catalog.watch", generation: 1 });
         await writeFrame(

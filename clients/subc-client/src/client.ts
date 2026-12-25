@@ -605,6 +605,8 @@ interface Pending {
   subscription?: boolean;
   /** True once an interim frame has answered this request. */
   answered?: boolean;
+  /** When a subscription's request was sent; it has no timer of its own. */
+  sentAtMs?: number;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
   onSettle?: () => void;
   /** Runs synchronously in dispatch before the response can settle its caller. */
@@ -1399,6 +1401,7 @@ export class SubcClient {
         onProgress: onEvent,
         timer: null,
         subscription: true,
+        sentAtMs: this.opts?.now?.() ?? Date.now(),
       };
       this.pending.set(key, subscriptionPending);
       // Mark held subscriptions so module drains leave them out of the quiescence wait.
@@ -2221,7 +2224,10 @@ export class SubcClient {
    * daemon waits for the module in a task of its own, and a subscription that
    * has had its first answer, because the loop is done with it and it stays
    * pending only for later events. Both can be pending for as long as the
-   * connection lives, so they must not keep the probe from starting.
+   * connection lives, so they must not keep the probe from starting. A
+   * subscription still waiting for its first answer has no deadline either, so
+   * it counts only for as long as an ordinary request may take. After that, its
+   * missing answer is no reason to trust the socket.
    *
    * A control request that appears during the window changes nothing: it was
    * written after the Ping on the same socket, so it cannot hold the Ping up. It
@@ -2234,10 +2240,12 @@ export class SubcClient {
    * the daemon still answers the Ping, so the connection stays.
    */
   private hasRequestHoldingDaemonLoop(): boolean {
+    const now = this.opts.now?.() ?? Date.now();
     for (const pending of this.pending.values()) {
       if (pending.handle !== null) continue;
       if (pending.onLateResponse) continue; // set only for route.open
       if (pending.subscription && pending.answered) continue;
+      if (pending.sentAtMs !== undefined && now - pending.sentAtMs >= DEFAULT_REQUEST_TIMEOUT_MS) continue;
       return true;
     }
     return false;

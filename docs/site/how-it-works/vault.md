@@ -22,7 +22,7 @@ The vault's data is encrypted with a master key. That key never lies unprotected
 - **On macOS and Windows,** the system's key store keeps it.
 - **On Linux with a desktop,** your keyring keeps it. It opens when you log in with your password.
 - **On Linux without an open keyring,** for example on a server, the system encrypts it for this computer. This needs systemd 256 or newer.
-- **Otherwise, a password protects it.** `ck setup` asks you to choose one.
+- **Otherwise, a password protects it.** `ck setup` asks you to choose one, with at least 12 characters. It can ask only in a terminal.
 
 With a password, the vault is locked after every restart of the computer. Open it with:
 
@@ -32,7 +32,7 @@ ck auth unlock
 
 Until then, your Fonsos on this computer wait, and your phone can't reach it. The vault stays open until the next restart. `ck setup` and `ck upgrade` need it open, and ask for the password if it's locked.
 
-CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup shows you that key when it creates the vault. If you skip it and forget your password, everything saved in CortexKit on this computer is lost.
+CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup offers to make that key when it creates the vault. It is 24 words, and they are shown only once, so write them on paper. If you skipped it, make the key in Alfonso under Sign-ins & keys, or with `ck auth recovery-key create`. If you have no key and forget your password, everything saved in CortexKit on this computer is lost.
 
 ### If you forgot the password
 

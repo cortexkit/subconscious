@@ -20,7 +20,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 **Your secrets.** Keys, tokens and logins stay in the [Credential Vault](./vault.md), not in settings files.
 
-**Downloads.** `ck setup` and `ck upgrade` check every download against its published SHA-256 checksum. `ck` checks the signature on the list of releases the first time it runs `ck setup`, and refuses a list that is unsigned or wrongly signed. The install script itself relies on its HTTPS connection to `cortexkit.io`.
+**Downloads.** `ck setup` and `ck upgrade` check every download against its published SHA-256 checksum. Both also check the signature on the list of releases, and refuse a list that is unsigned or wrongly signed. The install script itself relies on its HTTPS connection to `cortexkit.io`.
 
 **Traffic between your computers.** The [message bus](./message-bus.md) listens only on your computer, also on the computer that is the hub. The others reach it through Connected Devices. The link to the hub uses TLS, and messages for another computer are encrypted for that computer and signed by the sender.
 
@@ -30,7 +30,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 **Prompts answered by such a program.** An approval stops an action nobody meant to take. It doesn't stop a program running as you that can also answer or hide the prompt.
 
-**Modules and the servers they run.** Modules run as your user, with your permissions. An MCP server that CortexKit runs for you can do the same, unless you give it limited access. On macOS and Linux, a limited server can change only the folders you choose, and it can't read your keys or CortexKit's data; it can still read most of your other files. On Windows a server with limited access doesn't start. Install only modules and MCP servers you would be willing to run directly. See [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp).
+**Modules and the servers they run.** Modules run as your user, with your permissions. An MCP server that CortexKit runs for you can do the same, unless you give it limited access. On macOS and Linux, a limited server can change only the folders you choose, and it can't read your keys or CortexKit's data; it can still read most of your other files. On Linux this needs bubblewrap 0.8.0 or newer, and without it a limited server doesn't start. On Windows a server with limited access doesn't start at all. Install only modules and MCP servers you would be willing to run directly. See [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp).
 
 **Programs replaced on disk.** Someone who can write to your files can replace an installed program.
 

@@ -14,7 +14,7 @@ A finding looks like this:
       Run: ck module stderr broca
 ```
 
-The first line says what is wrong, using the module's name. The second line, when there is one, is the next step. Some lines have a different label; for example, an update that went wrong shows `Undo it: ck upgrade --undo`.
+The first line says what is wrong, using the module's name. The second line, when there is one, is the next step. Some lines have a different label; for example, a locked vault shows `Enter its password: ck auth unlock`.
 
 Findings you are likely to see:
 
@@ -41,8 +41,10 @@ Findings you are likely to see:
 | Changes to CortexKit's settings wait for your approval. | Look at them in Alfonso: Settings, Settings protection. See [Settings protection](../how-it-works/settings.md#settings-protection). |
 | Settings protection is off (a note, shown by `--verbose`). | The note names the reason and what turns it on. If you turned it off yourself, nothing is said. |
 | CortexKit needs macOS 15 or newer, and this Mac has an older one. | Update macOS in System Settings, General, Software Update. Until then CortexKit gets no updates, and parts of it can fail. `ck setup --uninstall` still works. |
-| This installation is missing a program. | Run `ck setup`. |
-| A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). |
+| This installation is missing a program, or a program was changed after it was installed. | Run the command shown: `ck setup`, or `ck setup` with the name of the part. |
+| CortexKit can't read its approved settings, so it starts no modules. | Approve the settings again in Alfonso, or turn settings protection off with `ck config protect off`. |
+| A module is stopped, and a sentence says why. For example, settings protection is on, and the module's program isn't the approved one. | Do what the sentence says. `ck config status` shows what waits for your approval. |
+| A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). The service tries it again later by itself, first after ten minutes. To start it at once, run `ck module start <id>`. |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
 | An update left something unhealthy. | Undo it with `ck upgrade --undo`, or let `ck doctor --fix` do it. See [Updates](../how-it-works/updates.md). |
@@ -88,12 +90,14 @@ With `--fix`, it does two kinds of repair.
 **Module repairs.** Each repair a module offers is either safe or risky. `ck doctor --fix` offers the safe repairs first and the risky ones after them, one at a time. For each, it shows the module, the problem, the steps it will take and whether the module must stop:
 
 ```text
-Model Runner: <the problem>
+broca: <the problem>
   - <step>
   - <step>
 The module must be stopped before applying this fix.
 Apply this fix? [y/N]
 ```
+
+The name in front is the module's id. For a risky repair, the question is `Apply this risky fix? [y/N]`.
 
 Nothing happens unless you type `y`. Read the steps before you answer, especially for a risky repair.
 

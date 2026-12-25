@@ -19,7 +19,7 @@ The report has two parts. Under "things need attention", each line starting with
       Run: ck stack start
 ```
 
-Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes each module's own check left.
+Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes there are. `ck doctor --verbose` shows the notes.
 
 Run the command it suggests, then run `ck doctor` again. For what each finding means and how `ck doctor` can fix some problems for you, see [What ck doctor findings mean](./doctor-findings.md).
 
@@ -47,7 +47,7 @@ It reports the state of the stack even when the service is offline. To start eve
 ck stack start
 ```
 
-It asks before it acts, then waits up to two minutes for the service and its modules to become healthy.
+It asks whether it's you, then waits up to two minutes for the service and its modules to become healthy.
 
 If the service is running but doesn't answer, look at what it left behind:
 
@@ -91,7 +91,7 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
 
-**A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
+**A proxy set only in your system's settings.** On macOS and Windows, `ck setup`, `ck upgrade` and `ck doctor` use it, but a part of CortexKit may not. On Linux, `ck` doesn't read it. If a part can't connect, save the proxy in CortexKit's settings: see [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
 **A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
 

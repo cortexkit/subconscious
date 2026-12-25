@@ -17,7 +17,7 @@ The settings folder is `~/.config/cortexkit` on macOS and Linux (or `$XDG_CONFIG
 | `.cortexkit/<module id>.jsonc` in a workspace folder | Settings for every project in that workspace. |
 | `.cortexkit/<module id>.jsonc` in a project folder | Settings for that one project. |
 
-When the same setting appears in more than one place, the most specific one wins:
+When the same setting appears in more than one place, the most specific one wins. `ck config show <module>` lists a module's settings and where each value comes from. This is the order:
 
 1. the module's built-in default,
 2. your user file,
@@ -41,11 +41,13 @@ stored record, the values and their sources are still shown.
 
 ## How settings are checked
 
-Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the file's full path and, when it can, the setting at fault. To see the current state, including any file problems:
+Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the module's name and, when it can, the setting at fault. To see the current state, including any file problems:
 
 ```sh
 ck config status
 ```
+
+With `--json`, the answer also has the file's full path.
 
 To check `subc.jsonc` and the installed modules without contacting the service:
 
@@ -57,13 +59,18 @@ ck daemon lint
 
 Settings protection makes CortexKit use only settings and programs that you approved. Without it, any program on your computer could change CortexKit's settings files, and the change would count. A Fonso, one of your long-lived AI partners, is such a program, too: it works in your name and can write any file you can.
 
-Setup turns settings protection on at its end, and its last page says so. On a computer that already had CortexKit, the next update does.
+Setup turns settings protection on at its end, and its last page says so. On a computer that already had CortexKit, the next update does. It stays off if:
+
+- a part of the setup or the update didn't finish;
+- nobody can confirm anything on this computer yet (see [Verify it's you](./approvals.md#verify-its-you));
+- something isn't as CortexKit sets it up, such as a module of your own, a saved proxy, or the safety level Open;
+- somebody turned it off before.
 
 ### What happens when something changes
 
 | Who changes a setting | What happens |
 | --- | --- |
-| You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. |
+| You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. At the [safety levels](#safety-levels) Careful and Locked, it asks more often. At Open, it asks only when a change to a workspace's or project's settings allows more than before. |
 | A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
 | You, in a settings file | The same. CortexKit can't tell who saved a file. |
 | `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
@@ -103,7 +110,7 @@ To turn it on again, use the same page in Alfonso, or:
 ck config protect on
 ```
 
-If something on this computer isn't as CortexKit sets it up, such as a module of your own, a program can't turn settings protection on alone. Then Alfonso shows you what it found, and you decide. `ck doctor` tells you why settings protection is off.
+If something on this computer isn't as CortexKit sets it up, such as a module of your own, a program can't turn settings protection on alone. Then Alfonso shows you what it found, and you decide. If the only thing is a saved proxy, `ck config protect on` is enough: CortexKit asks whether it's you and names the proxy. `ck doctor --verbose` tells you why settings protection is off, unless somebody turned it off.
 
 ### While settings protection is off
 
@@ -162,13 +169,12 @@ Each module setting declares when a change takes effect. A setting may apply:
 - after the module restarts. The service lets the module finish its work in progress and restarts it for you;
 - after the service restarts.
 
-The CortexKit service never restarts itself because a settings file changed. For settings in `subc.jsonc`, `ck module rescan` adds new modules, stops modules you removed, and applies health settings at once. A changed launch setting, such as a module's arguments, applies the next time the module starts. A few service settings, such as `port` and `privileged_operator_prompt`, wait for the next service start; rescan lists them as `restart_required`.
+The CortexKit service never restarts itself because a settings file changed. While settings protection is on, a change of `subc.jsonc` waits for your approval, and `ck module rescan` is refused. While it's off, `ck module rescan` adds new modules, stops modules you removed, and applies health settings at once. A changed launch setting, such as a module's arguments, applies the next time the module starts. A few service settings, such as `port` and `privileged_operator_prompt`, wait for the next service start; rescan lists them as `restart_required`.
 
 To restart the whole stack, including the service:
 
 ```sh
-ck stack stop
-ck stack start
+ck stack restart
 ```
 
-Both commands ask before they act. `ck stack start` waits until the service and its modules are healthy.
+It asks whether it's you, and then waits until the service and its modules are healthy again.

@@ -49,11 +49,11 @@ Some company networks let programs reach the internet only through a proxy. `ck 
 2. The proxy in CortexKit's settings.
 3. On macOS and Windows, the proxy in the system's network settings.
 
-CortexKit's parts, such as the one that talks to your AI provider, don't start from your terminal. They don't know its variables, so save the proxy in CortexKit's settings.
+CortexKit's parts, such as the one that talks to your AI provider, don't start from your terminal. They don't know its variables, and some of them may not use the proxy in the system's network settings either. So save the proxy in CortexKit's settings.
 
 ### Save the proxy for CortexKit
 
-Set the variable and run `ck setup`. It saves the proxy and says so. If CortexKit ran before, run `ck stack restart` afterwards, because each part uses the proxy from its next start.
+Set the variable and run `ck setup`. On macOS and Linux, type `export HTTPS_PROXY=http://proxy.example:8080` with your proxy's address. In PowerShell on Windows, type `$env:HTTPS_PROXY = "http://proxy.example:8080"`. Setup saves the proxy and says so. If CortexKit ran before, run `ck stack restart` afterwards, because each part uses the proxy from its next start.
 
 You can also set it yourself in Alfonso, in the settings of the CortexKit service, or in the file `daemon.jsonc` in CortexKit's settings folder:
 
@@ -119,9 +119,10 @@ curl -fsSL https://cortexkit.io/install | bash
 
 ## Exclude CortexKit from the inspection
 
-Most antivirus programs can leave programs out of the inspection. The setting is often called "HTTPS scanning" or "encrypted connections scanning". Add CortexKit's programs there. They are in this folder:
+Most antivirus programs can leave programs out of the inspection. The setting is often called "HTTPS scanning" or "encrypted connections scanning". Add CortexKit's programs there. They are in these folders:
 
-- macOS and Linux: `~/.local/share/cortexkit/bin`
-- Windows: `%LOCALAPPDATA%\cortexkit\bin`
+- macOS: `~/.local/share/cortexkit/bin`, `~/.local/share/cortexkit/cmd` and `~/.local/share/cortexkit/apps`
+- Linux: `~/.local/share/cortexkit/bin` and `~/.local/share/cortexkit/cmd`
+- Windows: `%LOCALAPPDATA%\cortexkit\bin` and `%LOCALAPPDATA%\cortexkit\cmd`
 
 Then run `ck doctor`. It shouldn't mention an inspection any longer.

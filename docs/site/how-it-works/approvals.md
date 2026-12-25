@@ -14,9 +14,9 @@ Fonsos (your long-lived AI partners) and modules run as your user, so they can d
 - `ck setup` adds or removes modules. It asks once for all of them;
 - a new computer joins your other computers, or the hub moves to another computer (see [The message bus and connected computers](./message-bus.md)).
 
-Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config protect off` asks whether it's you before it turns settings protection off. When a Fonso types such a command, CortexKit doesn't put a question in front of you: the change waits, and you get a card.
+Typing a command never counts as an approval. When a `ck` command needs one, it asks for it on a trusted surface and waits. For example, `ck config protect off` asks whether it's you before it turns settings protection off. When a Fonso changes a setting with a command, CortexKit doesn't put a question in front of you: the change waits, and you get a card. A Fonso can't turn settings protection on or off. CortexKit refuses that, and nothing changes.
 
-Some `ck` commands also ask a plain question in the terminal, such as `Continue? [y/N]` in `ck setup` or `Apply this fix? [y/N]` in `ck doctor --fix`. Those questions only confirm that you want the command to go ahead. They don't grant any new permission.
+Some `ck` commands also ask a plain question in the terminal, such as `Install CortexKit?` in `ck setup` or `Apply this fix? [y/N]` in `ck doctor --fix`. Those questions only confirm that you want the command to go ahead. They don't grant any new permission.
 
 An approval protects you against an action nobody intended. It can't protect you against another program running as your user that can also answer the prompt. See [The security model](./security-model.md).
 
@@ -31,7 +31,7 @@ approve a request from <module>: <what it wants to do> (requested by <caller>)
 When the CortexKit service itself asks, the prompt says what will happen and shows the path of the program that asks. `~` stands for your home folder:
 
 ```text
-Update the CortexKit service without a restart — requested by ~/.local/bin/ck
+Update the CortexKit service without a restart — requested by ~/.local/share/cortexkit/cmd/ck
 ```
 
 On macOS, the system writes "Subconscious is trying to" in front of the text.
@@ -48,7 +48,7 @@ On Linux, Verify it's you needs a one-time setup with administrator rights:
 ck setup operator-prompt
 ```
 
-`ck setup` offers it at its end. It installs a polkit policy for your user with `sudo`. If your system lets programs look into each other, it also offers [the setting for saved keys and Alfonso](../getting-started/install-linux.md#the-setting-for-saved-keys-and-alfonso). Without a terminal, it prints the commands to run instead. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
+`ck setup` offers it at its end, or earlier if you pair this computer with another one during setup. It installs a polkit policy for your user with `sudo`. If your system lets programs look into each other, it also offers [the setting for saved keys and Alfonso](../getting-started/install-linux.md#the-setting-for-saved-keys-and-alfonso). If bubblewrap is missing, it offers to install that, too (see [Limits for commands](../getting-started/install-linux.md#limits-for-commands)). Without a terminal, `ck setup operator-prompt` changes nothing and prints one command that an administrator can run. To remove the policy again, run `ck setup operator-prompt --uninstall`. On macOS and Windows, Verify it's you needs no setup.
 
 ### Show technical details
 
@@ -76,7 +76,7 @@ The full-screen `ck` app leaves the screen while you type the password to pair a
 
 The Locked [safety preset](./settings.md#safety-levels) requires Verify it's you before restarting, stopping, starting, swapping or reloading a module, or applying a rescan. A rescan preview does not ask. With this preset, `ck setup` and `ck upgrade` ask for one approval for their module-control steps on the same connection. It lasts up to 30 minutes or until the connection closes. If you decline Verify it's you or it doesn't complete, the command stops and tells you what to rerun. The approval does not cover settings changes or replacing the running CortexKit service, so with settings protection on, adding modules asks once more.
 
-If the installation is stopped, setup or upgrade may need to start the CortexKit service and the modules it normally runs before it can ask. If it cannot start the installed service early, it asks after installation steps and before requesting module control. Neither a terminal `Continue?` nor `--yes` answers Verify it's you.
+If the installation is stopped, setup or upgrade may need to start the CortexKit service and the modules it normally runs before it can ask. If it cannot start the installed service early, it asks after installation steps and before requesting module control. Neither a yes in the terminal nor `--yes` answers Verify it's you.
 
 Locked also blocks actions that haven't been declared eligible for the confirmation shortcut when they come from the terminal or a module-opened route. For those actions, use the desktop app or a trusted phone route. That includes pairing a computer or phone, which at Locked works only from the desktop app or a phone. Folder approvals and catalog installs from `ck` do not become prompt-free at any level.
 
@@ -100,6 +100,6 @@ With [settings protection](./settings.md#settings-protection) on, changes that a
 - **Decline**, and CortexKit puts the approved settings back into the files.
 - **Leave it**, and the changes keep waiting. The settings from before stay in use, and the card doesn't run out.
 
-If the files change again while the card is open, a new card with everything replaces it.
+If the files change again while the card is open, a new card with everything replaces it, about two minutes after the last change.
 
 Some decisions need Alfonso on this computer, such as turning settings protection on where something isn't as CortexKit sets it up. If no app that can show the request is there, the command says so and nothing changes. To set up the apps, see [Use Alfonso on your computer](../getting-started/alfonso.md) and [Add a phone](../getting-started/phone.md).

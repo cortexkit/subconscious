@@ -15,8 +15,8 @@ ck doctor --issue
 
 Run it in a terminal; it asks you questions as it goes.
 
-1. `ck doctor` runs its normal quick checks and prints the usual report.
-2. For each module whose check ran, it asks for an issue title (required) and a description (optional):
+1. `ck doctor` runs its normal quick checks.
+2. For each module whose own check found something, it asks for an issue title (required) and a description (optional):
 
    ```text
    broca: Issue title (required):
@@ -35,17 +35,17 @@ Run it in a terminal; it asks you questions as it goes.
 
 6. If you agree and the GitHub CLI (`gh`) is installed and logged in, it creates the issue and prints its link. Otherwise it prints a link that opens a new issue in your browser, and the path of the saved report, so you can paste the report into the issue yourself.
 
-At the end, `ck doctor` prints one line per module with what happened and where the report was saved, for example:
+At the end, `ck doctor` prints its usual report, and then one line per module with what happened and where the report was saved, for example:
 
 ```text
 broca: declined [<path to the saved report>]
 ```
 
-The possible results include `filed <link>`, `declined`, `not_public` (the repository isn't public, so the report stayed local) and `saved_only` (there was no terminal to ask you). If no module found anything to report, it prints `No module findings to file.`
+The possible results include `filed <link>`, `url_printed` (you got a link to file it yourself), `declined`, `not_public` (the repository isn't public, so the report stayed local) and `saved_only` (there was no terminal to ask you). If no module found anything to report, it prints `No module findings to file.`
 
 Without a terminal, `ck doctor --issue` only saves the reports. On Windows, answer the questions in a console window.
 
-`--issue` can't be combined with `--fix`, `--full`, `--json` or `--subc`.
+`--issue` can't be combined with `--fix`, `--full`, `--json`, `--agent` or `--subc`.
 
 ## What a report contains
 
@@ -67,11 +67,13 @@ Saved reports are readable only by your account. They are kept in:
 
 ## A private report
 
-`ck doctor --report <file>` saves a different kind of report: the full `ck doctor` result with recent log lines, without anything removed. While the service is running it holds both each module's captured error output and the end of each module's own log files, in `log_tails` (`source` is `stderr_tail` or `log_file`).
+`ck doctor --report <file>` saves a different kind of report: the full `ck doctor` result with recent log lines. Sensitive details are not removed. While the service is running it holds both each module's captured error output and the end of each module's own log files, in `log_tails` (`source` is `stderr_tail` or `log_file`).
 
 This file holds log lines of the modules, which can contain names of folders and projects, file paths, and other private details. Do not post it publicly. It is for your own use, or to share privately after you have read it, for example with [help@cortexkit.io](mailto:help@cortexkit.io).
 
-Each module gets at most 20 lines and 8,000 bytes of text in its `log_file` tail. Files are read from their ends (including dated and rotated segments, read with the same reader as `ck module logs`), capped at 4 MiB per whole file; a record that hit that bound has status `truncated` and says so in `reason`. Slow or unreadable logs only produce a status in their record and never delay the report past its time budget.
+Each module gets at most 20 lines and 8,000 bytes of text from its own log files. If a log file is very large, slow or unreadable, the report says so for that module and doesn't wait for it.
+
+If the file exists already, `ck doctor` keeps it and saves the report under a name with a number, such as `ck-report-1.json`. It doesn't save a report in CortexKit's own folders. Only your account can read the file.
 
 ```sh
 ck doctor --report ~/ck-report.json

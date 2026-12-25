@@ -3,7 +3,7 @@ title: Updates
 description: How CortexKit applies updates and takes a backup before them.
 ---
 
-CortexKit updates only when you run `ck upgrade`. The service never checks for updates itself. Running `ck` with no arguments refreshes a list of available updates in the background, at most once a day, and never waits long for the network. For the steps, see [Update](../using-ck/update.md).
+CortexKit updates only when you run `ck upgrade` or start the update in Alfonso. The service looks for new versions every ten minutes, but it never installs one by itself. Running `ck` with no arguments shows available updates, too. It refreshes its list at most once a day and never waits long for the network. For the steps, see [Update](../using-ck/update.md).
 
 ## How an update runs
 
@@ -20,7 +20,7 @@ When you run `ck upgrade`, it first asks whether to take a backup:
 Back up before upgrading? It takes about <size>. [Y/n]
 ```
 
-The answer is yes unless you type `n`. If there isn't enough free disk space for the backup (CortexKit keeps 1 GiB free), it asks instead whether to upgrade without a backup; the answer is no unless you type `y`. You can answer in advance with `--backup` or `--no-backup`. Without a terminal, `ck upgrade` takes a backup when it fits and otherwise stops and tells you to run `ck upgrade --no-backup`. If an update damages something, support can bring the state from before it back with the backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself.
+Press Enter for yes, or type `n` for no. If there isn't enough free disk space for the backup (CortexKit keeps 1 GiB free), it asks instead whether to upgrade without a backup. Type `y` to go on; any other answer stops the upgrade before anything changes. You can answer in advance with `--backup` or `--no-backup`. Without a terminal, `ck upgrade` takes a backup when it fits and otherwise stops and tells you to run `ck upgrade --no-backup`. If an update damages something, support can bring the state from before it back with the backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself.
 
 Then it updates the parts in this order: the service, then the modules, then `ck` itself. For each one, it:
 
@@ -30,14 +30,18 @@ Then it updates the parts in this order: the service, then the modules, then `ck
 4. restarts it, and
 5. checks that it came back healthy at the new version.
 
-If that last check fails, `ck upgrade` offers to put the old version back.
+If that last check fails, the update stops and says what is updated and what isn't. An update that you started in Alfonso first puts the old version of that part back. An update in the terminal leaves the new version in place; run `ck doctor` to see what is wrong. A module that didn't run before the update doesn't stop it: if the module still doesn't run after 20 seconds, the update says so and goes on.
 
 For a switched-off module, the upgrade checks the program on disk instead of restarting it. A temporary stop ends if the upgrade restarts the service. A module with `"enabled": false` in `subc.jsonc` stays off.
 
+On macOS and Linux, a new version of the service normally takes over without a restart, so your chats go on. On older Linux systems, the modules start again (see [Known limits](../troubleshooting/index.md#known-limits)). On Windows, the service restarts, and your chats wait until it's back.
+
 A restart lets work in progress finish first. The service has 30 seconds to finish its work; each module then has up to 180 seconds to report healthy again. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
 
-If the upgrade is interrupted, for example because the computer shut down, the next `ck setup` or `ck upgrade` finishes it or puts the previous version back. On Windows, if `ck` itself is missing after an interrupted upgrade, run the install command again (see [Install on Windows](../getting-started/install-windows.md)); it restores the previous version, and you can then run `ck upgrade` again.
+If the upgrade is interrupted, for example because the computer shut down, the next `ck setup` or `ck upgrade` finishes it or puts the previous version back. `ck upgrade` then goes on with the update. On Windows, if `ck` itself is missing after an interrupted upgrade, run the install command again (see [Install on Windows](../getting-started/install-windows.md)); it restores the previous version, and you can then run `ck upgrade` again.
 
 If recovery itself is interrupted, it can leave a module stopped; run `ck module start <id>` when you want it running again.
+
+An update never replaces Alfonso while the app is open. The new version waits until you've closed it.
 
 Only one of these commands can change the installation at a time. A second one waits up to 30 seconds, then stops and, when it can, names the command that is running.

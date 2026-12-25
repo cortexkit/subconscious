@@ -2140,13 +2140,14 @@ need neither that path nor the kept index pair.
 
 `ck setup alfonso-desktop` is opt-in; a first install started by the small
 downloaded Alfonso includes it. On Linux it installs the per-user app
-and a desktop entry that reopens it through `ck app open alfonso-desktop`.
+and a desktop entry that runs the app's own `alfonso-launcher`, or
+`ck app open alfonso-desktop` for an older app without one.
 `ck upgrade` downloads a new version and keeps it until the app is closed; see
 the [setup contract](setup-and-upgrade-contract.md). The install path is
 `<install home>/apps/alfonso-desktop/alfonso-desktop`. Setup and `ck app place-waiting` place
 the required `alfonso-desktop-page-view` and `alfonso-desktop-bus` (the app's
 way to the desktop's file and folder dialogs) and, when included in the release
-archive, `alfonso-desktop-pdf` alongside the app. Trust comes from the
+archive, `alfonso-desktop-pdf` and `alfonso-launcher` alongside the app. Trust comes from the
 signature and the executable digest, not the paths or their ownership. After a
 module-only upgrade the installed app can still match an older generation in
 the shared kept index, subject to the same current admission and app policy.

@@ -65,7 +65,15 @@ const LINUX_HELPERS: &[Helper] = &[
         name: "alfonso-desktop-bus",
         missing_error: Some("the Alfonso app's helper for file and folder dialogs is missing"),
     },
+    // The menu entry runs it. Unlike `ck app open`, it brings an open app to the
+    // front, and it opens the app when the service doesn't run. Older apps don't
+    // have it.
+    Helper {
+        name: LINUX_LAUNCHER,
+        missing_error: None,
+    },
 ];
+const LINUX_LAUNCHER: &str = "alfonso-launcher";
 const WINDOWS_HELPERS: &[Helper] = &[
     Helper {
         name: "alfonso-launcher.exe",
@@ -95,6 +103,39 @@ const ARCHIVE_ICON: &str = if cfg!(windows) {
 };
 #[cfg(windows)]
 const SHORTCUT_ICON: &str = r"%LOCALAPPDATA%\Alfonso\app-icon.ico";
+/// The name by which the app's windows go on one button of the taskbar. The app
+/// gives itself the same one. Without it in the shortcut, a pinned Alfonso and an
+/// open one are two buttons.
+#[cfg(windows)]
+const TASKBAR_ID: &str = "dev.cortexkit.alfonso";
+
+/// The forms in which setup has written the entry in the menu.
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryForm {
+    /// Named "Alfonso Desktop".
+    #[cfg(target_os = "linux")]
+    FirstName,
+    /// It runs `ck app open`, as it does now for an app without a launcher.
+    #[cfg(target_os = "linux")]
+    ThroughCk,
+    /// It runs the app's own launcher.
+    #[cfg(target_os = "linux")]
+    ThroughLauncher,
+    /// Without [`TASKBAR_ID`].
+    #[cfg(windows)]
+    WithoutTaskbarId,
+    #[cfg(windows)]
+    Current,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl EntryForm {
+    #[cfg(target_os = "linux")]
+    const ALL: [Self; 3] = [Self::FirstName, Self::ThroughCk, Self::ThroughLauncher];
+    #[cfg(windows)]
+    const ALL: [Self; 2] = [Self::WithoutTaskbarId, Self::Current];
+}
 
 /// The fixed places setup uses for the app on this computer.
 pub(super) struct Place {
@@ -185,19 +226,47 @@ impl Place {
         self.app.parent().expect("the app path has a folder")
     }
 
+    /// The form for the app that lies in its place now.
     #[cfg(target_os = "linux")]
-    fn entry_contents(&self, legacy: bool, icon: bool) -> Result<Vec<u8>, String> {
-        launcher(&self.ck, legacy, icon.then_some(self.icon.as_path())).map(String::into_bytes)
+    fn entry_form(&self) -> EntryForm {
+        if self.app.with_file_name(LINUX_LAUNCHER).is_file() {
+            EntryForm::ThroughLauncher
+        } else {
+            EntryForm::ThroughCk
+        }
     }
 
     #[cfg(windows)]
-    fn entry_contents(&self, _legacy: bool, icon: bool) -> Result<Vec<u8>, String> {
+    fn entry_form(&self) -> EntryForm {
+        EntryForm::Current
+    }
+
+    #[cfg(target_os = "linux")]
+    fn entry_contents(&self, form: EntryForm, icon: bool) -> Result<Vec<u8>, String> {
+        let icon = icon.then_some(self.icon.as_path());
+        let opens_through_ck = format!(" app open {APP_ID}");
+        let entry = match form {
+            EntryForm::FirstName => {
+                desktop_entry("Alfonso Desktop", &self.ck, &opens_through_ck, icon)
+            }
+            EntryForm::ThroughCk => desktop_entry("Alfonso", &self.ck, &opens_through_ck, icon),
+            EntryForm::ThroughLauncher => {
+                let launcher = self.app.with_file_name(LINUX_LAUNCHER);
+                desktop_entry("Alfonso", &launcher, "", icon)
+            }
+        };
+        entry.map(String::into_bytes)
+    }
+
+    #[cfg(windows)]
+    fn entry_contents(&self, form: EntryForm, icon: bool) -> Result<Vec<u8>, String> {
         // The variable keeps the shortcut plain ASCII whatever the person's
         // user name is. It names the same folder as `from_env`.
         Ok(shortcut::to_program(
             r"%LOCALAPPDATA%\Programs\Alfonso",
             HELPERS[0].name,
             icon.then_some(SHORTCUT_ICON),
+            (form == EntryForm::Current).then_some(TASKBAR_ID),
         ))
     }
 
@@ -205,9 +274,11 @@ impl Place {
     fn recognizes_entry(&self, bytes: &[u8]) -> Result<bool, String> {
         // The icon may have appeared or disappeared since setup wrote the
         // entry. Match the exact bytes of all forms setup has written.
-        for (legacy, icon) in [(true, false), (false, false), (false, true)] {
-            if self.entry_contents(legacy, icon)? == bytes {
-                return Ok(true);
+        for form in EntryForm::ALL {
+            for icon in [false, true] {
+                if self.entry_contents(form, icon)? == bytes {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -749,13 +820,20 @@ pub(super) fn repair_menu(place: &Place, inventory: &mut Inventory) -> Result<()
     Ok(())
 }
 
+/// An entry for the desktop's application list that runs `program`. `arguments`
+/// start with a space.
 #[cfg(target_os = "linux")]
-fn launcher(ck: &Path, legacy: bool, icon: Option<&Path>) -> Result<String, String> {
-    let path = ck
+fn desktop_entry(
+    name: &str,
+    program: &Path,
+    arguments: &str,
+    icon: Option<&Path>,
+) -> Result<String, String> {
+    let path = program
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))
-        .filter(|_| ck.is_absolute())
-        .ok_or("the bootstrapped ck path must be absolute UTF-8 without control characters")?;
+        .filter(|_| program.is_absolute())
+        .ok_or("the program of the menu entry must have an absolute UTF-8 path without control characters")?;
     let mut quoted = String::new();
     for ch in path.chars() {
         // The desktop-entry string escapes are decoded before Exec quoting.
@@ -770,8 +848,7 @@ fn launcher(ck: &Path, legacy: bool, icon: Option<&Path>) -> Result<String, Stri
             _ => quoted.push(ch),
         }
     }
-    let name = if legacy { "Alfonso Desktop" } else { "Alfonso" };
-    let mut entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\" app open {APP_ID}\nTerminal=false\n");
+    let mut entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"{arguments}\nTerminal=false\n");
     if let Some(icon) = icon.and_then(icon_string) {
         entry.push_str("Icon=");
         entry.push_str(&icon);
@@ -830,7 +907,7 @@ pub(super) fn place_menu(
             false
         }
     };
-    let entry = place.entry_contents(false, icon)?;
+    let entry = place.entry_contents(place.entry_form(), icon)?;
     // The menu entry and its icon sit outside the CortexKit data folder.
     // This transaction restores them on failure; later upgrade undo does not.
     files::place_local(

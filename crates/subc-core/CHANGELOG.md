@@ -2,6 +2,8 @@
 
 ## 0.25.37
 
+- Linux: Alfonso's icon in the applications menu runs the app's own launcher when the app brings one. An Alfonso that is open already comes to the front, and the app also opens when the CortexKit service doesn't run. Before, the icon did nothing then.
+- Windows: the shortcut in the Start menu carries the name by which the taskbar knows Alfonso, so that a pinned Alfonso and the open one share a button.
 - The setup stream names the headings of the page for the administrator's password in `headings`.
 - When setup updates an older CortexKit first, the stream names each step once and in one style, and a part ends with what the update did. After a failed update that changed nothing, it says so once.
 - Linux: when you forgot the password of a vault that was never used, plain `ck setup` offers to start again with an empty one, for example after a setup that was cut off before the recovery key. It asked for the password again and again. Nothing happens without your yes. The old vault moves aside, and setup goes on as on a new computer. An older Credential Vault doesn't say whether it was ever used, and then setup makes no offer.

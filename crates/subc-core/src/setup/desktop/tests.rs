@@ -409,6 +409,44 @@ fn desktop_unowned_legacy_entry_is_recognized_but_edit_is_not() {
 }
 
 #[test]
+fn desktop_entry_runs_the_apps_launcher_once_there_is_one() {
+    let root = ScratchDir::new("desktop-entry-launcher");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let runs = |place: &Place| {
+        let entry = fs::read_to_string(&place.entry).unwrap();
+        let line = entry
+            .lines()
+            .find(|line| line.starts_with("Exec="))
+            .unwrap();
+        line["Exec=".len()..].to_owned()
+    };
+    let through_ck = format!("\"{}\" app open alfonso-desktop", place.ck.display());
+    let launcher = place.app.with_file_name(LINUX_LAUNCHER);
+    let mut write = |inventory: &mut Inventory| {
+        inventory.start_transaction().unwrap();
+        place_menu(&place, inventory, Some(&candidate)).unwrap();
+        inventory
+            .commit_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+            .unwrap();
+        runs(&place)
+    };
+    assert_eq!(write(&mut inventory), through_ck);
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::write(&launcher, b"launcher").unwrap();
+    assert_eq!(write(&mut inventory), format!("\"{}\"", launcher.display()));
+    // Both forms are setup's own, whichever app is there and whoever records it.
+    for present in [true, false] {
+        if !present {
+            fs::remove_file(&launcher).unwrap();
+        }
+        let entry = fs::read(&place.entry).unwrap();
+        assert!(place.recognizes_entry(&entry).unwrap());
+    }
+    let mut unrecorded = Inventory::empty(root.path().join("other.json"), "test");
+    assert_eq!(write(&mut unrecorded), through_ck);
+}
+
+#[test]
 fn desktop_icon_failure_does_not_prevent_writing_the_entry() {
     let root = ScratchDir::new("desktop-icon-write-failure");
     let (place, mut inventory, candidate) = menu_fixture(root.path());
@@ -463,9 +501,10 @@ fn desktop_icon_undo_leaves_preexisting_and_replacement_files() {
 
 #[test]
 fn desktop_icon_is_a_string_not_an_exec_argument() {
-    let text = launcher(
+    let text = desktop_entry(
+        "Alfonso",
         Path::new("/bin/ck"),
-        false,
+        "",
         Some(Path::new("/a b\\c\t\r\n$%\"/icon.png")),
     )
     .unwrap();

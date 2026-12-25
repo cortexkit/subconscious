@@ -232,7 +232,7 @@ impl UpdateRun {
             "plan_digest": plan_digest, "version": version, "log_path": log_path,
         });
         state.write("start", fields);
-        // A power loss while programs are exchanged must not take this run along,
+        // A power loss while programs are exchanged must not erase this record,
         // or the run before it would count as the newest. A run writes this line
         // first, so this is done before anything changes.
         let kept = state

@@ -579,11 +579,7 @@ fn upgrade_run_replaces_the_program_that_it_runs_from() {
     let index = serve_signed_index(|base| {
         let (mut document, mut assets) = release(base, true, true);
         document["components"]["core"]["version"] = json!(version);
-        let core = document["components"]["core"]["assets"][host_target()]
-            .as_object_mut()
-            .unwrap();
-        core.remove(COMPANION);
-        let asset = fixture_asset(
+        document["components"]["core"]["assets"][host_target()]["ck"] = fixture_asset(
             format!("{base}/ck.zip"),
             sha256_hex(&archive),
             archive.len() as u64,
@@ -697,24 +693,19 @@ fn upgrade_run_at_a_terminal_goes_on_after_an_update_that_was_cut_off() {
     assert_eq!(install.last(&index)["result"], "updated");
 }
 
-/// A release with nothing new but `ck` itself.
+/// A release that, after `release_with_app(false)`, has nothing new but `ck` itself.
 fn new_ck(install: &Install) -> (SignedIndex, Vec<u8>) {
     let mut image = fs::read(install.root.join("bin").join(platform_binary("ck"))).unwrap();
     image.extend_from_slice(b"\nck-test-release:new-ck");
     let archive = stored_zip(&[(&platform_binary("ck"), &image)]);
     let index = serve_signed_index(|base| {
-        let (mut document, mut assets) = release(base, false, true);
-        let core = document["components"]["core"]["assets"][host_target()]
-            .as_object_mut()
-            .unwrap();
-        core.remove(COMPANION);
-        let asset = fixture_asset(
+        let (mut document, mut assets) = release(base, true, true);
+        document["components"]["core"]["assets"][host_target()]["ck"] = fixture_asset(
             format!("{base}/new-ck.zip"),
             sha256_hex(&archive),
             archive.len() as u64,
             None,
         );
-        core.insert("ck".into(), asset);
         assets.insert("/new-ck.zip".into(), archive.clone());
         (document, assets)
     });
@@ -729,6 +720,8 @@ fn upgrade_run_that_puts_ck_itself_back_hands_over_to_it_once() {
         let install = Install::new();
         let ck = install.root.join("bin").join(platform_binary("ck"));
         let old = fs::read(&ck).unwrap();
+        let first = install.run(&release_with_app(false), &["upgrade", "--no-backup"]);
+        assert_exit(&first, 0);
         let (index, new) = new_ck(&install);
         cut_off(&install, &index);
         assert!(fs::read(&ck).unwrap() == new, "it was cut off at ck");

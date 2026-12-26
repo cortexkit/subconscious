@@ -426,7 +426,7 @@ impl RuntimeOwner {
 
     /// `answered` is when the module's answer arrived, or `None` when its time
     /// ran out without one.
-    pub(super) fn project_outcome(
+    pub(in crate::config_gate::runtime) fn project_outcome(
         &self,
         state: &mut OwnerState,
         connection: ConnectionId,

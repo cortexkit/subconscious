@@ -25,6 +25,9 @@ Modules without a verified page get a placeholder, but a release-listing or
 download failure stops the build. `.assembled/manifest.json` has a `modules` object keyed
 by component id: a placeholder entry has a `reason`; a published entry records
 the release `tag` and SHA-256 `digest`.
+To correct a page of a release that is out, put the whole corrected page into
+`page-corrections/<component id>/<SHA-256 digest of the released page>.md`. It is used
+as long as that page is the newest one.
 The command reference lists the built-in domains from `ck --help`; assembly
 runs `ck` with an isolated home, data directory and `PATH` so locally installed
 commands are not included.

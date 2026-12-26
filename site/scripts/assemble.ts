@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { checkPublicText } from './check-public-text.ts';
 import { writeCommandReference } from './command-reference.ts';
@@ -73,8 +73,12 @@ async function preparePage(component: Component): Promise<
   // Release API and download failures are fatal, not page refusals.
   const page = await findPage(component);
   if ('reason' in page) return page;
+  // A published release can't be changed. A corrected copy of its page counts
+  // until the next release brings another one.
+  const corrected = join(site, 'page-corrections', component.id, `${page.digest}.md`);
+  const body = existsSync(corrected) ? readFileSync(corrected, 'utf8') : page.body;
   try {
-    return { ...page, ...sanitizeModulePage(page.body) };
+    return { ...page, ...sanitizeModulePage(body) };
   } catch {
     return { reason: 'release page could not be sanitized' };
   }

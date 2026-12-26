@@ -194,6 +194,32 @@ fn account_name<'a>(v: &View, a: &'a Account) -> &'a str {
     }
 }
 
+fn row_counts<'a>(rows: impl IntoIterator<Item = &'a Account>, more: bool) -> String {
+    let (accounts, keys) = rows.into_iter().fold((0, 0), |(accounts, keys), row| {
+        if row.is_key {
+            (accounts, keys + 1)
+        } else {
+            (accounts + 1, keys)
+        }
+    });
+    let mut parts = Vec::new();
+    if accounts > 0 || keys == 0 {
+        parts.push(if more {
+            count(accounts, "more account", "more accounts")
+        } else {
+            count(accounts, "account", "accounts")
+        });
+    }
+    if keys > 0 {
+        parts.push(if more {
+            count(keys, "more key", "more keys")
+        } else {
+            count(keys, "key", "keys")
+        });
+    }
+    parts.join(", ")
+}
+
 /// `text` from one of `q`'s accounts, such as the provider's error. While
 /// account identifiers are hidden, each identifier any of the provider's
 /// accounts carries is replaced with that account's pseudonym.
@@ -270,7 +296,7 @@ pub fn draw(c: &mut Canvas, v: &View, state: &UsageState) {
     c.right(right, 3, &meta_text, meta.st);
     if let Some((_, q)) = selected {
         c.put(l.x, 3, &name, St::B);
-        let mut what = format!("· {}", count(q.accounts.len(), "account", "accounts"));
+        let mut what = format!("· {}", row_counts(&q.accounts, false));
         if !q.window.is_empty() {
             what += &format!(" · {}", q.window);
         }
@@ -310,7 +336,15 @@ pub fn draw(c: &mut Canvas, v: &View, state: &UsageState) {
             c.put(
                 l.x,
                 l.last,
-                &format!("+{}", count(hidden, "more account", "more accounts")),
+                &format!(
+                    "+{}",
+                    row_counts(
+                        q.accounts[..first]
+                            .iter()
+                            .chain(&q.accounts[first + shown..]),
+                        true,
+                    )
+                ),
                 St::D,
             );
         }
@@ -411,18 +445,13 @@ fn provider_rows(c: &mut Canvas, v: &View, l: &Layout, y: i32, q: &Provider, sel
         let resets = q.used.map(|_| resets_text(v, q)).unwrap_or_default();
         let totals = match q.used {
             Some(used) => format!("{} of {} {}", to_fixed(used, 1), q.of, q.unit),
-            None => count(q.accounts.len(), "account", "accounts"),
+            None => row_counts(&q.accounts, false),
         };
         let room = l.pw - width(&resets) as i32 - 2;
         c.put(2, y + 1, &trunc(&totals, room.max(0) as usize), St::D);
         c.right(right, y + 1, &resets, St::D);
     } else {
-        c.put(
-            2,
-            y + 1,
-            &count(q.accounts.len(), "account", "accounts"),
-            St::D,
-        );
+        c.put(2, y + 1, &row_counts(&q.accounts, false), St::D);
     }
     if selected {
         c.paint(1, y, l.pw + 2, St::bg(Bg::Sel));

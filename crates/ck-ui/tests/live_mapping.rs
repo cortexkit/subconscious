@@ -73,6 +73,77 @@ fn a_counter_that_goes_backwards_gives_no_reading() {
 
 // ---- usage -----------------------------------------------------------------------
 
+#[test]
+fn point_3_keys_are_not_accounts_and_the_fullest_key_is_shown() {
+    let reply: Value = serde_json::from_str(include_str!(
+        "fixtures/quota-wire-v6/usage-get-two-keys.json"
+    ))
+    .unwrap();
+    let providers = map::usage(&reply, now()).unwrap();
+    let provider = &providers[0];
+    assert_eq!(
+        provider
+            .accounts
+            .iter()
+            .map(|a| a.who.as_str())
+            .collect::<Vec<_>>(),
+        ["DeepSeek", "server"]
+    );
+    assert_eq!(
+        (provider.used, provider.of, provider.unit.as_str()),
+        (Some(0.7), 1, "key")
+    );
+
+    let mut mixed = reply;
+    mixed["result"].as_array_mut().unwrap().push(json!({"provider":"deepseek", "account":"verified", "usage":{"primary":{"usedPercent":20,"windowMinutes":60}}}));
+    let providers = map::usage(&mixed, now()).unwrap();
+    assert_eq!(
+        (
+            providers[0].used,
+            providers[0].of,
+            providers[0].unit.as_str()
+        ),
+        (Some(0.2), 1, "account")
+    );
+    mixed["result"][2] =
+        json!({"provider":"deepseek", "account":"unconfigured", "errorClass":"credential_absent"});
+    let providers = map::usage(&mixed, now()).unwrap();
+    assert_eq!(
+        (
+            providers[0].used,
+            providers[0].of,
+            providers[0].unit.as_str()
+        ),
+        (Some(0.7), 1, "key")
+    );
+}
+
+#[test]
+fn point_3_key_balances_are_not_summed() {
+    let row = json!({"provider":"deepseek", "credentialRef":"apikey:deepseek", "usage":{},
+        "spend":[{"label":"Balance", "remaining":{"exponent":2,"minor":2402,"unit":"CNY"}}]});
+    let one = map::usage(&json!({"result":[row.clone()]}), now()).unwrap();
+    assert!(one[0].balance.as_deref().unwrap().contains("24.02"));
+    let two = map::usage(&json!({"result":[row.clone(), row]}), now()).unwrap();
+    assert_eq!(two[0].balance.as_deref(), Some("2 keys"));
+    assert!(two[0].accounts.iter().all(|a| a.note.contains("24.02")));
+}
+
+#[test]
+fn point_1_failed_key_shows_reference_and_label_but_masks_both() {
+    let reply = json!({"result":[{"provider":"deepseek", "credentialRef":"apikey:deepseek:server", "label":"server", "errorClass":"credential_rejected", "error":"server rejected apikey:deepseek:server"}]});
+    let providers = map::usage(&reply, now()).unwrap();
+    let row = &providers[0].accounts[0];
+    assert_eq!(row.who, "apikey:deepseek:server (server)");
+    assert_eq!(row.redacted, "account");
+    let masked = ck_ui::quota::mask_identifiers(
+        row.error.as_deref().unwrap(),
+        &row.identifiers,
+        &row.redacted,
+    );
+    assert_eq!(masked, "account rejected account");
+}
+
 fn usage_reply() -> Value {
     json!({ "result": [
         {

@@ -144,6 +144,7 @@ fn provider_capacity_stats_sum_binding_fractions_per_window() {
     // (capacity math is only informative across account multiples).
     let a = serde_json::json!({
         "provider": "anthropic",
+        "account": "first",
         "usage": {
             "primary": { "usedPercent": 25.0, "windowMinutes": 300 },
             "secondary": { "usedPercent": 54.0, "windowMinutes": 10080 }
@@ -151,6 +152,7 @@ fn provider_capacity_stats_sum_binding_fractions_per_window() {
     });
     let b = serde_json::json!({
         "provider": "anthropic",
+        "account": "second",
         "usage": {
             "primary": { "usedPercent": 7.0, "windowMinutes": 300 }
         }
@@ -163,6 +165,25 @@ fn provider_capacity_stats_sum_binding_fractions_per_window() {
     assert_eq!(stat.accounts, 2);
     assert!((stat.used_accounts - 0.32).abs() < 1e-9);
     assert!((stat.remaining_accounts - 1.68).abs() < 1e-9);
+}
+
+#[test]
+fn point_3_keys_do_not_contribute_to_account_capacity() {
+    let account = |name, used| {
+        serde_json::json!({
+            "provider": "deepseek", "account": name,
+            "usage": {"primary": {"usedPercent": used, "windowMinutes": 60}}
+        })
+    };
+    let first = account("first", 20);
+    let second = account("second", 40);
+    let key = serde_json::json!({"provider":"deepseek", "credentialRef":"apikey:deepseek",
+        "usage":{"primary":{"usedPercent":100,"windowMinutes":60}}});
+    let stats = quota_provider_window_stats(&[&first, &second, &key]);
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].accounts, 2);
+    assert!((stats[0].used_accounts - 0.6).abs() < 1e-9);
+    assert!(quota_provider_window_stats(&[&first, &key]).is_empty());
 }
 
 #[test]

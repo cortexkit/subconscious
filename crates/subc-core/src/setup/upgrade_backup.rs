@@ -572,21 +572,27 @@ impl UpgradeBackupPlan {
             .unwrap_or_default();
         // Older configurations may omit a version and still be edited by setup.
         // Only a declared storage override needs the daemon's strict decoder.
-        let storage = if super::config::read_registration_config(config)?
-            .is_some_and(|(_, document)| !document["storage"].is_null())
-        {
+        let document = super::config::read_registration_config(config)?
+            .map(|(_, document)| document)
+            .unwrap_or_default();
+        let storage = if document["storage"].is_null() {
+            None
+        } else {
             subc_daemon::daemon_config::load(config)
                 .map_err(|error| error.to_string())?
                 .and_then(|config| config.storage)
-        } else {
-            None
         };
-        let folder = match storage {
-            Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home }) => {
-                data_home.join("cortexkit").join(module)
+        let data_home = match storage {
+            // Where the settings name no folder, the decoder fills in the one of
+            // this process, which can differ from the service's.
+            Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home })
+                if !document["storage"]["data_home"].is_null() =>
+            {
+                data_home
             }
-            None => service_data_home(module)?.join("cortexkit").join(module),
+            _ => service_data_home(module)?,
         };
+        let folder = data_home.join("cortexkit").join(module);
         self.native_stores.insert(
             module.into(),
             NativeStores {
@@ -623,18 +629,24 @@ impl UpgradeBackupPlan {
 /// name another one than the service uses, and a backup must hold the data that
 /// the new version is about to change.
 fn service_data_home(module: &str) -> Result<PathBuf, String> {
-    let here = subc_daemon::daemon_config::default_data_home();
-    if cfg!(windows) {
-        return Ok(here);
-    }
-    let home = super::user_home()?;
-    let usual = home.join(".local").join("share");
-    if here == usual {
-        return Ok(here);
-    }
     let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let service = subc_transport::ServiceHomes::installed(&home, config_home.as_deref());
-    data_home_with(module, service.data, here, usual)
+    let definition = subc_transport::ServiceHomes::installed_definition(
+        &super::user_home()?,
+        config_home.as_deref(),
+    );
+    let of_service = match definition {
+        Some(text) => {
+            subc_transport::ServiceHomes::read_definition(&text)
+                .map_err(|name| {
+                    format!("{name} in the definition of the CortexKit service can't be read, so the data of {module} can't be found. Correct that line, then try again.")
+                })?
+                .data
+        }
+        None => None,
+    };
+    let here = subc_daemon::daemon_config::default_data_home();
+    let (usual, _) = super::runtime::usual_homes()?;
+    data_home_with(module, of_service, here, usual)
 }
 
 fn data_home_with(
@@ -645,6 +657,9 @@ fn data_home_with(
 ) -> Result<PathBuf, String> {
     if let Some(of_service) = of_service {
         return Ok(of_service);
+    }
+    if here == usual {
+        return Ok(here);
     }
     // The service manager can have the terminal's variable, too, so a service
     // without a named folder may use either.

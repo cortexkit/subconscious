@@ -1061,3 +1061,178 @@ fn a_backup_takes_the_data_that_the_service_uses_not_the_terminals() {
     assert!(chosen(None).unwrap_err().contains("two folders"));
     assert_eq!(chosen(Some(&usual)).unwrap(), usual);
 }
+
+/// The settings that setup writes choose SQLite and name no folder. The folder
+/// of the service counts then, and never the one of the terminal that updates.
+#[test]
+fn a_planned_backup_holds_the_data_of_the_service_not_of_the_terminal() {
+    use crate::setup::{Component, UpgradeTarget};
+
+    const TEST: &str = "setup::upgrade_backup::tests::a_planned_backup_holds_the_data_of_the_service_not_of_the_terminal";
+    const CASE: &str = "CK_TEST_BACKUP_OF_THE_SERVICE";
+    let Ok(case) = std::env::var(CASE) else {
+        let mut cases = vec!["usual", "both", "settings"];
+        // A Windows task names no folders.
+        cases.extend(cfg!(unix).then_some("definition"));
+        for case in cases {
+            let home = ScratchDir::new("backup-of-the-service");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CASE, case)
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("LOCALAPPDATA", home.join("usual"))
+                .env("XDG_DATA_HOME", home.join("terminal"))
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{case}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    };
+
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let usual = if cfg!(windows) {
+        home.join("usual")
+    } else {
+        home.join(".local").join("share")
+    };
+    let terminal = home.join("terminal");
+    let elsewhere = home.join("elsewhere");
+    let module = "magic-context";
+    let store = |data_home: &Path, value: &str| {
+        let folder = data_home.join("cortexkit").join(module);
+        fs::create_dir_all(&folder).unwrap();
+        rusqlite::Connection::open(folder.join("context.db"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE records (value TEXT); INSERT INTO records VALUES ('{value}');"
+            ))
+            .unwrap();
+    };
+    // The installation is in the terminal's folder, as setup placed it there.
+    let root = terminal.join("cortexkit");
+    fs::create_dir_all(&terminal).unwrap();
+    subc_os::create_private_directory_exclusive(&root).unwrap();
+    let bin = root.join("bin");
+    subc_os::create_private_directory_exclusive(&bin).unwrap();
+    let mut settings = json!({"version": 1, "storage": {"backend": "sqlite"}});
+    let service = match case.as_str() {
+        "usual" => &usual,
+        "both" => {
+            store(&terminal, "old");
+            &usual
+        }
+        "settings" => {
+            store(&usual, "old");
+            settings["storage"]["data_home"] = json!(elsewhere);
+            &elsewhere
+        }
+        _ => {
+            store(&usual, "old");
+            store(&terminal, "old");
+            let folder = elsewhere.display();
+            let (place, text) = if cfg!(target_os = "macos") {
+                (
+                    "Library/LaunchAgents/cortexkit.subc.plist",
+                    format!("<plist><dict><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{folder}</string></dict></dict></plist>"),
+                )
+            } else {
+                (
+                    ".config/systemd/user/cortexkit-subc.service",
+                    format!("[Service]\nEnvironment=\"XDG_DATA_HOME={folder}\"\n"),
+                )
+            };
+            let definition = home.join(place);
+            fs::create_dir_all(definition.parent().unwrap()).unwrap();
+            fs::write(definition, text).unwrap();
+            &elsewhere
+        }
+    };
+    store(service, "of the service");
+    let config = home.join("subc.jsonc");
+    fs::write(&config, settings.to_string()).unwrap();
+
+    let destination = bin.join(format!("ck-mc{}", std::env::consts::EXE_SUFFIX));
+    write_owned_fixture_file(&destination, b"old executable");
+    let mut inventory = inventory(&root);
+    inventory.record("configuration", &config, serde_json::Map::new());
+    inventory.record(
+        "managed-binary",
+        &destination,
+        serde_json::Map::from_iter([("stores".into(), json!({"context.db": 114}))]),
+    );
+    inventory.save().unwrap();
+    let target = UpgradeTarget {
+        component: Component::Mc,
+        binary: "ck-mc",
+        module_id: Some(module),
+    };
+    let found = ManagedUpgradeTarget {
+        target,
+        destination: destination.clone(),
+        installed_version: "1.0.0".into(),
+        installed_archive_sha256: None,
+        registration_channel_missing: false,
+        waiting_archive_sha256: None,
+    };
+    let index: ReleaseIndex = serde_json::from_value(json!({
+        "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+        "components": {"mc": {
+            "release": "mc-v2.0.0", "version": "2.0.0", "stores": {"context.db": 115},
+        }},
+    }))
+    .unwrap();
+    let plan = UpgradePlan {
+        operations: vec![UpgradeOperation::ReplaceDestination { target }],
+        outcomes: Vec::new(),
+    };
+    let backup = plan_backup_at(
+        root.clone(),
+        &inventory,
+        &plan,
+        &[found],
+        &index,
+        None,
+        false,
+    )
+    .unwrap();
+    if case == "both" {
+        let error = backup
+            .apply(None, true, || panic!("the data to back up isn't known"))
+            .unwrap_err();
+        assert!(error.contains("two folders"), "{error}");
+        return;
+    }
+    assert_eq!(backup.capture_error(), None);
+    assert_eq!(
+        backup.native_stores[module].folder,
+        service.join("cortexkit").join(module)
+    );
+    backup
+        .apply(None, true, || {
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&destination, b"new executable", 0o755)
+                .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+    let (dir, update) = read_update(&root);
+    assert!(!update
+        .changes
+        .iter()
+        .any(|change| matches!(change.action, ChangeAction::AbsentStore { .. })));
+    let value: String = rusqlite::Connection::open(dir.join("saved/1/snapshot"))
+        .unwrap()
+        .query_row("SELECT value FROM records", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(value, "of the service", "{case}");
+}

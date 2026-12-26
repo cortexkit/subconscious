@@ -34,6 +34,20 @@ impl Placement {
         journal: &mut Journal,
         runner: &mut impl CommandRunner,
     ) -> Result<(), String> {
+        self.apply_for(
+            journal,
+            subc_os::real_user_home_dir().ok().as_deref(),
+            runner,
+        )
+    }
+
+    /// `account_home` decides whether macOS hears of the new app.
+    fn apply_for(
+        &self,
+        journal: &mut Journal,
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] account_home: Option<&Path>,
+        runner: &mut impl CommandRunner,
+    ) -> Result<(), String> {
         for &index in &self.0 {
             if matches!(journal.step(index).action, Action::Program(_)) {
                 act(journal, index)?;
@@ -41,11 +55,7 @@ impl Placement {
                 bundle::act(journal, index, runner)?;
                 // Does nothing for an app that this placement takes away.
                 #[cfg(target_os = "macos")]
-                make_known(
-                    &journal.step(index).target,
-                    subc_os::real_user_home_dir().ok().as_deref(),
-                    runner,
-                );
+                make_known(&journal.step(index).target, account_home, runner);
             }
         }
         Ok(())

@@ -21,12 +21,12 @@ use cortexkit_bus_naming::{
 use futures_util::{future::join_all, stream::FuturesUnordered, StreamExt as _};
 use serde_json::json;
 use subc_uptime::suspend_inclusive_now;
-use tokio::sync::{watch, Mutex, Notify};
+use tokio::sync::{watch, Notify};
 
 use super::{
     in_durable, out_durable,
     purge::Purger,
-    store::{ClockWatch, Source, Store},
+    store::{ClockWatch, Journal, Source, Store},
     wire::{self, Envelope, Frame, Refusal, Stamp},
     Address, Health, OpenError, Opener, Peer, Peers, RECEIVE_FAMILIES, SEND_DURABLE,
 };
@@ -61,7 +61,7 @@ pub(crate) struct Mover {
     pub(crate) signing: Arc<dyn VaultSigning>,
     pub(crate) opener: Arc<dyn Opener>,
     pub(crate) health: Arc<Health>,
-    journal: Mutex<Store>,
+    journal: Journal,
     recipient_changed: Notify,
     receiving: PendingReceipts,
     hub: Option<HubName>,
@@ -102,7 +102,7 @@ impl Mover {
             signing: input.signing,
             opener: input.opener,
             health: input.health,
-            journal: Mutex::new(journal),
+            journal: Journal::new(journal),
             recipient_changed: Notify::new(),
             receiving: std::sync::Mutex::new(HashSet::new()),
             hub: input.hub,
@@ -135,22 +135,43 @@ impl Mover {
             ticks.tick().await;
             let now = unix_secs();
             let set_forward = clock.set_forward(now, suspend_inclusive_now());
-            let journal = self.journal.lock().await;
-            let result = set_forward
-                .map_or(Ok(()), |seconds| journal.clock_set_forward(seconds, now))
-                .and_then(|()| journal.prune(now));
-            drop(journal);
+            let result = self
+                .journal
+                .run(move |journal| {
+                    if let Some(seconds) = set_forward {
+                        journal.clock_set_forward(seconds, now)?;
+                    }
+                    journal.prune(now)
+                })
+                .await;
             let error = result.err().map(|error| error.to_string());
             self.health
                 .state("fed.dedupe_prune_waiting", error.as_deref());
+            let error = self.pass_expired_frames().await.err();
+            self.health
+                .state("fed.inbox_expiry_waiting", error.as_deref());
         }
+    }
+
+    /// Lets the hub's inbox be cleared past frames that left the local inbox without a
+    /// recorded acknowledgement.
+    async fn pass_expired_frames(&self) -> Result<(), String> {
+        let inbox = self
+            .fed_js
+            .get_stream(inbox_stream_name(&self.machine))
+            .await
+            .map_err(|error| error.to_string())?;
+        self.purger
+            .expired(&self.journal, inbox.cached_info().state.first_sequence)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn run_forwarders(&self) {
         let mut started = HashSet::new();
         let mut lanes = FuturesUnordered::new();
         loop {
-            let peers = self.journal.lock().await.recipients();
+            let peers = self.journal.run(|journal| journal.recipients()).await;
             match peers {
                 Ok(peers) => {
                     self.health.state("fed.outbox_scan_waiting", None);
@@ -309,7 +330,12 @@ impl Mover {
                     match message.double_ack().await {
                         Ok(()) => {
                             if matches!(lane, Lane::Send) {
-                                if let Err(error) = self.journal.lock().await.forget_seal(&source) {
+                                let sealed = source.clone();
+                                let forgotten = self
+                                    .journal
+                                    .run(move |journal| journal.forget_seal(&sealed))
+                                    .await;
+                                if let Err(error) = forgotten {
                                     self.health.state(&health, Some(&error.to_string()));
                                     return;
                                 }
@@ -446,7 +472,11 @@ impl Mover {
             return Ok(Err(error));
         }
         let subject = format!("fedout.{peer}.{tail}");
-        let previous = self.journal.lock().await.sealed(source)?;
+        let sealed = source.clone();
+        let previous = self
+            .journal
+            .run(move |journal| journal.sealed(&sealed))
+            .await?;
         if let Some(blob) = previous {
             return Ok(Ok((subject, id.to_owned(), blob)));
         }
@@ -456,13 +486,16 @@ impl Mover {
             Peer::Ambiguous => return Err(self.ambiguous_peer()),
             Peer::Live(keys) => keys.seal,
         };
-        let stamp = {
-            let journal = self.journal.lock().await;
-            Stamp {
-                epoch: journal.epoch(),
-                sequence: journal.next(&peer)?,
-            }
-        };
+        let recipient = peer.clone();
+        let stamp = self
+            .journal
+            .run(move |journal| {
+                Ok(Stamp {
+                    epoch: journal.epoch(),
+                    sequence: journal.next(&recipient)?,
+                })
+            })
+            .await?;
         let transcript = wire::transcript(&self.machine, &peer, tail, id, stamp, &message.payload);
         let credential = RootCredential::MessageSigning
             .credential_id()
@@ -476,10 +509,14 @@ impl Mover {
             Ok(blob) => blob,
             Err(_) => return Ok(Err(Refusal::NoKey)),
         };
-        self.journal
-            .lock()
-            .await
-            .save_seal(source, &peer, stamp.sequence, &blob)?;
+        let source = source.clone();
+        let blob = self
+            .journal
+            .run(move |journal| {
+                journal.save_seal(&source, &peer, stamp.sequence, &blob)?;
+                Ok(blob)
+            })
+            .await?;
         self.recipient_changed.notify_one();
         Ok(Ok((subject, id.to_owned(), blob)))
     }
@@ -514,7 +551,12 @@ impl Mover {
 
     // Only an opened and verified frame may set the hub cut, including a duplicate.
     async fn receive(&self, message: &Message, source: &Source) -> Result<bool, Retry> {
-        if self.journal.lock().await.quarantined(source)? {
+        let delivery = source.clone();
+        if self
+            .journal
+            .run(move |journal| journal.quarantined(&delivery))
+            .await?
+        {
             return Ok(false);
         }
         match self.open_frame(message).await? {
@@ -522,11 +564,11 @@ impl Mover {
                 let Stamp { epoch, sequence } = opened.stamp;
                 let _claim = ReceiptClaim::take(&self.receiving, &opened.sender, opened.stamp)
                     .ok_or_else(|| Retry::defer("duplicate delivery is already in progress"))?;
+                let sender = opened.sender.clone();
                 if self
                     .journal
-                    .lock()
-                    .await
-                    .seen(&opened.sender, epoch, sequence)?
+                    .run(move |journal| journal.seen(&sender, epoch, sequence))
+                    .await?
                 {
                     self.health.duplicate.fetch_add(1, Ordering::Relaxed);
                     return Ok(true);
@@ -540,11 +582,11 @@ impl Mover {
                 )
                 .await
                 .map_err(|error| Retry::defer(error.detail))?;
+                let sender = opened.sender.clone();
                 let gap = self
                     .journal
-                    .lock()
-                    .await
-                    .received(&opened.sender, epoch, sequence)?;
+                    .run(move |journal| journal.received(&sender, epoch, sequence))
+                    .await?;
                 if let Some(expected) = gap {
                     self.health.gaps.fetch_add(1, Ordering::Relaxed);
                     log_event(
@@ -558,13 +600,15 @@ impl Mover {
             }
             Err(reason) => {
                 let origin = Envelope::claimed_sender(&message.payload);
-                if self.journal.lock().await.quarantine(
-                    source,
-                    &message.subject,
-                    origin.as_ref(),
-                    &reason,
-                    &message.payload,
-                )? {
+                let (delivery, why) = (source.clone(), reason.clone());
+                let (subject, blob) = (message.subject.clone(), message.payload.clone());
+                if self
+                    .journal
+                    .run(move |journal| {
+                        journal.quarantine(&delivery, &subject, origin.as_ref(), &why, &blob)
+                    })
+                    .await?
+                {
                     self.health.quarantined.fetch_add(1, Ordering::Relaxed);
                     log_event(
                         "ckbus.federation.quarantined",

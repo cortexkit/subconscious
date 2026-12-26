@@ -1035,7 +1035,9 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   previous inbox until the next grant renewal finds the previous inbox empty.
   Purging removes messages strictly before a cut. The cut advances through confirmed
   acknowledgements, and only verified frames can set it. A deferred frame that expires or an
-  acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it. A failed
+  acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it while the
+  local inbox still holds the frame. When the mover starts, and then every hour, the cut goes on
+  past gaps whose frames have left the local inbox, because they can't arrive any more. A failed
   purge does not interrupt delivery, is counted in `fed.hub_purge_failures`, and leaves the
   seven-day max-age bound in place. The mover's federation-account grant includes
   `$JS.hub.API.STREAM.INFO.HUB_INBOX_{box}_{hub}` for exactly its own inbox at the

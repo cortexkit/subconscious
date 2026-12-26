@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A message from another computer that expired before this one could read it stopped the
+  clean-up of this computer's inbox on the hub for good. Now the clean-up goes on once the
+  message is gone.
+- A slow disk no longer holds up all messages between your computers while one of them is
+  written down.
+
 ## 0.13.101
 
 - While the Credential Vault is locked, the bus says that it waits for it, instead of "Not

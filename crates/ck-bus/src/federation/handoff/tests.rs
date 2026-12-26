@@ -66,6 +66,61 @@ fn handoff_purge_journal_preserves_gaps_and_saves_each_sources_cut() {
 }
 
 #[test]
+fn handoff_purge_journal_passes_a_gap_once_the_inbox_dropped_the_frame() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("handoff.sqlite3");
+    let source = "hub-source";
+    let active = |name: &str| name == source;
+    let mut store = Store::open(&path).unwrap();
+    store.initialize_inbox_prefix(15).unwrap();
+    for (local, cut) in [(16, 101), (18, 103), (20, 105)] {
+        store
+            .confirm_purge_receipt(local, source, Some(cut), active)
+            .unwrap();
+    }
+    let open = || -> (u64, Vec<u64>) {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let prefix = db
+            .query_row("SELECT finished FROM inbox_prefix", [], |row| row.get(0))
+            .map(u64::from_be_bytes)
+            .unwrap();
+        let mut statement = db
+            .prepare("SELECT sequence FROM inbox_acked ORDER BY sequence")
+            .unwrap();
+        let acked = statement
+            .query_map([], |row| row.get(0).map(u64::from_be_bytes))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (prefix, acked)
+    };
+
+    // The inbox still holds 17, so its acknowledgement can still come.
+    assert!(store.pass_expired_gaps(17, active).unwrap().is_empty());
+    assert_eq!(open(), (16, vec![18, 20]));
+    // 17 is gone. 19 is still there.
+    assert_eq!(
+        store.pass_expired_gaps(18, active).unwrap(),
+        [(source.to_owned(), 103)]
+    );
+    assert_eq!(open(), (18, vec![20]));
+    // An empty inbox names the sequence it gives next. Everything before it is passed.
+    assert_eq!(
+        store.pass_expired_gaps(23, active).unwrap(),
+        [(source.to_owned(), 105)]
+    );
+    assert_eq!(open(), (22, vec![]));
+    assert_eq!(store.purge_cut(source).unwrap(), 105);
+    assert!(store.pass_expired_gaps(18, active).unwrap().is_empty());
+    assert_eq!(
+        store
+            .confirm_purge_receipt(23, source, Some(108), active)
+            .unwrap(),
+        [(source.to_owned(), 108)]
+    );
+}
+
+#[test]
 fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("handoff.sqlite3");

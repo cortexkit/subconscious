@@ -139,7 +139,12 @@ async fn the_cleanup_keeps_receipts_when_the_clock_was_set_forward() {
     let directory = tempfile::tempdir().unwrap();
     let mover = mover(directory.path()).await;
     let sender = BoxId::parse(B).unwrap();
-    mover.journal.lock().await.received(&sender, 71, 1).unwrap();
+    let peer = sender.clone();
+    mover
+        .journal
+        .run(move |journal| journal.received(&peer, 71, 1))
+        .await
+        .unwrap();
     let month = 30 * 24 * 60 * 60;
     tokio::select! {
         () = mover.run_pruner() => {}
@@ -149,9 +154,29 @@ async fn the_cleanup_keeps_receipts_when_the_clock_was_set_forward() {
             sleep(Duration::from_secs(60 * 60)).await;
         } => {}
     }
-    let journal = mover.journal.lock().await;
-    assert!(journal.seen(&sender, 71, 1).unwrap());
-    // It has the new clock's time now, so it stays for its usual days from here on.
-    journal.prune(unix_secs() + 7 * 24 * 60 * 60).unwrap();
-    assert!(journal.seen(&sender, 71, 1).unwrap());
+    // Afterwards it has the new clock's time, so it stays for its usual days from here on.
+    let in_a_week = unix_secs() + 7 * 24 * 60 * 60;
+    let seen = mover
+        .journal
+        .run(move |journal| {
+            let before = journal.seen(&sender, 71, 1)?;
+            journal.prune(in_a_week)?;
+            Ok((before, journal.seen(&sender, 71, 1)?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(seen, (true, true));
+}
+
+/// The lanes share one task, so one that waits for the disk mustn't hold up the others.
+#[tokio::test]
+async fn a_slow_journal_write_lets_the_other_lanes_go_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let journal = Journal::new(Store::open(&directory.path().join("handoff.sqlite3")).unwrap());
+    let (other_lane_ran, disk) = std::sync::mpsc::channel();
+    let (written, ()) = tokio::join!(
+        journal.run(move |_| Ok(disk.recv_timeout(Duration::from_secs(10)).is_ok())),
+        async { other_lane_ran.send(()).unwrap() },
+    );
+    assert!(written.unwrap());
 }

@@ -1329,6 +1329,29 @@ async fn handoff_purge_advances_after_acks_but_not_past_an_unfinished_frame() {
     stop(mover).await;
 }
 
+/// An unconfirmed frame stops the purge only as long as the local inbox holds it. A mover
+/// that starts after the frame has left the inbox goes on past it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handoff_purge_goes_on_once_the_inbox_dropped_the_unfinished_frame() {
+    let Some((rig, hub)) = PurgeRig::start(1, false).await else {
+        return;
+    };
+    let _wake = rig.block_wake().await;
+    let mover = rig.move_frames();
+    rig.publish(&hub, WAKE_TAIL, 1).await;
+    rig.publish(&hub, PEER_TAIL, 2).await;
+    rig.wait_ack("peer", 2).await;
+    // There has been time to journal the later ACK, and for a purge it could have triggered.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(hub.message_count().await, 2);
+    stop(mover).await;
+
+    rig.inbox().await.purge().sequence(2).await.unwrap();
+    let mover = rig.move_frames();
+    hub.wait_empty().await;
+    stop(mover).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn handoff_purge_delivers_old_hub_frames_after_a_switch_and_clears_them_on_return() {
     let Some((mut rig, old)) = PurgeRig::start(100, false).await else {

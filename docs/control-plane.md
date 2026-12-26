@@ -2650,7 +2650,8 @@ The path names an `.app`, and `ck app untrust` takes a full cdhash on macOS.
 
 Each entry has `identifier` (`dev.cortexkit.alfonso`), `cdhash` (40 lowercase
 hex characters), `version`, `build_time` (string or null), and `added_ms`
-(Unix epoch milliseconds). The version comes from the signed
+(Unix epoch milliseconds, for display only: whether a connection came after the
+approval doesn't depend on the computer's clock). The version comes from the signed
 `CFBundleShortVersionString`. Set `CortexKitBuildTime` in the signed
 `Info.plist` to a UTC ISO 8601 string, e.g. `2026-11-29T12:00:00Z`; an absent
 or invalid value is shown as `unknown` and stored as null.

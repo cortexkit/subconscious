@@ -38,21 +38,19 @@ pub(crate) struct TrustedBuilds {
 #[derive(Default, Debug)]
 struct TrustState {
     entries: Option<Vec<TrustedAppBuild>>,
+    /// When each build was approved while this service runs. An entry that isn't
+    /// here comes from the keychain item, so an earlier run approved it.
     approvals: HashMap<String, Instant>,
 }
 
+/// Monotonic, because the computer's clock can be corrected between an approval
+/// and a connection. An entry's `added_ms` is only shown to people.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ConnectionOpened {
-    instant: Instant,
-    wall_ms: u64,
-}
+pub(crate) struct ConnectionOpened(Instant);
 
 impl ConnectionOpened {
     pub(crate) fn now() -> Self {
-        Self {
-            instant: Instant::now(),
-            wall_ms: crate::stderr_tail::unix_ms(SystemTime::now()),
-        }
+        Self(Instant::now())
     }
 }
 
@@ -92,17 +90,14 @@ impl TrustedBuilds {
     ) -> Result<bool, &'static str> {
         let mut state = self.transaction.lock().unwrap_or_else(|p| p.into_inner());
         // Native verification may be deferred until the first use of a
-        // connection. A later approval cannot upgrade that open socket. Use
-        // monotonic time in this process to distinguish opens in the same ms.
+        // connection. A later approval cannot upgrade that open socket. A build
+        // that an earlier run approved is older than every connection of this one.
         let approved_before_open = state
             .approvals
             .get(cdhash)
-            .is_none_or(|approved| *approved <= opened.instant);
+            .is_none_or(|approved| *approved <= opened.0);
         let entries = self.entries(&mut state)?;
-        Ok(approved_before_open
-            && entries
-                .iter()
-                .any(|entry| entry.cdhash == cdhash && entry.added_ms <= opened.wall_ms))
+        Ok(approved_before_open && entries.iter().any(|entry| entry.cdhash == cdhash))
     }
 
     pub(crate) fn add(&self, mut entry: TrustedAppBuild) -> Result<TrustedAppBuild, &'static str> {
@@ -295,5 +290,47 @@ mod tests {
             Ok(false)
         );
         assert_eq!(store.list().unwrap(), vec![added]);
+    }
+
+    /// The build was trusted while the clock was ahead, and the clock was put
+    /// right afterwards.
+    #[test]
+    fn a_build_trusted_while_the_clock_was_ahead_stays_trusted() {
+        let hour_ms = 3_600_000;
+        let ahead = crate::stderr_tail::unix_ms(SystemTime::now()) + 2 * hour_ms;
+        let entry = TrustedAppBuild::new(
+            IDENTIFIER.into(),
+            format!("{:040x}", 7),
+            "1.0.0".into(),
+            None,
+            ahead,
+        );
+
+        // Trusted by an earlier run of the service.
+        let restarted = TrustedBuilds::memory_for_tests();
+        *restarted.memory.as_ref().unwrap().lock().unwrap() = vec![entry.clone()];
+        assert_eq!(
+            restarted.was_trusted_at(&entry.cdhash, ConnectionOpened::now()),
+            Ok(true)
+        );
+
+        // Trusted by this run, between two connections.
+        let running = TrustedBuilds::memory_for_tests();
+        let before = ConnectionOpened::now();
+        running.add(entry.clone()).unwrap();
+        running
+            .transaction
+            .lock()
+            .unwrap()
+            .entries
+            .as_mut()
+            .unwrap()[0]
+            .added_ms = ahead;
+        assert_eq!(running.was_trusted_at(&entry.cdhash, before), Ok(false));
+        assert_eq!(
+            running.was_trusted_at(&entry.cdhash, ConnectionOpened::now()),
+            Ok(true)
+        );
+        assert_eq!(running.list().unwrap()[0].added_ms, ahead);
     }
 }

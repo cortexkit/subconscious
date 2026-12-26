@@ -253,7 +253,7 @@ fn differences(
 /// values can be shown in both questions then.
 fn line(owner: &str, path: &str, change: &str, caller: &CallerIdentity) -> Option<String> {
     let line = format!("{path} {change}");
-    gate_prompt_text(&format!("Set {owner} {line}"), &[owner, path], caller)?;
+    gate_prompt_text(&format!("Change {owner} {line}"), &[owner, path], caller)?;
     Some(line)
 }
 

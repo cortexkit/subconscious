@@ -23,6 +23,7 @@ import {
   type BindIdentity,
   type Frame,
 } from "../src/index.js";
+import { MAX_FRAME_BODY_LEN } from "../src/envelope.js";
 import { rejectionOf } from "./settle.js";
 
 // closeRoute is the per-route teardown primitive AFT's thin plugin needs: one
@@ -560,6 +561,25 @@ describe("subscription ended", () => {
       expect(await subscription.ended).toEqual({ kind: "route_closed", reason: "capability_denied" });
       expect(await closed).toMatchObject({ code: "route_closed", closeReason: "capability_denied" });
     } finally { client.close(); }
+  });
+
+  test("subscription ended reports a request that is too large to send", async () => {
+    for (const gated of [false, true]) {
+      const { client, daemon } = await connectClient();
+      try {
+        if (gated) daemon.state.requestWindow = 1;
+        const handle = await client.routeOpen(TOOL_TARGET, IDENTITY);
+        const subscription = client.subscribe(handle, new Uint8Array(MAX_FRAME_BODY_LEN + 1), () => {});
+        expect(await rejectionOf(subscription.closed)).toMatchObject({ code: "frame_body_too_large" });
+        const timer = new Promise<"still waiting">((resolve) => { setTimeout(() => resolve("still waiting"), 500); });
+        expect(await Promise.race([subscription.ended, timer])).toMatchObject({ kind: "error", code: "frame_body_too_large" });
+        subscription.unsubscribe();
+        expect(client["pending"].size).toBe(0);
+        // The next frame the service gets on the route is an ordinary request.
+        expect(await client.request(handle, { n: 1 })).toEqual({ n: 1 });
+        expect(daemon.state.dataRequests).toBe(1);
+      } finally { client.close(); }
+    }
   });
 
   test("subscription ended reports connection loss without rejecting", async () => {

@@ -22,6 +22,7 @@ import {
   DAEMON_ORIGIN_FLAG,
   buildFrame,
   buildFlags,
+  DecodeError,
   encodeFrame,
   FrameType,
   hasBinary,
@@ -555,6 +556,11 @@ function subscriptionErrorEnd(error: SubcError | SubcCallError): SubscriptionEnd
     message: error.message,
     detail: error.detail,
   };
+}
+
+/** The end of a subscription whose request this client could not encode, such as an oversized one. */
+function subscriptionRefusedEnd(error: Error): SubscriptionEnd {
+  return { kind: "error", code: errorCode(error), message: error.message };
 }
 
 /**
@@ -1452,6 +1458,24 @@ export class SubcClient {
         reject(this.closedErr);
         return;
       }
+      let encoded: Uint8Array;
+      try {
+        // Mark held subscriptions so that a draining module doesn't wait for them to finish.
+        encoded = encodeFrame(buildFrame(
+          FrameType.Request,
+          buildFlags(false, priority, false, admission) | SUBSCRIPTION_FLAG,
+          handle?.channel ?? 0,
+          handle?.epoch ?? 0,
+          corr,
+          bytes,
+        ));
+      } catch (error) {
+        // Nothing is registered or sent yet, so no answer would ever end this subscription.
+        const refused = error instanceof Error ? error : new SubcError(String(error));
+        resolveEnded(subscriptionRefusedEnd(refused));
+        reject(refused);
+        return;
+      }
       resolveClosed = resolve;
       subscriptionPending = {
         handle,
@@ -1471,16 +1495,7 @@ export class SubcClient {
         sentAtMs: this.opts?.now?.() ?? Date.now(),
       };
       this.pending.set(key, subscriptionPending);
-      // Mark held subscriptions so module drains leave them out of the quiescence wait.
-      const frame = buildFrame(
-        FrameType.Request,
-        buildFlags(false, priority, false, admission) | SUBSCRIPTION_FLAG,
-        handle?.channel ?? 0,
-        handle?.epoch ?? 0,
-        corr,
-        bytes,
-      );
-      writeBorrowed(this.sock, encodeFrame(frame), Date.now() + DEFAULT_REQUEST_TIMEOUT_MS).catch((err) => {
+      writeBorrowed(this.sock, encoded, Date.now() + DEFAULT_REQUEST_TIMEOUT_MS).catch((err) => {
         const pending = this.pending.get(key);
         if (pending) this.rejectPending(key, pending, err instanceof Error ? err : new SubcError(String(err)));
       });
@@ -1490,7 +1505,8 @@ export class SubcClient {
     const unsubscribe = (): void => {
       if (cancelled) return;
       cancelled = true;
-      if (subscriptionPending && resolveClosed) this.settle(key, subscriptionPending, () => {
+      if (!subscriptionPending) return;
+      if (resolveClosed) this.settle(key, subscriptionPending, () => {
         resolveEnded({ kind: "cancelled" });
         resolveClosed?.();
       });
@@ -1808,6 +1824,9 @@ export class SubcClient {
         if (error instanceof SubcError && error.closeReason) resolveEnded(error.closeReason === "connection_lost"
           ? { kind: "connection_lost" } : { kind: "route_closed", reason: error.closeReason });
         else if (error instanceof SubcError || error instanceof SubcCallError) resolveEnded(subscriptionErrorEnd(error));
+        // The reader closes the connection with this error too. Only an error from
+        // before the request was registered is about the request itself.
+        else if (error instanceof DecodeError && !current && !this.closedErr) resolveEnded(subscriptionRefusedEnd(error));
         else resolveEnded({ kind: "connection_lost" });
         rejectClosed(error);
       });

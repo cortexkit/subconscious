@@ -17,6 +17,9 @@
 - A call's `timeoutMs` also covers the time to open its route, for the first send
   and for the resend after a refusal. Until now the request could get that time
   back and end later than the caller had asked for.
+- A subscription whose request is too large to send ends at once, and `ended`
+  says so with kind `error` and code `frame_body_too_large`. Until now `ended`
+  could stay open forever or report a lost connection.
 
 ## 0.30.3
 

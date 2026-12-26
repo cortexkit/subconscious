@@ -5,11 +5,16 @@
 //! hide lines: it highlights every match and counts the lines holding one,
 //! and `n` moves to the next of them. The level chips do hide lines.
 
-use crate::draw::{chrome, frame_end, live_dot, trunc, width, Canvas};
+use crate::draw::{chrome, frame_end_tight, live_dot, trunc, width, Canvas};
 use crate::model::{LogLevel, LogLine, LogView, Panel, Tab};
 use crate::theme::{Bg, St};
 
 use super::View;
+
+mod keys;
+mod wrap;
+
+use wrap::{message_width, row_width, Layout, MESSAGE_X};
 
 /// Which lines the level chips let through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,8 +54,25 @@ pub struct LogState {
     pub typing: bool,
     /// Paused: the view stays where it is instead of following new lines.
     pub paused: bool,
-    /// How many lines above the newest the view's last row sits.
+    /// How many rows above the newest the one-row view ends.
     pub scroll: usize,
+    /// Full lines use display rows, not log lines, for the same distance.
+    pub full_scroll: usize,
+}
+
+impl LogState {
+    pub fn reset_scroll(&mut self) {
+        self.scroll = 0;
+        self.full_scroll = 0;
+    }
+
+    fn scroll_for(&mut self, full: bool) -> &mut usize {
+        if full {
+            &mut self.full_scroll
+        } else {
+            &mut self.scroll
+        }
+    }
 }
 
 /// How many log rows the view has in a window `h` rows tall.
@@ -59,8 +81,8 @@ pub fn rows(h: i32) -> usize {
 }
 
 /// The lines the level chips let through, oldest first.
-pub fn visible<'a>(view: &'a LogView, state: &LogState) -> Vec<&'a LogLine> {
-    view.lines
+fn visible<'a>(lines: &'a [LogLine], state: &LogState) -> Vec<&'a LogLine> {
+    lines
         .iter()
         .filter(|l| state.levels.admits(l.level))
         .collect()
@@ -85,7 +107,7 @@ pub fn first_shown(len: usize, rows: usize, scroll: usize) -> usize {
     len.saturating_sub(rows).saturating_sub(scroll)
 }
 
-pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState) {
+pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState, full: bool) {
     let view = &panel.data;
     chrome(
         c,
@@ -121,7 +143,7 @@ pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState) 
         c.put(w - 3, 3, dot, dot_st);
     }
 
-    let lines = visible(view, state);
+    let lines = visible(&view.lines, state);
     let hits = matches(&lines, &state.query);
     if !state.query.is_empty() || state.typing {
         let sx = 70.max(cx + 1);
@@ -140,39 +162,7 @@ pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState) 
     }
     c.hline(2, 4, w - 4);
 
-    let rows = rows(c.h);
-    let first = first_shown(lines.len(), rows, state.scroll);
-    let msg_w = (w - 26).max(0) as usize;
-    for (i, line) in lines.iter().skip(first).take(rows).enumerate() {
-        let y = 5 + i as i32;
-        if let Some(at) = line.at {
-            let ms = at.unix_millis().rem_euclid(1000);
-            c.put(2, y, &format!("{}.{ms:03}", v.civil(at).hms()), St::D);
-        }
-        let level_st = match line.level {
-            LogLevel::Info => St::F,
-            LogLevel::Warn => St::W,
-            LogLevel::Error => St::E,
-        };
-        c.put(16, y, line.level.word(), level_st);
-        let mx = 23;
-        let text = trunc(&line.message, msg_w);
-        let msg_st = if line.level == LogLevel::Error {
-            St::E
-        } else {
-            St::NONE
-        };
-        c.put(mx, y, &text, msg_st);
-        if !state.query.is_empty() {
-            let mut from = 0;
-            while let Some(pos) = text[from..].find(&state.query) {
-                let at = from + pos;
-                let col = mx + width(&text[..at]) as i32;
-                c.paint(col, y, width(&state.query) as i32, St::bg(Bg::Hl));
-                from = at + state.query.len();
-            }
-        }
-    }
+    draw_lines(c, v, state, &lines, full);
     if lines.is_empty() {
         // An error reads as an error, and a log still being read says so;
         // only a log read without error and holding nothing is "No lines yet".
@@ -191,7 +181,7 @@ pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState) 
     } else {
         (meta.text, meta.st)
     };
-    frame_end(
+    frame_end_tight(
         c,
         &[
             ("f", if state.paused { "follow" } else { "pause" }),
@@ -199,8 +189,82 @@ pub fn draw(c: &mut Canvas, v: &View, panel: &Panel<LogView>, state: &LogState) 
             ("n", "next match"),
             ("m", "module"),
             ("esc", "back"),
+            ("w", if full { "one row each" } else { "full lines" }),
         ],
         &right,
         right_st,
     );
+}
+
+fn draw_lines(c: &mut Canvas, v: &View, state: &LogState, lines: &[&LogLine], full: bool) {
+    let rows = rows(c.h);
+    let layout = Layout::new(lines, c.w, full);
+    if let Some(wrapped) = layout.wrapped {
+        let first = first_shown(wrapped.len(), rows, state.full_scroll);
+        for (i, row) in wrapped.into_iter().skip(first).take(rows).enumerate() {
+            let y = 5 + i as i32;
+            let line = lines[row.line];
+            if row.bytes.start == 0 {
+                draw_prefix(c, v, y, line);
+            }
+            c.put(
+                MESSAGE_X,
+                y,
+                &line.message[row.bytes.clone()],
+                message_style(line),
+            );
+            if !state.query.is_empty() {
+                // A match is in the original message and may cross a row break.
+                for (at, hit) in line.message.match_indices(&state.query) {
+                    let start = at.max(row.bytes.start);
+                    let end = (at + hit.len()).min(row.bytes.end);
+                    if start < end {
+                        let col =
+                            MESSAGE_X + row_width(&line.message[row.bytes.start..start]) as i32;
+                        c.paint(
+                            col,
+                            y,
+                            row_width(&line.message[start..end]) as i32,
+                            St::bg(Bg::Hl),
+                        );
+                    }
+                }
+            }
+        }
+    } else {
+        let first = first_shown(lines.len(), rows, state.scroll);
+        for (i, line) in lines.iter().skip(first).take(rows).enumerate() {
+            let y = 5 + i as i32;
+            draw_prefix(c, v, y, line);
+            let text = trunc(&line.message, message_width(c.w));
+            c.put(MESSAGE_X, y, &text, message_style(line));
+            if !state.query.is_empty() {
+                for (at, hit) in text.match_indices(&state.query) {
+                    let col = MESSAGE_X + width(&text[..at]) as i32;
+                    c.paint(col, y, width(hit) as i32, St::bg(Bg::Hl));
+                }
+            }
+        }
+    }
+}
+
+fn draw_prefix(c: &mut Canvas, v: &View, y: i32, line: &LogLine) {
+    if let Some(at) = line.at {
+        let ms = at.unix_millis().rem_euclid(1000);
+        c.put(2, y, &format!("{}.{ms:03}", v.civil(at).hms()), St::D);
+    }
+    let level_st = match line.level {
+        LogLevel::Info => St::F,
+        LogLevel::Warn => St::W,
+        LogLevel::Error => St::E,
+    };
+    c.put(16, y, line.level.word(), level_st);
+}
+
+fn message_style(line: &LogLine) -> St {
+    if line.level == LogLevel::Error {
+        St::E
+    } else {
+        St::NONE
+    }
 }

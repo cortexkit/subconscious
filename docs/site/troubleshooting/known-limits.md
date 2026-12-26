@@ -171,6 +171,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
 
+**A damaged database of Approvals.** `ck health` and `ck doctor` advise you to restore it from Backup and Restore, which this version can't do. If they say that it's damaged, run `ck module stop cingulate`, move `store.db`, `store.db-wal` and `store.db-shm` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), then run `ck module start cingulate`. Approvals then starts with an empty database. The permissions that you've given stay; open requests and the history are gone.
+
 **Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
 
 ## Fonsos that use your apps

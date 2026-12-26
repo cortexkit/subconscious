@@ -42,6 +42,7 @@ mod process;
 mod room;
 mod server_entry;
 mod server_status;
+mod tools_cache;
 
 pub use connectors::{ConnectorsWatch, CONNECTORS_LIST, CONNECTORS_WATCH};
 use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
@@ -49,6 +50,7 @@ use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
 pub(crate) use process::ProcessTree;
 pub(crate) use server_status::Changes;
 use server_status::ServerStatus;
+use tools_cache::CacheBytes;
 
 const BAD_REQUEST: &str = "bad_request";
 const SETTINGS_WARMING: &str = "MCP adapter is waiting for its initial settings";
@@ -229,6 +231,8 @@ pub struct AdapterHandler {
     changes: Changes,
     updating: AsyncMutex<()>,
     lifecycle: Arc<ChildLifecycle>,
+    /// What the cached tools lists of all servers take.
+    cache_bytes: CacheBytes,
     user_settings: Option<UserSettings>,
     config_state: Mutex<Option<&'static str>>,
 }
@@ -280,6 +284,7 @@ impl AdapterHandler {
             lifecycle: Arc::new(ChildLifecycle::new(
                 metrics, resolver, settings, data_dir, changes, registry,
             )),
+            cache_bytes: CacheBytes::default(),
             user_settings: None,
             config_state: Mutex::new(None),
         }
@@ -489,7 +494,7 @@ impl AdapterHandler {
             // once and never replayed, so the next request asks the server again.
             if request.op == Operation::ToolsList
                 && forwarded.kind == PayloadKind::Result
-                && server.keep_tools(cursor, &forwarded)
+                && server.keep_tools(cursor, &forwarded, &self.cache_bytes)
             {
                 // A server's row counts the tools its cached list describes.
                 self.changes.note();

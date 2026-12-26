@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The cached tools lists of the local servers have a limit: 8 MB for each server and 32 MB together. The adapter asks the server again for a part of a list that doesn't fit. Before, a server that splits its list into very many pages could make the adapter use more and more memory.
 - Calls and answers with much content cost less memory and processor time.
 
 ## 0.12.2

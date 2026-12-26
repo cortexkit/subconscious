@@ -10,6 +10,10 @@ pub const DEFAULT_DEADLINE_MS: u64 = 120_000;
 pub const DEFAULT_FRAME_CEILING_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 300_000;
 pub const DEFAULT_MAX_CHILDREN: u64 = 8;
+/// Most bytes of cached `tools/list` pages, as JSON, for one server and for all
+/// servers together. A server with 600 tools of 2 KiB each needs 1.2 MiB.
+pub const SERVER_TOOLS_CACHE_BYTES: usize = 8 * 1024 * 1024;
+pub const TOOLS_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Unix child-environment keys that may pass through from the adapter by name.
 pub const UNIX_BASE_ENV_KEYS: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG"];
@@ -53,6 +57,8 @@ mod tests {
         assert_eq!(DEFAULT_FRAME_CEILING_BYTES, 4 * 1024 * 1024);
         assert_eq!(DEFAULT_IDLE_TTL_MS, 300_000);
         assert_eq!(DEFAULT_MAX_CHILDREN, 8);
+        assert_eq!(SERVER_TOOLS_CACHE_BYTES, 8 * 1024 * 1024);
+        assert_eq!(TOOLS_CACHE_BYTES, 32 * 1024 * 1024);
     }
 
     // The child-environment constructor extends this with its constructed map.

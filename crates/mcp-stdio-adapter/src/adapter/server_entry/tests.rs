@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     adapter::{
-        AdapterHandler, CachedTools, CredentialResolutionError, CredentialResolver,
+        AdapterHandler, CredentialResolutionError, CredentialResolver, ForwardedResponse,
         LifecycleSettings, PayloadKind,
     },
     registry::{parse_document, ServerRegistry},
@@ -436,14 +436,13 @@ async fn expect_digest_vectors_match_handler_bytes() {
         .to_string();
     // A seeded discovery cache gives the accepted request a reply that needs no child.
     let server = handler.registry.read().unwrap()["plain-value"].clone();
-    server.tools().insert(
-        None,
-        CachedTools {
-            kind: PayloadKind::Result,
-            payload: json!({"tools":[{"name":"example"}]}),
-            observed_at_ms: 1_700_000_000_000,
-        },
-    );
+    let answer = ForwardedResponse {
+        kind: PayloadKind::Result,
+        payload: json!({"tools":[{"name":"example"}]}),
+        observed_at_ms: 1_700_000_000_000,
+        spawn_elapsed_ms: None,
+    };
+    assert!(server.keep_tools(None, &answer, &handler.cache_bytes));
     let route = RouteHandle::detached(1, 1);
     // Spelled out so the sample bytes keep one key order whatever serde_json features
     // the workspace enables.

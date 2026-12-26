@@ -381,6 +381,11 @@ refusal at review time.
   no-hot-reload rule and the invalidation story from reading as a contradiction.
 - Cache-warm `tools/list` spawns nothing and serves `served_from: "cache"` with the capture's
   `observed_at_ms`. `cache_tools_list: false` disables cached serves for that server.
+- The cached `tools/list` pages take at most `SERVER_TOOLS_CACHE_BYTES = 8 MiB` for one server and
+  `TOOLS_CACHE_BYTES = 32 MiB` for all servers together, counted as JSON. A page that doesn't fit is
+  not kept: the next request for it goes to the child, which may have to be started for it. The pages
+  that are cached stay, so the first pages of a long list keep being served from the cache. The
+  `connectors.list` row shows no tool counts for a server whose list is not cached completely.
 - The cache is a latency optimization for discovery, NEVER an authority on what the child serves:
   a `tools/call` for a cache-advertised tool the respawned child no longer serves returns the
   CHILD's own MCP error verbatim. (This sentence appears in the module docs.)

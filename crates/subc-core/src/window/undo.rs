@@ -406,8 +406,13 @@ impl UndoCandidate {
         let plan_metadata = |candidate: &Self| {
             let mut metadata = candidate.metadata.clone();
             if let Some(item) = &mut metadata {
-                // Sampling a still-open update doesn't change what undo will restore.
+                // The service's clean-up looks at a still-open update every ten
+                // minutes, also while the question of an undo is open. What it saw
+                // doesn't change what the undo will restore.
                 item.health.clear();
+                item.newly_not_ready.clear();
+                item.seen_running_ms = 0;
+                item.last_look = None;
             }
             serde_json::to_value(metadata).ok()
         };

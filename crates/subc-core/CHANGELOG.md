@@ -2,6 +2,7 @@
 
 ## 0.25.49
 
+- `ck upgrade --undo`: the service's look at the new version every ten minutes no longer ends the question with "The newest update changed while waiting for confirmation".
 - Windows: `ck` has as much stack as on the other systems, so a long setup can't end it.
 - macOS and Linux: setup, an update and the install line try a download again when its connection breaks off. Until now one broken connection ended the whole update. On Windows this was already so.
 - Right after an update, `ck config plan` in a terminal shows a waiting settings change in words, too. It showed the service's whole answer as JSON when it was asked for the first time.

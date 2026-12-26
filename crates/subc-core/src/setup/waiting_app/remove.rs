@@ -118,6 +118,9 @@ mod tests {
 
         // It has placed the version, before or after it cleaned up.
         installed(&root, "1.3.0", "ab");
+        // Not only dropped: a child that another test is just starting holds a copy of the
+        // file until it runs its own program, and with it the lock.
+        lock.unlock().unwrap();
         drop(lock);
         assert_eq!(remove(), Ok(Removal::AlreadyInstalled));
         assert!(find(&root).is_some());

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.76.1
+
+- With Settings protection on, you get a card when a Fonso changes a project's own settings file. There's one card for each project, about half a minute after the last change. "Use the new settings" makes them count. "Keep the approved ones" leaves the file as it is, and its new values have no effect; you aren't asked about the same change again. A change from a commit, another branch or an editor still raises no card, and `ck config status` names it as before.
+
 ## 0.76.0
 
 - When a settings question ends without an answer, the service says so. The reply keeps `approval_declined` and adds `detail.reason: "timeout"`; it still doesn't count as a No.
@@ -15,7 +19,6 @@
 - The safety levels' fixed line says that adding a device or a computer and moving keys always ask you to verify it's you. It said "Approve in Alfonso", although `ck` can ask, too.
 - The message to an Alfonso that is too old names the oldest version that works, 0.2.1. It said 0.2.0.
 - On Windows, the service can be asked to finish its work and end itself (`daemon.shutdown_intent` with `intent: "end"`). Its modules then hear the same notice as on macOS and Linux, and running tool calls get up to 20 seconds. Before, Task Scheduler ended everything at once.
-- With Settings protection on, you get a card when a Fonso changes a project's own settings file. There's one card for each project, about half a minute after the last change. "Use the new settings" makes them count. "Keep the approved ones" leaves the file as it is, and its new values have no effect; you aren't asked about the same change again. A change from a commit, another branch or an editor still raises no card, and `ck config status` names it as before.
 - A module can ask for a restart after a person grants a permission that only a new process can use. These requests allow three restarts in ten minutes, separate from the limit for other reasons. One restart can serve both and counts toward both limits.
 - An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.

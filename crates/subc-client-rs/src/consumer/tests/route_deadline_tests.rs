@@ -259,7 +259,9 @@ async fn response_deadline_flow_control_not_sent_does_not_retire_route() {
 
 #[tokio::test(start_paused = true)]
 async fn liveness_probe_counts_frames_and_does_not_compare_clock_times() {
-    for answered in [true, false] {
+    // The paused time doesn't stop the computer's clock. In one round it could tick
+    // between the earlier frame and the Ping, and a comparison of times would pass.
+    for answered in [true].into_iter().chain([false; 50]) {
         let (shared, _consumer, mut receiver) = route_open_stand_in(seeded_random(1));
         let pong = || {
             let flags = Flags::new(false, Priority::Interactive, false);

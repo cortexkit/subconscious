@@ -465,9 +465,19 @@ describe("retention", () => {
     }
   });
 
-  test("an out-of-range number from code still throws", () => {
-    for (const config of [{ maxAgeDays: -1 }, { maxAgeDays: 1.5 }, { alarmSegmentMb: 0 }]) {
-      expect(() => createLogger(configFor(temporaryDirectory(), config))).toThrow();
+  test("an out-of-range number from code still throws, names itself and creates nothing", () => {
+    for (const [config, message] of [
+      [{ maxAgeDays: -1 }, "maxAgeDays must be a non-negative whole number of days"],
+      [{ maxAgeDays: 1.5 }, "maxAgeDays must be a non-negative whole number of days"],
+      [{ alarmSegmentMb: 0 }, "alarmSegmentMb must be a positive number"],
+    ] as const) {
+      const logsDir = temporaryDirectory();
+      const captured = captureStderr(() => {
+        expect(() => createLogger(configFor(logsDir, config))).toThrow(message);
+      });
+      // Only a number from the environment is reported and replaced.
+      check("stderr", captured.output, "");
+      check("log files", fs.readdirSync(logsDir), []);
     }
   });
 

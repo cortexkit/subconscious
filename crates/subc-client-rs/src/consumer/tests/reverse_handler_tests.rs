@@ -109,6 +109,32 @@ async fn a_shared_registry_shares_its_route_and_closes_no_other() {
     shared.close_sync("test complete");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_registry_that_opened_no_route_closes_all_with_its_names() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let registries = [answering(b"first"), answering(b"second")];
+    for (registry, channel) in registries.iter().zip([41, 42]) {
+        open_answered_with(
+            &shared,
+            &consumer,
+            &mut receiver,
+            call_options(registry),
+            channel,
+            "each registry has a route of its own",
+        )
+        .await;
+    }
+    close_with(&consumer, &answering(b"unused")).await;
+    let mut closed = [
+        closed_channel(&mut receiver),
+        closed_channel(&mut receiver),
+        closed_channel(&mut receiver),
+    ];
+    closed.sort();
+    assert_eq!(closed, [None, Some(41), Some(42)]);
+    shared.close_sync("test complete");
+}
+
 /// A handler that answers only when its question no longer counts, and says that it heard of it.
 fn waits_for_withdrawal() -> (ReverseRequestRegistry, mpsc::UnboundedReceiver<u64>) {
     let registry = ReverseRequestRegistry::new();

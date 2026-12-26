@@ -2718,8 +2718,8 @@ impl SubcConsumer {
         }
     }
 
-    /// Tear down ONE route, keyed by its route-open identity tuple — the parity of the TS
-    /// client's `closeRoute`. For a long-lived consumer that opens unbounded distinct
+    /// Tear down the route with this route-open identity tuple — the parity of the TS
+    /// client's `closeManagedRoute`. For a long-lived consumer that opens unbounded distinct
     /// routes (one per session), this releases a route on session-end without dropping
     /// the whole consumer: it drops the cached route, settles in-flight requests on it
     /// at-most-once (OutcomeUnknown if already sent, NotSent otherwise), and queues a
@@ -2729,6 +2729,12 @@ impl SubcConsumer {
     /// connection died instead, the daemon releases all its routes on disconnect.
     /// `opts.scope` selects only that scope's cache entry; `None` selects only
     /// the unscoped entry. Calls and subscriptions use the same route cache.
+    ///
+    /// To close one route only, pass the [`ReverseRequestRegistry`] that its calls
+    /// carried, or a clone, or use [`Self::close_handle`]. A registry that never opened
+    /// a route stands for every route opened with the same handler and capability names
+    /// and otherwise equal options: all of them are closed, also those still being
+    /// opened, and other callers' requests on them end too.
     ///
     /// Idempotent: a no-op if the route was never opened or is already closed (callers
     /// over-call on session-end). NOT a permanent tombstone — a later `call()` for the

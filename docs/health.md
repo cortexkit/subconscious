@@ -38,21 +38,20 @@ The generic split, for every module:
   retry-soon from stuck. Modules shrink the window with lazy root/domain
   warm-on-bind rather than upfront warm.
 
-Until a module serves health on the insulated lane with dispatch-stamped signals (§0), it retains the v1 dispatch-path probe contract. Its threshold/escalation ladder (§5) follows §0's distinction: lane or process failure and stale dispatch heartbeats may restart it, while degraded-but-moving health is reported rather than killed.
+Until a module serves health on the insulated lane with dispatch-stamped signals (§0), the SDK's default answers for it. That answer shows only that the module's process runs, reads its connection and can still start and send a reply. It says nothing about the module's handlers: the reply is `ok` also when every one of them hangs (§3). The threshold/escalation ladder (§5) follows §0's distinction: lane or process failure and stale dispatch heartbeats may restart it, while degraded-but-moving health is reported rather than killed.
 
 ## 1. The layers
 
 - **L0 process alive** — exists (Supervisor, restart policy, crash budget).
 - **L1 wire responsive** — PING answered by the module SDK's frame loop.
   Subsumed by L2 (a wedged loop fails both); not probed separately.
-- **L2 request-path responsive** — a typed `health.check` control request that
-  flows through the module's REAL data dispatch machinery. Catches the
-  alive-but-wedged class: a module accepting connections whose handler path is
-  stuck. Both SDKs start each `health.check` beside the frame loop, as they
-  start a data request, but it takes none of the data requests' slots. Full
-  slots only mean that the module is busy, and a busy module must not be
-  restarted in the middle of its work. A module whose handlers are stuck says
-  so in its own report (L3).
+- **L2 reply responsive** — a typed `health.check` control request. Both SDKs
+  start each one beside the frame loop, as they start a data request. It catches
+  a module whose frame loop or whole runtime is stuck. It doesn't catch stuck
+  handlers: the check takes none of the data requests' slots, because full slots
+  look the same whether the module is busy or its handlers hang, and a busy
+  module must not be restarted in the middle of its work. Only the module can
+  tell the two apart, with a sign of progress in its own report (L3).
 - **L3 domain health** — module-defined: stuck runs, failing model loads,
   locked-out credentials. Modules self-report via the same op's reply; subc
   carries the report as a typed shape and never interprets domain detail.
@@ -95,8 +94,8 @@ field, batched to avoid two wire bumps).
 
 ## 3. SDK defaults (subc-client-rs ModuleHandler + TS SubcProvider)
 
-The SDK serves `health.check` by default THROUGH THE SAME dispatch path as
-data-plane requests (per-request spawn), replying `{status:"ok"}`. Every
+The SDK answers `health.check` by default with `{status:"ok"}`, from a task of
+its own as for a data request, but without waiting for one of their slots. Every
 module inherits L2 on its next rebuild with zero code. Optional override:
 
 ```rust
@@ -104,9 +103,13 @@ async fn health(&self) -> HealthReport { HealthReport::ok() }
 ```
 
 Modules override to report domain health (L3): a session runtime reports
-stuck-run counts, a model runner reports model-load states. The default answer must NOT be
-served from the reader loop directly — routing it through the normal dispatch
-path is the entire point (it proves the path consumers use).
+stuck-run counts, a model runner reports model-load states.
+
+The default answer is no proof that calls work. A module whose handlers can hang
+has to supply that proof: its request path stamps a sign of progress, such as the
+time of the last finished step and the age of the oldest running call, and its
+`health()` reports `failing` when calls run and none of them has moved for too
+long. See [the health path rule](health-path-rule.md) for how to read such signs.
 
 ## 4. Prober (subc-core Supervisor)
 

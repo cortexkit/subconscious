@@ -586,6 +586,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             HubStream::FleetRecordResults,
             HubStream::PlexusEvents,
             HubStream::PlexusWatches,
+            HubStream::EngramDeletions,
         ]
     );
     assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));

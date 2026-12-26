@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.105
+
+- The hub remembers for good which chats were deleted, so that a computer that was off can't bring one back later (bucket `engram-deletions`, for Backup and Restore).
+- A computer can no longer end the readers of another one on the hub.
+
 ## 0.13.104
 
 - The Message Bus starts even if a different reader took the place of one it was rewinding. It keeps the reader and logs whether its start can skip part of the requested history.

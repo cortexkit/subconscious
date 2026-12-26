@@ -2,11 +2,11 @@
 
 use async_nats::jetstream::stream;
 use cortexkit_bus_naming::federation::{
-    cuts_object_store, fleet_record_results_bucket, fleet_records_bucket, hub_idlog_stream,
-    hub_inbox_stream, hub_memory_stream, hub_plexus_events_stream, hub_rooms_stream,
-    plexus_watches_bucket, residence_bucket, spend_totals_bucket, vault_manifest_active_bucket,
-    vault_recovery_key_bucket, vault_shared_logins_bucket, vault_synced_items_bucket, BoxId,
-    HubKind, HubStreamSpec,
+    cuts_object_store, engram_deletions_bucket, fleet_record_results_bucket, fleet_records_bucket,
+    hub_idlog_stream, hub_inbox_stream, hub_memory_stream, hub_plexus_events_stream,
+    hub_rooms_stream, plexus_watches_bucket, residence_bucket, spend_totals_bucket,
+    vault_manifest_active_bucket, vault_recovery_key_bucket, vault_shared_logins_bucket,
+    vault_synced_items_bucket, BoxId, HubKind, HubStreamSpec,
 };
 
 use super::seams::HubStream;
@@ -44,6 +44,7 @@ pub fn config_for(hub_stream: &HubStream) -> Result<stream::Config, String> {
         }
         HubStream::PlexusEvents => hub_plexus_events_stream(),
         HubStream::PlexusWatches => plexus_watches_bucket(HubKind::SelfHosted).backing_stream,
+        HubStream::EngramDeletions => engram_deletions_bucket(HubKind::SelfHosted).backing_stream,
     };
     Ok(hub_config(&spec))
 }
@@ -57,6 +58,7 @@ fn hub_config(spec: &HubStreamSpec) -> stream::Config {
     config.allow_rollup = spec.allow_rollup_hdrs;
     config.allow_direct = spec.allow_direct;
     config.deny_delete = spec.deny_delete;
+    config.discard_new_per_subject = spec.discard_new_per_subject;
     config
 }
 
@@ -120,6 +122,10 @@ mod tests {
             (
                 HubStream::PlexusWatches,
                 plexus_watches_bucket(HubKind::SelfHosted).backing_stream,
+            ),
+            (
+                HubStream::EngramDeletions,
+                engram_deletions_bucket(HubKind::SelfHosted).backing_stream,
             ),
         ] {
             let config = config_for(&stream).unwrap();

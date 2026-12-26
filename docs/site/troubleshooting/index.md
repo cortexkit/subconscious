@@ -110,6 +110,10 @@ Then remove the computer from your account. Alfonso can't do this yet. Use a ter
 
 Its Fonsos come over with `ck agents take <name>`.
 
+**Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run these on that computer: `ck account devices list`, then `ck account devices remove` with the ID of its own key, then `ck account login --pair`. Without the first two, the last one says that this machine is already enrolled, and changes nothing. Then pair the computer with your other computers again.
+
+**Adding a computer whose clock is wrong.** If it ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run the command again.
+
 **macOS asks whether "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. Their names in this question begin with `ck-`. The next version shows their readable names.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

@@ -426,12 +426,14 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-struct CountedRead(Option<Arc<[std::sync::atomic::AtomicUsize; 2]>>);
+pub(crate) struct CountedRead(Option<Arc<[std::sync::atomic::AtomicUsize; 2]>>);
 
 #[cfg(test)]
 impl CountedRead {
-    fn begin() -> Self {
-        let reads = PROCESS_READS.try_with(Arc::clone).ok();
+    pub(crate) fn begin(
+        reads: &'static tokio::task::LocalKey<Arc<[std::sync::atomic::AtomicUsize; 2]>>,
+    ) -> Self {
+        let reads = reads.try_with(Arc::clone).ok();
         if let Some([running, most]) = reads.as_deref() {
             let now = running.fetch_add(1, Ordering::Relaxed) + 1;
             most.fetch_max(now, Ordering::Relaxed);
@@ -453,7 +455,7 @@ pub(crate) async fn read_process(
     module: crate::supervise::SupervisedModule,
 ) -> subc_control::ChildResourceUsage {
     #[cfg(test)]
-    let _counted = CountedRead::begin();
+    let _counted = CountedRead::begin(&PROCESS_READS);
     let module_id = module.module_id().to_string();
     let deadline = Instant::now() + READ_TIMEOUT;
     let deadline = crate::control::list_diagnostics::deadline()

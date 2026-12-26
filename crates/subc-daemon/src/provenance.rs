@@ -58,6 +58,13 @@ struct StalledProbe {
     entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// How many modules' program images are read in a test's task, and how many
+    /// were read at once at most.
+    pub(crate) static IMAGE_READS: std::sync::Arc<[std::sync::atomic::AtomicUsize; 2]>;
+}
+
 impl ExecutableIdentityProbe {
     #[cfg(test)]
     pub(crate) fn held() -> (

@@ -70,11 +70,13 @@ fn spec(home: &ScratchDir, protocol: subc_control::ModuleProtocol) -> ModuleSpec
 }
 
 /// Modules that all run `program`, under one supervisor, which must outlive them.
+/// `change` can change the supervisor before it starts them.
 #[cfg(unix)]
 fn modules_running(
     home: &ScratchDir,
     program: &std::path::Path,
     count: usize,
+    change: impl FnOnce(Supervisor) -> Supervisor,
 ) -> (
     Supervisor,
     ControlHandler,
@@ -82,9 +84,11 @@ fn modules_running(
 ) {
     let registry = Arc::new(Registry::default());
     let handle = SupervisorHandle::new();
-    let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
-        .with_handle(handle.clone())
-        .with_drain_timeout(Duration::ZERO);
+    let supervisor = change(
+        Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+            .with_handle(handle.clone())
+            .with_drain_timeout(Duration::ZERO),
+    );
     let modules = (0..count)
         .map(|number| {
             let mut spec = spec(home, subc_control::ModuleProtocol::None);
@@ -116,7 +120,10 @@ async fn a_list_measures_the_image_of_every_module_with_the_same_program() {
     let home = ScratchDir::new("list-same-program");
     let program = home.path().join("sleep");
     copy_program(std::path::Path::new("/bin/sleep"), &program);
-    let (_supervisor, handler, modules) = modules_running(&home, &program, 2);
+    let (probe, release, began) = crate::provenance::ExecutableIdentityProbe::held();
+    let (_supervisor, handler, modules) = modules_running(&home, &program, 2, |supervisor| {
+        supervisor.with_provenance_probe_for_test(probe)
+    });
     let expected = std::fs::canonicalize(&program).unwrap();
     // Before its exec, a child still has the file of this test.
     let runs = |pid: u32| {
@@ -138,14 +145,26 @@ async fn a_list_measures_the_image_of_every_module_with_the_same_program() {
     .await
     .expect("both modules must run the program");
 
-    // If a list read both at once, one would find the shared lock taken most of
-    // the time, but not every time.
-    for _ in 0..20 {
-        let list = list_with_time(&handler).await;
-        for module in list["modules"].as_array().unwrap() {
-            let image = &module["pending_reload"]["image"];
-            assert_eq!(image["status"], "match", "{list}");
+    // The reads share a lock, and one that finds it taken gives up. So a list
+    // must begin the second only after the first. The first is held until it has
+    // begun: whoever began both together would have begun the second by then.
+    let reads = Arc::new([const { std::sync::atomic::AtomicUsize::new(0) }; 2]);
+    let (list, ()) = tokio::join!(
+        crate::provenance::IMAGE_READS.scope(reads.clone(), list_with_time(&handler)),
+        async {
+            began.await.unwrap();
+            drop(release);
         }
+    );
+    let [running, most] = &*reads;
+    let count =
+        |reads: &std::sync::atomic::AtomicUsize| reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!((count(running), count(most)), (0, 1));
+    let listed = list["modules"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    for module in listed {
+        let image = &module["pending_reload"]["image"];
+        assert_eq!(image["status"], "match", "{list}");
     }
     for module in modules {
         module.stop().await.unwrap();
@@ -157,7 +176,7 @@ async fn a_list_measures_the_image_of_every_module_with_the_same_program() {
 async fn a_list_reads_the_resources_of_two_modules_at_a_time() {
     let home = ScratchDir::new("list-two-readers");
     let (_supervisor, handler, modules) =
-        modules_running(&home, std::path::Path::new("/bin/sleep"), 4);
+        modules_running(&home, std::path::Path::new("/bin/sleep"), 4, |same| same);
     let reads = Arc::new([const { std::sync::atomic::AtomicUsize::new(0) }; 2]);
     let list = crate::subtree_resources::PROCESS_READS
         .scope(reads.clone(), list_with_time(&handler))

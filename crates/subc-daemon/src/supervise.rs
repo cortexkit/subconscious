@@ -1173,6 +1173,12 @@ impl Supervisor {
         }
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn with_provenance_probe_for_test(mut self, probe: ExecutableIdentityProbe) -> Self {
+        self.provenance_probe = probe;
+        self
+    }
+
     pub fn with_drain_timeout(mut self, drain_timeout: Duration) -> Self {
         self.drain_limit = DrainLimit::Set(drain_timeout);
         self
@@ -1650,6 +1656,9 @@ impl SupervisedModule {
     }
 
     pub(crate) async fn running_image_agreement(&self) -> subc_control::RunningImageAgreement {
+        #[cfg(test)]
+        let _counted =
+            crate::subtree_resources::CountedRead::begin(&crate::provenance::IMAGE_READS);
         let snapshot = match lock_snapshot(&self.inner.snapshot) {
             Ok(snapshot) => snapshot.clone(),
             Err(_) => {

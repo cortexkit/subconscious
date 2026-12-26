@@ -2,6 +2,8 @@
 
 ## 0.25.47
 
+- A settings file that CortexKit doesn't accept no longer keeps the safety level from being set for the other modules, for example the file of a plugin that is older than CortexKit. `ck setup` and `ck safety set` apply the level, name the module that isn't included, its file and the setting, and say what to do. Setup then goes on to Settings protection instead of ending with "Not finished". `ck safety set --json` lists such modules in `safety_level_left_out`. If nothing at all can be changed because of the file, the level still counts as failed, and the file is named, too.
+- `ck config status`, `ck config show`, `ck safety` and `ck config protect on` say the same sentence about a settings file that CortexKit doesn't accept, such as "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc." Before, they showed the module's id with the setting's internal path, and `ck safety` once for each setting of the module.
 - `ck hub join` no longer waits three minutes when this computer and your other computers changed their shared lists of Fonsos and projects separately, for example because one of them went on as its own hub. It stops within seconds and says so. `ck hub status` says the same instead of "needs attention: fenced". Nothing is lost, but this version can't join them again.
 - For apps, `ck hub join --stream` ends with the new code `lists_parted` in this case.
 - `ck hub join` on a computer that joined another hub earlier no longer stops with "The join report is for a different hub" while the new report is still on its way.
@@ -58,8 +60,6 @@
 
 - On a Mac, Alfonso can really set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages now. The repair in 0.25.44 was only half of it.
 - Setup goes on after the recovery key when a login in the Credential Vault has to be renewed. It stopped there, with most parts not installed.
-- A settings file that CortexKit doesn't accept no longer keeps the safety level from being set for the other modules, for example the file of a plugin that is older than CortexKit. `ck setup` and `ck safety set` apply the level, name the module that isn't included, its file and the setting, and say what to do. Setup then goes on to Settings protection instead of ending with "Not finished". `ck safety set --json` lists such modules in `safety_level_left_out`. If nothing at all can be changed because of the file, the level still counts as failed, and the file is named, too.
-- `ck config status`, `ck config show`, `ck safety` and `ck config protect on` say the same sentence about a settings file that CortexKit doesn't accept, such as "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc." Before, they showed the module's id with the setting's internal path, and `ck safety` once for each setting of the module.
 
 ## 0.25.44
 

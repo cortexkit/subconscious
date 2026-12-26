@@ -9,6 +9,11 @@
   routes, cancellations or health checks. They keep their order for each route
   channel, but callbacks of different routes can now overlap. A route's requests
   start once its `onBound` has finished, now also with `liveUpgrade`.
+- A provider's question reaches the handlers of the call it belongs to. Managed
+  calls share a route only when they carry the same `ReverseRequestRegistry`, so
+  keep one registry for the calls that belong together and close its route with
+  `closeManagedRoute` when you're done with it. Calls without handlers share a
+  route as before.
 
 ## 0.30.3
 

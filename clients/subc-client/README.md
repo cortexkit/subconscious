@@ -146,7 +146,7 @@ ref must be non-empty strings, and `scopeEpoch` must be present and a safe
 non-negative integer (zero is valid); invalid selectors fail locally before I/O.
 
 Managed routes are cached separately by target, bind and consumer identities,
-reverse capabilities, and the whole scope selector (owner, ref, epoch). Scoped
+reverse-request registry, and the whole scope selector (owner, ref, epoch). Scoped
 and unscoped calls never share a route, nor do different scopes or daemon
 incarnations. A reconnect opens no routes: the next managed call opens a fresh
 one under its selector. Handles from `routeOpen()` and subscriptions end with the
@@ -156,6 +156,28 @@ within the caller's deadline. A scope-revocation close (such as `scope_ended` or
 `scope_carrier_removed`) is terminal: no later managed call reopens that cache
 entry, not even after a reconnect. Use a new selector for a new
 session; reload and restart close reasons still permit reopens.
+
+### Answering a provider's questions
+
+A provider can ask the caller something during a call. Register the handlers in
+a `ReverseRequestRegistry` and pass it with the call:
+
+```ts
+import { ReverseRequestRegistry } from "@cortexkit/subc-client";
+
+const reverseRequests = new ReverseRequestRegistry();
+reverseRequests.onRequest("elicitation", (body) => askThePerson(body));
+await client.call("provider", "deploy", {}, { reverseRequests });
+await client.closeManagedRoute(target, identity, { reverseRequests });
+```
+
+Managed calls share a route only when they carry the same registry object, so a
+question always reaches the handlers of its own call. Calls without handlers go
+on sharing one route. Use one registry for all calls that share a route, and
+don't make a new one for each call: every registry keeps a route open until you
+close it. When you're done with a registry, close its route with
+`closeManagedRoute()`. If you pass a registry that no call has carried, all
+routes with the same method families and otherwise matching options are closed.
 
 ### Tool provider calls
 

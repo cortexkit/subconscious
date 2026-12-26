@@ -148,7 +148,8 @@ interface FakeDaemonOptions {
   holdCatalogList?: boolean;
   catalogModules?: CatalogEntry[];
   onHeldData?: (reply: () => Promise<void>) => void;
-  reverseRequest?: { body: Uint8Array; corr: bigint };
+  // Ask this during the given data request of a connection, the first by default.
+  reverseRequest?: { body: Uint8Array; corr: bigint; atDataRequest?: number };
 }
 
 interface FakeDaemon {
@@ -955,6 +956,54 @@ describe("reverse-request lane", () => {
       expect(stats.reverseReplies[0]!.header.ty).toBe(FrameType.Response);
       expect(stats.reverseReplies[0]!.header.corr).toBe(901n);
       expect(Array.from(stats.reverseReplies[0]!.body)).toEqual(Array.from(reverseResponse));
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a question goes to the handlers of the call it belongs to, not to an earlier call's", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({
+      stats,
+      reverseRequest: { body: encodeJson({ method: "elicitation/create" }), corr: 903n, atDataRequest: 2 },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const answering = (name: string): ReverseRequestRegistry => {
+      const registry = new ReverseRequestRegistry();
+      registry.onRequest("elicitation", () => encodeJson({ answeredBy: name }));
+      return registry;
+    };
+    const first = answering("first");
+    const second = answering("second");
+    const target = { kind: "management_surface", module_id: "m" } as const;
+
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      await client.call("m", "echo", { n: 1 }, { reverseRequests: first });
+      await client.call("m", "echo", { n: 2 }, { reverseRequests: second });
+      await waitFor(() => stats.reverseReplies.length === 1, "the question's answer");
+      expect(parseJson(stats.reverseReplies[0]!.body)).toEqual({ answeredBy: "second" });
+
+      // The same registry shares its route, and so do calls without handlers.
+      await client.call("m", "echo", { n: 3 }, { reverseRequests: first });
+      expect(stats.routeOpens).toBe(2);
+      await client.call("m", "echo", { n: 4 });
+      await client.call("m", "echo", { n: 5 }, { reverseRequests: new ReverseRequestRegistry() });
+      expect(stats.routeOpens).toBe(3);
+
+      // A registry closes its own route only, however often it is asked.
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: second });
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: second });
+      await waitFor(() => stats.goodbyes.length === 1, "the second registry's route to close");
+      expect(stats.goodbyes).toEqual([42]);
+      // One that no call has carried closes what declared the same families.
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: answering("closer") });
+      await waitFor(() => stats.goodbyes.length === 2, "the first registry's route to close");
+      expect(stats.goodbyes).toEqual([42, 41]);
+      await client.closeManagedRoute(target, IDENTITY);
+      await waitFor(() => stats.goodbyes.length === 3, "the route without handlers to close");
+      expect(stats.goodbyes).toEqual([42, 41, 43]);
     } finally {
       client.close();
     }
@@ -3136,7 +3185,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
     const body = parseJson(frame.body);
     options.stats.dataBodies.push(body);
 
-    if (options.reverseRequest && !reverseRequestSent) {
+    if (options.reverseRequest && !reverseRequestSent && options.stats.dataRequests >= (options.reverseRequest.atDataRequest ?? 1)) {
       reverseRequestSent = true;
       await writeFrame(
         socket,

@@ -349,7 +349,12 @@ export interface ManagedCallOptions extends RequestOptions {
   targetKind?: ManagedRouteKind;
   /** Optional override for the consumer identity; by default the SUBC_MODULE_ID environment variable and the process's launch nonce (see `launchNonce`) are used when both are non-empty; a refused launch-nonce descriptor counts as no nonce. Set null to send route.open without consumer_identity. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** Reverse-request handlers used by the managed route, also when a later call opens it again after a reconnect. */
+  /**
+   * Reverse-request handlers used by the managed route, also when a later call
+   * opens it again after a reconnect. Calls share a route only when they carry
+   * the same registry, so keep one registry for the calls that belong together
+   * and close its route with `closeManagedRoute` when you're done with it.
+   */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -428,7 +433,11 @@ export interface ManagedCloseRouteOptions extends CloseRouteOptions {
   scope?: RouteScope;
   /** Consumer identity used by the cached managed route. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** The registry whose derived capability set identifies the cached route. */
+  /**
+   * The registry that the calls on the route carried. A registry with handlers
+   * that no managed call has carried closes every cached route that otherwise
+   * matches and declared the same method families.
+   */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -887,8 +896,16 @@ class RouteOpenRefusals {
 // open, so a call that shared such an opening and has time left tries again.
 const expiredOpenings = new WeakMap<SubcCallError, RouteOpenRefusals>();
 
+// Numbers the registries with handlers that managed calls carried, for the route
+// cache key. A question on a route is answered by the registry that opened it, so
+// calls with different registries must not share one.
+const registryIds = new WeakMap<ReverseRequestRegistry, number>();
+let nextRegistryId = 1;
+
 interface CachedRoute {
   key: string;
+  /** The key without the registry. It names the declared method families instead. */
+  familiesKey: string;
   moduleId: string;
   target: Extract<RouteTarget, { kind: ManagedRouteKind }>;
   identity: BindIdentity;
@@ -1589,20 +1606,24 @@ export class SubcClient {
     identity: BindIdentity,
     opts: ManagedCloseRouteOptions = {},
   ): Promise<void> {
-    const key = routeCacheKey(
+    const familiesKey = routeCacheKey(
       target,
       identity,
       await routeOpenConsumerIdentity(opts),
       (opts.reverseRequests ?? new ReverseRequestRegistry()).capabilities(),
       validatedRouteScope(opts.scope),
     );
-    const cached = this.routes.get(key);
-    if (!cached) return;
-    cached.closed = true;
-    this.routes.delete(key);
-    const handle = cached.handle;
-    cached.handle = null;
-    if (handle) await this.closeRoute(handle, opts);
+    const registryId = opts.reverseRequests && registryIds.get(opts.reverseRequests);
+    const key = registryId === undefined ? undefined : `${familiesKey}\0${registryId}`;
+    const handles: RouteHandle[] = [];
+    for (const cached of [...this.routes.values()]) {
+      if (key === undefined ? cached.familiesKey !== familiesKey : cached.key !== key) continue;
+      cached.closed = true;
+      this.routes.delete(cached.key);
+      if (cached.handle) handles.push(cached.handle);
+      cached.handle = null;
+    }
+    await Promise.all(handles.map((handle) => this.closeRoute(handle, opts)));
   }
 
     /** Alias retained for callers that name the operation by protocol channel; it still requires a full handle. */
@@ -2067,7 +2088,9 @@ export class SubcClient {
     const consumerIdentity = await routeOpenConsumerIdentity(opts);
     const reverseRequests = opts.reverseRequests ?? new ReverseRequestRegistry();
     reverseRequests.seal();
-    const key = routeCacheKey(target, identity, consumerIdentity, reverseRequests.capabilities(), scope);
+    const families = reverseRequests.capabilities();
+    const familiesKey = routeCacheKey(target, identity, consumerIdentity, families, scope);
+    const key = families.length === 0 ? familiesKey : `${familiesKey}\0${registryIdOf(reverseRequests)}`;
     // The retries end at the retry deadline or at the call's own timeoutMs,
     // whichever comes first. Without timeoutMs the call has no overall deadline
     // here: the default request timeout bounds only the response wait.
@@ -2081,6 +2104,7 @@ export class SubcClient {
       if (!cached) {
         cached = {
           key,
+          familiesKey,
           moduleId,
           target,
           identity,
@@ -3275,6 +3299,15 @@ export function isValidCapabilityIdentifier(identifier: string): boolean {
   if (!/^\d+$/u.test(version) || (version.length > 1 && version.startsWith("0"))) return false;
   const numericVersion = Number(version);
   return Number.isSafeInteger(numericVersion) && numericVersion >= 1 && numericVersion <= 0xffff_ffff;
+}
+
+function registryIdOf(registry: ReverseRequestRegistry): number {
+  let id = registryIds.get(registry);
+  if (id === undefined) {
+    id = nextRegistryId++;
+    registryIds.set(registry, id);
+  }
+  return id;
 }
 
 function routeCacheKey(

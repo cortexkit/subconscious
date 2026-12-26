@@ -48,7 +48,7 @@ pub(super) fn choose(
     } else {
         plan.needed_bytes()
     };
-    decide(bytes, fits, flag, terminal, |fits| {
+    decide(bytes, fits, open, flag, terminal, |fits| {
         eprint!("{} ", question(bytes, fits, open));
         io::stderr()
             .flush()
@@ -66,9 +66,24 @@ pub(super) fn choose(
     })
 }
 
+/// Why nothing was changed, for somebody who may read it in a mail from cron. The
+/// advice names its price, as the question in a terminal does.
+fn does_not_fit(bytes: u64, open: usize) -> String {
+    let earlier = if open == 0 {
+        ""
+    } else {
+        " The backups of earlier updates are then deleted, too."
+    };
+    format!(
+        "The backup doesn't fit: it needs {}, and 1 GB has to stay free. Nothing was changed. Free some space, then try again. You can also run `ck upgrade --no-backup`, but if the update damages your data, nothing can bring it back then.{earlier}",
+        rough_size(bytes)
+    )
+}
+
 fn decide(
     bytes: u64,
     fits: bool,
+    open: usize,
     flag: Option<bool>,
     terminal: bool,
     ask: impl FnOnce(bool) -> Result<String, CkError>,
@@ -76,14 +91,18 @@ fn decide(
     match (fits, flag, terminal) {
         (_, Some(false), _) => Ok(false),
         (true, Some(true), _) | (true, None, false) => Ok(true),
-        (false, Some(true), _) | (false, None, false) => Err(CkError::rejected(format!("The backup does not fit: it needs {bytes} bytes while leaving 1 GiB free. Run ck upgrade --no-backup to upgrade without a backup."))),
+        (false, Some(true), _) | (false, None, false) => {
+            Err(CkError::rejected(does_not_fit(bytes, open)))
+        }
         (fits, None, true) => {
             let answer = ask(fits)?;
             let answer = answer.trim().to_ascii_lowercase();
             match (fits, answer.as_str()) {
                 (true, "" | "y" | "yes") => Ok(true),
                 (true, "n" | "no") | (false, "y" | "yes") => Ok(false),
-                _ => Err(CkError::rejected("Upgrade stopped before any change.".into())),
+                _ => Err(CkError::rejected(
+                    "Upgrade stopped before any change.".into(),
+                )),
             }
         }
     }
@@ -161,19 +180,41 @@ mod tests {
     fn upgrade_backup_flag_and_terminal_answers() {
         for terminal in [false, true] {
             let unexpected = |_| panic!("a flag must not prompt");
-            assert!(decide(83, true, Some(true), terminal, unexpected).unwrap());
-            assert!(!decide(83, false, Some(false), terminal, unexpected).unwrap());
-            assert!(decide(83, false, Some(true), terminal, unexpected)
+            assert!(decide(83, true, 0, Some(true), terminal, unexpected).unwrap());
+            assert!(!decide(83, false, 0, Some(false), terminal, unexpected).unwrap());
+            assert!(decide(83, false, 0, Some(true), terminal, unexpected)
                 .unwrap_err()
                 .to_string()
-                .contains("83 bytes"));
+                .contains("it needs 1 MB, and 1 GB has to stay free"));
         }
-        assert!(decide(83, true, None, false, |_| panic!("a pipe must not prompt")).unwrap());
-        assert!(decide(83, false, None, false, |_| panic!("a pipe must not prompt")).is_err());
-        assert!(decide(83, true, None, true, |_| Ok("\n".into())).unwrap());
-        assert!(!decide(83, true, None, true, |_| Ok("no\n".into())).unwrap());
-        assert!(!decide(83, false, None, true, |_| Ok("yes\n".into())).unwrap());
-        assert!(decide(83, false, None, true, |_| Ok("\n".into())).is_err());
+        assert!(decide(83, true, 0, None, false, |_| panic!(
+            "a pipe must not prompt"
+        ))
+        .unwrap());
+        assert!(decide(83, false, 0, None, false, |_| panic!(
+            "a pipe must not prompt"
+        ))
+        .is_err());
+        assert!(decide(83, true, 0, None, true, |_| Ok("\n".into())).unwrap());
+        assert!(!decide(83, true, 0, None, true, |_| Ok("no\n".into())).unwrap());
+        assert!(!decide(83, false, 0, None, true, |_| Ok("yes\n".into())).unwrap());
+        assert!(decide(83, false, 0, None, true, |_| Ok("\n".into())).is_err());
+    }
+
+    /// The line that somebody without a terminal gets, for example from cron.
+    #[test]
+    fn the_advice_to_upgrade_without_a_backup_names_what_it_costs() {
+        let advice = |open| {
+            let asked = |_| panic!("a pipe must not prompt");
+            decide(3_400_000_000, false, open, None, false, asked)
+                .unwrap_err()
+                .to_string()
+        };
+        let one = advice(0);
+        assert!(one.contains("it needs 3.4 GB"), "{one}");
+        assert!(one.contains("`ck upgrade --no-backup`, but if the update damages your data, nothing can bring it back then."), "{one}");
+        assert!(!one.contains("earlier updates"), "{one}");
+        assert!(advice(1).ends_with("The backups of earlier updates are then deleted, too."));
     }
 
     #[test]

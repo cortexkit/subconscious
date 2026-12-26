@@ -579,7 +579,16 @@ fn upgrade_backup_checks_space_without_touching_an_open_update_then_closes_it_wi
         let output = run(&fixture, &index, flags, GIB + before.len() as u64 - 1);
         assert_ne!(output.status.code(), Some(0));
         assert_eq!(result(&output)["backup"], false);
-        assert!(text(&output.stderr).contains(&format!("{} bytes", before.len())));
+        let said = text(&output.stderr);
+        assert!(
+            said.contains("it needs 1 MB, and 1 GB has to stay free"),
+            "{said}"
+        );
+        // Somebody who follows this advice also loses the way back that is there.
+        assert!(
+            said.contains("The backups of earlier updates are then deleted, too."),
+            "{said}"
+        );
         assert_eq!(fs::read(&config).unwrap(), before);
         assert_eq!(fs::read(saved.join("journal")).unwrap(), journal);
         assert_eq!(fs::read(saved.join("update.json")).unwrap(), metadata);

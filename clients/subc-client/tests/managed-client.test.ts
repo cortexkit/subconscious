@@ -3157,7 +3157,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
             deadline,
           );
         }
-        stats.catalogProvides.push((request as { provides?: unknown }).provides);
+        options.stats.catalogProvides.push((request as { provides?: unknown }).provides);
         await writeFrame(
           socket,
           responseFrame(frame, { op: "catalog.list", modules: options.catalogModules ?? [] }),

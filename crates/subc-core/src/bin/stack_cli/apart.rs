@@ -13,7 +13,7 @@ pub(in super::super) const INTERRUPTED: i32 = 130;
 /// person presses Ctrl-C before that.
 pub(in super::super) async fn answer<W, A>(
     start: impl FnOnce() -> Result<W, A>,
-    look: impl Fn(&W) -> Option<A>,
+    mut look: impl FnMut(&W) -> Option<A>,
 ) -> Option<A> {
     let work = async {
         let worker = match start() {

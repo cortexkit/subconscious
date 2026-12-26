@@ -13,7 +13,7 @@ pub use commands::{
     Close, CurrentStep, List, RecordRequest, StepSummary, Summary, WindowResult, RECORD_HELP,
 };
 pub use revert::{Outcome as RevertOutcome, RevertResult};
-pub use undo::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest};
+pub use undo::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest, UndoStep};
 
 use std::{
     fmt,

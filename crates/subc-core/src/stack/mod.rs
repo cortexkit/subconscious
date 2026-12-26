@@ -456,6 +456,21 @@ impl LockedStack<'_> {
         self.start_with_budget(Budget::new(&RealClock::new(), timeout), login, window)
     }
 
+    pub(crate) fn start_observing_health(
+        &self,
+        timeout: Duration,
+        login: LoginStartPolicy,
+        window: impl FnOnce() -> WindowCheck,
+        waiting: impl FnOnce(),
+    ) -> StackResult {
+        self.start_with_observer(
+            Budget::new(&RealClock::new(), timeout),
+            login,
+            window,
+            waiting,
+        )
+    }
+
     /// Check whether revert can reuse a running daemon. Only Linux can prove
     /// the image it is running; the caller stops and starts on other platforms.
     pub(crate) fn revert_daemon_live(&self) -> Result<bool, Box<StackResult>> {
@@ -538,9 +553,23 @@ impl LockedStack<'_> {
         login: LoginStartPolicy,
         window: impl FnOnce() -> WindowCheck,
     ) -> StackResult {
+        self.start_with_observer(budget, login, window, || {})
+    }
+
+    fn start_with_observer(
+        &self,
+        budget: Budget<'_>,
+        login: LoginStartPolicy,
+        window: impl FnOnce() -> WindowCheck,
+        waiting: impl FnOnce(),
+    ) -> StackResult {
         let runner = &mut SystemCommandRunner;
         match self.stack.engine() {
-            Ok(mut host) => self.start_inner(budget, login, window, &mut host, runner),
+            Ok(mut host) => {
+                let result =
+                    self.start_steps(budget, login.into(), window, &mut host, runner, waiting);
+                self.stack.report_login_start(result, runner)
+            }
             Err(error) => self
                 .stack
                 .report_login_start(StackResult::refused(error), runner),
@@ -661,6 +690,7 @@ impl LockedStack<'_> {
             || WindowCheck::NoWindow,
             host,
             runner,
+            || {},
         );
         if started.exit != 0 {
             let mut reader = BoundedRunner::new(runner, Budget::new(clock, Duration::MAX));
@@ -877,6 +907,7 @@ impl LockedStack<'_> {
         result
     }
 
+    #[cfg(test)]
     fn start_inner(
         &self,
         budget: Budget<'_>,
@@ -885,7 +916,7 @@ impl LockedStack<'_> {
         host: &mut impl Host,
         runner: &mut dyn CommandRunner,
     ) -> StackResult {
-        let result = self.start_steps(budget, login.into(), window, host, runner);
+        let result = self.start_steps(budget, login.into(), window, host, runner, || {});
         self.stack.report_login_start(result, runner)
     }
 
@@ -896,6 +927,7 @@ impl LockedStack<'_> {
         window: impl FnOnce() -> WindowCheck,
         host: &mut impl Host,
         runner: &mut dyn CommandRunner,
+        waiting: impl FnOnce(),
     ) -> StackResult {
         let platform = self.stack.platform;
         let mut manager = BoundedRunner::new(runner, budget);
@@ -1006,6 +1038,7 @@ impl LockedStack<'_> {
             return result;
         }
 
+        waiting();
         self.wait_for_health(budget, host, Some((&mut manager, started_after)), result)
     }
 

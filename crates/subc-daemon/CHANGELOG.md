@@ -2,6 +2,7 @@
 
 ## 0.75.2
 
+- Several changes to one module's settings for "Everywhere" are checked together, as for a project. A setting whose parts are all required, such as the start and the end of quiet hours, couldn't be set there: the first change was refused because the second was still missing.
 - Shared settings can be confirmed together: the service reads a setting whose signature covers a list of up to 64 digests (`cortexkit-fleet-records` 0.2.7), and says so with `fleet-setting-list/v1` in `HELLO_ACK` and `server.describe`. Older services refuse such a setting.
 - On Windows with Settings protection on, `ck module list` no longer says "pending (spec)" for every module. The service compared two spellings of the same program.
 

@@ -1765,6 +1765,12 @@ A new `config.plan` with the same edits is an ordinary plan and gets no
 level-plan approval exemption. An unknown digest fails with `plan_unknown`
 without a prompt.
 
+**Several edits of one file.** The edits of one plan that go into the same file are
+checked together, after the last of them, so a client may set an object whose members
+are all required one member at a time. If the result isn't valid in a user file, each
+edit is checked by itself, in the plan's order, and `refusals` names those that aren't
+valid there.
+
 **Project-tuple plans.** A capture plan (`config.plan` without `edits`) checks
 registered roots for external changes. An edit names `layer: "workspace"`
 and a `workspace_id` or member `project_id`, or names `layer: "project"` and

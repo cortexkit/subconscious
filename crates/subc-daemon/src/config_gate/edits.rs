@@ -4,10 +4,12 @@ pub(super) use super::super::approved_edits::{edit_text, invalid, pointer};
 use super::super::daemon_settings::DAEMON_SETTINGS_MODULE;
 use super::super::{
     approved_edits::{self, ApprovedEdit},
-    capture::{parse_layer, CapturedFile, CONFIG_FILE_LIMIT},
+    capture::{parse_layer, CapturedConfiguration, CapturedFile, CONFIG_FILE_LIMIT},
+    fleet::binding::FleetBinding,
     tagged_branches, GateSnapshot, InputKey,
 };
 use super::*;
+use crate::config_store::FleetSettings;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use subc_config::{
@@ -44,7 +46,7 @@ pub(crate) struct EditPlan {
     pub replaces_invalid_daemon_layer: Option<String>,
     /// The fleet records held for the settings marked `x-ck-fleet` that the
     /// edits touch.
-    pub fleet_records: Vec<crate::config_gate::fleet::binding::FleetBinding>,
+    pub fleet_records: Vec<FleetBinding>,
 }
 
 impl EditPlan {
@@ -142,6 +144,145 @@ fn patch(document: &mut Value, keys: &[String], action: &ConfigEditAction) -> Re
         }
         _ => return Err(invalid("remove must be true")),
     }
+    Ok(())
+}
+
+/// The user-layer edits of each module that has more than one in this plan.
+fn several_edits_of_one_file(edits: &[ConfigEdit]) -> BTreeMap<String, Vec<ConfigEdit>> {
+    let mut by_module = BTreeMap::<String, Vec<ConfigEdit>>::new();
+    for edit in edits {
+        by_module
+            .entry(edit.module_id.clone())
+            .or_default()
+            .push(edit.clone());
+    }
+    by_module.retain(|module, edits| module != policy_root::DAEMON && edits.len() > 1);
+    by_module
+}
+
+fn check_target(edit: &ConfigEdit, moves_policy_root: bool) -> Result<()> {
+    if edit.module_id == policy_root::DAEMON {
+        if moves_policy_root && edit.path == crate::policy_root::POINTER {
+            return Ok(());
+        }
+        return Err(GateError::new(
+            "value_invalid",
+            "subc.jsonc settings cannot be edited through config.plan",
+        ));
+    }
+    if matches!(edit.layer.as_str(), "workspace" | "project") {
+        if edit.module_id == DAEMON_SETTINGS_MODULE {
+            return Err(GateError::new(
+                "layer_forbidden",
+                "daemon settings allow only the user layer",
+            ));
+        }
+        return Err(GateError::new(
+            "layer_not_served",
+            "workspace and project settings are not served yet",
+        ));
+    }
+    if edit.layer != "user" || edit.workspace_id.is_some() || edit.project_id.is_some() {
+        return Err(invalid("a user edit cannot select a workspace or project"));
+    }
+    Ok(())
+}
+
+/// Put `edits`, all of one module's user file, into `candidate`, and check the
+/// settings after the last of them. One change can need several edits, such as an
+/// object whose members are all required. Refused edits leave `candidate` as it was.
+fn take_user_edits(
+    candidate: &mut CapturedConfiguration,
+    held_fleet: Option<&FleetSettings>,
+    fleet_records: &mut Vec<FleetBinding>,
+    edits: &[ConfigEdit],
+) -> Result<()> {
+    let module = &edits[0].module_id;
+    let captured = candidate.modules.get_mut(module).ok_or_else(|| {
+        GateError::new(
+            "unknown_module",
+            "the module has no admitted settings schema",
+        )
+    })?;
+    let mut document = captured.file.parse()?;
+    for edit in edits {
+        let keys = pointer(&edit.path)?;
+        for binding in crate::config_gate::fleet::binding::for_edit(
+            &captured.schema,
+            module,
+            &edit.path,
+            held_fleet,
+        ) {
+            if !fleet_records.contains(&binding) {
+                fleet_records.push(binding);
+            }
+        }
+        schema_path(
+            captured.schema.normalized(),
+            Some(&captured.view.effective),
+            &keys,
+            true,
+        )?;
+        patch(&mut document, &keys, &edit.action)?;
+    }
+    crate::config_gate::value_diagnostics::check_canonical(&document, "")?;
+    if let Some(error) = crate::config_gate::daemon_settings::check_proxy(module, &document) {
+        return Err(error);
+    }
+    let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
+    let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
+        .into_iter()
+        .collect();
+    inputs.push(LayerValue::new(Layer::User, document.clone()));
+    let reviewed = captured
+        .schema
+        .review_tuple(&inputs, &ValidationContext::new(module, None))
+        .map_err(|refusal| {
+            GateError::new(
+                super::super::capture::refusal_code(refusal.code),
+                super::super::refusal_rule::describe(&refusal, "user"),
+            )
+        })?;
+    let bytes = edit_text(captured.file.bytes.as_deref(), edits)?;
+    let view = ConfigView::new(
+        0,
+        reviewed.effective,
+        reviewed.sources,
+        crate::config_gate::fleet::layers::with_fleet(
+            module,
+            &[ConfigLayerSnapshot::file(
+                module,
+                subc_protocol::config::ConfigLayer::User,
+                captured.file.path.to_string_lossy(),
+                Some(bytes.clone()),
+            )],
+            fleet.as_ref(),
+            None,
+        )?,
+        ConfigStatus::Pending,
+    );
+    let recorded = RecordedValue::new(
+        captured
+            .schema
+            .record(&document)
+            .map_err(GateError::invalid)?,
+    );
+    if captured.file.bytes.as_deref() != Some(bytes.as_slice()) {
+        captured.file.state = InputState::Present {
+            digest: subc_config::raw_digest(&bytes),
+        };
+    }
+    captured.file.bytes = Some(bytes);
+    captured.view = view;
+    let key = InputKey::Layer {
+        module: module.clone(),
+        path: captured.file.path.to_string_lossy().into_owned(),
+    };
+    let input = super::super::CapturedInput {
+        state: captured.file.state.clone(),
+        value: recorded,
+    };
+    candidate.diagnostic.inputs.insert(key, input);
     Ok(())
 }
 
@@ -449,119 +590,35 @@ impl RuntimeOwner {
         let mut accepted: BTreeMap<String, Vec<ConfigEdit>> = BTreeMap::new();
         let mut fleet_records = Vec::new();
         let held_fleet = state.store.loaded_fleet_settings().cloned();
+        for (module, edits) in several_edits_of_one_file(&edits) {
+            let policy = policy_root.is_some();
+            if edits.iter().all(|edit| check_target(edit, policy).is_ok())
+                && take_user_edits(
+                    &mut candidate,
+                    held_fleet.as_ref(),
+                    &mut fleet_records,
+                    &edits,
+                )
+                .is_ok()
+            {
+                accepted.insert(module, edits);
+            }
+        }
+        // Whatever isn't right together is checked one after another, so that the
+        // plan names the edits that are refused.
+        edits.retain(|edit| !accepted.contains_key(&edit.module_id));
         for edit in edits {
             let result: Result<()> = (|| {
-                if edit.module_id == "subc" {
-                    if policy_root.is_some() && edit.path == crate::policy_root::POINTER {
-                        return policy_root::patch_daemon(&mut candidate, edit.clone());
-                    }
-                    return Err(GateError::new(
-                        "value_invalid",
-                        "subc.jsonc settings cannot be edited through config.plan",
-                    ));
+                check_target(&edit, policy_root.is_some())?;
+                if edit.module_id == policy_root::DAEMON {
+                    return policy_root::patch_daemon(&mut candidate, edit.clone());
                 }
-                if matches!(edit.layer.as_str(), "workspace" | "project") {
-                    if edit.module_id == DAEMON_SETTINGS_MODULE {
-                        return Err(GateError::new(
-                            "layer_forbidden",
-                            "daemon settings allow only the user layer",
-                        ));
-                    }
-                    return Err(GateError::new(
-                        "layer_not_served",
-                        "workspace and project settings are not served yet",
-                    ));
-                }
-                if edit.layer != "user" || edit.workspace_id.is_some() || edit.project_id.is_some()
-                {
-                    return Err(invalid("a user edit cannot select a workspace or project"));
-                }
-                let keys = pointer(&edit.path)?;
-                let captured = candidate.modules.get_mut(&edit.module_id).ok_or_else(|| {
-                    GateError::new(
-                        "unknown_module",
-                        "the module has no admitted settings schema",
-                    )
-                })?;
-                for binding in crate::config_gate::fleet::binding::for_edit(
-                    &captured.schema,
-                    &edit.module_id,
-                    &edit.path,
+                take_user_edits(
+                    &mut candidate,
                     held_fleet.as_ref(),
-                ) {
-                    if !fleet_records.contains(&binding) {
-                        fleet_records.push(binding);
-                    }
-                }
-                schema_path(
-                    captured.schema.normalized(),
-                    Some(&captured.view.effective),
-                    &keys,
-                    true,
-                )?;
-                let mut document = captured.file.parse()?;
-                patch(&mut document, &keys, &edit.action)?;
-                crate::config_gate::value_diagnostics::check_canonical(&document, "")?;
-                if let Some(error) =
-                    crate::config_gate::daemon_settings::check_proxy(&edit.module_id, &document)
-                {
-                    return Err(error);
-                }
-                let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
-                let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
-                    .into_iter()
-                    .collect();
-                inputs.push(LayerValue::new(Layer::User, document.clone()));
-                let reviewed = captured
-                    .schema
-                    .review_tuple(&inputs, &ValidationContext::new(&edit.module_id, None))
-                    .map_err(|refusal| {
-                        GateError::new(
-                            super::super::capture::refusal_code(refusal.code),
-                            super::super::refusal_rule::describe(&refusal, "user"),
-                        )
-                    })?;
-                let bytes = edit_text(captured.file.bytes.as_deref(), std::slice::from_ref(&edit))?;
-                if captured.file.bytes.as_deref() != Some(bytes.as_slice()) {
-                    captured.file.state = InputState::Present {
-                        digest: subc_config::raw_digest(&bytes),
-                    };
-                }
-                captured.file.bytes = Some(bytes.clone());
-                captured.view = ConfigView::new(
-                    0,
-                    reviewed.effective,
-                    reviewed.sources,
-                    crate::config_gate::fleet::layers::with_fleet(
-                        &edit.module_id,
-                        &[ConfigLayerSnapshot::file(
-                            &edit.module_id,
-                            subc_protocol::config::ConfigLayer::User,
-                            captured.file.path.to_string_lossy(),
-                            Some(bytes),
-                        )],
-                        fleet.as_ref(),
-                        None,
-                    )?,
-                    ConfigStatus::Pending,
-                );
-                let key = InputKey::Layer {
-                    module: edit.module_id.clone(),
-                    path: captured.file.path.to_string_lossy().into_owned(),
-                };
-                candidate.diagnostic.inputs.insert(
-                    key,
-                    super::super::CapturedInput {
-                        state: captured.file.state.clone(),
-                        value: RecordedValue::new(
-                            captured
-                                .schema
-                                .record(&document)
-                                .map_err(GateError::invalid)?,
-                        ),
-                    },
-                );
-                Ok(())
+                    &mut fleet_records,
+                    std::slice::from_ref(&edit),
+                )
             })();
             match result {
                 Ok(()) => accepted

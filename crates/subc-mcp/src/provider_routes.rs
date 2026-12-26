@@ -5,7 +5,8 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 /// Most provider routes that one relay connection opens at a time, for all its
 /// sessions together. The service accepts eight pending opens per connection
-/// and refuses further ones. The other four are for opens a call waits for.
+/// and refuses further ones. The other four stay free for the routes that a
+/// single tool call or prompt opens for itself.
 const MAX_PROVIDER_OPENS: usize = 4;
 
 /// A provider's id with its open route or the service's refusal.

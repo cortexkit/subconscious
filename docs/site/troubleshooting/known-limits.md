@@ -133,6 +133,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
 
+**Two commands in the guide of Service Connections need more than it says.** Use `ck roles take watch.github --reason "this computer should watch"`, and `ck auth github-app create --agent <id of your Fonso>`. For repositories of an organization, add `--org <its name>` to the second one.
+
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
 
 ## Backup and restore

@@ -102,6 +102,24 @@ impl ConfiguredServer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    /// Keeps a page of the tools list for the next request with this cursor.
+    /// Returns false, and keeps nothing, if the settings turn the cache off: no
+    /// request would read the page, and a server may name new cursors each time.
+    pub(super) fn keep_tools(&self, cursor: Option<String>, page: &ForwardedResponse) -> bool {
+        if !self.config.cache_tools_list {
+            return false;
+        }
+        self.tools().insert(
+            cursor,
+            CachedTools {
+                kind: page.kind,
+                payload: page.payload.clone(),
+                observed_at_ms: page.observed_at_ms,
+            },
+        );
+        true
+    }
 }
 
 impl ServerState {
@@ -1176,3 +1194,6 @@ impl Drop for EvictionTimerGuard {
             .fetch_sub(1, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- With `cache_tools_list` off, the adapter no longer keeps the pages of a server's tools list. Before, a server that names new pages on each listing made it use more and more memory.
+
 ## 0.12.1
 
 - No change in behaviour: its dependencies are newer.

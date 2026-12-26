@@ -487,15 +487,10 @@ impl AdapterHandler {
             };
             // Only a JSON-RPC result is cached. A server's error answer is served
             // once and never replayed, so the next request asks the server again.
-            if request.op == Operation::ToolsList && forwarded.kind == PayloadKind::Result {
-                server.tools().insert(
-                    cursor,
-                    CachedTools {
-                        kind: forwarded.kind,
-                        payload: forwarded.payload.clone(),
-                        observed_at_ms: forwarded.observed_at_ms,
-                    },
-                );
+            if request.op == Operation::ToolsList
+                && forwarded.kind == PayloadKind::Result
+                && server.keep_tools(cursor, &forwarded)
+            {
                 // A server's row counts the tools its cached list describes.
                 self.changes.note();
             }

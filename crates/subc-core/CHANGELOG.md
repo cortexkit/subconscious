@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.46
+
+- `ck setup` installs CortexKit again after `ck setup --uninstall` when Settings protection was on. It stopped with "failed to spawn module … ck-mcp-stdio-adapter" and installed nothing.
+- When an approval is refused, Setup's last page says "Not finished" and why. It said "Done", and the reason came only after the page was closed.
+
 ## 0.25.45
 
 - On a Mac, Alfonso can really set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages now. The repair in 0.25.44 was only half of it.

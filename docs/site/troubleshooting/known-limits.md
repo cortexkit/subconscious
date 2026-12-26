@@ -77,6 +77,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Adding a computer whose clock is wrong.** If `ck account login --pair` ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run `ck account login --pair` again.
 
+**A move to another computer that was stopped halfway.** If the Fonso had been on that computer before, every later move there can end with "Model Runner has newer data", although that isn't so. Your Fonso goes on where it is, and moves to other computers still work. An update repairs it, also where it has already happened.
+
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
 
 **The first minutes after sleep.** With more than one computer, messages between them can take up to six minutes to arrive after one of them wakes from sleep. The next version needs only a few seconds.
@@ -92,6 +94,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
 **Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
+
+**A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends, or you say something on a call, while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command, or say it once more.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 

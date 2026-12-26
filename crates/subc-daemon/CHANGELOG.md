@@ -2,6 +2,8 @@
 
 ## 0.76.1
 
+- With Settings protection on, a computer without Alfonso couldn't ask about a changed setting if another settings file had been written by CortexKit itself before, for example by a change in Alfonso. `ck config apply` answered `approval_surface_unavailable`, and the plan showed a second changed file whose old and new content were the same. Such a file is no longer part of a plan.
+- A module can send `config.safety_levels` on the channel that it inherited at its start.
 - On Windows with Settings protection on, the service read a module's whole program again each time that the module opened a connection. On a slow computer, that kept it busy for minutes after a start or an update, and Agent Coordination or Third-Party Harnesses could end up stopped. It reads a running program once now.
 - `updates.status` reports a run of `ck upgrade` that was closed at its question as `failed` with the reason `not_approved` and no error. It reported `interrupted`.
 - Right after an update from Alfonso, the parts it had updated could still show as waiting for an update for up to a minute. The service now checks again as soon as the update has ended.

@@ -22,7 +22,7 @@ const PLANS: usize = 5;
 /// as a Fonso's command, asked for a change.
 pub(in crate::setup) const WAITS: &str =
     "The person has to approve this. They get a card; run the same command again afterwards.";
-const ELSEWHERE: &str = "Other changes to CortexKit's settings are waiting, too. Look at them in Alfonso: Settings, Settings protection. Then run the same command again.";
+const ELSEWHERE: &str = "Other changes to CortexKit's settings are waiting, too. Look at them with ck config plan, or in Alfonso: Settings, Settings protection. Then run the same command again.";
 
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

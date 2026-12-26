@@ -109,6 +109,7 @@ fn reads_settings(request: &ConfigControlRequest) -> bool {
             | ConfigControlRequest::Schema { .. }
             | ConfigControlRequest::Show { .. }
             | ConfigControlRequest::Watch { .. }
+            | ConfigControlRequest::SafetyLevels { .. }
     )
 }
 

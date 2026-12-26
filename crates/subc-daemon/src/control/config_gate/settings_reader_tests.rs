@@ -242,6 +242,13 @@ async fn a_module_reads_settings_state_on_the_channel_it_registered_on() {
     let body: Value = serde_json::from_slice(&modules.body).unwrap();
     assert_eq!(modules.header.ty, FrameType::Response, "{body}");
     assert_eq!(body["stamped"], false, "{body}");
+    let levels = rig
+        .primary
+        .call(&router, asked(8, json!({"op":"config.safety_levels"})))
+        .await;
+    let body: Value = serde_json::from_slice(&levels.body).unwrap();
+    assert_eq!(levels.header.ty, FrameType::Response, "{body}");
+    assert!(body["entries"].is_array(), "{body}");
 
     let watch = rig
         .primary

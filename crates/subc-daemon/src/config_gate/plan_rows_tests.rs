@@ -252,6 +252,10 @@ fn config_plan_rows_layer_files_expose_raw_changes_without_duplicate_field_rows(
             .iter()
             .filter(|row| row["kind"] == "layer_file")
             .collect();
+        if case == "identity" {
+            assert!(rows.is_empty() && view.nothing_to_approve);
+            continue;
+        }
         assert_eq!(rows.len(), 1, "{case}");
         assert_eq!(
             *rows[0],

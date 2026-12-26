@@ -59,14 +59,14 @@ impl SystemUpgradeBackend {
         match self.approval.own_lines {
             OwnLines::None => return None,
             OwnLines::BesideOthers => {
-                return Some("Some settings of this update wait for your approval, together with the changes that waited before. Look at them in Alfonso: Settings, Settings protection.".into())
+                return Some("Some settings of this update wait for your approval, together with the changes that waited before. Look at them with ck config plan, or in Alfonso: Settings, Settings protection.".into())
             }
             OwnLines::Written => {}
         }
         match control.approve_files(None, &[]) {
             Approval::Nothing | Approval::Approved { .. } => None,
             Approval::Waits | Approval::Refused(_) => Some(
-                "Some settings of this update wait for your approval. Look at them in Alfonso: Settings, Settings protection."
+                "Some settings of this update wait for your approval. Look at them with ck config plan, or in Alfonso: Settings, Settings protection."
                     .into(),
             ),
         }

@@ -436,17 +436,42 @@ pub(crate) const PLAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Remember recent expirations by digest without retaining unbounded plan bodies.
 const EXPIRED_PLAN_IDS: usize = 64;
 
+/// Add a row for each changed settings file whose fields don't show the change.
+/// Returns the files that only look changed: they have the approved bytes and
+/// another fingerprint. That's the case after the service itself wrote a file,
+/// because the approval came before the file existed, and after somebody saved it
+/// again. They get no row, because there is nothing to say about them.
 fn layer_file_rows(
     changeset: &mut Changeset,
     old: &super::GateSnapshot,
     new: &super::GateSnapshot,
     previous: Option<&DeliverySnapshot>,
     candidate: &DeliverySnapshot,
-) -> Result<()> {
+) -> Result<BTreeSet<super::InputKey>> {
+    let mut same = BTreeSet::new();
     for key in old.changed_keys(new) {
         let super::InputKey::Layer { module, path } = key else {
             continue;
         };
+        let bytes = |snapshot: Option<&DeliverySnapshot>| {
+            snapshot?
+                .modules
+                .get(module)?
+                .layers
+                .iter()
+                .find(|layer| layer.path.as_deref() == Some(path.as_str()))?
+                .bytes
+                .clone()
+        };
+        let value = |snapshot: &super::GateSnapshot| {
+            snapshot.inputs.get(key).map(|input| input.value.clone())
+        };
+        if value(old) == value(new)
+            && bytes(previous).is_some_and(|old| bytes(Some(candidate)) == Some(old))
+        {
+            same.insert(key.clone());
+            continue;
+        }
         // A value or source row already explains the changed layer. Otherwise
         // expose the exact raw input without disclosing its contents.
         if changeset.fields.iter().any(|field| {
@@ -484,7 +509,7 @@ fn layer_file_rows(
             "new":describe(Some(candidate), new.inputs.get(key))?,
         }));
     }
-    Ok(())
+    Ok(same)
 }
 
 pub(crate) fn daemon_review(
@@ -2853,6 +2878,7 @@ impl RuntimeOwner {
             .zip(delivery.daemon.as_ref())
             .is_some_and(|(old, new)| old.bytes.is_some() && old.bytes == new.bytes);
         let of_files = prepared.edits.is_none() && prepared.kind == PlanKind::Change;
+        let mut only_saved_again = BTreeSet::new();
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2867,7 +2893,7 @@ impl RuntimeOwner {
             |old, new| {
                 let mut changeset = review(old, new)?;
                 changeset.fields.extend(daemon_fields);
-                layer_file_rows(
+                only_saved_again = layer_file_rows(
                     &mut changeset,
                     old,
                     new,
@@ -2903,6 +2929,11 @@ impl RuntimeOwner {
             gate.expire_plan(&view.digest);
             view.nothing_to_approve = true;
             return Ok(view);
+        }
+        // Such a file is no part of what the person is asked about. The approval
+        // takes its new fingerprint along, so that it looks changed only once.
+        if let Some(plan) = gate.plans.get_mut(&view.digest) {
+            plan.changed.retain(|key| !only_saved_again.contains(key));
         }
         view.programs = programs.approved;
         view.program_changes = programs.changes;

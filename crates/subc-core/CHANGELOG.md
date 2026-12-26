@@ -2,6 +2,8 @@
 
 ## 0.25.49
 
+- A changed setting can be approved in the terminal also after you changed another module's settings in Alfonso.
+- `ck config status`, `ck doctor` and an update name `ck config plan` first when a change waits for your approval. Alfonso 0.2.1 doesn't show such a change yet.
 - `ck upgrade --undo`: the service's look at the new version every ten minutes no longer ends the question with "The newest update changed while waiting for confirmation".
 - Windows: `ck` has as much stack as on the other systems, so a long setup can't end it.
 - macOS and Linux: setup, an update and the install line try a download again when its connection breaks off. Until now one broken connection ended the whole update. On Windows this was already so.

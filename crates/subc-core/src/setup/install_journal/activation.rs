@@ -49,6 +49,11 @@ pub(in crate::setup) trait Control {
     /// failure is not evidence that the service stopped.
     fn live(&mut self, module: Option<&str>) -> Result<Option<Live>, String>;
     fn stop(&mut self, module: Option<&str>) -> Result<(), String>;
+    /// Stop a module that comes back with another program. This can return
+    /// before the module has ended.
+    fn stop_for_update(&mut self, module: &str) -> Result<(), String> {
+        self.stop(Some(module))
+    }
     fn start(&mut self, module: Option<&str>) -> Result<(), String>;
     fn restart(&mut self, module: Option<&str>) -> Result<(), String>;
     fn capture(&mut self, module: Option<&str>) -> Result<Prior, String> {
@@ -202,6 +207,39 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
         (Some(_), Some(_)) => control.restart(module),
     }?;
     wait_verified(step, control)
+}
+
+/// Stop `module` for its update and wait until its process has ended, as long as
+/// a restart may take. It finishes its work first, as before a restart.
+pub(in crate::setup) fn stop_for_update(
+    control: &mut impl Control,
+    module: &str,
+    completion: std::time::Duration,
+) -> Result<(), String> {
+    control.stop_for_update(module)?;
+    let mut wait = RestartWait::new(completion, std::time::Instant::now());
+    let _quiet = quiet_wait(Some(module));
+    loop {
+        let began = std::time::Instant::now();
+        // No answer says nothing about the process.
+        let ended = control
+            .same_process(Some(module), None)
+            .is_ok_and(|ended| ended)
+            && control
+                .intent(Some(module))
+                .is_ok_and(|intent| intent == Some(Intent::Module { enabled: false }));
+        if ended {
+            return Ok(());
+        }
+        follow_drain(&mut wait, Some(module), control);
+        if wait.expired(std::time::Instant::now()) {
+            return Err(format!(
+                "{} didn't end in time, so it keeps its old version. Start the update again later.",
+                crate::setup::Component::module_display_name(module).unwrap_or(module)
+            ));
+        }
+        std::thread::sleep(pause_after_look(began.elapsed(), LOOK_AGAIN));
+    }
 }
 
 pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result<(), String> {
@@ -419,6 +457,16 @@ pub(in crate::setup) fn undo(
             if before.is_some() && control.same_process(module, before).is_ok_and(|same| same) {
                 return Ok(());
             }
+            let is_off = module.is_some()
+                && control
+                    .intent(module)
+                    .is_ok_and(|intent| intent == Some(Intent::Module { enabled: false }))
+                && control.same_process(module, None).is_ok_and(|ended| ended);
+            if is_off {
+                // The update has stopped it, and no start is queued. Another
+                // stop would end the hosts that a module keeps over a restart.
+                return Ok(());
+            }
             // A requested start can still be queued while it has no PID.
             // Cancel it before restoring any files, even if no process is visible.
             control.stop(module)?;
@@ -560,6 +608,28 @@ pub(super) fn undo_with_store_fallback(
         }
     }
     let result = undo(step, phase, control);
+    if let (
+        Ok(()),
+        Undo::Reactivate,
+        Action::Activation {
+            module: Some(module),
+            ..
+        },
+    ) = (&result, phase, &step.action)
+    {
+        let mut stopped = false;
+        record(|recording| {
+            stopped = recording.has_stopped(module);
+            Ok(())
+        })?;
+        if stopped && control.draining(module).is_some() {
+            // The old process still finishes its work and then ends, because the
+            // update has told it to. The service starts it again after that.
+            if let Err(error) = control.start(Some(module)) {
+                crate::setup::presentation::log(format!("{module} may stay stopped: {error}"));
+            }
+        }
+    }
     if let (
         Err(_),
         Undo::Reactivate,

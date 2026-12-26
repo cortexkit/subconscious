@@ -16,7 +16,7 @@ use super::{
 };
 use crate::window::{
     journal::id,
-    update::{NativeStores, StoreAnchor},
+    update::{ChangeAction, NativeStores, StoreAnchor},
     upgrade_recording::{self, backup_file_bytes, UpdateSet},
     Windows,
 };
@@ -98,6 +98,16 @@ impl UpgradeBackupPlan {
             }
         }
         changes
+    }
+
+    /// The databases that are copied once more when their module has stopped: the
+    /// copy of the backup lacks whatever the module saves until then.
+    pub(super) fn final_copies(&self, backup: bool) -> BTreeMap<String, store_snapshot::StorePlan> {
+        self.stores
+            .iter()
+            .filter(|(_, plan)| backup && plan.changes_a_format())
+            .cloned()
+            .collect()
     }
 
     /// Why the files or databases to back up couldn't be read.
@@ -224,6 +234,32 @@ impl UpgradeBackupPlan {
     fn windows(&self, connection: Option<&Path>) -> Result<Windows, String> {
         Windows::at(&self.root, connection).map_err(|error| error.message)
     }
+}
+
+/// Copy the databases of `module` again, in place of the copies from the
+/// beginning of the update. The module must have ended.
+pub(super) fn copy_stores_again(
+    module: &str,
+    plan: &store_snapshot::StorePlan,
+) -> Result<(), String> {
+    upgrade_recording::record(|recording| {
+        let capture = plan.capture(&recording.drop_copies(module)?)?;
+        for store in &capture.stores {
+            match &store.snapshot {
+                Some(copy) => {
+                    recording.copy_of_store(module, &store.target, copy, store.captured_ms)?;
+                }
+                None => recording.planned_store(ChangeAction::AbsentStore {
+                    module: module.into(),
+                    data_folder: plan.data_folder().to_owned(),
+                    relative: store.relative.clone(),
+                    captured_ms: store.captured_ms,
+                    anchor: Some(StoreAnchor::capture(&store.target)?),
+                })?,
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn with_upgrade_output<T>(json: bool, apply: impl FnOnce() -> T) -> T {

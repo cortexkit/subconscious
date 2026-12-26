@@ -212,9 +212,13 @@ fn the_list_that_was_kept_for_the_question_becomes_the_current_one() {
     isolated(test, || {
         let mut fixture = Fixture::new("running");
         let manifest = fixture.backend.inventory.manifest().to_owned();
-        // An update has the lock before its inventory, which only shares it.
+        // An update has the lock before its inventory, which only shares it. The
+        // fixture's inventory has it alone, so that one lets go first.
+        let wait = crate::setup::install_lock::WAIT;
         fixture.backend.inventory = Inventory::load(manifest.clone(), "linux-x64").unwrap();
-        let _hold = InstallHold::take(&manifest, "test", crate::setup::install_lock::WAIT).unwrap();
+        let _hold = InstallHold::take(&manifest, "test", wait).unwrap();
+        fixture.backend.inventory =
+            Inventory::load_locked(manifest.clone(), "linux-x64", "test", wait).unwrap();
         fixture.backend.assets = ReleaseUpgradeAssetFetcher::from_signed_index(signed(1, &[]));
         service(&mut fixture, &[], || Ok(true));
         check(&mut fixture);

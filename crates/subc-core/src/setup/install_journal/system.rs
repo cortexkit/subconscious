@@ -107,8 +107,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             return None;
         };
         let mut upgrade = false;
-        crate::window::upgrade_recording::record(|_| {
-            upgrade = true;
+        crate::window::upgrade_recording::record(|recording| {
+            upgrade = !recording.has_stopped(module);
             Ok(())
         })
         .ok()?;

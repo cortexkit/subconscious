@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use subc_control::{
     ClientControlRequest as Request, SupervisorAuthorizeModuleControlReply,
-    SupervisorAuthorizeModuleControlRequest,
+    SupervisorAuthorizeModuleControlRequest, SupervisorStopForUpdateRequest,
 };
 use subc_protocol::{error_codes, ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -487,11 +487,29 @@ impl ModuleControl {
         .map(|_| ())
     }
 
+    /// Stop `module` because its program is about to be replaced. The service
+    /// answers when the module has ended, which can take longer than this waits,
+    /// so the caller has to look whether it runs.
+    pub(super) fn stop_for_update(&self, module: &str) -> Result<(), StepError> {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.stop_for_update(module, self.rerun))
+            .or_else(|error| {
+                if error.exit == TIMED_OUT {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+    }
+
     fn step(&self, request: Request, verb: &str, module: Option<&str>) -> Result<Value, StepError> {
         let mut session = self.session.lock().expect("module control state");
         self.block(session.step(request, verb, module, self.rerun))
     }
 }
+
+/// The exit status of a step whose outcome is unknown.
+const TIMED_OUT: i32 = 4;
 
 pub(super) struct StepError {
     pub exit: i32,
@@ -734,6 +752,41 @@ impl Session {
             .map_err(RpcError::text)
     }
 
+    async fn stop_for_update(&mut self, module: &str, rerun: &str) -> Result<(), StepError> {
+        self.ensure_current(rerun).await?;
+        let client = self.client.as_mut().expect("connected");
+        let service = client
+            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .await?;
+        let offered = service["subc_ops"].as_array().is_some_and(|ops| {
+            ops.iter()
+                .any(|op| op == SupervisorStopForUpdateRequest::OP)
+        });
+        if !offered {
+            let request = Request::SupervisorSetEnabled {
+                module_id: module.into(),
+                enabled: false,
+            };
+            return self
+                .step(request, "stop", Some(module), rerun)
+                .await
+                .map(|_| ());
+        }
+        // The longest time that the service grants. Until then, whoever asks for
+        // the module hears that it comes back.
+        let within = Some(subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS);
+        let answer = client
+            .request(
+                SupervisorStopForUpdateRequest::new(module, within),
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await;
+        match answer {
+            Ok(_) | Err(RpcError::Timeout(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn step(
         &mut self,
         request: Request,
@@ -772,7 +825,7 @@ impl Session {
             .map_err(|error| match error {
                 RpcError::Timeout(timeout) => {
                     let (operation, verify) = module.map_or_else(|| ("ck module rescan".into(), "ck module list".into()), |id| (format!("ck module {verb} {id}"), format!("ck module status {id}")));
-                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify}"), code: None }
+                    StepError { exit: TIMED_OUT, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify}"), code: None }
                 }
                 other => other.into(),
             })?;

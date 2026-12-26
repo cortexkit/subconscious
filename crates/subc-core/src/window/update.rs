@@ -43,6 +43,10 @@ pub struct UpdateMetadata {
     /// open install transaction is undone.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) put_data_back: BTreeSet<String>,
+    /// Modules that this update has stopped and not started again yet. Without
+    /// the note a module that is down would count as switched off by the person.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) stopped: BTreeSet<String>,
     pub close_reason: Option<String>,
     pub closed_ms: Option<u64>,
     #[serde(default)]
@@ -217,6 +221,7 @@ impl UpdateMetadata {
             last_look: None,
             native_stores: BTreeMap::new(),
             put_data_back: BTreeSet::new(),
+            stopped: BTreeSet::new(),
             close_reason: None,
             closed_ms: None,
             changes: Vec::new(),

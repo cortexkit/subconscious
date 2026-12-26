@@ -27,7 +27,9 @@ pub(in crate::setup) struct Start {
 
 type Starts = Arc<Mutex<Vec<Start>>>;
 
-/// The service of the other fixture, which also notes each start.
+/// The service of the other fixture, which also notes each start. The old
+/// program saves something when it is told to stop. The new one, at its first
+/// start, brings the data to its format and then ends.
 struct Watching {
     service: Box<dyn CommandRunner>,
     root: PathBuf,
@@ -37,12 +39,32 @@ struct Watching {
 impl CommandRunner for Watching {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let called: Vec<_> = args.iter().map(String::as_str).collect();
+        let data = self.root.join("data/cortexkit/aft");
+        let old = fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD;
         let restarts = called == ["module", "restart", "aft"];
         if restarts || called == ["module", "start", "aft"] {
-            self.starts.lock().unwrap().push(Start {
-                old: fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD,
-                data: format(&self.root.join("data/cortexkit/aft/state.db")),
-            });
+            let found = format(&data.join("state.db"));
+            self.starts.lock().unwrap().push(Start { old, data: found });
+            if !old && found == 1 {
+                for name in ["state.db", "fresh.db"] {
+                    fs::copy(self.root.join("updated.db"), data.join(name)).unwrap();
+                }
+                fs::write(self.root.join("aft"), "broken").unwrap();
+                return Ok(CommandResult {
+                    stderr: "it ended".into(),
+                    ..Default::default()
+                });
+            }
+        }
+        if called == ["module", "stop", "aft"] && old {
+            if self.root.join("never-ends").exists() {
+                fs::write(self.root.join("aft"), "draining").unwrap();
+                return Ok(CommandResult {
+                    success: true,
+                    ..Default::default()
+                });
+            }
+            note(&data.join("state.db"), "when it was stopped");
         }
         if restarts {
             fs::write(self.root.join("aft"), "new").unwrap();
@@ -119,6 +141,7 @@ impl World {
         note(&data.join("state.db"), "before the update");
         create(&root.join("updated.db"), 2);
         let backend = &mut fixture.backend;
+        // Without a copy to take, the update restarts the module.
         write_executable(
             &backend.executable,
             format!(
@@ -269,6 +292,14 @@ impl After {
     }
 }
 
+const NEW_THEN_OLD: [Start; 2] = [
+    Start {
+        old: false,
+        data: 1,
+    },
+    Start { old: true, data: 1 },
+];
+
 /// The path of an app's update, which decides alone.
 fn unattended(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
     backend.set_unattended();
@@ -281,8 +312,82 @@ fn unattended(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
 fn the_old_version_starts_again_on_the_data_from_before_the_update() {
     let after = World::new().update(Keeps::Backup, unattended);
     assert!(after.has_old_program());
+    assert_eq!(after.starts(), NEW_THEN_OLD);
+    assert_eq!(
+        notes(&after.data("state.db")),
+        ["before the update", "when it was stopped"]
+    );
+}
+
+/// The old version works until its turn comes. What it saves by then, also in a
+/// database that the backup didn't find, is there after a rollback.
+#[test]
+fn what_the_old_version_saves_during_the_update_survives_a_rollback() {
+    let after = World::new().update(Keeps::Backup, |plan, backend| {
+        let root = backend.inventory.manifest().parent().unwrap().to_owned();
+        let data = root.join("data/cortexkit/aft");
+        note(&data.join("state.db"), "during the update");
+        create(&data.join("fresh.db"), 1);
+        note(&data.join("fresh.db"), "in a new database");
+        unattended(plan, backend);
+    });
+    assert_eq!(after.starts(), NEW_THEN_OLD);
+    assert_eq!(
+        notes(&after.data("state.db")),
+        [
+            "before the update",
+            "during the update",
+            "when it was stopped"
+        ]
+    );
+    assert_eq!(notes(&after.data("fresh.db")), ["in a new database"]);
+}
+
+/// `ck` ends after it has stopped the module and before the new version runs.
+/// The module isn't switched off by the person, so it comes back.
+#[test]
+fn a_module_that_a_cut_off_update_had_stopped_runs_again_with_its_data() {
+    let after = World::new().update(Keeps::Backup, |_, mut backend| {
+        let aft = tests::upgrade_target("ck-aft");
+        backend.create_rollback_copy(aft).unwrap();
+        backend.replace_destination(aft).unwrap();
+    });
+    assert_eq!(after.starts(), []);
+    after.recover();
+    assert!(after.has_old_program());
+    assert_eq!(after.starts(), [Start { old: true, data: 1 }]);
+    assert_eq!(
+        notes(&after.data("state.db")),
+        ["before the update", "when it was stopped"]
+    );
+    // Nothing of the update is left that an undo would put back.
+    assert_eq!(after.record(), None);
+}
+
+/// A process that doesn't end keeps its old program and its data.
+#[test]
+fn a_module_that_does_not_end_in_time_is_not_updated() {
+    let after = World::new().update(Keeps::Backup, |_, mut backend| {
+        let root = backend.inventory.manifest().parent().unwrap().to_owned();
+        fs::write(root.join("never-ends"), "").unwrap();
+        let aft = tests::upgrade_target("ck-aft");
+        backend.create_rollback_copy(aft).unwrap();
+        let candidate = backend.prepared[aft.label()].candidate.clone();
+        backend.prepare_journal_target(aft, &candidate).unwrap();
+        let error = backend
+            .stop_for_final_copy(aft, Duration::ZERO)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "Agent Foundational Toolkit didn't end in time, so it keeps its old version. Start the update again later."
+        );
+        backend.close_upgrade_journal(false).unwrap();
+    });
+    assert!(after.has_old_program());
+    // It still ends some time, and the service starts it again then.
     assert_eq!(after.starts(), [Start { old: true, data: 1 }]);
     assert_eq!(notes(&after.data("state.db")), ["before the update"]);
+    assert_eq!(after.record(), None);
 }
 
 /// The backup knew nothing of the database that is there now. That doesn't say
@@ -349,15 +454,18 @@ fn a_command_that_was_cut_off_starts_no_old_version_on_new_data() {
         after.recover();
         let goes_back = keeps == Keeps::Backup;
         assert_eq!(after.has_old_program(), goes_back, "{keeps:?}");
-        let data = if goes_back { 1 } else { 2 };
-        assert_eq!(
-            after.starts(),
-            [Start {
-                old: goes_back,
-                data
-            }],
-            "{keeps:?}"
-        );
+        if goes_back {
+            assert_eq!(after.starts(), NEW_THEN_OLD);
+        } else {
+            assert_eq!(
+                after.starts(),
+                [Start {
+                    old: false,
+                    data: 2
+                }],
+                "{keeps:?}"
+            );
+        }
         // The installation records the version that is there.
         let manifest = after.root.join("installer-manifest.json");
         let inventory = Inventory::load_snapshot(manifest, "linux-x64").unwrap();

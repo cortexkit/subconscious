@@ -380,6 +380,15 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         })
     }
 
+    fn stop_for_update(&mut self, module: &str) -> Result<(), String> {
+        match &self.module_control {
+            Some(control) => control
+                .stop_for_update(module)
+                .map_err(|error| error.failed(&format!("module stop {module}"))),
+            None => self.stop(Some(module)),
+        }
+    }
+
     fn draining(&mut self, module: &str) -> Option<crate::setup::restart_wait::Draining> {
         self.module_row(module)
             .ok()

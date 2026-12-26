@@ -282,6 +282,10 @@ impl SystemUpgradeBackend {
 
         if !target.component.stops_before_upgrade_on(self.platform) {
             self.prepare_journal_target(target, &prepared.candidate)?;
+            self.stop_for_final_copy(
+                target,
+                super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+            )?;
         }
         let bundle = AppBundle::for_release(self.platform, target.binary);
         super::super::app_bundle::check_place(
@@ -314,7 +318,16 @@ impl SystemUpgradeBackend {
             .inventory
             .transaction()
             .ok_or("upgrade target has no install transaction")?;
-        if let Some(module) = target.component.module_id() {
+        // A companion that is placed on its own touches no database. Those belong
+        // to the module, which can still turn out not to be updated.
+        let owner = target
+            .component
+            .module_id()
+            .filter(|module| self.grouped_placement || target.module_id() == Some(*module));
+        if let Some(module) = owner {
+            if let Some(stores) = self.rollback.final_copies.remove(module) {
+                super::super::upgrade_backup::copy_stores_again(module, &stores)?;
+            }
             crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
         }
         #[cfg(unix)]
@@ -414,6 +427,39 @@ impl SystemUpgradeBackend {
             "destination replaced; inode={}",
             destination_inode(destination)?
         ))
+    }
+
+    /// If going back would restore the databases of `target`'s module, end the
+    /// module before they are copied for the last time. Otherwise the copy would
+    /// lack what the module saves until its restart.
+    pub(super) fn stop_for_final_copy(
+        &mut self,
+        target: UpgradeTarget,
+        completion: Duration,
+    ) -> Result<(), String> {
+        let Some(module) = target.module_id().filter(|module| {
+            self.rollback.final_copies.contains_key(*module)
+                && self.journal_activations.contains_key(target.label())
+        }) else {
+            return Ok(());
+        };
+        crate::window::upgrade_recording::record(|recording| recording.note_stop(module))?;
+        let destination = self.target(target)?.destination.clone();
+        let paths = self.runtime_paths()?;
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
+            executable: &self.executable,
+            connection: self.subc.as_deref(),
+            platform: super::super::runtime::RuntimePlatform::current(),
+            paths: &paths,
+            runner: &mut self.runner,
+        };
+        activation::stop_for_update(
+            &mut recovery.control(&destination, None),
+            module,
+            completion,
+        )
     }
 
     pub(super) fn stop_for_placement(

@@ -212,6 +212,54 @@ fn defaults_keep_the_existing_module_control_sequence_on_one_socket() {
     worker.join().unwrap();
 }
 
+/// A service from before `supervisor.stop_for_update` gets an ordinary stop.
+#[test]
+fn a_stop_for_an_update_falls_back_only_where_the_service_does_not_offer_it() {
+    for offered in [true, false] {
+        let root = ScratchDir::new("oc-stop-for-update");
+        let conn = root.join("connection.json");
+        let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
+            Box::pin(async move {
+                auth(&mut stream, false, 0).await;
+                let ops = if offered {
+                    json!(["supervisor.list", "supervisor.stop_for_update"])
+                } else {
+                    json!(["supervisor.list"])
+                };
+                exchange(
+                    &mut stream,
+                    json!({"op":"server.describe"}),
+                    FrameType::Response,
+                    json!({"op":"server.describe", "subc_ops": ops}),
+                )
+                .await;
+                let stop = if offered {
+                    json!({"op":"supervisor.stop_for_update","module_id":"first","within_ms":1_800_000})
+                } else {
+                    list(&mut stream).await;
+                    json!({"op":"supervisor.set_enabled","module_id":"first","enabled":false})
+                };
+                exchange(
+                    &mut stream,
+                    stop,
+                    FrameType::Response,
+                    json!({"applied":true}),
+                )
+                .await;
+                if !offered {
+                    list(&mut stream).await;
+                }
+                assert!(read_frame(&mut stream).await.unwrap().is_none());
+            })
+        });
+        let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
+        preflight(&control, &root).unwrap();
+        assert!(control.stop_for_update("first").is_ok());
+        drop(control);
+        worker.join().unwrap();
+    }
+}
+
 #[test]
 fn setup_removal_preview_requires_capability_on_the_authorized_socket() {
     for supports_preview in [false, true] {

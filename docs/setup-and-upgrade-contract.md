@@ -1083,6 +1083,18 @@ files), and recovery never restores the old program: it starts the new version
 once more, and commits the transaction whether or not that works. A journal
 without such a note, as an older `ck` wrote it, is recovered as before.
 
+The copies are made twice. The first ones, before anything changes, show whether a
+backup is possible at all. A module whose release changes the format of a database
+is then stopped before its new program is placed
+([`supervisor.stop_for_update`](control-plane.md), or `supervisor.set_enabled` on
+a service without it), and its databases are copied again once its process has
+ended. Those copies replace the first ones, so a rollback has everything that the
+old version saved. `ck` waits for the end as long as for a restart, and longer
+while the module finishes its work. If the module doesn't end, or can't be copied,
+nothing of it is replaced and its old version goes on. The update's record names
+the modules that it has stopped (`stopped`); recovery starts those again, and
+leaves a module off that the person switched off.
+
 A database that was missing when the backup was taken is never deleted by a
 rollback or an undo. It is moved to `aside/new-<change>/<attempt>/` in the
 update's folder under `windows/`, and that folder stays even if the rollback left

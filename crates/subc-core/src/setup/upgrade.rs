@@ -1351,6 +1351,8 @@ struct RollbackRule {
     /// Decide alone, because nobody is there to ask.
     unattended: bool,
     data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
+    /// Databases to copy again once their module has stopped.
+    final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
     /// The new version stays although it doesn't work, because the old one
@@ -1619,6 +1621,7 @@ impl SystemUpgradeBackend {
     #[doc(hidden)]
     pub fn set_data_changes(&mut self, backup: &super::UpgradeBackupPlan, backed_up: bool) {
         self.rollback.data_changes = backup.data_changes(backed_up);
+        self.rollback.final_copies = backup.final_copies(backed_up);
     }
 
     /// Nobody can answer a question. A part that doesn't work goes back to its
@@ -2702,6 +2705,17 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        let mut stopped = false;
+        crate::window::upgrade_recording::record(|recording| {
+            stopped = recording.has_stopped(module_id);
+            Ok(())
+        })?;
+        if stopped {
+            // It ended before its last copy and its new program.
+            self.start_module(target)?;
+            crate::window::upgrade_recording::record(|recording| recording.note_start(module_id))?;
+            return Ok("start acknowledged".into());
+        }
         if self.module_left_stopped(target) || self.module_is_off(module_id) {
             self.left_stopped.insert(module_id.into());
             return Ok("module left stopped; no restart requested".into());

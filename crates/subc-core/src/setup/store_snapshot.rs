@@ -14,14 +14,14 @@ use super::{
 };
 use crate::window::update::StoreAnchor;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct StorePlan {
     data_folder: PathBuf,
     candidates: Vec<Candidate>,
     pub(super) backup_bytes: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Candidate {
     relative: String,
     format_unchanged: bool,
@@ -87,6 +87,13 @@ pub(super) fn plan(
 impl StorePlan {
     pub(super) fn data_folder(&self) -> &Path {
         &self.data_folder
+    }
+
+    /// Whether the new version changes the format of a database, or brings one.
+    pub(super) fn changes_a_format(&self) -> bool {
+        self.candidates
+            .iter()
+            .any(|candidate| !candidate.format_unchanged)
     }
 
     /// Capture after backup is accepted and before changing the install. Pass

@@ -86,7 +86,10 @@ impl LogCursor {
 pub(super) struct FileMark {
     /// The file system's own number for the file.
     file: u64,
-    /// A file system can give the number of a deleted file to a new one.
+    /// A file system can give the number of a deleted file to a new one. `None` on
+    /// Windows: a file that takes the name of one that was just renamed gets that
+    /// file's creation time there, as every rotated log does, and NTFS counts the
+    /// uses of a number in the number itself.
     created: Option<SystemTime>,
 }
 
@@ -99,7 +102,7 @@ impl FileMark {
         };
         #[cfg(windows)]
         let number = subc_os::retained_file_index(file)?.file_index;
-        let created = metadata.created().ok();
+        let created = metadata.created().ok().filter(|_| cfg!(not(windows)));
         #[cfg(test)]
         let created = created.filter(|_| !NO_CREATION_TIMES.with(std::cell::Cell::get));
         Ok(FileMark {

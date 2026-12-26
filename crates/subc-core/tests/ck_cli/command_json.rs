@@ -300,13 +300,18 @@ fn module_stop_json_preserves_the_not_set_up_response() {
 fn app_open_json_reports_an_unreachable_daemon() {
     let temp = TempDir::new("app-open-no-daemon");
     let connection = temp.join("missing.json");
-    let args = ["app", "open", "alfonso-desktop"];
-    let plain = ck_with_subc(&connection, args);
-    assert_exit(&plain, 1);
-    assert!(plain.stdout.is_empty(), "{plain:?}");
-    let stderr = text(&plain.stderr);
-    assert!(stderr.starts_with("Could not reach the local CortexKit service:"));
-
     let output = ck_with_subc(&connection, ["--json", "app", "open", "alfonso-desktop"]);
-    assert_json_error(&output, None, stderr.trim_end_matches('\n'), 1);
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = body["message"].as_str().unwrap();
+    assert!(message.starts_with("Could not reach the local CortexKit service:"));
+    assert_json_error(&output, None, message, 1);
+
+    // On a Mac, the command without `--json` asks the system and not the service,
+    // so it would open the Alfonso of whoever runs this test.
+    if cfg!(not(target_os = "macos")) {
+        let plain = ck_with_subc(&connection, ["app", "open", "alfonso-desktop"]);
+        assert_exit(&plain, 1);
+        assert!(plain.stdout.is_empty(), "{plain:?}");
+        assert_eq!(text(&plain.stderr).trim_end_matches('\n'), message);
+    }
 }

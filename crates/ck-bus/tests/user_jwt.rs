@@ -319,3 +319,27 @@ async fn user_jwt_built_by_ck_bus_is_accepted_by_a_real_server_and_no_seed_leaks
 
     report.emit(&signer_vocabulary());
 }
+
+/// The test above, run without a server: skipped, unless the run requires one.
+#[test]
+fn a_run_that_requires_nats_server_fails_without_it() {
+    for required in [false, true] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "user_jwt_built_by_ck_bus_is_accepted_by_a_real_server_and_no_seed_leaks",
+                "--nocapture",
+            ])
+            .env("CK_NATS_SERVER_BIN", "/nonexistent/nats-server")
+            .env_remove("CK_BUS_TESTKIT_REQUIRE");
+        if required {
+            command.env("CK_BUS_TESTKIT_REQUIRE", "1");
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        // One test ran, so the result is that test's.
+        assert!(text.contains("running 1 test"), "{text}");
+        assert_eq!(output.status.success(), !required, "{text}");
+    }
+}

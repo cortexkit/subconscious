@@ -8,8 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Panics instead of returning an error if `CK_BUS_TESTKIT_REQUIRE=1`, because the callers
+/// skip their test without a usable server.
 pub fn nats_server_bin() -> Result<(PathBuf, String), (&'static str, String)> {
     cortexkit_bus_testkit::nats_server_bin().map_err(|error| {
+        assert!(
+            std::env::var_os("CK_BUS_TESTKIT_REQUIRE").as_deref()
+                != Some(std::ffi::OsStr::new("1")),
+            "this run requires nats-server: {error}"
+        );
         let gate = if matches!(error, cortexkit_bus_testkit::RigError::MissingBinary { .. }) {
             "nats-server-absent"
         } else {

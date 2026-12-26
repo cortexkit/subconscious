@@ -52,6 +52,10 @@ build_workspace_fixtures() {
   done
   cargo build --locked -p ck-bus --example activity-reader
   cp "$target_dir/debug/examples/activity-reader$suffix" "$fixtures/default/"
+  cargo build --locked -p ck-bus --bin ck-bus
+  cp "$target_dir/debug/ck-bus$suffix" "$fixtures/default/"
+  cargo build --locked -p cortexkit-bus-testkit --example bus-test-module
+  cp "$target_dir/debug/examples/bus-test-module$suffix" "$fixtures/default/"
 }
 
 run_archive() {
@@ -94,6 +98,13 @@ case "$mode" in
     if [ "$suite" != daemon ]; then
       fixture_root="$target_dir/ci-test-fixtures"
       case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) fixture_root="$(cygpath -aw "$fixture_root")" ;; esac
+      if [ "$(uname -s)" = Linux ]; then
+        # The bus tests skip themselves where a program they start is missing. The
+        # Linux job has all of them, nats-server too, so there it is a failure.
+        export CK_SUBC_BIN="$fixture_root/test-support/ck-subc-under-test"
+        export CK_BUS_BIN="$fixture_root/default/ck-bus"
+        export CK_BUS_TESTKIT_REQUIRE=1
+      fi
       SUBC_TEST_FIXTURE_ROOT="$fixture_root" run_archive workspace || failed=1
     fi
     if [ "$suite" != workspace-without-daemon ]; then

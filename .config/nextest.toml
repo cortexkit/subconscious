@@ -42,7 +42,7 @@ durable-terminals = { max-threads = 1 }
 [[profile.default.overrides]]
 # The acceptance gates and federation rig lock limit the number of real
 # brokers and daemons competing with the tests' latency bounds on one host.
-filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/)'
+filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|live_upgrade|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/) or package(cortexkit-bus-testkit) & binary(=rig)'
 test-group = "bus-fixtures"
 
 [[profile.default.overrides]]

@@ -4,7 +4,7 @@
 //!
 //! The server arm starts a real `nats-server` from the written config. It is skipped,
 //! with a loud `SKIP` line, only when no `nats-server` is found (`CK_NATS_SERVER_BIN`,
-//! else `PATH`).
+//! else `PATH`) and `CK_BUS_TESTKIT_REQUIRE=1` isn't set.
 
 #[allow(dead_code)]
 #[path = "harness/signer/seeds.rs"]
@@ -267,15 +267,6 @@ async fn bound_ports(
     }
 }
 
-fn nats_server_bin() -> Option<PathBuf> {
-    match std::env::var_os("CK_NATS_SERVER_BIN") {
-        Some(path) if !path.is_empty() => Some(PathBuf::from(path)),
-        _ => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join(format!("nats-server{}", std::env::consts::EXE_SUFFIX)))
-            .find(|candidate| candidate.is_file()),
-    }
-}
-
 /// A user JWT in the system account, signed by the system account signing key with
 /// `issuer_account` set, the shape ck-bus issues its system user in.
 fn system_user_jwt(sysaccount: &KeyPair, system_account: &str, user: &KeyPair) -> String {
@@ -316,9 +307,12 @@ async fn connect_system_user(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn planned_and_applied_config_starts_nats_and_a_system_user_reaches_sys() {
-    let Some(bin) = nats_server_bin() else {
-        eprintln!("SKIP install tooling server arm: nats-server-absent: no CK_NATS_SERVER_BIN and no nats-server on PATH");
-        return;
+    let (bin, _) = match cortexkit_bus_testkit::nats_server_bin() {
+        Ok(found) => found,
+        Err(error) => {
+            cortexkit_bus_testkit::skip_or_fail(error);
+            return;
+        }
     };
     let fixture = Fixture::new();
     // install-apply only writes these numbers; the server below is told to bind

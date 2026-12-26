@@ -331,9 +331,16 @@ test_check() {
       # only one target per source file, so name the daemon fixture itself.
       step 'Build the daemon fixture binary (test-support)' cargo build --locked -p subc-core --bin ck-subc-under-test --features test-support
       if [ "$1" != daemon ]; then
+        # With --all-targets, Cargo builds an example only as a test of its own, not
+        # as the program that the bus test kit's tests start.
+        step 'Build the bus test programs' cargo build --locked -p ck-bus -p cortexkit-bus-testkit --bin ck-bus --example bus-test-module
+        # The bus tests skip themselves where a program they start is missing. Here
+        # all of them have to be there, nats-server too, so that is a failure.
+        local target_dir=${CARGO_TARGET_DIR:-$ROOT/target}
         # ck-bus integration tests shorten the probe period and timeout of the
         # spawned ck-bus binary's health check.
-        step 'Whole-workspace tests (except the daemon)' cargo test --workspace --exclude subc-daemon --all-targets --locked --no-fail-fast --features ck-bus/test-support
+        CK_SUBC_BIN=$target_dir/debug/ck-subc-under-test CK_BUS_BIN=$target_dir/debug/ck-bus CK_BUS_TESTKIT_REQUIRE=1 \
+          step 'Whole-workspace tests (except the daemon)' cargo test --workspace --exclude subc-daemon --all-targets --locked --no-fail-fast --features ck-bus/test-support
       fi
       if [ "$1" != workspace-without-daemon ]; then
         # The config gate's approval tests approve settings changes from a desktop

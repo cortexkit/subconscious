@@ -97,6 +97,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
 
+**A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
+
 **The first minutes after sleep.** With more than one computer, messages between them can take up to six minutes to arrive after one of them wakes from sleep. The next version needs only a few seconds.
 
 **Automations of a Fonso that moves to another computer.** The automations that it wrote itself stay switched off there, and nothing tells you so. Ask it there: "Please set up your automations again on this computer." Its reminders go on by themselves.
@@ -124,6 +126,10 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is asleep or off comes when you open it again. If the computer stays off for many hours after that time, the reminder can be lost without a message. For an important one, tell your Fonso: "Keep this reminder for a week after its time." Automations that run regularly aren't affected.
+
+**Approval cards for plugins.** A card for a plugin's action waits five minutes for your answer. After that it expires, and nothing has run. If you come later, ask the Fonso to try again.
+
+**Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
 
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
 

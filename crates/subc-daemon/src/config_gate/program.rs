@@ -112,6 +112,22 @@ impl ProgramLaunch {
         self.check_files_with(auxiliary_only, capture_known_program)
     }
 
+    /// As [`Self::check_files`], for a process whose program was read whole while
+    /// it ran. Windows lets nobody write to the file that a process runs, so as
+    /// long as the same file is there, its bytes are the same. The other files are
+    /// read whole each time: another program could change one of them and put its
+    /// times back.
+    #[cfg(windows)]
+    pub(crate) fn check_files_again(&self) -> Result<()> {
+        self.check_files_with(false, |path| {
+            if *path == self.spec.program {
+                capture_known_program(path)
+            } else {
+                capture_program_classified(path)
+            }
+        })
+    }
+
     fn check_files_with(
         &self,
         auxiliary_only: bool,
@@ -540,5 +556,60 @@ mod windows_tests {
         drop(launch);
         std::fs::rename(covered, path.join("replaced.cjs")).unwrap();
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    /// A module signs in for each of its connections. Reading a program of hundreds
+    /// of megabytes each time kept a slow computer busy.
+    #[test]
+    fn a_running_program_is_read_once_and_its_other_files_every_time() {
+        use crate::program_digests::{tests::settle, PROGRAM_DIGESTS};
+
+        let folder = cortexkit_test_support::ScratchDir::new("running-program-read-once");
+        let program = folder.join("module.exe");
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join("System32/cmd.exe"), &program).unwrap();
+        let covered = folder.join("module.cjs");
+        std::fs::write(&covered, "approved code").unwrap();
+        settle(&program);
+        settle(&covered);
+        let spec = ModuleSpec {
+            script: None,
+            module_id: "read-once".into(),
+            program: program.clone(),
+            args: vec![],
+            env: vec![],
+            reserved: false,
+            reserved_prefixes: vec![],
+            protocol: subc_control::ModuleProtocol::None,
+            overlap: Default::default(),
+            carry_containment: false,
+        };
+        let mut launch = capture(&spec, &[covered.to_string_lossy().into_owned()]).unwrap();
+        // It waits for a command until the pipe closes.
+        let mut child = std::process::Command::new(&program)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        launch.release_hello_handles();
+        launch.check_files(false).unwrap();
+        // What the memory relies on: nobody can write to a running program.
+        assert!(std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .is_err());
+
+        let reads = |path: &Path| PROGRAM_DIGESTS.reads_of(path);
+        let before = (reads(&program), reads(&covered));
+        for _ in 0..3 {
+            launch.check_files_again().unwrap();
+        }
+        assert_eq!((reads(&program), reads(&covered)), (before.0, before.1 + 3));
+
+        std::fs::write(&covered, "another code!").unwrap();
+        let error = launch.check_files_again().unwrap_err();
+        assert_eq!(error.code, "program_refused");
+        drop(child.stdin.take());
+        child.wait().unwrap();
     }
 }

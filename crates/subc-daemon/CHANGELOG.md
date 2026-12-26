@@ -2,6 +2,7 @@
 
 ## 0.76.1
 
+- On Windows with Settings protection on, the service read a module's whole program again each time that the module opened a connection. On a slow computer, that kept it busy for minutes after a start or an update, and Agent Coordination or Third-Party Harnesses could end up stopped. It reads a running program once now.
 - `updates.status` reports a run of `ck upgrade` that was closed at its question as `failed` with the reason `not_approved` and no error. It reported `interrupted`.
 - Right after an update from Alfonso, the parts it had updated could still show as waiting for an update for up to a minute. The service now checks again as soon as the update has ended.
 - With Settings protection on, every module's page in Settings said "The admitted program awaits configuration review." right after an installation, and again after each update, although nothing was changed and nobody had to do anything. A release of CortexKit no longer causes it. `config.modules` gives such a module its real state now, for example `adopted` or `pending_proposal`.

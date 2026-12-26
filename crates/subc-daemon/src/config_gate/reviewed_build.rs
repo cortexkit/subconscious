@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    program::approved_base, runtime::placement::last_approved_generation, GateError, GateSnapshot,
-    Result,
+    daemon_settings::DAEMON_SETTINGS_MODULE, program::approved_base,
+    runtime::placement::last_approved_generation, GateError, GateSnapshot, Result,
 };
 use crate::config_store::{CommitKind, StoreBody};
 
@@ -100,12 +100,14 @@ pub(super) fn pending<'a>(
 /// The modules of [`pending`] that a person is told about. A CortexKit release
 /// starts without an approval, so after an update nobody has to do anything:
 /// the module either works with the approved settings or says what is wrong
-/// with them. The next plan of a settings change still reviews them again.
+/// with them. The next plan of a settings change still reviews them again. The
+/// service's own settings are judged by the service that answers here.
 pub(super) fn shown<'a>(
     body: &StoreBody,
     modules: impl IntoIterator<Item = &'a String>,
 ) -> Result<BTreeMap<String, Rereview>> {
     let mut pending = pending(body, modules)?;
+    pending.remove(DAEMON_SETTINGS_MODULE);
     pending.retain(|module, _| {
         !body
             .generations

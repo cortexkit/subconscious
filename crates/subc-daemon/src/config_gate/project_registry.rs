@@ -876,6 +876,24 @@ fn eligible(root: &RootRecord) -> bool {
             || root.file_id.is_some())
 }
 
+/// The folder of each accepted project, with its id. A folder that two projects
+/// have counts for the first.
+pub(super) fn project_root_paths(reply: &EnumerateReply) -> BTreeMap<PathBuf, String> {
+    let mut paths = BTreeMap::new();
+    let mut projects: Vec<_> = reply.projects.iter().collect();
+    projects.sort_by_key(|project| &project.project_id);
+    for project in projects {
+        for root in project.root_records.iter().flatten() {
+            if eligible(root) {
+                paths
+                    .entry(PathBuf::from(&root.root))
+                    .or_insert_with(|| project.project_id.clone());
+            }
+        }
+    }
+    paths
+}
+
 pub(super) fn approved_workspace_root(workspace: &Workspace) -> Option<&str> {
     workspace.root.as_deref().filter(|_| {
         workspace

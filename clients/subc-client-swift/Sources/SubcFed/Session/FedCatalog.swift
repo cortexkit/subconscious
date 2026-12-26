@@ -45,14 +45,18 @@ public struct FedCatalogModule: Sendable, Equatable {
     public let configuredEnabled: Bool?
     public let ready: Bool
     public let operations: [FedCatalogOperation]
+    /// What the module says it can do, such as `person-wrote/v1`; empty when the
+    /// computer sent nothing. It never says what this client may call.
+    public let provides: Set<String>
 
-    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation], state: String? = nil, ready: Bool = true, configuredEnabled: Bool? = nil) {
+    public init(moduleID: String, moduleVersion: String? = nil, operations: [FedCatalogOperation], state: String? = nil, ready: Bool = true, configuredEnabled: Bool? = nil, provides: Set<String> = []) {
         self.moduleID = moduleID
         self.moduleVersion = moduleVersion
         self.state = state
         self.configuredEnabled = configuredEnabled
         self.ready = ready
         self.operations = operations
+        self.provides = provides
     }
 
     /// Whether the module is running. Older peers omit `state` and list only connected modules.
@@ -116,6 +120,12 @@ public struct FedAppliedCatalog: Sendable {
             throw FedFailure.catalogTargetUnavailable
         }
         return operation
+    }
+
+    /// What `moduleID` says it can do. Empty for a module that isn't listed,
+    /// or whose computer sent nothing.
+    public func provides(moduleID: String) -> Set<String> {
+        catalog.module(id: moduleID)?.provides ?? []
     }
 }
 
@@ -309,7 +319,8 @@ public enum FedCatalogCodec {
                 operations: operations,
                 state: state,
                 ready: ready,
-                configuredEnabled: configuredEnabled
+                configuredEnabled: configuredEnabled,
+                provides: capabilityWords(rawModule["provides"])
             ))
         }
 
@@ -318,6 +329,17 @@ public enum FedCatalogCodec {
             modules: modules,
             peerIncarnation: peerIncarnation
         )
+    }
+
+    // A member that isn't a list, and an entry that isn't a word, count as not
+    // sent. Neither drops the module.
+    private static func capabilityWords(_ value: FedParsedJSONValue?) -> Set<String> {
+        guard case .array(let values) = value else { return [] }
+        return Set(values.prefix(256).compactMap { value in
+            guard case .value(.string(let word)) = value, (1...128).contains(word.utf8.count),
+                  word.utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { return nil }
+            return word
+        })
     }
 
     // Framing and session decoding share the envelope check. Entry validation

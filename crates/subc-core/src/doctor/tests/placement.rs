@@ -1,6 +1,7 @@
 //! Running modules whose program the daemon doesn't recognise.
 
 use super::*;
+use cortexkit_release_index::kept;
 use subc_control::{CatalogEntry, CatalogOrigin, CatalogState};
 
 const ID: &str = "module.not_recognized";
@@ -10,6 +11,17 @@ struct Case {
     row: SupervisorEntry,
     entry: CatalogEntry,
     stamped: bool,
+}
+
+/// The service of `host` has loaded a list of CortexKit's releases.
+fn keep_a_list(host: &Fixture) {
+    let root = host.data.join("release-index");
+    let list = kept::stage_generation(&root, b"{}", "signature").unwrap();
+    let current = kept::current_path(&root);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(list, current).unwrap();
+    #[cfg(windows)]
+    fs::write(current, list.to_str().unwrap()).unwrap();
 }
 
 impl Case {
@@ -38,6 +50,12 @@ impl Case {
     }
 
     fn host(self, name: &str) -> Fixture {
+        let host = self.host_without_a_list(name);
+        keep_a_list(&host);
+        host
+    }
+
+    fn host_without_a_list(self, name: &str) -> Fixture {
         let mut host = Fixture::new(name);
         host.set_daemon(FakeDaemon {
             modules: vec![self.row],
@@ -170,6 +188,15 @@ fn doctor_placement_ordinary_computer_names_setup() {
     assert_eq!(ids(&result).into_iter().filter(|id| *id == ID).count(), 1);
 }
 
+/// Right after an update from a version that kept no list of CortexKit's releases,
+/// the service knows no program until it has loaded its first list.
+#[test]
+fn doctor_placement_before_the_first_release_list_is_silent() {
+    let host = Case::new().host_without_a_list("doctor-placement-no-list");
+    fs::create_dir_all(host.data.join("release-index")).unwrap();
+    assert!(!ids(&execute(host)).contains(&ID));
+}
+
 /// The JSON document carries the hashes in `evidence`, never in the sentence.
 #[test]
 fn doctor_placement_developer_computer_names_the_record_script_in_json() {
@@ -244,6 +271,7 @@ fn doctor_placement_developer_computer_without_a_record_for_the_module() {
 #[test]
 fn doctor_placement_gives_one_finding_for_each_module() {
     let mut host = Fixture::new("doctor-placement-several");
+    keep_a_list(&host);
     let mut modules = Vec::new();
     let mut catalog_rows = Vec::new();
     for id in ["insula", "broca"] {

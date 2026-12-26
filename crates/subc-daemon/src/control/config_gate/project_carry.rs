@@ -382,7 +382,7 @@ fn again(old_plans: &mut usize, error: GateError) -> Result<(), GateError> {
 /// The files that stay out after `error` ended a review. A refusal is about
 /// the files it names; of a project and its workspace, the project's own file
 /// goes first. Any other error is about the module: it can't be asked now.
-fn blamed(look: &CarryLook, error: &GateError) -> Vec<ProjectFile> {
+pub(super) fn blamed(look: &CarryLook, error: &GateError) -> Vec<ProjectFile> {
     let modules: BTreeSet<&String> = error
         .settings_review_paths
         .iter()

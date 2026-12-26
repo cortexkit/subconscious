@@ -226,7 +226,7 @@ impl RuntimeOwner {
             self.log_user_file_observations(&captured);
         }
         let rereview = if snapshot.stamped {
-            reviewed_build::pending(
+            reviewed_build::shown(
                 body,
                 snapshot
                     .declarations

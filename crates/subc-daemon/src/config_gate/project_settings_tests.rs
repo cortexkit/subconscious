@@ -1446,13 +1446,14 @@ async fn project_settings_poll_cost_twenty_seven_by_fifty() {
         .unwrap();
     // One look has two seconds. On a busy computer the next one goes on where it stopped.
     for _ in 0..20 {
-        if rig.owner.settings_project_poll_counts().1 >= 1350 {
-            break;
-        }
+        let before = rig.owner.settings_project_poll_counts();
         rig.owner
             .refresh_settings_projects_inner(true, false)
             .await
             .unwrap();
+        if rig.owner.settings_project_poll_counts() == before {
+            break;
+        }
     }
     let cold_tick = measure.elapsed();
     let first = rig.owner.settings_project_poll_counts();

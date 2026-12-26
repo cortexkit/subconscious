@@ -1,0 +1,716 @@
+//! The one card that a group of settings files has, from its plan to its end.
+//!
+//! The files of a person and of workspaces are one group, and those of each
+//! project are one of their own. What happens to a card doesn't depend on the
+//! group: a new one takes its place, a plan that is over withdraws it, and an
+//! answer ends it. What a "no" does to the files is up to the plan.
+
+use super::*;
+use crate::config_gate::runtime::{
+    RuntimeOwner, SettingsCardResult as Decision, SettingsEvent as Event, SettingsFiles,
+    SettingsHistory, SettingsReviewResult as Review,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::task::Poll;
+use subc_protocol::error_codes::{
+    APPROVAL_DECLINED, APPROVAL_PLAN_TOO_LARGE, APPROVAL_SURFACE_UNAVAILABLE,
+};
+
+const SETTINGS_QUIET_PERIOD: Duration = Duration::from_secs(30);
+/// Longer while somebody may be reading a card that a new one would replace.
+const QUIET_PERIOD_WITH_A_CARD: Duration = Duration::from_secs(120);
+const SURFACE_RETRY: Duration = Duration::from_secs(300);
+/// Modules start together with the service. A card without the settings of one
+/// that isn't ready yet would differ from the card a surface still keeps.
+pub(super) const STARTUP_GRACE: Duration = Duration::from_secs(90);
+// The phone's ConfigPlanCard decoder refuses plans with more than 64 changes.
+const PHONE_CARD_MAX_CHANGES: usize = 64;
+const PHONE_CARD_TOO_LARGE: &str = "too many changes for the phone card";
+pub(super) const NO_APPROVING_DEVICE: &str = "no approving device to send the card to";
+pub(super) const ON_THIS_COMPUTER: &str = "approve this change in Alfonso on this computer";
+/// Its own settings decide who may approve, so no paired device approves them.
+pub(super) const SURFACE_MODULE: &str = "callosum";
+/// How long the surface may take to end a withdrawn request, so that another one
+/// can have its place.
+const PLACE_FREED: Duration = Duration::from_secs(1);
+
+pub(super) type CardReply = std::result::Result<ConfigControlResponse, GateError>;
+
+pub(super) struct AutomaticSettingsAttempt {
+    pub(super) token: u64,
+    pub(super) feedback: Option<tokio::sync::mpsc::UnboundedSender<CardFeedback>>,
+    /// The digest of a waiting card whose place this one takes.
+    pub(super) replaces: Option<subc_config::Digest>,
+    /// Whether the card is about a project's own files. Such cards don't take
+    /// turns with the one for personal and workspace files.
+    pub(super) of_a_project: bool,
+}
+
+pub(super) enum CardFeedback {
+    /// The approval is reserved; the card is about to be sent.
+    Filed,
+    Sent(super::phone::SentCard),
+    /// The surface answered with an error: this card doesn't stand.
+    Refused,
+    /// A person said yes or no.
+    Answered,
+}
+
+pub(super) struct OpenCard {
+    pub(super) digest: subc_config::Digest,
+    pub(super) token: u64,
+    base: u64,
+    pub(super) covered: Vec<PathBuf>,
+    modules: BTreeMap<PathBuf, String>,
+    /// What the files were when the card was made.
+    files: SettingsFiles,
+    /// Whether the surface keeps the card until somebody answers.
+    keeps: bool,
+    task: tokio::task::JoinHandle<CardReply>,
+    feedback: tokio::sync::mpsc::UnboundedReceiver<CardFeedback>,
+    filed: bool,
+    pub(super) answered: bool,
+    refused: bool,
+    sent: Option<super::phone::SentCard>,
+    /// The card that still stands if the surface refuses this one.
+    replaced: Option<StandingCard>,
+}
+
+impl OpenCard {
+    /// How the card's request ended, once it has.
+    pub(super) fn poll_end(&mut self, cx: &mut std::task::Context<'_>) -> Poll<CardReply> {
+        std::pin::Pin::new(&mut self.task).poll(cx).map(|ended| {
+            ended.unwrap_or_else(|error| Err(GateError::new("config_unavailable", error)))
+        })
+    }
+
+    pub(super) fn agrees(&self, base: u64, files: &SettingsFiles) -> bool {
+        self.base == base && files.agrees_on(&self.files, &self.covered)
+    }
+
+    /// The card that stands on the surface after this request ended without an
+    /// answer, if the surface keeps cards.
+    fn leave_standing(&mut self) -> Option<StandingCard> {
+        match self.sent.take().filter(|_| self.keeps) {
+            Some(sent) => Some(StandingCard {
+                digest: self.digest.clone(),
+                base: self.base,
+                covered: self.covered.clone(),
+                files: std::mem::take(&mut self.files),
+                sent,
+            }),
+            // This card never reached the surface; the one before it may stand.
+            None => self.replaced.take(),
+        }
+    }
+}
+
+impl Drop for OpenCard {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// A card that a surface keeps although no request waits for its answer.
+pub(super) struct StandingCard {
+    digest: subc_config::Digest,
+    base: u64,
+    covered: Vec<PathBuf>,
+    files: SettingsFiles,
+    sent: super::phone::SentCard,
+}
+
+/// The files of one module in a plan and how many changes they hold.
+pub(super) struct Share {
+    pub(super) turn: u64,
+    pub(super) module: String,
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) changes: usize,
+}
+
+/// Which files go on the next card if not all fit: as many modules as fit
+/// beside `taken` changes, in order of their turn. Files that never fit on a
+/// card come second, those that have to wait third.
+pub(super) fn share_out(
+    mut shares: Vec<Share>,
+    mut taken: usize,
+) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    shares.sort_by(|a, b| (a.turn, &a.module).cmp(&(b.turn, &b.module)));
+    let (mut next, mut never, mut wait) = (Vec::new(), Vec::new(), Vec::new());
+    for share in shares {
+        if share.changes > PHONE_CARD_MAX_CHANGES {
+            never.extend(share.paths);
+        } else if taken + share.changes <= PHONE_CARD_MAX_CHANGES {
+            taken += share.changes;
+            next.extend(share.paths);
+        } else {
+            wait.extend(share.paths);
+        }
+    }
+    (next, never, wait)
+}
+
+/// Notices when a card that couldn't be shown before may be shown now.
+#[derive(Default)]
+pub(super) struct SurfaceWatch {
+    /// The surface's connection for which waiting changes were taken up.
+    connection: Option<ConnectionId>,
+    /// How many cards had left the surface at the last look.
+    places_freed: u64,
+}
+
+impl SurfaceWatch {
+    /// Whether the surface can show a card now, and what that changes for the
+    /// files that wait for it.
+    pub(super) async fn look(
+        &mut self,
+        handler: &ControlHandler,
+        runtime: &RuntimeOwner,
+        now: Instant,
+    ) -> (bool, Option<Event>) {
+        let surface = handler.config_phone_surface_snapshot().await.is_some();
+        // The registry names the connection. The surface is also away for a
+        // moment while a withdrawn card leaves it, which is no new connection.
+        let connection = handler
+            .registry
+            .get_module(SURFACE_MODULE)
+            .ok()
+            .flatten()
+            .map(|registration| registration.connection_id);
+        let anew = connection.is_some() && surface && self.connection != connection;
+        if connection.is_none() || anew {
+            self.connection = connection;
+        }
+        let places_freed = runtime.settings_places_freed();
+        let freed = std::mem::replace(&mut self.places_freed, places_freed) != places_freed;
+        let event = if anew {
+            Some(Event::SurfaceConnected(now))
+        } else {
+            freed.then_some(Event::PlaceFreed(now))
+        };
+        (surface, event)
+    }
+}
+
+/// One group of settings files and its card.
+pub(super) struct OneCard {
+    pub(super) handler: Arc<ControlHandler>,
+    pub(super) runtime: Arc<RuntimeOwner>,
+    /// The project whose own files these are.
+    pub(super) project: Option<String>,
+    pub(super) history: SettingsHistory,
+    pub(super) open: Option<OpenCard>,
+    pub(super) standing: Option<StandingCard>,
+}
+
+/// How the open card's request ended. Never returns without an open card.
+pub(super) async fn card_end(open: &mut Option<OpenCard>) -> CardReply {
+    match open {
+        Some(card) => std::future::poll_fn(|cx| card.poll_end(cx)).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl OneCard {
+    pub(super) fn new(
+        handler: Arc<ControlHandler>,
+        runtime: Arc<RuntimeOwner>,
+        project: Option<String>,
+    ) -> Self {
+        Self {
+            handler,
+            runtime,
+            project,
+            history: SettingsHistory::default(),
+            open: None,
+            standing: None,
+        }
+    }
+
+    /// The store revision that approvals are based on now, or one that no card
+    /// can have if settings approval is off.
+    pub(super) fn current_base(&self, base: u64) -> u64 {
+        self.runtime
+            .stamped_settings_base()
+            .unwrap_or(base.wrapping_add(1))
+    }
+
+    /// End the quiet times that are over.
+    pub(super) fn elapse(&mut self, now: Instant) {
+        let quiet = if self.open.is_some() {
+            QUIET_PERIOD_WITH_A_CARD
+        } else {
+            SETTINGS_QUIET_PERIOD
+        };
+        self.history.elapse(now, quiet);
+    }
+
+    pub(super) fn take_feedback(&mut self) {
+        let Some(card) = &mut self.open else {
+            return;
+        };
+        while let Ok(feedback) = card.feedback.try_recv() {
+            match feedback {
+                CardFeedback::Filed => {
+                    card.filed = true;
+                    self.history.each(
+                        card.covered.iter().cloned(),
+                        Event::CardFiled {
+                            digest: card.digest.clone(),
+                            base: card.base,
+                        },
+                    );
+                }
+                CardFeedback::Sent(sent) => card.sent = Some(sent),
+                CardFeedback::Refused => card.refused = true,
+                CardFeedback::Answered => card.answered = true,
+            }
+        }
+    }
+
+    /// Take a card down that the surface keeps without a request, once its plan
+    /// is over.
+    pub(super) fn take_down_standing(&mut self, now: Option<(u64, &SettingsFiles)>) {
+        if self.standing.as_ref().is_some_and(|card| {
+            now.is_none_or(|(base, files)| {
+                card.base != base || !files.agrees_on(&card.files, &card.covered)
+            })
+        }) {
+            if let Some(card) = self.standing.take() {
+                card.sent.withdraw(&self.runtime);
+            }
+        }
+    }
+
+    /// The plan on the open card is over: a file on it changed again, or the
+    /// approved settings did.
+    pub(super) async fn withdraw(&mut self) {
+        self.take_feedback();
+        let Some(mut card) = self.open.take() else {
+            return;
+        };
+        let declined = self
+            .runtime
+            .settings_decline_accepted(&card.digest, card.token)
+            .unwrap_or(false);
+        self.discard_plan(card.digest.clone(), card.token).await;
+        if card.sent.is_some() {
+            self.runtime.free_settings_place();
+        }
+        if !declined {
+            // The request notices that its plan is gone and withdraws the card.
+            // An accepted "no" goes on without the request.
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut card.task).await;
+        }
+        self.end_covered(
+            &card,
+            if declined {
+                Decision::Kept
+            } else {
+                Decision::Withdrawn
+            },
+        );
+    }
+
+    fn end_covered(&mut self, card: &OpenCard, result: Decision) {
+        let event = if card.filed {
+            Event::CardDecided {
+                digest: card.digest.clone(),
+                result,
+            }
+        } else {
+            // The files are still being reviewed as far as the history knows.
+            Event::ReviewResult {
+                base: card.base,
+                current_base: self.current_base(card.base),
+                result: match result {
+                    Decision::Settled => Review::Settled,
+                    Decision::Kept => Review::Kept,
+                    Decision::Withdrawn => Review::Ready,
+                    Decision::Held => Review::Held,
+                    Decision::Unanswered => Review::Unfinished,
+                    Decision::Retry(now) => Review::Retry(now),
+                    Decision::WaitForDevice { order, retry_at } => {
+                        Review::WaitForDevice { order, retry_at }
+                    }
+                    Decision::WaitForDesktop(reason) => Review::WaitForDesktop(reason),
+                },
+            }
+        };
+        self.history.each(card.covered.iter().cloned(), event);
+    }
+
+    pub(super) async fn discard_plan(&self, digest: subc_config::Digest, token: u64) {
+        let _ = config_work(self.runtime.clone(), ConfigWake::Delivery, move |owner| {
+            owner.withdraw_settings_card(&digest, token, false)
+        })
+        .await;
+    }
+
+    /// Take in how the open card's request ended. Returns the store revision
+    /// that the card was made for.
+    pub(super) async fn card_ended(&mut self, result: CardReply) -> Option<u64> {
+        self.take_feedback();
+        let mut card = self.open.take()?;
+        // A surface that refuses a card may have no place for any, so only an
+        // answer tells that there is one now.
+        if card.answered {
+            self.runtime.free_settings_place();
+        }
+        let kept = self
+            .runtime
+            .settings_decline_accepted(&card.digest, card.token)
+            .unwrap_or(true);
+        if kept {
+            self.end_covered(&card, Decision::Kept);
+        }
+        let now = Instant::now();
+        let ask_again = Decision::WaitForDevice {
+            order: card.token,
+            retry_at: now + SURFACE_RETRY,
+        };
+        match result {
+            Err(error) if kept && error.code != "settings_card_declined" => {
+                tracing::debug!(code = %error.code, "declined settings were not restored");
+            }
+            Ok(_) => self.end_covered(&card, Decision::Settled),
+            Err(error) => {
+                // Only a person's "no" is an answer. Everything else leaves the
+                // files as they are, and the change goes on waiting.
+                self.standing = if card.refused {
+                    card.replaced.take()
+                } else if error.code == APPROVAL_SURFACE_UNAVAILABLE {
+                    // Only the request ended. The surface keeps the card.
+                    card.leave_standing()
+                } else {
+                    None
+                };
+                match error.code.as_str() {
+                    "settings_card_declined" => self.end_covered(&card, Decision::Settled),
+                    "settings_card_expired" if !card.keeps => {
+                        self.end_covered(&card, Decision::Unanswered)
+                    }
+                    "settings_card_expired" | APPROVAL_SURFACE_UNAVAILABLE | APPROVAL_DECLINED => {
+                        self.end_covered(&card, ask_again)
+                    }
+                    APPROVAL_PLAN_TOO_LARGE => self.split(&card),
+                    code => {
+                        tracing::debug!(code, "settings file approval ended without applying");
+                        self.end_covered(&card, Decision::Retry(now))
+                    }
+                }
+            }
+        }
+        self.discard_plan(card.digest.clone(), card.token).await;
+        Some(card.base)
+    }
+
+    /// The surface can't show a card this large. The files of the first module
+    /// get one of their own, or those of the card that still stands.
+    fn split(&mut self, card: &OpenCard) {
+        let first: BTreeSet<PathBuf> = match &self.standing {
+            Some(standing) => standing.covered.iter().cloned().collect(),
+            None => {
+                let module = card.covered.first().and_then(|path| card.modules.get(path));
+                card.covered
+                    .iter()
+                    .filter(|path| card.modules.get(*path) == module)
+                    .cloned()
+                    .collect()
+            }
+        };
+        if card.covered.iter().all(|path| first.contains(path)) {
+            self.end_covered(card, Decision::WaitForDesktop(ON_THIS_COMPUTER));
+            return;
+        }
+        self.end_covered(card, Decision::Held);
+        self.history.each(first, Event::OthersDecided);
+    }
+
+    pub(super) fn share_out_card(
+        &mut self,
+        base: u64,
+        modules: &BTreeMap<PathBuf, String>,
+        new: BTreeSet<PathBuf>,
+        fields: &[subc_config::FieldChange],
+    ) {
+        let on_card: BTreeSet<&String> = self
+            .open
+            .iter()
+            .flat_map(|card| card.modules.values())
+            .collect();
+        let count = |wanted: &dyn Fn(&String) -> bool| {
+            fields
+                .iter()
+                .filter(|field| wanted(&field.module_id))
+                .count()
+        };
+        let mut shares = BTreeMap::<&String, Share>::new();
+        for path in new {
+            let module = &modules[&path];
+            let turn = self.history.turn(&path);
+            let share = shares.entry(module).or_insert_with(|| Share {
+                turn,
+                module: module.clone(),
+                paths: Vec::new(),
+                changes: count(&|id| id == module),
+            });
+            share.turn = share.turn.min(turn);
+            share.paths.push(path);
+        }
+        let taken = count(&|id| on_card.contains(id));
+        let (next, never, wait) = share_out(shares.into_values().collect(), taken);
+        for (paths, review) in [
+            (next, Review::Ready),
+            (never, Review::WaitForDesktop(PHONE_CARD_TOO_LARGE)),
+            (wait, Review::Held),
+        ] {
+            self.history.each(
+                paths,
+                Event::ReviewResult {
+                    base,
+                    current_base: base,
+                    result: review,
+                },
+            );
+        }
+    }
+
+    /// End the open card's request so that a new card can take its place.
+    /// False if somebody answered it in the meantime.
+    async fn make_room(&mut self, base: u64) -> bool {
+        self.take_feedback();
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|card| card.answered || card.task.is_finished())
+        {
+            return false;
+        }
+        let Some(mut card) = self.open.take() else {
+            return true;
+        };
+        // Ending the request takes the card down on a surface that can't
+        // exchange cards. One that can keeps it until the new card stands.
+        let exchange = !self
+            .runtime
+            .other_settings_card_out(&card.digest)
+            .unwrap_or(true);
+        card.task.abort();
+        let _ = (&mut card.task).await;
+        self.discard_plan(card.digest.clone(), card.token).await;
+        let declined = self
+            .runtime
+            .settings_decline_accepted(&card.digest, card.token)
+            .unwrap_or(true);
+        if declined || self.current_base(base) != base {
+            self.end_covered(
+                &card,
+                if declined {
+                    Decision::Kept
+                } else {
+                    Decision::Withdrawn
+                },
+            );
+            return false;
+        }
+        self.end_covered(&card, Decision::Withdrawn);
+        self.history
+            .each(card.covered.iter().cloned(), Event::ReviewStarted { base });
+        self.standing = card.leave_standing();
+        if !exchange {
+            // Both cards count on the surface until they are exchanged, and with
+            // the card of another group it has no place left for that.
+            if let Some(card) = self.standing.take() {
+                card.sent.withdraw(&self.runtime);
+                tokio::time::sleep(PLACE_FREED).await;
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn open_card(
+        &mut self,
+        base: u64,
+        files: SettingsFiles,
+        covered: Vec<PathBuf>,
+        modules: BTreeMap<PathBuf, String>,
+        digest: subc_config::Digest,
+        token: u64,
+        surface: crate::config_gate::PhoneSurface,
+    ) {
+        let times = self.history.times(&covered);
+        let timed = digest.clone();
+        // The status has one reason, for the files of the person and workspaces.
+        let reason = self
+            .project
+            .is_none()
+            .then(|| self.history.desktop_reason());
+        let _ = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
+            owner.set_settings_change_times(&timed, times)?;
+            if let Some(reason) = reason {
+                owner.set_pending_settings_card_reason(base, reason)?;
+            }
+            Ok(())
+        })
+        .await;
+        let replaced = self
+            .standing
+            .take()
+            .filter(|card| card.sent.connection().get() == surface.connection);
+        let (send, feedback) = tokio::sync::mpsc::unbounded_channel();
+        let attempt = AutomaticSettingsAttempt {
+            token,
+            feedback: Some(send),
+            replaces: replaced
+                .as_ref()
+                .map(|card| card.digest.clone())
+                .filter(|earlier| *earlier != digest),
+            of_a_project: self.project.is_some(),
+        };
+        let (handler, runtime, asked) =
+            (self.handler.clone(), self.runtime.clone(), digest.clone());
+        self.open = Some(OpenCard {
+            digest,
+            token,
+            base,
+            covered,
+            modules,
+            files,
+            keeps: surface.keeps_cards,
+            task: tokio::spawn(async move {
+                handler
+                    .request_pending_settings_approval(runtime, asked, attempt)
+                    .await
+            }),
+            feedback,
+            filed: false,
+            answered: false,
+            refused: false,
+            sent: None,
+            replaced,
+        });
+    }
+
+    /// Ask for the reviewed plan of `view`: for the files in `new`, together with
+    /// those on the open card. `modules` has the module of every file, and `now`
+    /// looks at the files once more: the review can have taken a while.
+    pub(super) async fn ask(
+        &mut self,
+        view: subc_control::config::ConfigPlanView,
+        files: SettingsFiles,
+        new: BTreeSet<PathBuf>,
+        modules: BTreeMap<PathBuf, String>,
+        surface_seen: bool,
+        now: impl Future<Output = Option<(u64, SettingsFiles)>>,
+    ) {
+        let base = view.base_revision;
+        let result = |current_base, result| Event::ReviewResult {
+            base,
+            current_base,
+            result,
+        };
+        let current = self.current_base(base);
+        let open = self.open.as_ref().map(|card| card.digest.clone());
+        let digest = view.digest.clone();
+        let token = self.runtime.next_settings_request_order();
+        let (claimed, project) = (digest.clone(), self.project.clone());
+        let claimed = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
+            owner.claim_automatic_settings_plan(&claimed, token, project)
+        })
+        .await;
+        let Ok(covered) = claimed else {
+            self.history
+                .each(new, result(current, Review::Retry(Instant::now())));
+            return;
+        };
+        for path in &new {
+            self.history.apply(
+                path.clone(),
+                Event::Capture {
+                    covered: covered.contains(path),
+                },
+            );
+        }
+        let unchanged = now
+            .await
+            .is_some_and(|(revision, now)| revision == base && now.agrees_on(&files, &covered));
+        let still_open = self.open.as_ref().map(|card| &card.digest) == open.as_ref();
+        if !unchanged || !still_open {
+            self.history.each(new, result(current, Review::Ready));
+        } else if view.plan.changeset.fields.len() > PHONE_CARD_MAX_CHANGES {
+            self.share_out_card(base, &modules, new, &view.plan.changeset.fields);
+        } else if let Some(surface) = self
+            .handler
+            .config_phone_surface()
+            .await
+            // Of a surface that has only just come, the changes that waited for
+            // it are missing here. The next look takes them together.
+            .filter(|_| surface_seen)
+        {
+            if self.make_room(base).await {
+                self.open_card(base, files, covered, modules, digest, token, surface)
+                    .await;
+                return;
+            }
+            self.history
+                .each(new, result(self.current_base(base), Review::Ready));
+        } else {
+            self.history.each(
+                new,
+                result(
+                    current,
+                    Review::WaitForDevice {
+                        order: token,
+                        retry_at: Instant::now(),
+                    },
+                ),
+            );
+        }
+        self.discard_plan(digest, token).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn share(turn: u64, module: &str, changes: usize) -> Share {
+        Share {
+            turn,
+            module: module.into(),
+            paths: vec![module.into()],
+            changes,
+        }
+    }
+
+    #[test]
+    fn config_pending_settings_a_card_takes_as_many_modules_as_fit_in_64_changes() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            share_out(vec![share(u64::MAX, "a", 40), share(u64::MAX, "b", 24)], 0),
+            (paths(&["a", "b"]), vec![], vec![])
+        );
+        assert_eq!(
+            share_out(
+                vec![
+                    share(u64::MAX, "a", 40),
+                    share(u64::MAX, "b", 40),
+                    share(u64::MAX, "c", 65),
+                    share(7, "d", 20),
+                ],
+                0
+            ),
+            (paths(&["d", "a"]), paths(&["c"]), paths(&["b"])),
+            "the one that waited longest goes first, and 65 never fit"
+        );
+        assert_eq!(
+            share_out(vec![share(u64::MAX, "a", 25)], 40),
+            (vec![], vec![], paths(&["a"])),
+            "the changes on the open card count"
+        );
+    }
+}

@@ -33,3 +33,11 @@ describe("the legal pages and the support page", () => {
     expect((await SELF.fetch("https://cortexkit.io/privacy", { method: "POST" })).status).toBe(405);
   });
 });
+
+it("leads from www to the same address without it", async () => {
+  for (const address of ["/", "/privacy", "/install/win", "/support?from=mail"]) {
+    const response = await SELF.fetch(`https://www.cortexkit.io${address}`, { redirect: "manual" });
+    expect(response.status).toBe(301);
+    expect(response.headers.get("location")).toBe(`https://cortexkit.io${address}`);
+  }
+});

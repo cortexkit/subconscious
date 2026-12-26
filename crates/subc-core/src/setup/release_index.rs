@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Command},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(test)]
@@ -466,16 +466,18 @@ const SHORTEST_ATTENDED: Duration = Duration::from_secs(5);
 /// Runs the download program for `url` through the proxy that is set, if any. The
 /// error names the proxy if that was the cause.
 fn run_download(command: Command, url: &str, deadline: Duration) -> Result<(), String> {
-    run_download_until(command, url, deadline, None, &mut |said| said.log())
+    run_download_until(command, url, deadline, None, 0, &mut |said| said.log())
 }
 
 /// [`run_download`] that ends early when `stop` is set, and gives what the
-/// program printed to `log`.
+/// program printed to `log`. After a connection that broke off it runs the
+/// program up to `again` more times.
 fn run_download_until(
     mut command: Command,
     url: &str,
     deadline: Duration,
     stop: Option<&AtomicBool>,
+    again: u32,
     log: &mut dyn FnMut(Said),
 ) -> Result<(), String> {
     let failed = |reason: &str| format!("could not download {url}: {reason}");
@@ -485,8 +487,16 @@ fn run_download_until(
         tell_curl(&mut command, url)
     }
     .map_err(|refused| failed(&refused.to_string()))?;
-    let mut output = downloader_output(&mut command, through_proxy.as_deref(), stop)
-        .map_err(|error| failed(&error.to_string()))?;
+    let mut tried = 0;
+    let mut output = loop {
+        let output = downloader_output(&mut command, through_proxy.as_deref(), stop)
+            .map_err(|error| failed(&error.to_string()))?;
+        if tried == again || !broke_off(&output) || !wait_unless(stop, 1 << tried) {
+            break output;
+        }
+        log(Said::new(&command, &output));
+        tried += 1;
+    };
     // The address that `curl` asked last. It can hold a short-lived key in its
     // query, so it stays out of the log and of the error.
     let last = through_proxy
@@ -510,6 +520,32 @@ fn run_download_until(
     match proxy::failure_for(last.as_deref().unwrap_or(url), limit) {
         Some(proxy) => Err(failed(&format!("{proxy} {said}"))),
         None => Err(failed(&said)),
+    }
+}
+
+/// Whether `curl` lost its connection. `--retry` doesn't try again then, and
+/// `--retry-all-errors` is missing in older versions of `curl`. PowerShell's
+/// script tries again by itself.
+fn broke_off(output: &process::Output) -> bool {
+    // HTTP/2 framing, part of a file, TLS connection, no answer, sending,
+    // receiving, HTTP/2 stream.
+    let lost = matches!(output.status.code(), Some(16 | 18 | 35 | 52 | 55 | 56 | 92));
+    // A proxy that says no to the connection says it again.
+    let refused = String::from_utf8_lossy(&output.stderr).contains("CONNECT");
+    cfg!(unix) && lost && !refused
+}
+
+/// Waits for `seconds`. False if `stop` was set.
+fn wait_unless(stop: Option<&AtomicBool>, seconds: u64) -> bool {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return false;
+        }
+        if Instant::now() >= until {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -750,7 +786,7 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
     let mut said = Vec::new();
     let command = download_command(url, &destination.to_string_lossy());
     let run = || {
-        run_download_until(command, url, PROXY_QUESTION, None, &mut |line| {
+        run_download_until(command, url, PROXY_QUESTION, None, RETRIES, &mut |line| {
             said.push(line)
         })
     };
@@ -777,9 +813,16 @@ pub(super) fn download_beside(
         return Ok(());
     }
     let command = download_command(url, &destination.to_string_lossy());
-    run_download_until(command, url, PROXY_QUESTION, Some(stop), &mut |line| {
-        said.push(line);
-    })
+    run_download_until(
+        command,
+        url,
+        PROXY_QUESTION,
+        Some(stop),
+        RETRIES,
+        &mut |line| {
+            said.push(line);
+        },
+    )
 }
 
 /// A download program that ran, with what it printed.
@@ -1548,6 +1591,26 @@ mod tests {
                     b"HTTP/1.1 503 Busy\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy";
                 stream.write_all(answer).unwrap();
             },
+            whole,
+        ]);
+        download(&url, &file).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"the whole");
+    }
+
+    /// On every system, with the program that downloads there.
+    #[test]
+    fn a_download_whose_connection_breaks_off_is_tried_again() {
+        let root = cortexkit_test_support::ScratchDir::new("download-broken");
+        let file = root.join("file");
+        let (url, server) = answering(vec![
+            |stream| {
+                let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nthe";
+                stream.write_all(answer).unwrap();
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+            },
+            // No answer at all.
+            |stream| stream.shutdown(std::net::Shutdown::Both).unwrap(),
             whole,
         ]);
         download(&url, &file).unwrap();

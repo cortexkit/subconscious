@@ -33,6 +33,8 @@ pub(super) mod policy_root;
 mod project_carry;
 #[path = "runtime_project_edits.rs"]
 pub(super) mod project_edits;
+#[path = "project_settings_files.rs"]
+mod project_settings_files;
 #[path = "unwritten.rs"]
 mod unwritten;
 #[path = "view_problems.rs"]
@@ -123,6 +125,10 @@ pub struct RuntimeOwner {
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
     /// Who changed which settings file, as Code Tools told it.
     edit_notes: Mutex<super::edit_notes::EditNotes>,
+    /// Which changes of projects' files a person has still to be asked about, or
+    /// was. Read from its file at the first use.
+    project_changes: Mutex<Option<super::project_changes::ProjectChanges>>,
+    settings_places_freed: std::sync::atomic::AtomicU64,
     /// What the log said last about the proxy that modules get.
     logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
     policy_root_ledger: Option<std::path::PathBuf>,
@@ -223,8 +229,16 @@ impl RuntimeOwner {
         }
         // A card that waits for a person holds up nothing: the next service
         // files it again. Its answer is applied under the settings permit.
-        let waiting = state.pending_settings_card.as_ref().map(|(_, id)| id);
-        if state.gate.attempts.keys().any(|id| Some(id) != waiting) {
+        let waiting = |id: &u64| {
+            state
+                .pending_settings_card
+                .as_ref()
+                .map(|(_, id)| id)
+                .into_iter()
+                .chain(state.project_cards.values())
+                .any(|card| card == id)
+        };
+        if !state.gate.attempts.keys().all(waiting) {
             return Err("settings");
         }
         Ok(announced)
@@ -422,17 +436,42 @@ pub(crate) const PLAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Remember recent expirations by digest without retaining unbounded plan bodies.
 const EXPIRED_PLAN_IDS: usize = 64;
 
+/// Add a row for each changed settings file whose fields don't show the change.
+/// Returns the files that only look changed: they have the approved bytes and
+/// another fingerprint. That's the case after the service itself wrote a file,
+/// because the approval came before the file existed, and after somebody saved it
+/// again. They get no row, because there is nothing to say about them.
 fn layer_file_rows(
     changeset: &mut Changeset,
     old: &super::GateSnapshot,
     new: &super::GateSnapshot,
     previous: Option<&DeliverySnapshot>,
     candidate: &DeliverySnapshot,
-) -> Result<()> {
+) -> Result<BTreeSet<super::InputKey>> {
+    let mut same = BTreeSet::new();
     for key in old.changed_keys(new) {
         let super::InputKey::Layer { module, path } = key else {
             continue;
         };
+        let bytes = |snapshot: Option<&DeliverySnapshot>| {
+            snapshot?
+                .modules
+                .get(module)?
+                .layers
+                .iter()
+                .find(|layer| layer.path.as_deref() == Some(path.as_str()))?
+                .bytes
+                .clone()
+        };
+        let value = |snapshot: &super::GateSnapshot| {
+            snapshot.inputs.get(key).map(|input| input.value.clone())
+        };
+        if value(old) == value(new)
+            && bytes(previous).is_some_and(|old| bytes(Some(candidate)) == Some(old))
+        {
+            same.insert(key.clone());
+            continue;
+        }
         // A value or source row already explains the changed layer. Otherwise
         // expose the exact raw input without disclosing its contents.
         if changeset.fields.iter().any(|field| {
@@ -470,7 +509,7 @@ fn layer_file_rows(
             "new":describe(Some(candidate), new.inputs.get(key))?,
         }));
     }
-    Ok(())
+    Ok(same)
 }
 
 pub(crate) fn daemon_review(
@@ -531,6 +570,9 @@ struct OwnerState {
     // inode/file id cannot be recycled to impersonate the reviewed input.
     retained_plan_files: BTreeMap<Digest, Vec<std::fs::File>>,
     pending_settings_card: Option<(Digest, u64)>,
+    /// The attempt of each project's card. They are out beside the one card for
+    /// personal and workspace files and beside a person's own approval.
+    project_cards: BTreeMap<Digest, u64>,
     open_settings_approval: Option<(Digest, u64, bool)>,
     /// What was read for the plan that turns Settings protection on without a
     /// question, just before its approval is published.
@@ -541,7 +583,8 @@ struct OwnerState {
     latest_explicit_settings_request: u64,
     pending_settings_card_reason: Option<String>,
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
-    last_settings_decline: Option<(Digest, u64)>,
+    /// The last cards that a person said no to, with their attempts' owners.
+    settings_declines: VecDeque<(Digest, u64)>,
     expired_plans: VecDeque<Digest>,
     // A declaration carries its module's whole schema, and the polls take one
     // for each project they look at, so they share it.
@@ -1292,12 +1335,13 @@ mod runtime_capture;
 #[path = "runtime_fleet.rs"]
 mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
-pub(crate) use pending_settings::EditNoteAnswer;
+pub(crate) use pending_settings::{DeclinedCard, EditNoteAnswer};
 #[cfg(test)]
 pub(crate) use project_carry::ProjectCarryTest;
 pub(crate) use project_carry::{
     reasons as carry_reasons, CarryLook, CarryReport, NotedFiles, ProjectFile,
 };
+pub(crate) use project_settings_files::ProjectCardFiles;
 pub(crate) use runtime_capture::CaptureApply;
 pub(crate) use settings_observation::{
     ChangeTimes, SettingsCardResult, SettingsEvent, SettingsFiles, SettingsHistory,
@@ -1488,13 +1532,14 @@ impl RuntimeOwner {
                 anchor_retry: super::anchor_retry::AnchorRetry::default(),
                 retained_plan_files: BTreeMap::new(),
                 pending_settings_card: None,
+                project_cards: BTreeMap::new(),
                 open_settings_approval: None,
                 standard_evidence: None,
                 take_over: BTreeMap::new(),
                 latest_explicit_settings_request: 0,
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
-                last_settings_decline: None,
+                settings_declines: VecDeque::new(),
                 expired_plans: VecDeque::new(),
                 declarations: HashMap::new(),
                 live_project_schemas: HashMap::new(),
@@ -1560,6 +1605,8 @@ impl RuntimeOwner {
             mark_publisher: std::sync::OnceLock::new(),
             refused_program_watch: Default::default(),
             edit_notes: Mutex::default(),
+            project_changes: Mutex::default(),
+            settings_places_freed: Default::default(),
             newest_list_ms: Default::default(),
             origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
@@ -2692,8 +2739,10 @@ impl RuntimeOwner {
                         let crate::config_store::ProjectFileLayer::Workspace { workspace_id } =
                             &target.layer
                         else {
-                            // This summary is for a card. No card shows files of projects: they are
-                            // only in the plan right after protection went on, which asks nobody.
+                            // This summary is for the card for personal and workspace files.
+                            // Files of projects are in the plan right after protection went on,
+                            // which asks nobody, and on their project's own card, which gets its
+                            // summary when it's filed.
                             continue;
                         };
                         let path = target.path().expect("captured workspace path");
@@ -2829,6 +2878,7 @@ impl RuntimeOwner {
             .zip(delivery.daemon.as_ref())
             .is_some_and(|(old, new)| old.bytes.is_some() && old.bytes == new.bytes);
         let of_files = prepared.edits.is_none() && prepared.kind == PlanKind::Change;
+        let mut only_saved_again = BTreeSet::new();
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2843,7 +2893,7 @@ impl RuntimeOwner {
             |old, new| {
                 let mut changeset = review(old, new)?;
                 changeset.fields.extend(daemon_fields);
-                layer_file_rows(
+                only_saved_again = layer_file_rows(
                     &mut changeset,
                     old,
                     new,
@@ -2879,6 +2929,11 @@ impl RuntimeOwner {
             gate.expire_plan(&view.digest);
             view.nothing_to_approve = true;
             return Ok(view);
+        }
+        // Such a file is no part of what the person is asked about. The approval
+        // takes its new fingerprint along, so that it looks changed only once.
+        if let Some(plan) = gate.plans.get_mut(&view.digest) {
+            plan.changed.retain(|key| !only_saved_again.contains(key));
         }
         view.programs = programs.approved;
         view.program_changes = programs.changes;
@@ -3467,7 +3522,7 @@ impl RuntimeOwner {
             if unstamp {
                 state.pending_settings_card_reason = None;
                 state.settings_review_errors.clear();
-                state.last_settings_decline = None;
+                state.settings_declines.clear();
                 state.stamp_channel_cutover = false;
                 state.take_over.clear();
                 state.reconciled_entries.clear();
@@ -3663,7 +3718,7 @@ impl RuntimeOwner {
         if let Ok(body) = state.store.body() {
             if body.stamped {
                 for (module, rereview) in
-                    super::reviewed_build::pending(body, &declared).unwrap_or_default()
+                    super::reviewed_build::shown(body, &declared).unwrap_or_default()
                 {
                     status.warnings.push(match rereview {
                         super::reviewed_build::Rereview::WaitingForProgram => format!(

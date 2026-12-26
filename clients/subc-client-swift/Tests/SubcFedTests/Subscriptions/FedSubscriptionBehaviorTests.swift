@@ -272,6 +272,20 @@ final class FedSubscriptionBehaviorTests: XCTestCase {
         await h.client.disconnect()
     }
 
+    /// An ending session cancels its own reads and writes, and one of them can be
+    /// noticed before the reason why it ended.
+    func testASessionThatEndsByItsOwnCancelledReadCountsAsLostAndReconnects() async throws {
+        let h = try await SubscriptionHarness.ready()
+        let (watch, _) = try await h.open()
+        await h.transport.failInbound(FedFailure.cancelled)
+        await assertLost(.disconnected) { try await watch.end() }
+        try await eventually {
+            if case .reconnectWaiting(_, let failure) = await h.client.state { return failure == .disconnected }
+            return false
+        }
+        await h.client.disconnect()
+    }
+
     func testUnsupportedAndNonWatchRefusalsWriteNothingAndUnaryStillWorks() async throws {
         for features in [Set(["mgmt-v1"]), Set(["subscribe-v1"])] {
             let h = try await SubscriptionHarness.ready(features: features)

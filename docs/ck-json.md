@@ -1037,7 +1037,7 @@ older `ck` without the stream.
 | `start` | `mode` (`install`, `remove`, `upgrade` for [an update](#updates), or `operator_prompt` for [that part alone](#only-what-an-administrator-has-to-allow)), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code (a `limited` `operator_prompt` can have one, too, as described below): `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
-| `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the recommended choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
+| `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the preselected choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
@@ -1050,7 +1050,7 @@ older `ck` without the stream.
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
-`search_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
+`search_models`, `speech_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
 opt-in `every_setting` diagnostics, the stream's texts are written for a person
@@ -1060,6 +1060,13 @@ needs a password sends the person to a terminal, because the stream never takes
 that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
+
+When Setup offers both `search_models` and `speech_models`, it asks about search
+first and waits for both answers before starting either download. In
+`speech_models`, `Not now` is the last choice, is preselected, and is the answer
+if nobody answers. A chosen speech model downloads in the background after any
+search downloads. See the `full-install` recording in the
+[sample set](../vectors/ck-setup-stream-v1/README.md).
 
 Each `safety_level` choice also has `recommended` (whether Balanced is the
 recommended level), `now` (`"current"` for an exact match, `"closest"` for the
@@ -1915,8 +1922,8 @@ and for the other states. `app_placement` is absent if there is none.
 
 `apply` is the newest run of `ck upgrade`, whoever started it, and absent if there
 is none. Look at `result` and `reason` first: `state` is `failed` also when the
-person said no (`result: "nothing_changed"`, `reason: "not_approved"`,
-`error: null`). `result` has the values of the stream's last line and is null
+person said no or closed `ck` at its question in a terminal (`result:
+"nothing_changed"`, `reason: "not_approved"`, `error: null`). `result` has the values of the stream's last line and is null
 while the run goes on and when it was interrupted. `reason` is `up_to_date`,
 `not_approved`, `app_needs_newer_system` or null. `error` is the run's last `error` line, with `recovered`
 where that has it. `ck` asks the service for a fresh check at the start and at the

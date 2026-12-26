@@ -130,7 +130,7 @@ impl ControlHandler {
         connection: ConnectionId,
         deadline: Option<Instant>,
         request: &subc_protocol::consent::ConsentRequest,
-        automatic: Option<&tokio::sync::mpsc::UnboundedSender<pending_settings::CardFeedback>>,
+        automatic: Option<&tokio::sync::mpsc::UnboundedSender<one_card::CardFeedback>>,
     ) -> std::result::Result<ApprovalReply, GateError> {
         let unavailable = || {
             GateError::new(
@@ -216,7 +216,7 @@ impl ControlHandler {
                     .await
                     .map_err(|_| unavailable())?;
                 if let Some((feedback, cancel)) = automatic.zip(card.cancel()) {
-                    let _ = feedback.send(pending_settings::CardFeedback::Sent(SentCard {
+                    let _ = feedback.send(one_card::CardFeedback::Sent(SentCard {
                         connection,
                         sink: card.sink.clone(),
                         cancel,
@@ -230,7 +230,7 @@ impl ControlHandler {
                     }
                     ModuleControlRpcOutcome::Rejected(error) => {
                         if let Some(feedback) = automatic {
-                            let _ = feedback.send(pending_settings::CardFeedback::Refused);
+                            let _ = feedback.send(one_card::CardFeedback::Refused);
                         }
                         match error.code.as_str() {
                             error_codes::APPROVAL_SURFACE_UNAVAILABLE => return Err(unavailable()),

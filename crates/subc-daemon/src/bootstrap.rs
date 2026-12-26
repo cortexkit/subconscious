@@ -2188,6 +2188,9 @@ async fn serve_bound_daemon(
     let _pending_settings_task = control
         .spawn_pending_settings_worker()
         .map(AbortOnDrop::new);
+    let _project_settings_task = control
+        .spawn_project_settings_worker()
+        .map(AbortOnDrop::new);
     control.spawn_resource_sampler();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(runtime) = &upgrade_runtime {

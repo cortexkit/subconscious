@@ -129,6 +129,26 @@ fn roster(entries: &[(&str, Health)]) -> Option<Roster> {
     )
 }
 
+/// The person can take minutes to answer the question of an undo.
+#[test]
+fn what_the_service_sees_while_an_undo_asks_changes_nothing_for_it() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &["a"]);
+    let asked = f.windows.undo_candidates().unwrap().remove(0);
+    let not_ready = || {
+        let mut sample = roster(&[("a", Health::Healthy)]).unwrap();
+        sample.get_mut("a").unwrap().ready = Some(false);
+        Some(sample)
+    };
+    f.watch(START + LOOK, START + 4 * LOOK, not_ready);
+    let meta = f.meta(&id);
+    assert!(meta.seen_running_ms > 0 && meta.newly_not_ready.contains("a"));
+    let now = |f: &Fixture| f.windows.undo_candidates().unwrap().remove(0);
+    asked.require_same(Some(&now(&f))).unwrap();
+    f.change(&id, |meta| meta.modules.push("b".into()));
+    assert!(asked.require_same(Some(&now(&f))).is_err());
+}
+
 #[test]
 fn newly_not_ready_preserves_undo_past_a_healthy_day_and_a_week() {
     for down_before in [None, Some(Default::default())] {

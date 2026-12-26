@@ -186,11 +186,7 @@ pub(crate) fn main() {
     // Before the runtime: only a single thread may change environment variables.
     subc_transport::ServiceHomes::take_over();
     setup::proxy::take_over_setting();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("start the runtime")
-        .block_on(run_program());
+    ck_startup::run_to_its_end(run_program);
 }
 
 async fn run_program() {

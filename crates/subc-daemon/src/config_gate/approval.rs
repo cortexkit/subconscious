@@ -440,6 +440,17 @@ impl PendingPlan {
 }
 
 impl ConfigGate {
+    /// How many approvals somebody asked for. The service's own cards wait for
+    /// days and must not keep anybody from the next one.
+    fn asked_for(&self) -> usize {
+        self.attempts
+            .values()
+            .filter(|attempt| {
+                !matches!(&attempt.surface, Surface::Phone { request, .. } if request.waits)
+            })
+            .count()
+    }
+
     pub(crate) fn has_open_approval(&self, digest: &Digest) -> bool {
         self.attempts
             .values()
@@ -531,7 +542,7 @@ impl ConfigGate {
         if !facts.owner_uid {
             return Err(unavailable());
         }
-        if self.attempts.len() >= 4 {
+        if self.asked_for() >= 4 {
             return Err(GateError::new("config_busy", "approval queue is full"));
         }
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
@@ -697,6 +708,9 @@ impl ConfigGate {
                     }
                 })?;
             let mut request = Box::new(super::plan_texts::consent_request(&plan.view)?);
+            if plan.project_card.is_some() {
+                super::plan_texts::say_what_the_answers_do(&mut request);
+            }
             // A program that applies its own plan waits for the answer, so only
             // the service's own cards have no end.
             request.waits = facts.caller.is_daemon_settings() && phone.keeps_cards;
@@ -748,7 +762,7 @@ impl ConfigGate {
             ));
         }
         Self::fresh(plan, store, current)?;
-        if self.attempts.len() >= 4 {
+        if self.asked_for() >= 4 {
             return Err(GateError::new("config_busy", "approval queue is full"));
         }
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;

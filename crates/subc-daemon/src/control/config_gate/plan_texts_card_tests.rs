@@ -41,10 +41,11 @@ async fn plan_texts_of_a_waiting_change_go_on_the_card_in_the_plans_order() {
                 .request_pending_settings_approval(
                     owner,
                     digest,
-                    super::super::pending_settings::AutomaticSettingsAttempt {
+                    super::super::one_card::AutomaticSettingsAttempt {
                         token,
                         feedback: None,
                         replaces: None,
+                        of_a_project: false,
                     },
                 )
                 .await

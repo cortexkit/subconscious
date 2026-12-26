@@ -27,6 +27,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
 /// A module's settings file in the folder of a project or workspace.
 pub(crate) type ProjectFile = (String, PathBuf);
+/// By module, files and what each has to hold to be taken.
+pub(super) type WantedFiles = BTreeMap<String, BTreeMap<PathBuf, Option<Digest>>>;
 
 pub(crate) mod reasons {
     pub(crate) const CHANGED: &str = "changed_since_switch";
@@ -203,7 +205,7 @@ impl RuntimeOwner {
                 let body = state.store.body()?;
                 let approved = crate::config_gate::GateSnapshot::from_store(&body.approved)?;
                 let mut look = CarryLook::default();
-                let mut wanted = BTreeMap::<String, BTreeSet<PathBuf>>::new();
+                let mut wanted = WantedFiles::new();
                 for (file, then) in &looked.files {
                     let (module, path) = file;
                     let counts = approved
@@ -231,7 +233,7 @@ impl RuntimeOwner {
                         wanted
                             .entry(module.clone())
                             .or_default()
-                            .insert(path.clone());
+                            .insert(path.clone(), then.digest.clone());
                     }
                 }
                 Ok(Some((body.base_revision, look, wanted)))
@@ -252,7 +254,7 @@ impl RuntimeOwner {
             Ok((_, revisions)) => revisions,
             Err(error) => {
                 for (module, paths) in wanted {
-                    for path in paths {
+                    for path in paths.into_keys() {
                         look.out.insert((module.clone(), path), error.code.clone());
                     }
                 }
@@ -269,75 +271,89 @@ impl RuntimeOwner {
             if body.base_revision != base {
                 return Err(GateError::stale());
             }
-            // Every other input stays as it is approved, whatever is on disk.
-            let nobody = BTreeSet::new();
-            let (candidate, ..) = owner.capture_settings_users(&state, Some(&nobody), None)?;
-            let approved = crate::config_gate::GateSnapshot::from_store(&body.approved)?;
-            let mut plan = CapturePlan::default();
-            for (module, paths) in wanted {
-                let Some(revision) = revisions.get(&module) else {
-                    return Err(capture_plan::changed());
-                };
-                let Some(captured) = candidate.modules.get(&module) else {
-                    for path in paths {
-                        let file = (module.clone(), path);
-                        look.out.insert(file, reasons::UNDECLARED.into());
-                    }
-                    continue;
-                };
-                let digests = revision.layer_digests();
-                let mut unregistered = paths.clone();
-                for project in &revision.projects {
-                    for root in project.roots() {
-                        unregistered.remove(&layer_path(&root.path, &module));
-                    }
-                }
-                let mut takes = BTreeSet::new();
-                for path in paths {
-                    let file = (module.clone(), path);
-                    let code = match digests.get(&file.1) {
-                        Some(now) if *now == noted.files[&file].digest => {
-                            takes.insert(file.1);
-                            continue;
-                        }
-                        Some(_) => reasons::CHANGED,
-                        None if unregistered.contains(&file.1) => reasons::NOT_REGISTERED,
-                        None => reasons::UNREADABLE,
-                    };
-                    look.out.insert(file, code.into());
-                }
-                let files = ModuleFiles {
-                    body,
-                    approved: &approved,
-                    captured,
-                    revision,
-                };
-                take_module(&files, takes, &mut plan, &mut look);
-            }
-            if plan.files.is_empty() {
-                return Ok(Some(look));
-            }
-            for file in &plan.files {
-                let target = file.target();
-                let path = target.path().ok_or_else(capture_plan::changed)?;
-                let own = matches!(target.layer, ProjectFileLayer::Project { .. });
-                look.takes.insert((target.module.clone(), path), own);
-            }
-            for (tuple, review) in &plan.reviews {
-                for path in review
-                    .approval
-                    .view
-                    .layers
-                    .iter()
-                    .filter_map(|layer| layer.path.as_ref())
-                {
-                    look.modules.insert(path.into(), tuple.module.clone());
-                }
-            }
-            look.plan = Some(owner.plan_of_files(body, candidate, nobody, plan)?);
+            owner.plan_wanted_files(&state, revisions, wanted, &mut look)?;
             Ok(Some(look))
         })
         .await
+    }
+
+    /// Plan what of `wanted` can be taken, and say in `look` what stays out.
+    /// Every file is taken only with the contents that are named for it.
+    pub(super) fn plan_wanted_files(
+        &self,
+        state: &OwnerState,
+        revisions: BTreeMap<String, RegistryRevision>,
+        wanted: WantedFiles,
+        look: &mut CarryLook,
+    ) -> Result<()> {
+        let body = state.store.loaded_admission_state().1;
+        // Every other input stays as it is approved, whatever is on disk.
+        let nobody = BTreeSet::new();
+        let (candidate, ..) = self.capture_settings_users(state, Some(&nobody), None)?;
+        let approved = crate::config_gate::GateSnapshot::from_store(&body.approved)?;
+        let mut plan = CapturePlan::default();
+        for (module, paths) in wanted {
+            let Some(revision) = revisions.get(&module) else {
+                return Err(capture_plan::changed());
+            };
+            let Some(captured) = candidate.modules.get(&module) else {
+                for path in paths.into_keys() {
+                    let file = (module.clone(), path);
+                    look.out.insert(file, reasons::UNDECLARED.into());
+                }
+                continue;
+            };
+            let digests = revision.layer_digests();
+            let mut unregistered: BTreeSet<_> = paths.keys().cloned().collect();
+            for project in &revision.projects {
+                for root in project.roots() {
+                    unregistered.remove(&layer_path(&root.path, &module));
+                }
+            }
+            let mut takes = BTreeSet::new();
+            for (path, then) in paths {
+                let file = (module.clone(), path);
+                let code = match digests.get(&file.1) {
+                    Some(now) if *now == then => {
+                        takes.insert(file.1);
+                        continue;
+                    }
+                    Some(_) => reasons::CHANGED,
+                    None if unregistered.contains(&file.1) => reasons::NOT_REGISTERED,
+                    None => reasons::UNREADABLE,
+                };
+                look.out.insert(file, code.into());
+            }
+            let files = ModuleFiles {
+                body,
+                approved: &approved,
+                captured,
+                revision,
+            };
+            take_module(&files, takes, &mut plan, look);
+        }
+        if plan.files.is_empty() {
+            return Ok(());
+        }
+        for file in &plan.files {
+            let target = file.target();
+            let path = target.path().ok_or_else(capture_plan::changed)?;
+            let own = matches!(target.layer, ProjectFileLayer::Project { .. });
+            look.takes.insert((target.module.clone(), path), own);
+        }
+        for (tuple, review) in &plan.reviews {
+            for path in review
+                .approval
+                .view
+                .layers
+                .iter()
+                .filter_map(|layer| layer.path.as_ref())
+            {
+                look.modules.insert(path.into(), tuple.module.clone());
+            }
+        }
+        look.plan = Some(self.plan_of_files(body, candidate, nobody, plan)?);
+        Ok(())
     }
 
     /// Reserve the approval of a carry's plan. It is the one that turned

@@ -15,9 +15,13 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     let view: ConfigPlanView = serde_json::from_value(reply.get("view")?.clone()).ok()?;
     let changes = &view.plan.changeset;
     // A plan with programs, with `subc.jsonc` or with anything that this doesn't
-    // say in words is shown whole.
+    // say in words is shown whole. After an update, a plan also notes that the new
+    // versions looked at the settings already approved. That changes nothing.
     if changes.fields.is_empty()
-        || !changes.policy_changes.is_empty()
+        || changes
+            .policy_changes
+            .iter()
+            .any(|row| row["path"] != "reviewed_program")
         || !changes.launch_manifests.is_empty()
         || !changes.apply_plan["review"].is_null()
         || changes.apply_plan["operation"] != "change"
@@ -138,6 +142,16 @@ mod tests {
             text(&reply).unwrap(),
             format!("Your approval would change this:\n  a, {file}\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert.\nEvery detail: ck config plan --json\n")
         );
+    }
+
+    /// Right after an update, which is when `ck config status` sends people here.
+    #[test]
+    fn a_plan_that_also_notes_updated_programs_is_said_in_words() {
+        let mut reply = recorded("project-plan-capture.json");
+        let before = text(&reply).unwrap();
+        reply["view"]["plan"]["changeset"]["policy_changes"] = json!([{"module_id": "aft",
+            "path": "reviewed_program", "old": "sha256:01", "new": "sha256:02", "reason": "again"}]);
+        assert_eq!(text(&reply), Some(before));
     }
 
     #[test]

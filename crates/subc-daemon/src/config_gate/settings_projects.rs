@@ -493,13 +493,17 @@ impl LayerDigest {
         }
     }
 
+    pub(in crate::config_gate::runtime) fn raw(&self) -> &Digest {
+        &self.raw
+    }
+
     /// No file is the same as a file without any setting.
-    fn of(bytes: Option<&[u8]>) -> Self {
+    pub(in crate::config_gate::runtime) fn of(bytes: Option<&[u8]>) -> Self {
         Self::new(bytes.unwrap_or(b"{}"))
     }
 
     /// Whether both have the same settings, whatever their layout and remarks.
-    fn says_the_same(&self, other: &Self) -> bool {
+    pub(in crate::config_gate::runtime) fn says_the_same(&self, other: &Self) -> bool {
         self.raw == other.raw || (self.parsed.is_some() && self.parsed == other.parsed)
     }
 }

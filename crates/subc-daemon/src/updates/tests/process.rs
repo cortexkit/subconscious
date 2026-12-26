@@ -663,6 +663,78 @@ async fn a_placement_right_after_a_check_is_visible_at_once_without_another_chec
     checks.shutdown().await;
 }
 
+/// The last check listed what the update has installed since. Without a new check
+/// the app would go on offering it for up to a minute.
+#[tokio::test(start_paused = true)]
+async fn an_update_that_ended_after_the_last_check_is_followed_by_one_check_at_once() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let install = fixture.root.join("install");
+    fixture.updates.read_app_records_in(install.clone());
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    let (ctx, _rx) = control_connection(1);
+    let mut report = future_report(false);
+    report["checked_at_ms"] = json!(1_000);
+    report["app"] = json!({"installed": "0.1.0", "staged": null, "restart_needed": false});
+    fixture.source(&report);
+    fixture.ck(r#"/bin/cat "$home/source""#);
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    next(&mut watch).await;
+    assert_eq!(fixture.starts(), 1);
+
+    let run = |id: &str, ended_ms: u64| {
+        let file = update_runs::file(&install, id);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let lines = [
+            json!({"type": "start", "at_ms": 900, "plan_digest": "ab", "run_id": id}),
+            json!({"type": "end", "at_ms": ended_ms, "exit_code": 0,
+                "upgrade": {"app": null, "result": "updated", "undo": null}}),
+        ];
+        fs::write(file, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+    };
+
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+
+    // The last check saw what this update left behind.
+    run("20261226T183000Z-0001", 1_000);
+    let reply = wire_refresh(&handler, &ctx).await;
+    assert_eq!(reply.refresh, Some(UpdatesRefresh::Throttled));
+    assert_eq!(
+        next(&mut watch).await.apply.as_ref().unwrap()["state"],
+        "succeeded"
+    );
+    settle().await;
+    assert_eq!(fixture.starts(), 1);
+
+    // This one ended after it. No time passes until the next check ends.
+    run("20261226T183400Z-0002", 1_001);
+    let reply = wire_refresh(&handler, &ctx).await;
+    assert_eq!(reply.refresh, Some(UpdatesRefresh::Throttled));
+    let recorded = next(&mut watch).await;
+    assert_eq!(recorded.apply.as_ref().unwrap()["finished_at_ms"], 1_001);
+    assert!(next(&mut watch).await.refreshing);
+    assert!(!next(&mut watch).await.refreshing);
+    assert_eq!(fixture.starts(), 2);
+
+    // By that check's clock the update still ended later. It gets no second one.
+    wire_refresh(&handler, &ctx).await;
+    settle().await;
+    assert_eq!(fixture.starts(), 2);
+    // A clean-up would stand in the way of an undo of that update.
+    assert_eq!(fixture.clean_ups(), 1);
+    checks.shutdown().await;
+}
+
+/// Let the service act on everything it was asked, without the paused clock moving.
+/// It reads files on other threads, so that takes real time.
+async fn settle() {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(400) {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_diagnostic_rename_failure_does_not_hide_the_new_report() {
     let _time = ManualTime::new();

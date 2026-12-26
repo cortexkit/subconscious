@@ -212,6 +212,15 @@ and immutable baseline. No module process is started.
   `service_file_authors` alone. The request for a phone card has no names then.
   Regenerate the samples of this and the three points before with
   `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 plan_authors`.
+- `project-settings-card.request.json`: the whole `consent/v1` request for the card of a
+  project whose own settings file an agent changed, as a surface gets it that keeps cards.
+  `answers` and `note` say in words what the two answers do. The answers are
+  `project-settings-card.approved.reply.json` and
+  `project-settings-card.declined.reply.json`. After `declined` the service writes nothing
+  into the project. `project-settings-card.withdrawal.json` is the `CANCEL` frame that
+  takes the card away: it has no body, and its `correlation` is that of the request's frame
+  (12 is an example). Regenerate them with
+  `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 project_card_samples`.
 - `plan-edit-new-sessions.json`: a user edit with a `new_sessions` field and a
   `live` module transition that waits for neither a next start nor a daemon restart.
 - `plan-edit-titled-values.json`: set `/flow_install/self` to `"allow"`, recording

@@ -582,6 +582,62 @@ fn config_wire_consent_waits_v1_samples_are_the_real_bodies() {
 }
 
 #[test]
+fn config_wire_consent_answers_in_words_count_only_as_the_contract_says() {
+    use subc_protocol::consent::{ConsentAnswer, ANSWER_APPROVE, ANSWER_DECLINE};
+    let plain = consent_request();
+    let wire = serde_json::to_value(&plain).unwrap();
+    assert!(wire.get("answers").is_none() && wire.get("note").is_none());
+    assert_eq!(plain.answer_words(), None);
+
+    let mut request = plain.clone();
+    // The position says nothing.
+    request.answers = vec![
+        ConsentAnswer::new(ANSWER_DECLINE, "Keep the approved ones"),
+        ConsentAnswer::new(ANSWER_APPROVE, "é".repeat(40)),
+    ];
+    request.note = Some("n".repeat(240));
+    assert!(request.is_consistent(), "outside the digest");
+    let words = request.answer_words().unwrap();
+    assert_eq!(words.decline, "Keep the approved ones");
+    assert_eq!(words.approve.chars().count(), 40);
+    assert_eq!(words.note.len(), 240);
+
+    type Change = fn(&mut ConsentRequest);
+    let wrong: [(&str, Change); 9] = [
+        ("no sentence", |request| request.note = None),
+        ("a long sentence", |request| {
+            request.note = Some("n".repeat(241));
+        }),
+        ("an empty sentence", |request| {
+            request.note = Some(" ".into())
+        }),
+        ("one answer", |request| {
+            request.answers.pop();
+        }),
+        ("another id", |request| {
+            request.answers[0].id = "later".into()
+        }),
+        ("the same id twice", |request| {
+            request.answers[0].id = ANSWER_APPROVE.into();
+        }),
+        ("a third answer", |request| {
+            request.answers.push(ConsentAnswer::new("later", "Later"));
+        }),
+        ("a long label", |request| {
+            request.answers[0].label = "l".repeat(41);
+        }),
+        ("two lines", |request| {
+            request.answers[0].label = "Keep\nthem".into();
+        }),
+    ];
+    for (what, change) in wrong {
+        let mut wrong = request.clone();
+        change(&mut wrong);
+        assert_eq!(wrong.answer_words(), None, "{what}");
+    }
+}
+
+#[test]
 fn config_wire_consent_v1_request_binding_must_describe_its_plan() {
     let request = consent_request();
     assert!(request.is_consistent());

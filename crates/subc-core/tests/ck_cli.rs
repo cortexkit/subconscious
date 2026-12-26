@@ -977,6 +977,10 @@ async fn doctor_warns_about_a_running_module_the_daemon_does_not_recognize() {
         )],
     );
     let rig = DoctorRig::new();
+    // Before the service has its first release list, doctor says nothing about it.
+    let lists = rig.root.join("data/cortexkit/release-index");
+    let list = cortexkit_release_index::kept::stage_generation(&lists, b"{}", "signature").unwrap();
+    std::os::unix::fs::symlink(list, cortexkit_release_index::kept::current_path(&lists)).unwrap();
     let connection = daemon.connection();
     let warning = || async {
         let mut command = rig.command();

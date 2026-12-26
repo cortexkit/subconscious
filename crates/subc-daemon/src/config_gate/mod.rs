@@ -19,6 +19,7 @@ mod left_out;
 mod plan_authors;
 mod plan_texts;
 pub(crate) mod program;
+mod project_changes;
 pub mod project_layers;
 pub mod project_registry;
 mod proxy_change;
@@ -27,7 +28,7 @@ mod refusal_rule;
 mod restore;
 pub(crate) mod review;
 mod reviewed_build;
-mod root_io;
+pub(crate) mod root_io;
 pub mod runtime;
 mod safety_asked;
 mod safety_texts;
@@ -381,6 +382,8 @@ impl PlanKind {
 
 struct PendingPlan {
     settings_attempt_owner: Option<u64>,
+    /// The project whose card this plan is for. A "no" to it leaves the files.
+    project_card: Option<String>,
     kept_after_refused_decline: bool,
     decline_accepted: bool,
     restoring: bool,
@@ -981,6 +984,7 @@ impl ConfigGate {
             view.digest.clone(),
             PendingPlan {
                 settings_attempt_owner: None,
+                project_card: None,
                 kept_after_refused_decline: false,
                 decline_accepted: false,
                 restoring: false,

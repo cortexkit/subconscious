@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, io::Read, path::Path};
 
+use cortexkit_release_index::kept::{self, ReadError, SettledError};
 use serde_json::{json, Value};
 use subc_control::{CatalogEntry, CatalogOrigin, CatalogState, SupervisorEntry};
 
@@ -57,6 +58,18 @@ pub(super) fn unrecognized<'a>(
 pub(super) fn developer_computer(host: &dyn DoctorHost) -> bool {
     host.data_directory()
         .is_ok_and(|data| data.join("run/dev-origin").is_dir())
+}
+
+/// Whether the service still waits for its first list of our releases, as right
+/// after an update from a version that kept none. Until it has one, it can't
+/// recognise any program, so that says nothing about the programs.
+pub(super) fn awaits_first_list(host: &dyn DoctorHost) -> bool {
+    host.data_directory().is_ok_and(|data| {
+        matches!(
+            kept::current_generation(&data.join("release-index")),
+            Err(ReadError::Settled(SettledError::CurrentAbsent))
+        )
+    })
 }
 
 /// What is on disk for one module, for the finding's evidence only.

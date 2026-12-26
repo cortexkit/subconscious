@@ -30,7 +30,7 @@ pub(super) struct LiveProgramBinding {
     /// A check read the bytes that this process runs, whatever the service
     /// remembered about them. Only after that may a later check of the same
     /// process use a remembered checksum.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     read_in_process: AtomicBool,
     #[cfg(all(test, unix))]
     content_probe: Mutex<Option<ContentProbe>>,
@@ -73,7 +73,7 @@ impl LiveProgramBinding {
             owner,
             base,
             refused: AtomicBool::new(false),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             read_in_process: AtomicBool::new(false),
             #[cfg(all(test, unix))]
             content_probe: Mutex::new(None),
@@ -188,10 +188,20 @@ impl LiveProgramBinding {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        self.check_current(&launch)?;
+        #[cfg(windows)]
+        {
+            // A module signs in for each of its connections, and its program can
+            // have hundreds of megabytes. Reading them each time kept a slow
+            // computer busy for minutes after a start.
+            let again = self.read_in_process.load(Ordering::Acquire);
+            self.check_current(&launch, again)?;
+            self.read_in_process.store(true, Ordering::Release);
+        }
         #[cfg(not(any(target_os = "linux", windows)))]
-        launch.check_files(true)?;
+        {
+            self.check_current(&launch)?;
+            launch.check_files(true)?;
+        }
         Ok(())
     }
     #[cfg(windows)]
@@ -217,7 +227,7 @@ impl LiveProgramBinding {
     fn check_current(
         &self,
         launch: &ProgramLaunch,
-        #[cfg(target_os = "linux")] again: bool,
+        #[cfg(any(target_os = "linux", windows))] again: bool,
     ) -> Result<(), GateError> {
         #[cfg(all(test, unix))]
         if let Some(probe) = self.content_probe.lock().unwrap().clone() {
@@ -312,7 +322,11 @@ impl LiveProgramBinding {
         {
             let _ = before;
             let _ = launch.executable_value()?;
-            launch.check_files(false)?;
+            if again {
+                launch.check_files_again()?;
+            } else {
+                launch.check_files(false)?;
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {

@@ -1,0 +1,26 @@
+{
+  "base_revision": 5,
+  "decision": "declined",
+  "input_vector": {
+    "inputs": {
+      "module:\"a\"": {
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "present"
+      },
+      "project_tuple:[\"a\",\"A\"]": {
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "present"
+      },
+      "settings-files": {
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "present"
+      },
+      "subc.jsonc": {
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "state": "present"
+      }
+    }
+  },
+  "plan_digest": "sha256:1f3ffa2c2eec71f3b88271e950b72f6d1519643971661b83338c99ab601999af",
+  "protocol": "consent/v1"
+}

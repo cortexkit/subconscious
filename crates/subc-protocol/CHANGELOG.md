@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.17
+
+- `ConsentRequest` has the optional members `answers` (`ConsentAnswer`, with the ids `ANSWER_APPROVE` and `ANSWER_DECLINE`) and `note`: what a card's two answers do, in words, where the words that the app usually puts on the buttons would mislead. Read them with `answer_words`, which returns nothing unless both are as the contract says. The card's digest doesn't cover these two members, the replies stay the same, and older readers ignore them.
+
 ## 0.40.16
 
 - `FleetRecordState` reads a state that it doesn't know as `Unknown`, so one new word no longer makes a whole `config.fleet_deliver` reply unreadable. Treat such a record as unanswered.

@@ -118,6 +118,9 @@ mod tests {
 
         // It has placed the version, before or after it cleaned up.
         installed(&root, "1.3.0", "ab");
+        // Dropping the file isn't enough to free the lock: a child process that another
+        // test is just starting has a copy of the open file until it runs its own program.
+        lock.unlock().unwrap();
         drop(lock);
         assert_eq!(remove(), Ok(Removal::AlreadyInstalled));
         assert!(find(&root).is_some());

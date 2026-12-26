@@ -29,7 +29,7 @@ pub(crate) enum CancelApprovalRequest {
 }
 
 impl ApprovalRequest {
-    pub(super) fn for_attempt(attempt: u64) -> Arc<Self> {
+    pub(crate) fn for_attempt(attempt: u64) -> Arc<Self> {
         Arc::new(Self {
             attempt: AtomicU64::new(attempt),
             ..Self::default()

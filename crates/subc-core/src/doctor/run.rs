@@ -1050,6 +1050,9 @@ fn unrecognized_modules(
         .map(|entry| entry.module_id.clone())
         .collect::<Vec<_>>();
     let developer = placement_checks::developer_computer(host.as_ref());
+    if !developer && placement_checks::awaits_first_list(host.as_ref()) {
+        return Vec::new();
+    }
     // Hashing large programs can be slow. The findings don't depend on the
     // hashes, so a late or failed read leaves them out of the evidence.
     let facts = match launch(Instant::now() + limits.local, move || {

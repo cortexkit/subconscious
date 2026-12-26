@@ -12,18 +12,18 @@ const OWN: &str = "daemon.jsonc";
 /// which it asks a device again. A card that hasn't come by then never comes.
 /// The time is simulated, but the worker reads the files every two seconds of
 /// it, so a longer wait makes the tests slow.
-const NOTHING_COMES: Duration = Duration::from_secs(660);
+pub(super) const NOTHING_COMES: Duration = Duration::from_secs(660);
 /// The service forgets a plan that nobody used for an hour.
 const LONGER_THAN_AN_UNUSED_PLAN: Duration = Duration::from_secs(62 * 60);
 
-fn limit() -> serde_json::Value {
+pub(super) fn limit() -> serde_json::Value {
     json!({
         "limit":{"type":"integer","description":"Limit","default":1},
         "other":{"type":"integer","description":"Other","default":1}
     })
 }
 
-fn register_surface(fixture: &Fixture, ops: &[&str]) {
+pub(super) fn register_surface(fixture: &Fixture, ops: &[&str]) {
     let mut manifest =
         subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0").build();
     manifest.ready = Some(true);
@@ -80,7 +80,7 @@ fn read(fixture: &Fixture, name: &str) -> String {
     std::fs::read_to_string(path(fixture, name)).unwrap()
 }
 
-async fn next_frame(fixture: &mut Fixture, limit: Duration) -> Option<Frame> {
+pub(super) async fn next_frame(fixture: &mut Fixture, limit: Duration) -> Option<Frame> {
     let mut outbound = tokio::time::timeout(limit, fixture.frames.recv())
         .await
         .ok()??;
@@ -90,7 +90,7 @@ async fn next_frame(fixture: &mut Fixture, limit: Duration) -> Option<Frame> {
     Some(outbound.frame)
 }
 
-async fn next_card(fixture: &mut Fixture, limit: Duration) -> (u64, ConsentRequest) {
+pub(super) async fn next_card(fixture: &mut Fixture, limit: Duration) -> (u64, ConsentRequest) {
     let frame = next_frame(fixture, limit).await.expect("a card must come");
     assert_eq!(frame.header.ty, FrameType::Request);
     (
@@ -99,7 +99,7 @@ async fn next_card(fixture: &mut Fixture, limit: Duration) -> (u64, ConsentReque
     )
 }
 
-fn modules(card: &ConsentRequest) -> Vec<&str> {
+pub(super) fn modules(card: &ConsentRequest) -> Vec<&str> {
     let mut modules: Vec<_> = card
         .plan
         .changeset
@@ -112,7 +112,12 @@ fn modules(card: &ConsentRequest) -> Vec<&str> {
     modules
 }
 
-fn reply(fixture: &Fixture, corr: u64, card: &ConsentRequest, decision: ConsentDecision) {
+pub(super) fn reply(
+    fixture: &Fixture,
+    corr: u64,
+    card: &ConsentRequest,
+    decision: ConsentDecision,
+) {
     let body = serde_json::to_vec(&ConsentResponse::new(card, decision)).unwrap();
     let frame = Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap();
     // The answer to a request that ended is dropped, not refused.
@@ -134,7 +139,7 @@ async fn stop(fixture: Fixture, worker: tokio::task::JoinHandle<()>) {
     fixture.stop().await;
 }
 
-async fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+pub(super) async fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
     tokio::time::timeout(limit, async {
         let mut poll = tokio::time::interval(Duration::from_millis(500));
         while !done() {

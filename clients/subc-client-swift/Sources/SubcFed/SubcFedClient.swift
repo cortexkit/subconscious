@@ -3011,6 +3011,9 @@ public actor SubcFedClient {
     }
 
     private func handleSessionLoss(_ error: Error, context: String = "receive", session: FedDialedSession? = nil) async {
+        var error = error
+        // The engine closes the transport on the computer's goodbye, so the loops of the session only see a closed transport.
+        if let reason = await session?.engine.accessTakenAway { error = reason }
         if let session, !isCurrentSession(session) {
             guard !isSayingGoodbye(on: session) else { return }
             await session.transport.close()
@@ -3070,7 +3073,11 @@ public actor SubcFedClient {
         dialGeneration &+= 1
         cancelBackgroundWork()
         let generation = dialGeneration
-        let failure: FedFailure = FedPushServiceRefusal.isAccountDeleted(error) ? .accountDeleted : (error as? FedFailure) ?? .disconnected
+        var failure: FedFailure = FedPushServiceRefusal.isAccountDeleted(error) ? .accountDeleted : (error as? FedFailure) ?? .disconnected
+        // The app's own cancelling doesn't come through here. This is a write or
+        // a read that the ending session itself cancelled, seen before the reason
+        // why it ended. For whoever waits, the connection was lost.
+        if failure == .cancelled { failure = .disconnected }
         let canRecover = !explicitlyDisconnected && failure != .suspended && failure != .accountDeleted && !(error is FedStateStoreClosed)
         if failure == .accountDeleted { finishMutationRecovery() }
         if let recovery = automaticRecovery, let lost = lostSession?.engine, recovery.replacement === lost {

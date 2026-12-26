@@ -50,6 +50,12 @@ struct State {
     /// A request came too soon after the last check: check once more when the
     /// minimum time between two checks is over.
     check_again: bool,
+    /// An update ended after the last check, so what that check listed may be
+    /// installed by now. Check without waiting for the minimum time.
+    check_now: bool,
+    /// The newest run of `ck upgrade` that was followed by such a check. Each
+    /// run gets one, so a clock that was set back can't cause check after check.
+    followed_run: Option<String>,
 }
 
 enum Phase {
@@ -95,6 +101,8 @@ impl Updates {
                 subscribers: Vec::new(),
                 read_records: false,
                 check_again: false,
+                check_now: false,
+                followed_run: None,
             }),
             wake: Notify::new(),
             install: OnceLock::new(),
@@ -216,7 +224,9 @@ impl Updates {
             }
             let (next_check, read_records) = {
                 let mut state = self.state.lock().unwrap();
-                let interval = if state.check_again {
+                let interval = if state.check_now {
+                    Duration::ZERO
+                } else if state.check_again {
                     REFRESH_INTERVAL
                 } else {
                     CHECK_INTERVAL
@@ -247,6 +257,8 @@ impl Updates {
 
             // The check may take a while. What `ck` wrote down shows at once.
             self.refresh_records(&mut observations, &report_file).await;
+            // This check comes after every update that those records know.
+            let follows_update = std::mem::take(&mut self.state.lock().unwrap().check_now);
             let Some(result) = run_check(self.ck(), &connection_file, &mut stopped).await else {
                 return;
             };
@@ -265,6 +277,11 @@ impl Updates {
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
             save_report(status, &report_file).await;
+            // Right after an update nothing is old enough to go, and a clean-up
+            // would only stand in the way of `ck upgrade --undo`.
+            if follows_update {
+                continue;
+            }
             // Whatever the check found, and also when it failed.
             if run_clean_up(self.ck(), &mut stopped).await.is_none() {
                 return;
@@ -307,6 +324,11 @@ impl Updates {
             };
             app.staged = waiting.map(|waiting| waiting.staged());
             app.restart_needed = app.staged.is_some();
+            let ended = ended_after(apply.as_ref(), report.checked_at_ms);
+            if ended.is_some() && ended != state.followed_run.as_deref() {
+                state.followed_run = ended.map(str::to_owned);
+                state.check_now = true;
+            }
             report.set_app_placement(placement);
             report.set_apply(apply);
             observations.record(&report);
@@ -318,6 +340,13 @@ impl Updates {
         };
         save_report(status, report_file).await;
     }
+}
+
+/// The run in `apply`, a run's record as `ck` writes it, if it ended after
+/// `checked_at_ms`.
+fn ended_after(apply: Option<&serde_json::Value>, checked_at_ms: u64) -> Option<&str> {
+    let run = apply?;
+    (run["finished_at_ms"].as_u64()? > checked_at_ms).then(|| run["run_id"].as_str())?
 }
 
 async fn save_report(status: Arc<UpdatesStatus>, report_file: &Path) {

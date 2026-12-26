@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "body": {
+        "modules": [
+          {
+            "concurrency": "stateless_parallel",
+            "module_id": "fixture-module",
+            "module_version": "1.0.0",
+            "provides": [
+              "person-wrote/v1",
+              "wake-agent/v1"
+            ],
+            "tools": [
+              {
+                "description": "echoes",
+                "execution_mode": "pure",
+                "name": "stub_echo",
+                "schema": {
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "phone",
+      "peer_class": "phone"
+    },
+    {
+      "body": {
+        "modules": [
+          {
+            "concurrency": "stateless_parallel",
+            "module_id": "fixture-module",
+            "module_version": "1.0.0",
+            "provides": [
+              "person-wrote/v1",
+              "wake-agent/v1"
+            ],
+            "tools": [
+              {
+                "description": "echoes",
+                "execution_mode": "pure",
+                "name": "stub_echo",
+                "schema": {
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "desktop_app",
+      "peer_class": "app"
+    },
+    {
+      "body": {
+        "modules": [
+          {
+            "concurrency": "stateless_parallel",
+            "module_id": "fixture-module",
+            "module_version": "1.0.0",
+            "tools": [
+              {
+                "description": "echoes",
+                "execution_mode": "pure",
+                "name": "stub_echo",
+                "schema": {
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "computer",
+      "peer_class": "computer"
+    },
+    {
+      "body": {
+        "modules": [
+          {
+            "concurrency": "stateless_parallel",
+            "module_id": "fixture-module",
+            "module_version": "1.0.0",
+            "tools": [
+              {
+                "description": "echoes",
+                "execution_mode": "pure",
+                "name": "stub_echo",
+                "schema": {
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "name": "module_without_words",
+      "peer_class": "phone"
+    }
+  ]
+}

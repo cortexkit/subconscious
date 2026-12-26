@@ -154,6 +154,12 @@ fn a_listed_release_starts_and_is_recorded_as_one() {
     assert_eq!(entry.generation.approval_channel, ApprovalChannel::Release);
     assert_eq!(entry.approval_id, "CortexKit release: widget 1.1.0");
     assert!(entry.tuples.is_empty());
+    // An update leaves nothing for a person to look at.
+    let warnings = owner.status().unwrap().warnings;
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("re-review")),
+        "{warnings:?}"
+    );
     let settings = |body: &crate::config_store::StoreBody| {
         body.approved
             .iter()

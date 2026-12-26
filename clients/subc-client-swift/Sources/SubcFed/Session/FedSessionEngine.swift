@@ -381,6 +381,8 @@ public actor FedSessionEngine {
     private var listBusyBackoff = FedReconnectBackoff()
     private var listBusyRetryTasks: [Task<Void, Never>] = []
     public private(set) var lastFailure: FedFailure?
+    /// Why the computer took this phone's access away, if it ended the session for that.
+    private(set) var accessTakenAway: FedFailure?
     /// The frames this session has sent. A hello is kept without the answer to
     /// the quantum-safe offer, because that holds a secret of the connection.
     public private(set) var emittedFrames: [FedFrame] = []
@@ -1678,7 +1680,10 @@ public actor FedSessionEngine {
             if frame.byeCode == "fed_rekey_needed" {
                 return
             }
-            if let ended = frame.endOfSession { await disconnect(reason: ended) }
+            if let ended = frame.endOfSession {
+                if frame.takesAccessAway { accessTakenAway = ended }
+                await disconnect(reason: ended)
+            }
         case .keepalive:
             return
         case .effectStatusResult:

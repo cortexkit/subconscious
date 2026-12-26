@@ -95,6 +95,29 @@ final class FedGoodbyeTests: XCTestCase {
         XCTAssertEqual(state, .disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned")))
     }
 
+    /// A computer that takes the phone's access away says so on the open
+    /// session, and only there: a phone that dials afterwards gets no answer.
+    /// After any other goodbye the app connects again by itself.
+    func testAGoodbyeOnAnOpenSession() async throws {
+        for code in ["fed_tombstoned", "fed_shutdown", "fed_rekey", "fed_protocol_violation"] {
+            let h = try await Harness.connected()
+            var states = await h.client.states().makeAsyncIterator()
+            _ = await states.next()
+            try await h.peer.push(FedFrame(type: "bye", fields: ["code": .string(code)]))
+            let state = await states.next()
+            if code == "fed_tombstoned" {
+                XCTAssertEqual(state, .disconnected(reason: .protocolViolation(byeCode: code)))
+                await drainRunnableWork()
+                let later = await h.client.state
+                XCTAssertEqual(later, state, "it doesn't try again")
+            } else {
+                XCTAssertEqual(state, .disconnected(reason: .disconnected), code)
+                guard case .reconnectWaiting = await states.next() else { XCTFail(code); continue }
+            }
+            await h.client.disconnect()
+        }
+    }
+
     func testAMutationWhoseWriteHasStartedIsIndeterminateAndGoesOutBeforeTheGoodbye() async throws {
         for ending in Ending.allCases {
             let h = try await Harness.connected()

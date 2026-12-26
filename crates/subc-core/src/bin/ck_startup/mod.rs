@@ -251,3 +251,28 @@ pub(super) async fn run_app(subc: Option<&Path>) -> Result<(), CkError> {
         }
     }
 }
+
+/// Runs the whole program. The first thread of a program has 1 MB of stack on
+/// Windows and 8 MB on the other systems, and a setup needs more than one.
+pub(crate) fn run_to_its_end<F: std::future::Future<Output = ()>>(program: fn() -> F) {
+    let run = move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("start the runtime")
+            .block_on(program());
+    };
+    if cfg!(not(windows)) {
+        return run();
+    }
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    std::thread::scope(|scope| {
+        let ended = thread
+            .spawn_scoped(scope, run)
+            .expect("start a thread")
+            .join();
+        if let Err(panic) = ended {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}

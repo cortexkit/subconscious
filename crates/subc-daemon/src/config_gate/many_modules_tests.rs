@@ -875,6 +875,12 @@ fn config_many_modules_nothing_waits_right_after_protection_went_on() {
             .commit_admitted_programs(entry, approved.clone(), approved, "m05", records)
             .unwrap();
     }
+    // Nor does status say that a module's approved settings wait for a second review.
+    let warnings = many.owner.status().unwrap().warnings;
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("re-review")),
+        "{warnings:?}"
+    );
     // The modules that the approval replaces are between two processes.
     for index in [3, 4, 5] {
         many.owner.disconnected(many.connection(index));

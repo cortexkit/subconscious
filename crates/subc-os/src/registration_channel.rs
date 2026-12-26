@@ -347,8 +347,12 @@ pub fn supervised() -> bool {
 
 /// Take the one registered connection. Every error is fatal to an SDK caller;
 /// only `Ok(None)` permits an unsupervised connection.
+///
+/// Every module passes here at its start, so on Linux it also gets its name
+/// back, see [`crate::process_name::restore`].
 pub fn take_registration_channel() -> Result<Option<RegistrationChannel>, RegistrationChannelError>
 {
+    crate::process_name::restore();
     process_decision().take()
 }
 

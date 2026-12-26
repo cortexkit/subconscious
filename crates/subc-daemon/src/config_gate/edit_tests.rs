@@ -873,6 +873,76 @@ fn config_edit_unrelated_module_movement_is_carried_forward() {
     assert_eq!(approved.modules["b"].effective["limit"], 8);
 }
 
+/// The approval of an edit comes before the file is written, so the approved
+/// fingerprint isn't the one that the file has on the disk afterwards. That must
+/// not look like a second change when somebody changes another file by hand.
+#[test]
+fn config_edit_of_one_file_leaves_no_trace_in_the_next_change_of_another() {
+    let rig = rig();
+    let owner = rig.owner("edit-then-by-hand");
+    rig.declare(&owner, 10);
+    let mut declaration = rig.declaration.clone();
+    let other = rig.path.join("cortexkit/b.jsonc");
+    declaration.user_file = other.to_string_lossy().into_owned();
+    std::fs::write(&other, b"{\"limit\":1}").unwrap();
+    owner
+        .declare(ConnectionId::new(11), "b", declaration, true)
+        .unwrap();
+    rig.stamp(&owner);
+    let view = plan(&owner, 1, vec![edit("/limit", json!({"set":4}))]);
+    approve(&owner, &view);
+    let ours = std::fs::read(file(&rig)).unwrap();
+
+    for (round, value) in [(0, 7), (1, 8)] {
+        std::fs::write(&other, format!("{{\"limit\":{value}}}")).unwrap();
+        let prepared = owner.prepare(PlanKind::Change).unwrap();
+        let captured = &prepared.candidate.modules["b"];
+        let fields: Vec<_> = crate::config_gate::review::expected_fields(
+            "b",
+            &captured.schema,
+            prepared.bases.get("b"),
+            prepared.base_schemas.get("b"),
+            &captured.view,
+        )
+        .unwrap()
+        .into_values()
+        .collect();
+        let view = owner
+            .finish_plan(prepared, |old, new| {
+                let mut reviewed = daemon_review(old, new)?;
+                reviewed.fields = fields;
+                Ok(reviewed)
+            })
+            .unwrap();
+        let changes = &view.plan.changeset;
+        assert!(changes.policy_changes.is_empty(), "{changes:?}");
+        assert_eq!(changes.fields.len(), 1);
+        assert_eq!(changes.fields[0].module_id, "b");
+        // Without Alfonso the computer itself asks, and it can say the change.
+        let facts = ApprovalFacts {
+            desktop_app: false,
+            attested_operator_app: false,
+            ..Rig::facts()
+        };
+        let challenge = owner.begin_approval(&view.digest, &facts).unwrap();
+        assert!(challenge.prompt().unwrap().contains(&value.to_string()));
+        owner
+            .finish_approval(
+                challenge.attempt(),
+                &facts,
+                ApprovalReply::Presence(crate::config_gate::PresenceDecision::InteractiveApproval),
+                2,
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(file(&rig)).unwrap(), ours, "round {round}");
+    }
+    // The approval took the new fingerprint along, so nothing looks changed now.
+    let prepared = owner.prepare(PlanKind::Change).unwrap();
+    let view = owner.finish_plan(prepared, daemon_review).unwrap();
+    let apply = &view.plan.changeset.apply_plan;
+    assert_eq!(apply["previous"], apply["snapshot"]);
+}
+
 #[test]
 fn config_edit_layer_policy_refuses_even_removing_an_absent_key() {
     let mut rig = rig();

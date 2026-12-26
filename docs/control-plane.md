@@ -249,8 +249,9 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
 | `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null, with `needs_glibc` for the code `app_needs_newer_system`. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
-| `apply`, `undo` | Reserved, always explicit null. |
-| `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. |
+| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error}` with `state` `running`, `succeeded` or `failed`. Null if there is none. The same value is in the report. |
+| `undo` | Reserved, always explicit null. |
+| `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. The service checks once more when the 60 seconds are over. When a run of `ck upgrade` ended after the last check (`apply.finished_at_ms` is later than `checked_at_ms`), it doesn't wait: the check follows at once, and until it ends `updates` may still list what the run installed. |
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings
@@ -562,7 +563,8 @@ their existing admission checks; a `project_id` selects settings, not caller aut
 They are answered on a connection whose owner the service observed, which is any
 local connection of the same account. A module can also send `config.status`,
 `config.modules`, `config.schema`, `config.show` and `config.watch` on the channel
-that it inherited at its start, from the service of core 0.25.48 on. Older ones answer
+that it inherited at its start, from the service of core 0.25.48 on, and
+`config.safety_levels` from 0.25.49 on. Older ones answer
 `owner_required` there; a module that has to work with them opens a connection of its
 own for these questions. Every other `config.*` operation of this kind stays refused on
 that channel.
@@ -1578,9 +1580,10 @@ Windows uses the inherited security descriptor in this case.
 While settings approval is on, the service watches the settings files. A change
 that nobody approved has no effect until a person approves it on a card on a
 paired device. The files it watches are the service's own (`daemon.jsonc`), those
-of the modules, and those of workspaces. A project's own file and `subc.jsonc`
-never get such a card. `config.status` names a project's file that waits, see
-[below](#a-projects-file-that-waits).
+of the modules, and those of workspaces. `subc.jsonc` never gets a card. Neither does
+a project's own file get this one: a Fonso's change there gets
+[a card of the project](#the-card-for-a-projects-own-files), and any other change is
+only named by `config.status`, see [below](#a-projects-file-that-waits).
 
 - **One quiet time for all files.** The card comes 30 seconds after the last
   change in any of them, and at the latest 5 minutes after the first change that
@@ -1596,7 +1599,7 @@ never get such a card. `config.status` names a project's file that waits, see
 - **While a card is out,** a change in a file on it withdraws it at once. A change
   in another file leaves it alone. When nothing has changed for two minutes (at
   the latest after five), a new card with everything takes its place. There is
-  never more than one.
+  never more than one of this kind.
 - **A "no" puts the approved bytes back** for the files on the card. A change made
   after the card was filed stays and gets its own turn.
 - **Another approval, or another version of a module,** makes the service look at
@@ -1636,10 +1639,11 @@ stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, 
 one in core 0.25.43, doesn't know it yet, and its plans name nobody. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
 doesn't watch and for a note that changes nothing. It watches the files that can get
-[the card](#one-card-for-changed-settings-files) and `subc.jsonc`, and none while
+[a card](#one-card-for-changed-settings-files), those in the folders of accepted projects
+too, and `subc.jsonc`, and none while
 settings approval is off. Notes may come late and in any
-order. For a workspace's file, the service first asks for the list of workspaces, which can
-take ten seconds. The connection's other requests don't wait for that. If 16 such notes of
+order. For the file of a workspace or project, the service first asks for the list of
+projects, which can take ten seconds. The connection's other requests don't wait for that. If 16 such notes of
 a connection wait already, the next one gets `config_busy` and isn't kept.
 
 The service keeps the last 64 notes for each file, and at most about 1 MB for all files
@@ -1653,7 +1657,8 @@ and follows the notes from `before` to `after`. If they lead to what lies there 
 it names everybody whose note is on such a way, and nobody else. If they
 don't, it follows them back from what lies there now as far as they go, names those,
 and says that somebody else changed it, too. After a restart of the service, no name is
-known.
+known, except for a project's file whose [card](#the-card-for-a-projects-own-files) is
+still due.
 
 So a name says who wrote these bytes with a tool or a command, as far as the service was
 told. It is no proof that nobody else had a part in it: a person who undoes a Fonso's
@@ -1717,7 +1722,8 @@ time that it can't know, for example of a change made before it started. A plan 
 
 While settings protection is on, a project's settings file counts as it was last
 approved. When somebody changes it, for example by pulling a commit, nothing comes
-into effect, and no card is filed. A project without any approved settings of its
+into effect. A card is filed only when a Fonso made the change, see
+[below](#the-card-for-a-projects-own-files). A project without any approved settings of its
 own uses those of the whole computer.
 
 From service 0.75.3, `config.status` lists such files without anybody asking for a
@@ -1745,6 +1751,56 @@ from the approved settings, so its plan names only the edited settings, and a ye
 brings nothing else of the file into effect. The service writes the new values into
 the file as it is, and the rest of the change goes on waiting. Where the file has
 another value for an edited setting, the person's value replaces it.
+
+#### The card for a project's own files
+
+A Fonso's change in a project's settings file gets a card of its own, apart from the one
+for personal and workspace files. The two mean something else with "no": there the
+service puts the approved settings back, and here it never writes into the project.
+
+- **Only a Fonso's change.** The card comes when a file waits and a
+  [note](#who-changed-a-settings-file) names exactly the contents that it has now. A
+  change from a commit, a pull, another branch or an editor has no such note. When
+  somebody else changed the file as well, the card's author rows say so with `others`.
+- **One card for each project.** It holds every module of the project whose waiting
+  contents a Fonso wrote, and never a file of another kind. The times are those of
+  [the other card](#one-card-for-changed-settings-files): 30 seconds after the last
+  change of a file that would be on it, and two minutes while a card of this project is
+  out.
+- **A module that isn't running or refuses its file** is left out. When nothing is left,
+  no card comes.
+- **The answers in words.** The request has [`answers` and
+  `note`](#approval-cards-on-a-paired-device), because a surface's usual words say that
+  "no" puts the files back.
+- **`approved`** approves exactly the contents on the card, as `config.apply` of a plan
+  for these files does. Everything else in the project goes on waiting.
+- **`declined`** keeps what was approved before. The file stays as it is, its new values
+  have no effect, and `waiting_project_files` goes on naming it. The plan is gone:
+  nothing failed, so no digest is kept for another try. The same contents of the same
+  file aren't asked about again, also after a restart of the service or a switch to
+  another branch and back. Other contents that a Fonso writes are.
+- **A card that is over is withdrawn:** when a file on it changes, when its contents are
+  approved elsewhere, when settings protection goes off, and when the project is removed
+  or no longer accepted. After another approval, the service files the card again at once.
+- **Beside the other card.** Both can be out at the same time. A person's own
+  `config.apply` withdraws the card for personal and workspace files only. `config.apply`
+  of the plan on a project's card is refused with `config_approval_pending` while the
+  card is out.
+
+`config.plan_get` returns the plan of the card with `view.settings_file_change`, in which
+each file has the `layer` `project`. The settings of Connected Devices in a project
+(`callosum.jsonc`) never get a card, because they say who may approve.
+
+The service remembers for at most 256 changed files of all projects together that a card is
+still due or that the person kept the approved settings. For each it stores the project, the
+module, the digest of the contents, who changed it and which of the two it is, in
+`project-settings-cards.json` in its data folder, for the owner only. A row that is due goes
+when the file has other contents that nobody noted. Every row goes when its contents are
+approved, when the project is gone, and when settings protection goes off. The file decides
+about cards and never about which settings count, so a damaged one is the same as none.
+
+Samples are `project-settings-card.*.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md).
 
 #### Changes from a module's process
 
@@ -3307,6 +3363,31 @@ settings files. The change waits until a person answers, also for days.
 - **`replaces`**, also optional, is the `plan_digest` of a waiting card whose place
   this one takes.
 - Both members stand beside the plan, not in it, so they don't change the digest.
+- **`answers` and `note`**, also optional and outside the digest, say in words what the
+  two answers do. The service sends them only on a card about which a surface's usual
+  words would mislead, such as [the one for a project's own
+  files](#the-card-for-a-projects-own-files):
+
+  ```json
+  "answers": [{"id": "approve", "label": "Use the new settings"},
+              {"id": "decline", "label": "Keep the approved ones"}],
+  "note": "If you keep the approved ones, the file stays as it is and its new values have no effect."
+  ```
+
+  - `answers` has exactly the two ids `approve` and `decline`, in either order. A surface
+    goes by the id, never by the position. A `label` has 1 to 40 characters and `note` 1
+    to 240. Each is one line of plain text.
+  - A surface that gets anything else, such as another id, a missing one or a text that is
+    too long, shows neither member and uses its usual words. So does an older surface that
+    doesn't know them. `ConsentRequest::answer_words` in `subc-protocol` checks this.
+  - They change nothing about what an answer means: the reply stays `approved` or
+    `declined`.
+- **Two places.** The service has at most two waiting requests out at once. One is for
+  personal and workspace files, and one for a project. With more projects, the one that
+  waited longest comes first, and the next one as soon as that is answered or withdrawn.
+  While both are out, a new card can't take the place of an earlier one with `replaces`,
+  because both would count until they are exchanged. The service then cancels the earlier
+  one and sends the new one a second later.
 - **An absent `waits`** means that the card has an end, as before: the service
   waits five minutes and then withdraws it. That holds for every card that
   belongs to a program's own `config.apply`, and for every surface that doesn't
@@ -3317,7 +3398,7 @@ settings files. The change waits until a person answers, also for days.
 | Answer | Meaning | What the service does |
 | --- | --- | --- |
 | `approved` | A person said yes. | Applies the plan if nothing changed. |
-| `declined` | A person said no. Only ever that. | Puts the approved files back. |
+| `declined` | A person said no. Only ever that. | Puts the approved files back. A project's own files stay as they are. |
 | `expired` | The card ended without a person's answer. | Leaves the files as they are. The change goes on waiting. |
 | `ERROR` `approval_plan_too_large` | The plan doesn't fit on a card. | Files the changes of one module after the other if there are several. A single module's change isn't asked about again until it is a different one. `config.status` says that it is to be approved in the Alfonso app on this computer. |
 | `ERROR` `approval_surface_unavailable` | Nobody can answer yet, for example because no phone is paired. | Asks again when the surface connects anew, and every five minutes while the change waits. |

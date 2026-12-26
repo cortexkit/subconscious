@@ -249,7 +249,13 @@ archive_path="$temp_dir/$archive_name"
 extract_dir="$temp_dir/extracted"
 index_path="$temp_dir/index.json"
 
-if ! curl --fail --location --retry 3 --silent --show-error \
+# `--retry` alone doesn't try again after a connection that broke off. Versions of
+# curl before 7.71 don't know the other option.
+try_again=(--retry 3)
+if curl --help all 2>/dev/null | grep -q -- --retry-all-errors; then
+  try_again+=(--retry-all-errors)
+fi
+if ! curl --fail --location "${try_again[@]}" --silent --show-error \
   "$index_url" --output "$index_path"; then
   refuse "release-incomplete" "release index unavailable: $index_url"
 fi
@@ -311,7 +317,7 @@ if [[ ${#expected_digest} -ne 64 || "$expected_digest" == *[!0-9a-f]* ]]; then
   refuse "release-incomplete" "ck sha256 for ${os}-${arch} is missing from $index_url"
 fi
 
-if ! curl --fail --location --retry 3 --silent --show-error \
+if ! curl --fail --location "${try_again[@]}" --silent --show-error \
   "$archive_url" --output "$archive_path"; then
   refuse "release-incomplete" "ck archive unavailable: $archive_name from $archive_url"
 fi

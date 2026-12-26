@@ -116,10 +116,11 @@ fn file(
     let (handler, owner) = (fixture.handler.clone(), fixture.owner.clone());
     let digest = fixture.plan.digest.clone();
     let token = owner.next_settings_request_order();
-    let attempt = super::super::pending_settings::AutomaticSettingsAttempt {
+    let attempt = super::super::one_card::AutomaticSettingsAttempt {
         token,
         feedback: None,
         replaces: None,
+        of_a_project: false,
     };
     tokio::spawn(async move {
         handler

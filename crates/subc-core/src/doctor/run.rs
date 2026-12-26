@@ -256,7 +256,11 @@ impl Limits {
             }
         }
         match stage {
-            Budget::Manager | Budget::Cpu => self.local,
+            // As long as `modules`, which the pass waits for anyway. Windows' Task
+            // Scheduler can need more than five seconds after a start of the
+            // computer, and doctor then called a healthy service a problem.
+            Budget::Manager => self.modules,
+            Budget::Cpu => self.local,
             Budget::List => self.rpc,
         }
     }

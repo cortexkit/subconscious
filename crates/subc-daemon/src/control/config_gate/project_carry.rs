@@ -211,10 +211,19 @@ impl ProjectCarry {
             } else {
                 // What is known of the files is from an earlier look. A module
                 // that started since would end each wait at once.
+                #[cfg(test)]
+                self.tell_wait(again, false);
                 tokio::time::sleep_until(again).await;
             }
         }
         self.finish(&progress);
+    }
+
+    #[cfg(test)]
+    fn tell_wait(&self, until: Instant, ends_early: bool) {
+        if let Some(waits) = &self.runtime.project_carry_test.lock().unwrap().waits {
+            let _ = waits.send((until, ends_early));
+        }
     }
 
     /// Wait until `until`, or until a module runs whose files stayed out
@@ -235,6 +244,8 @@ impl ProjectCarry {
             {
                 return;
             }
+            #[cfg(test)]
+            self.tell_wait(until, true);
             tokio::select! {
                 _ = tokio::time::sleep_until(until) => return,
                 changed = changes.changed() => if changed.is_err() {

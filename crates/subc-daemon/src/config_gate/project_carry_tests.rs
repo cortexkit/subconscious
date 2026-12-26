@@ -128,6 +128,14 @@ impl SwitchRig {
         change(&mut self.capture.owner.project_carry_test.lock().unwrap());
     }
 
+    /// Told when the job begins to wait: until when, and whether the start of a
+    /// module can end the wait early.
+    fn pauses(&self) -> mpsc::UnboundedReceiver<(tokio::time::Instant, bool)> {
+        let (told, pauses) = mpsc::unbounded_channel();
+        self.change(|test| test.waits = Some(told));
+        pauses
+    }
+
     /// Hold the job back until the sender is used.
     fn hold(&self) -> oneshot::Sender<()> {
         let (go, begins) = oneshot::channel();
@@ -348,6 +356,14 @@ impl SwitchRig {
     }
 }
 
+/// The next message, with time enough for a busy computer.
+async fn next<T>(messages: &mut mpsc::UnboundedReceiver<T>, what: &str) -> T {
+    tokio::time::timeout(Duration::from_secs(60), messages.recv())
+        .await
+        .expect(what)
+        .expect(what)
+}
+
 fn write_module(root: &Path, module: &str, text: &str) -> PathBuf {
     let path = root.join(".cortexkit").join(format!("{module}.jsonc"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -530,20 +546,16 @@ async fn config_project_carry_takes_the_files_of_a_module_that_starts_later() {
     let roots = rig.projects(&["P"]);
     write_layer(&roots[0], 9);
     write_module(&roots[0], "b", r#"{"limit":7}"#);
+    let mut pauses = rig.pauses();
     let switch = rig.approve("config.stamp").await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while rig.last_generation() == switch {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the files of the running module are taken at once");
+    // Started before the job waits, the module would be found without its start
+    // having to end the wait.
+    let (_, ends_early) = next(&mut pauses, "the job takes what it can and waits").await;
+    assert!(ends_early);
+    assert_eq!(rig.last_generation(), switch + 1);
     assert_eq!(rig.limit("a", "P").await, 9);
     assert_eq!(rig.limit("b", "P").await, 1);
 
-    // The job looks once more after its approval and then waits. Started before
-    // that look, the module would be found without a new try.
-    tokio::time::sleep(Duration::from_secs(1)).await;
     rig.run_module("b", |_| None);
     let report = rig.report().await;
 
@@ -560,34 +572,37 @@ async fn config_project_carry_takes_the_files_of_a_module_that_starts_later() {
 async fn config_project_carry_waits_after_a_try_that_failed() {
     let rig = SwitchRig::accepting(&["a"]);
     rig.change(|test| {
-        test.pause = Some(Duration::from_secs(60));
-        test.limit = Some(Duration::from_secs(300));
+        test.pause = Some(Duration::from_secs(300));
+        test.limit = Some(Duration::from_secs(900));
     });
     let roots = rig.projects(&["P"]);
     write_layer(&roots[0], 9);
     write_module(&roots[0], "b", r#"{"limit":7}"#);
-    let switch = rig.approve("config.stamp").await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while rig.last_generation() == switch {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the files of the running module are taken at once");
+    let mut pauses = rig.pauses();
+    rig.approve("config.stamp").await;
+    let (_, ends_early) = next(&mut pauses, "the job takes what it can and waits").await;
+    assert!(ends_early);
 
     let (failed, mut tries) = mpsc::unbounded_channel();
     rig.change(|test| test.fails = Some(failed));
     rig.run_module("b", |_| None);
-    tokio::time::timeout(Duration::from_secs(10), tries.recv())
-        .await
-        .expect("the job tries again when the module starts")
-        .unwrap();
+    next(&mut tries, "the job tries again when the module starts").await;
+    let (until, ends_early) = next(&mut pauses, "the job waits after the try").await;
+    assert!(!ends_early, "the running module must not end this wait");
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    let left = until.duration_since(tokio::time::Instant::now());
+    tokio::time::advance(left.saturating_sub(Duration::from_secs(1))).await;
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert!(
         tries.try_recv().is_err(),
         "a failed try must wait for the pause before the next one"
     );
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    next(&mut tries, "the job tries again after the pause").await;
 }
 
 #[tokio::test]

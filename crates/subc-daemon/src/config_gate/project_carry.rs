@@ -549,6 +549,9 @@ pub(crate) struct ProjectCarryTest {
     pub(crate) limit: Option<Duration>,
     /// Every look fails as with a store that can't be read, and is told here.
     pub(crate) fails: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// Told when the job begins a wait, after it has looked which modules run:
+    /// until when, and whether the start of a module can end it early.
+    pub(crate) waits: Option<tokio::sync::mpsc::UnboundedSender<(tokio::time::Instant, bool)>>,
     /// Gets what the log says at the end.
     pub(crate) ended: Option<tokio::sync::mpsc::UnboundedSender<CarryReport>>,
 }

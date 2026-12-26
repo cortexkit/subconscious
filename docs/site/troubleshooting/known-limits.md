@@ -5,6 +5,8 @@ description: What this version of CortexKit can't do yet, and what to do instead
 
 This page lists what the current version can't do yet or gets wrong, and what helps meanwhile. Most of it goes away with an update. Type the commands in a terminal, on the computer that the entry is about.
 
+Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso, the desktop app, and a **harness** is the program it works in, such as Claude Code, OpenCode or CortexKit's own Model Runner.
+
 ## If you already use our plugins
 
 **The Agent Foundational Toolkit's plugin in OpenCode or Pi.** Update it after Setup: run `npx @cortexkit/aft@latest doctor --fix`. A plugin older than 0.65 refuses edits and commands as soon as CortexKit is installed, because both use the same data.
@@ -115,7 +117,9 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
+**Rooms are shared between your computers.** The page of Agent Coordination says that sharing is off by default. That's out of date: once your computers are in one account, each new room and its posts are copied to all of them, encrypted, over your own message hub. Boards aren't shared. A computer without a message hub can't make rooms yet.
+
+**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there. Wake that computer, or sign in on the other one with an account or key of its own.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
@@ -133,7 +137,7 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 ## Chats, harnesses and models
 
-**A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet.
+**A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
@@ -161,23 +165,25 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **A Pi chat doesn't start on a very busy computer.** It has ten seconds to do so. Try again when the computer has less to do.
 
+## Archiving and retiring a Fonso
+
+**Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
+
+**When a Fonso proposes to retire another one.** If you approve it, that Fonso's chat is deleted as well, and the card doesn't say so yet. First save what you still need from the chat.
+
+## Automations, plugins and GitHub
+
 **Reminders while your computer is off.** A reminder that falls due while your computer is asleep or off comes when you open it again. If the computer stays off for many hours after that time, the reminder can be lost without a message. For an important one, tell your Fonso: "Keep this reminder for a week after its time." Automations that run regularly aren't affected.
 
 **Approval cards for plugins.** A card for a plugin's action waits five minutes for your answer. After that it expires, and nothing has run. If you come later, ask the Fonso to try again.
 
 **Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
 
-**Two commands in the guide of Service Connections need more than it says.** Use `ck roles take watch.github --reason "this computer should watch"`, and `ck auth github-app create --agent <id of your Fonso>`. For repositories of an organization, add `--org <its name>` to the second one.
-
-**Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
-
-**New releases on GitHub.** CortexKit's GitHub app doesn't bring notices about them yet, although the guide says so. For those, add a GitHub key as well.
-
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
-**Rooms are shared between your computers.** The page of Agent Coordination says that sharing is off by default. That's out of date: once your computers are in one account, each new room and its posts are copied to all of them, encrypted, over your own message hub. Boards aren't shared. A computer without a message hub can't make rooms yet.
+**Two commands in the guide of Service Connections need more than it says.** Use `ck roles take watch.github --reason "this computer should watch"`, and `ck auth github-app create --agent <id of your Fonso>`. For repositories of an organization, add `--org <its name>` to the second one.
 
-**When a Fonso proposes to retire another one.** If you approve it, that Fonso's chat is deleted as well, and the card doesn't say so yet. First save what you still need from the chat.
+**New releases on GitHub.** CortexKit's GitHub app doesn't bring notices about them yet, although the guide of Service Connections says so. For those, add a GitHub key as well.
 
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
 

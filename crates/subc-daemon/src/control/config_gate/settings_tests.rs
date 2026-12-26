@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 mod reader;
 #[path = "settings_safety_tests.rs"]
 mod safety;
+#[path = "waiting_change_by_agent_sample.rs"]
+mod waiting_change_by_agent;
 
 fn request(body: Value) -> Frame {
     request_with_corr(body, 91)
@@ -2024,6 +2026,10 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     // platform-neutral fixtures generated on Linux, so Windows skips them.
     if cfg!(unix) {
         samples.extend(pending_plan_samples(&ctx).await);
+        samples.push((
+            "waiting-change-by-agent.jsonl".into(),
+            waiting_change_by_agent::sample(&ctx).await,
+        ));
     }
 
     let (modules, watch) = bad_number_rows().await;
@@ -2043,8 +2049,18 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     for (name, value) in samples {
         let canonical = subc_config::canonical_json(&value).unwrap();
         let value: Value = serde_json::from_slice(&canonical).unwrap();
-        let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
-        bytes.push(b'\n');
+        let bytes = if name.ends_with(".jsonl") {
+            let mut bytes = Vec::new();
+            for record in value.as_array().unwrap() {
+                serde_json::to_writer(&mut bytes, record).unwrap();
+                bytes.push(b'\n');
+            }
+            bytes
+        } else {
+            let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
+            bytes.push(b'\n');
+            bytes
+        };
         if update {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join(&name), &bytes).unwrap();

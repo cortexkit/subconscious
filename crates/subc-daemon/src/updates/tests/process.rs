@@ -722,9 +722,11 @@ async fn an_update_that_ended_after_the_last_check_is_followed_by_one_check_at_o
     checks.shutdown().await;
 }
 
-/// Let the service act on everything it was asked, without any time passing.
+/// Let the service act on everything it was asked, without the paused clock moving.
+/// It reads files on other threads, so that takes real time.
 async fn settle() {
-    for _ in 0..500 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(400) {
         tokio::task::yield_now().await;
     }
 }

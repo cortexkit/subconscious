@@ -116,7 +116,7 @@ pub(crate) fn classify_service_and_daemon(
             ),
             (_, ManagerState::Running) => (
                 "daemon.unreachable",
-                "The CortexKit service did not answer; a Verify it's you prompt may be holding it"
+                "The CortexKit service is running but did not answer in time; it may be busy"
                     .into(),
             ),
             (_, ManagerState::Unknown) => (

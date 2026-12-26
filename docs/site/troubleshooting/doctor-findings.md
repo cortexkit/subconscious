@@ -24,7 +24,7 @@ Findings you are likely to see:
 | The CortexKit service isn't running. | Run `ck stack start`. |
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
-| The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
+| The CortexKit service is running but didn't answer in time. It may be busy, for example right after a start. Run ck doctor again in a minute. | Run `ck doctor` again. If the line stays, run `ck daemon triage`. |
 | CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password, and `ck setup operator-prompt` after it. See [Approvals](../how-it-works/approvals.md). |
 | Agent Foundational Toolkit can't fully keep limited commands within their limits, because bubblewrap is missing or its rule isn't switched on (Linux). | Run the command shown: `ck setup operator-prompt`. It needs the administrator password once. On a Linux system that Setup doesn't know, `ck doctor` shows no command; install the package `bubblewrap` with your system's own tools. See [Limits for commands](../getting-started/install-linux.md#limits-for-commands). |
 | No safety level is in force on this computer. | Choose one: `ck safety set balanced`, or `open`, `careful` or `locked`. |

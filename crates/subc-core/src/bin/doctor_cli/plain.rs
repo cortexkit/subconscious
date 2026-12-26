@@ -531,7 +531,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         }
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
-        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer in time. It may be busy, for example right after a start. Run ck doctor again in a minute").run("ck daemon triage"),
         (Layer::Daemon, "daemon.unreachable") => P::say("The CortexKit service didn't answer").run("ck daemon triage"),
         (Layer::Daemon, "daemon.connection_lost") => P::say("The CortexKit service disconnected before the checks could finish").run("ck stack status"),
         (Layer::Daemon, "daemon.resources") => match daemon_resources(report) {

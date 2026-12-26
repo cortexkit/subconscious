@@ -4,6 +4,7 @@ use subc_control::config::ConfigControlRequest as Request;
 mod fleet;
 mod plan;
 mod protect;
+mod result;
 mod show;
 mod status;
 
@@ -165,11 +166,17 @@ pub(super) async fn run(
     let applies = matches!(request, Request::Apply { .. });
     let places = matches!(request, Request::PlaceProgram { .. });
     let plans = matches!(request, Request::Plan { .. });
+    let terminal = !json_output.enabled && std::io::stdout().is_terminal();
+    let prepared = terminal
+        .then(|| result::Prepared::from_request(&request))
+        .flatten();
     let words: Option<fn(&Value) -> Option<String>> = match request {
         Request::Status {} => Some(status::text),
         Request::Show { .. } => Some(show::text),
         // A plan that is piped or saved stays what it always was.
-        Request::Plan { .. } if std::io::stdout().is_terminal() => Some(plan::text),
+        Request::Plan { .. } if terminal => Some(plan::text),
+        Request::Apply { .. } if terminal => Some(result::applied),
+        Request::Revert { .. } if terminal => Some(result::reverted),
         _ => None,
     };
     let timeout = if applies {
@@ -187,8 +194,20 @@ pub(super) async fn run(
                 timeout,
             });
         }
+        Err(CkError::Rejected {
+            code: Some(code), ..
+        }) if terminal && applies && code == "approval_declined" => {
+            return Err(CkError::Rejected {
+                code: Some(code),
+                message: "Not approved. Nothing has changed.".into(),
+            });
+        }
         result => result?,
     };
+    if let Some(prepared) = prepared {
+        print!("{}", prepared.text(&reply));
+        return Ok(());
+    }
     if let Some(text) = words
         .filter(|_| !json_output.enabled)
         .and_then(|words| words(&reply))

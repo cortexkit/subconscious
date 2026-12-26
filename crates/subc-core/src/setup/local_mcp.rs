@@ -436,7 +436,11 @@ pub(super) fn before_approval(
 ) -> Result<BeforeApproval, String> {
     Ok(match entry(config_path, &adapter_path(binary_home))? {
         Entry::Missing => BeforeApproval::ProgramsAndEntry,
-        Entry::Ours if paths(binary_home, target).iter().any(|path| !path.is_file()) => {
+        Entry::Ours
+            if paths(binary_home, target)
+                .iter()
+                .any(|path| !path.is_file()) =>
+        {
             BeforeApproval::Programs
         }
         Entry::Ours | Entry::Other => BeforeApproval::Nothing,

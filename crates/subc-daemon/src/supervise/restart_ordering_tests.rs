@@ -1156,6 +1156,137 @@ mod accepting_drain {
         module.stop().await.unwrap();
     }
 
+    /// A module can get ten minutes to finish its work before an update. Who
+    /// wants something from another module doesn't wait for that, and who wants
+    /// something from this one doesn't make the others wait.
+    #[tokio::test]
+    async fn a_stop_for_an_update_leaves_the_operations_on_other_modules_free() {
+        const OTHER: &str = "another-module";
+        let mut rig = Rig::new(true).await;
+        let home = cortexkit_test_support::ScratchDir::new("stop-beside-operations");
+        let config_path = home.path().join("subc.jsonc");
+        let write_config = |drain_timeout_ms: Option<u64>| {
+            let entry = |id: &str, protocol: &str| {
+                let home = home.path().join(id);
+                std::fs::create_dir_all(&home).unwrap();
+                let spec = serving_spec(&home, ModuleProtocol::None);
+                let env: std::collections::BTreeMap<_, _> = spec.env.into_iter().collect();
+                json!({"program": spec.program, "args": spec.args, "env": env, "protocol": protocol})
+            };
+            let mut modules = json!({ID: entry(ID, "subc"), OTHER: entry(OTHER, "none")});
+            if let Some(limit) = drain_timeout_ms {
+                modules[ID]["drain_timeout_ms"] = json!(limit);
+            }
+            let config = json!({"version": 1, "modules": modules});
+            std::fs::write(&config_path, config.to_string()).unwrap();
+        };
+        write_config(None);
+        let policy = RestartPolicy::new(3, Duration::ZERO);
+        let handle = SupervisorHandle::new();
+        let supervisor = Supervisor::new_for_test(rig.registry.clone(), policy)
+            .with_handle(handle.clone())
+            .with_forwarding(rig.forwarding.clone());
+        for configured in crate::daemon_config::load(&config_path)
+            .unwrap()
+            .unwrap()
+            .modules
+        {
+            let spec = configured.module_spec();
+            supervisor
+                .supervise_configured_with_health(spec, true, configured.health, None, policy)
+                .unwrap();
+        }
+        let module = handle.get(ID).unwrap();
+        let other = handle.get(OTHER).unwrap();
+        let before = running_child(&module, 1).await;
+        running_child(&other, 1).await;
+        let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
+        let handler = Arc::new(
+            crate::control::ControlHandler::with_forwarding(
+                rig.registry.clone(),
+                rig.forwarding.clone(),
+            )
+            .with_supervisor(handle)
+            .with_supervisor_rescan(supervisor, &config_path, None),
+        );
+        let ask = |request: serde_json::Value| {
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let (ctx, _replies) = connection(103);
+                let replies = handler
+                    .handle_control_frame(&ctx, frame(FrameType::Request, 1, request))
+                    .await
+                    .unwrap();
+                body(&replies[0])
+            })
+        };
+        let answer = |request: serde_json::Value| {
+            let reply = ask(request.clone());
+            async move {
+                timeout(Duration::from_secs(20), reply)
+                    .await
+                    .unwrap_or_else(|_| panic!("{request} waits for another module's stop"))
+                    .unwrap()
+            }
+        };
+        let enable = |id: &str, enabled: bool| json!({"op": "supervisor.set_enabled", "module_id": id, "enabled": enabled});
+        let rescan = json!({"op": "supervisor.rescan"});
+
+        let stop = ask(json!({"op": "supervisor.stop_for_update", "module_id": ID}));
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await)["op"],
+            "module.draining"
+        );
+
+        assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
+        // This one changes nothing about the module that stops.
+        write_config(None);
+        let rescanned = answer(rescan.clone()).await;
+        assert_eq!(rescanned["enabled_changes"], json!([OTHER]), "{rescanned}");
+
+        // These two do, so they wait for the end of the stop.
+        let start = ask(enable(ID, true));
+        write_config(Some(5_000));
+        let change = ask(rescan);
+        timeout(Duration::from_secs(20), async {
+            while module.waiting_for_update_stop() < 2 {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("operations on the module wait for the end of its stop");
+        assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
+        assert!(!stop.is_finished() && !start.is_finished() && !change.is_finished());
+
+        rig.ready(&rig.module, 3).await;
+        rig.forwarding
+            .cleanup_connection(rig.module.connection_id)
+            .unwrap();
+        rig.registry
+            .deregister_connection(rig.module.connection_id)
+            .unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let stopped = timeout(Duration::from_secs(20), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped["applied"], true, "{stopped}");
+        for reply in [start, change] {
+            let reply = timeout(Duration::from_secs(20), reply)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(reply.get("code").is_none(), "{reply}");
+        }
+        running_child(&module, before.spawn_generation + 1).await;
+        assert_eq!(
+            module.drain_limit().unwrap(),
+            DrainLimit::Set(Duration::from_secs(5))
+        );
+        module.stop().await.unwrap();
+        other.stop().await.unwrap();
+    }
+
     #[tokio::test]
     async fn accepting_drain_ready_restarts_the_supervised_child() {
         let mut rig = Rig::new(true).await;

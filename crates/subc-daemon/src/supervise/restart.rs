@@ -102,20 +102,23 @@ impl SupervisedModule {
         requester: Option<Principal>,
         reset_budget: bool,
     ) -> Result<bool, SuperviseError> {
-        let applied = self
+        let answer = self
             .send_set_enabled(enabled, requester, reset_budget, false)
             .await?;
+        let applied = self.set_enabled_answer(answer).await?;
         self.end_update_hold();
         Ok(applied)
     }
 
+    /// Queue a start or stop for the module's supervisor, which takes its
+    /// commands one after another. [`Self::set_enabled_answer`] waits for the end.
     pub(super) async fn send_set_enabled(
         &self,
         enabled: bool,
         requester: Option<Principal>,
         reset_budget: bool,
         for_update: bool,
-    ) -> Result<bool, SuperviseError> {
+    ) -> Result<oneshot::Receiver<Result<bool, SuperviseError>>, SuperviseError> {
         if !enabled {
             self.inner.self_restart.forget();
         }
@@ -133,7 +136,15 @@ impl SupervisedModule {
             .map_err(|_| SuperviseError::CommandClosed {
                 module_id: self.inner.module_id.clone(),
             })?;
-        reply_rx.await.map_err(|_| SuperviseError::CommandClosed {
+        Ok(reply_rx)
+    }
+
+    /// Whether a queued start or stop changed anything, once it has ended.
+    pub(super) async fn set_enabled_answer(
+        &self,
+        answer: oneshot::Receiver<Result<bool, SuperviseError>>,
+    ) -> Result<bool, SuperviseError> {
+        answer.await.map_err(|_| SuperviseError::CommandClosed {
             module_id: self.inner.module_id.clone(),
         })?
     }

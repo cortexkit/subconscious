@@ -16,7 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tokio::time::Instant;
+use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle, time::Instant};
 use tracing::warn;
 
 use super::{Principal, SuperviseError, SupervisedModule, SupervisedModuleInner};
@@ -39,6 +39,9 @@ struct UpdateHold {
 pub(super) struct UpdateHoldSlot {
     hold: Mutex<Option<UpdateHold>>,
     next_generation: AtomicU64,
+    /// Held from the order to stop the module until it has stopped, which can
+    /// take the ten minutes that running work may get.
+    stopping: Arc<AsyncMutex<()>>,
 }
 
 impl UpdateHoldSlot {
@@ -132,22 +135,58 @@ impl SupervisedModule {
     /// only a request starts it again. Returns whether the stop changed anything
     /// and the window's deadline in Unix milliseconds. The window is recorded
     /// even when the module was already stopped; a failed stop ends it.
+    ///
+    /// This returns as soon as the module's supervisor has the order. From then
+    /// on, [`Self::update_stop_underway`] tells about the stop until its end,
+    /// also when nobody waits for the task any more.
+    pub(crate) async fn begin_stop_for_update(
+        &self,
+        within: Duration,
+        requester: Option<Principal>,
+    ) -> JoinHandle<Result<(bool, u64), SuperviseError>> {
+        let stopping = self.inner.update_hold.stopping.clone().lock_owned().await;
+        // Opened before the stop, so any recovery verdict given while the
+        // module stops already counts it as coming back.
+        let hold = self.inner.update_hold.open(within);
+        schedule_expiry(Arc::downgrade(&self.inner), hold);
+        let sent = self.send_set_enabled(false, requester, true, true).await;
+        let module = self.clone();
+        tokio::spawn(async move {
+            let _stopping = stopping;
+            let applied = match sent {
+                Ok(answer) => module.set_enabled_answer(answer).await,
+                Err(err) => Err(err),
+            };
+            if applied.is_err() {
+                module.inner.update_hold.clear_generation(hold.generation);
+            }
+            applied.map(|applied| (applied, hold.until_ms))
+        })
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) async fn stop_for_update(
         &self,
         within: Duration,
         requester: Option<Principal>,
     ) -> Result<(bool, u64), SuperviseError> {
-        // Opened before the stop, so any recovery verdict given while the
-        // module stops already counts it as coming back.
-        let hold = self.inner.update_hold.open(within);
-        schedule_expiry(Arc::downgrade(&self.inner), hold);
-        match self.send_set_enabled(false, requester, true, true).await {
-            Ok(applied) => Ok((applied, hold.until_ms)),
-            Err(err) => {
-                self.inner.update_hold.clear_generation(hold.generation);
-                Err(err)
-            }
-        }
+        self.begin_stop_for_update(within, requester)
+            .await
+            .await
+            .unwrap()
+    }
+
+    /// While the module stops for an update, what is locked until it has.
+    pub(crate) fn update_stop_underway(&self) -> Option<Arc<AsyncMutex<()>>> {
+        let stopping = &self.inner.update_hold.stopping;
+        stopping.try_lock().is_err().then(|| Arc::clone(stopping))
+    }
+
+    /// How many operations wait for the end of the running stop.
+    #[cfg(all(test, unix))]
+    pub(super) fn waiting_for_update_stop(&self) -> usize {
+        // One belongs to the module and one to the stop.
+        Arc::strong_count(&self.inner.update_hold.stopping).saturating_sub(2)
     }
 
     /// The end of the module's update window in Unix milliseconds while one

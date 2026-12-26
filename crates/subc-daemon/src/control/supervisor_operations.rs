@@ -1435,7 +1435,7 @@ impl ControlHandler {
                 ),
             )?]);
         }
-        let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
+        let operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
             Ok(guard) => guard,
             Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
         };
@@ -1448,10 +1448,18 @@ impl ControlHandler {
         };
 
         self.route_outages.mark_operator_action(&module_id);
-        let (applied, until_ms) = match module
-            .stop_for_update(Duration::from_millis(within_ms), Some(requester))
-            .await
-        {
+        let stop = module
+            .begin_stop_for_update(Duration::from_millis(within_ms), Some(requester))
+            .await;
+        // Running work can get ten minutes. Until then only the operations on
+        // this module wait, and not those on all others.
+        drop(operation_guard);
+        let stopped = stop.await.unwrap_or_else(|_| {
+            Err(crate::supervise::SuperviseError::CommandClosed {
+                module_id: module_id.clone(),
+            })
+        });
+        let (applied, until_ms) = match stopped {
             Ok(stopped) => stopped,
             Err(err) => {
                 self.route_outages

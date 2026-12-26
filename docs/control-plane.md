@@ -3085,6 +3085,9 @@ limit to finish running work. Hosts that the module carries over a restart live
 on. An older service used the reason `disable` with `terminal: true` here, gave
 running work 30 seconds, and ended the hosts.
 
+Until the module has stopped, other operations on it wait, and so does a rescan that
+changes or removes it. Operations on other modules go on.
+
 Nothing but a request starts the module again. Once it is started the refusals
 stop; if the window ends first, the module stays stopped and its refusals report
 `expected_back: false` without `reason` or `until_ms`.

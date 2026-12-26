@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.44
+## 0.25.45
 
 - `ck config protect on` no longer turns Settings protection on where CortexKit can't ask whether it's you and no phone is paired, for example on a Linux server before `ck setup operator-prompt`. Nobody could have approved a change there, or turned protection off again. It now says what is missing. `ck config protect off` says the same if it was turned on like that before.
 - When CortexKit doesn't answer, `ck` says what helps: right after the computer started, to try again in a moment; if it isn't running, `ck stack start`. Before, it gave a command that is meant for the service itself.

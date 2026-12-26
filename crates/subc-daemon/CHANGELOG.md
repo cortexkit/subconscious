@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.75.4
+## 0.75.5
 
 - An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.

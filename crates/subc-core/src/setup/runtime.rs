@@ -3211,9 +3211,12 @@ mod tests {
         fs::create_dir_all(&module).unwrap();
         assert!(calls(Path::new("/Users/ada")).is_empty());
         let calls = calls(home.path());
-        assert!(calls.iter().all(|(program, _)| program.ends_with("/lsregister")));
+        assert!(calls
+            .iter()
+            .all(|(program, _)| program.ends_with("/lsregister")));
         let apps: Vec<_> = calls.into_iter().map(|(_, args)| args).collect();
-        let expected = [menu, module].map(|app| vec!["-f".to_string(), app.to_str().unwrap().into()]);
+        let expected =
+            [menu, module].map(|app| vec!["-f".to_string(), app.to_str().unwrap().into()]);
         assert_eq!(apps, expected);
     }
 

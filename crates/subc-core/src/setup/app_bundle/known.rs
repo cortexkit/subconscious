@@ -25,8 +25,7 @@ pub(in crate::setup) fn make_known<R: CommandRunner>(
     account_home: Option<&Path>,
     runner: &mut R,
 ) {
-    let own =
-        account_home.is_some_and(|home| app.starts_with(home.join(".local/share/cortexkit")));
+    let own = account_home.is_some_and(|home| app.starts_with(home.join(".local/share/cortexkit")));
     if !own || !app.is_dir() {
         return;
     }

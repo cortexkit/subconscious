@@ -334,20 +334,25 @@ impl CatalogWatch {
         let corr = subc.next_corr().map_err(not_sent)?;
         let frame =
             build_frame(FrameType::Request, control_flags(), 0, 0, corr, body).map_err(not_sent)?;
+        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
         let replies = connection
-            .register_and_send(frame, None)
+            .register_and_send(frame, None, deadline)
             .await
             .map_err(not_sent)?;
+        let slow_request = connection.liveness.slow_request();
         let mut watch = Self {
             connection: Arc::clone(connection),
             corr,
             replies,
             ended: false,
         };
-        let generation = time::timeout(SUBC_RESPONSE_TIMEOUT, watch.next())
-            .await
-            .map_err(|_| WatchEnd::Refused("no answer to catalog.watch".to_owned()))??;
-        Ok((watch, generation))
+        let answer = time::timeout_at(deadline, watch.next()).await;
+        drop(slow_request);
+        let Ok(generation) = answer else {
+            connection.probe();
+            return Err(WatchEnd::Refused("no answer to catalog.watch".to_owned()));
+        };
+        Ok((watch, generation?))
     }
 
     async fn next(&mut self) -> std::result::Result<u64, WatchEnd> {

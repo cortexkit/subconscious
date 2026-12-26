@@ -117,6 +117,10 @@ impl FakeService {
             state.watchers.retain(|(watcher, _)| *watcher != corr);
             return;
         }
+        if frame.header.ty == FrameType::Ping {
+            let _ = tx.send(control_frame(FrameType::Pong, corr, Vec::new()));
+            return;
+        }
         if frame.header.ty != FrameType::Request || frame.header.channel != 0 {
             return;
         }

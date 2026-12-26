@@ -13,6 +13,7 @@ mod open_questions;
 mod outage_output;
 mod prompts;
 mod provider_routes;
+mod relay_link;
 mod result_size;
 mod session_scope;
 mod settings;
@@ -30,6 +31,7 @@ use meta_tools::{
     TOOLS_SEARCH_NAME,
 };
 use provider_routes::{open_provider_routes, provider_open_slots};
+use relay_link::{await_terminal, subc_writer_loop, Liveness};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -91,7 +93,7 @@ use subc_transport::{
     read_frame, write_frame,
 };
 use tokio::{
-    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
+    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, watch, Mutex},
     task::JoinHandle,
@@ -1535,7 +1537,10 @@ struct SubcConnection {
     closed: Arc<AtomicBool>,
     relay: Arc<ReverseRelay>,
     connection_token: u64,
-    writer_shutdown: watch::Sender<bool>,
+    liveness: Arc<Liveness>,
+    /// Ends the connection: the writer stops, and with it the reader, which
+    /// settles everything outstanding.
+    shutdown: watch::Sender<bool>,
     link: DaemonLink,
     /// How many more provider routes may be opened at the moment.
     provider_opens: Arc<tokio::sync::Semaphore>,
@@ -1575,16 +1580,19 @@ impl SubcConnection {
             Some(previous) => previous.successor(tx.clone(), connection_token),
             None => ReverseRelay::new(tx.clone(), connection_token),
         });
-        let (writer_shutdown, writer_shutdown_rx) = watch::channel(false);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let liveness = Arc::<Liveness>::default();
 
+        let writer = tokio::spawn(subc_writer_loop(write_half, rx, shutdown_rx));
         let reader = tokio::spawn(subc_reader_loop_until_closed(
             read_half,
             Arc::clone(&pending),
             Arc::clone(&closed),
             events,
             Arc::clone(&relay),
+            Arc::clone(&liveness),
+            writer,
         ));
-        tokio::spawn(subc_writer_loop(write_half, rx, writer_shutdown_rx));
 
         (
             Arc::new(Self {
@@ -1593,7 +1601,8 @@ impl SubcConnection {
                 closed,
                 relay,
                 connection_token,
-                writer_shutdown,
+                liveness,
+                shutdown,
                 link,
                 provider_opens: provider_open_slots(),
             }),
@@ -1603,46 +1612,6 @@ impl SubcConnection {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
-    }
-
-    /// Registers `frame`'s reply queue and queues the frame for the writer.
-    ///
-    /// Fails with [`RelayNotSent`] when this connection has already ended or
-    /// its writer is gone: in both cases the frame never left this process.
-    async fn register_and_send(
-        &self,
-        frame: SubcFrame,
-        route_session: Option<Arc<RelaySession>>,
-    ) -> Result<mpsc::Receiver<SubcReply>> {
-        let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
-        let (reply_tx, reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER + 1);
-        let pending_request = PendingRequest {
-            reply: reply_tx,
-            route_session,
-        };
-        {
-            let mut pending = self.pending.lock().await;
-            if self.is_closed() {
-                return Err(Box::new(RelayNotSent::Transient(
-                    "the subc connection closed before the request was sent".to_owned(),
-                )));
-            }
-            if pending.insert(key, pending_request).is_some() {
-                return Err(other_error(format!(
-                    "duplicate pending subc request for handle ({}, {}) corr {}",
-                    key.0, key.1, key.2
-                )));
-            }
-        }
-
-        if let Err(err) = self.tx.send(frame).await {
-            self.pending.lock().await.remove(&key);
-            return Err(Box::new(RelayNotSent::Transient(format!(
-                "subc writer is closed: {err}"
-            ))));
-        }
-
-        Ok(reply_rx)
     }
 }
 
@@ -1839,7 +1808,7 @@ impl SubcClient {
         match allocate_corr(&self.last_corr) {
             Some(corr) => Ok(corr),
             None => {
-                let _ = self.connection().writer_shutdown.send(true);
+                let _ = self.connection().shutdown.send(true);
                 Err(other_error(
                     "subc correlation space exhausted; connection was closed before reuse",
                 ))
@@ -1906,7 +1875,7 @@ impl SubcClient {
     }
 
     /// Sends a request on `handle`'s route, which must belong to the current
-    /// connection.
+    /// connection. Only the sending has a deadline, the answer has none.
     async fn request_route_frames(
         &self,
         handle: RouteHandle,
@@ -1915,8 +1884,9 @@ impl SubcClient {
         if frame.header.channel != handle.channel || frame.header.epoch != handle.epoch {
             return Err(other_error("route frame does not match its route handle"));
         }
+        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
         self.connection_for_route(handle)?
-            .register_and_send(frame, None)
+            .register_and_send(frame, None, deadline)
             .await
     }
 
@@ -1967,49 +1937,11 @@ impl SubcClient {
     }
 }
 
-async fn await_terminal(
-    connection: &SubcConnection,
-    frame: SubcFrame,
-    wait: Duration,
-    route_session: Option<Arc<RelaySession>>,
-) -> Result<SubcFrame> {
-    let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
-    let retain_late_route_open = route_session.is_some();
-    let mut reply_rx = connection.register_and_send(frame, route_session).await?;
-
-    match time::timeout(wait, async {
-        loop {
-            let Some(frame) = reply_rx.recv().await else {
-                return Err(other_error(format!(
-                    "subc connection closed before response for handle ({}, {}) corr {}",
-                    key.0, key.1, key.2
-                )));
-            };
-            if is_terminal_frame_type(frame.header.ty) {
-                return Ok(frame.frame);
-            }
-        }
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_elapsed) => {
-            if !retain_late_route_open {
-                connection.pending.lock().await.remove(&key);
-            }
-            Err(other_error(format!(
-                "timed out waiting {wait:?} for subc response on handle ({}, {}) corr {}",
-                key.0, key.1, key.2
-            )))
-        }
-    }
-}
-
 /// Keeps the module's relay connected for the life of the process. Each time
-/// the current connection's reader ends, the dead connection's writer is
-/// stopped, a new connection is authenticated with capped exponential
-/// backoff. The catalog feed then fetches the catalog on the new connection,
-/// and with it the sessions reopen their provider routes.
+/// the current connection's reader ends, and with it the connection, a new
+/// connection is authenticated with capped exponential backoff. The catalog
+/// feed then fetches the catalog on the new connection, and with it the
+/// sessions reopen their provider routes.
 async fn maintain_subc_connection(
     client: SubcClient,
     connection_file_path: PathBuf,
@@ -2018,7 +1950,6 @@ async fn maintain_subc_connection(
     loop {
         let _ = (&mut reader).await;
         let dead = client.connection();
-        let _ = dead.writer_shutdown.send(true);
         tracing::warn!("subc relay connection ended; reconnecting");
         *client.outage() = RelayOutage {
             down_since: Some(time::Instant::now()),
@@ -5703,27 +5634,44 @@ async fn subc_reader_loop<R>(
         Arc::new(AtomicBool::new(false)),
         events,
         relay,
+        Arc::default(),
+        tokio::spawn(std::future::pending()),
     )
     .await;
 }
 
+/// Reads the connection until it ends: the service closes it, a read fails, or
+/// `writer` stops because a write failed or the connection was shut down. Then
+/// it settles whatever is outstanding.
 async fn subc_reader_loop_until_closed<R>(
     mut read_half: R,
     pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
+    liveness: Arc<Liveness>,
+    mut writer: JoinHandle<()>,
 ) where
     R: AsyncRead + Unpin,
 {
     loop {
-        match read_frame(&mut read_half).await {
+        liveness.waits_for_frame();
+        let read = tokio::select! {
+            read = read_frame(&mut read_half) => read,
+            _ = &mut writer => break,
+        };
+        match read {
             Ok(Some(frame)) => {
+                liveness.got_frame();
                 if frame.header.channel != 0
                     && !relay
                         .validate_ingress(frame.header.channel, frame.header.epoch, frame.header.ty)
                         .await
                 {
+                    continue;
+                }
+
+                if frame.header.ty == FrameType::Pong && frame.header.channel == 0 {
                     continue;
                 }
 
@@ -5845,6 +5793,7 @@ async fn subc_reader_loop_until_closed<R>(
         settle_connection_lost(&request.reply, channel, epoch, corr);
     }
     relay.clear_all().await;
+    writer.abort();
 }
 
 /// Queues the terminal Error a request receives when the daemon connection it
@@ -5982,50 +5931,6 @@ fn is_terminal_frame_type(frame_type: FrameType) -> bool {
         frame_type,
         FrameType::Response | FrameType::Error | FrameType::StreamEnd | FrameType::Cancel
     )
-}
-
-async fn subc_writer_loop<W>(
-    mut write_half: W,
-    mut rx: mpsc::Receiver<SubcFrame>,
-    mut shutdown: watch::Receiver<bool>,
-) where
-    W: AsyncWrite + Unpin,
-{
-    let mut writer = BufWriter::new(&mut write_half);
-    loop {
-        let frame = tokio::select! {
-            biased;
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return;
-                }
-                continue;
-            }
-            frame = rx.recv() => {
-                let Some(frame) = frame else {
-                    return;
-                };
-                frame
-            }
-        };
-        if let Err(error) = write_frame(&mut writer, &frame).await {
-            tracing::error!("subc write failed: {error}");
-            return;
-        }
-        while let Ok(frame) = rx.try_recv() {
-            if *shutdown.borrow() {
-                return;
-            }
-            if let Err(error) = write_frame(&mut writer, &frame).await {
-                tracing::error!("subc write failed: {error}");
-                return;
-            }
-        }
-        if let Err(error) = writer.flush().await {
-            tracing::error!("subc flush failed: {error}");
-            return;
-        }
-    }
 }
 
 async fn pipe_stdio(stream: TcpStream) -> Result<()> {

@@ -1289,6 +1289,8 @@ pub(crate) mod standard_judge;
 pub(crate) use release_settings::carried_settings;
 #[path = "proposals.rs"]
 mod proposals;
+#[cfg(test)]
+pub(super) use proposals::covered_by_a_card;
 #[path = "take_over.rs"]
 pub(crate) mod take_over;
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `FedRendezvousClient` keeps one connection to the account service however often `connect()` and `refresh()` are called. Before, two network changes within seconds could leave it waiting forever, or without a working connection. Overlapping `connect()` calls share one try, and a `refresh()` starts over for all of them. `disconnect()` also ends a connection that is just being made, and a try that fails closes its socket and sets the state to `failed`. A `connect()` while connected now closes the old connection before it opens the new one.
 - An app that calls `SubcFedClient.connect()` itself after a failed try keeps its connection. In rare cases the automatic retry of the failed try came in between and reported `reconnectWaiting` for a session that was ready; calls to the computer then failed as `disconnected` until the next reconnect.
 - Sending photos with the share functions of `SubcFed` takes less processor time for uploads with many parts: the check of the saved state looks each part up instead of searching for it.
 - `SubcClient.runSessionTurn` throws a `SubcError` when the session's event stream ends before the run has finished. Before, it returned as if the answer were complete. A prompt that is sent again with its `sendId` while its run is still going now also returns when the session's history doesn't name the run that ended.

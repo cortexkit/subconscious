@@ -1351,6 +1351,27 @@ pub(super) fn installation_binary_paths(component: Component, binary_home: &Path
         .collect()
 }
 
+/// Whether a module whose programs only work as a pair has some of them on disk,
+/// for a caller that knows that they aren't all there. With none on disk, such as
+/// after an uninstall, which keeps the settings, no old program is left that a new
+/// one could break.
+pub(super) fn is_half_a_pair(
+    component: Component,
+    binary_home: &Path,
+    registered: bool,
+    inventory: &Inventory,
+) -> bool {
+    let paths = installation_binary_paths(component, binary_home);
+    component.stops_before_upgrade()
+        && paths.iter().any(|path| fs::symlink_metadata(path).is_ok())
+        && (registered
+            || paths.iter().any(|path| {
+                OWNED_BINARY_KINDS
+                    .iter()
+                    .any(|kind| inventory.owns_path(kind, path))
+            }))
+}
+
 /// Every destination a component removal may own, including companions that
 /// the current release no longer publishes.
 pub(super) fn removal_binary_paths(
@@ -2344,6 +2365,26 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    /// An uninstall removes the programs and keeps the settings.
+    #[test]
+    fn a_pair_that_is_gone_can_be_installed_again() {
+        let root = ScratchDir::new("setup-half-a-pair");
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let inventory = Inventory::load(root.join("manifest.json"), "darwin-arm64").unwrap();
+        for component in [Component::Basal, Component::Cerebellum] {
+            assert!(!is_half_a_pair(component, &bin, true, &inventory));
+            let paths = installation_binary_paths(component, &bin);
+            for path in &paths {
+                fs::write(path, "program").unwrap();
+                assert!(is_half_a_pair(component, &bin, true, &inventory));
+                // Somebody else's file, and no module of CortexKit's.
+                assert!(!is_half_a_pair(component, &bin, false, &inventory));
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn macos_bundle_discovery_accepts_both_shapes_but_not_absence() {
         for bundled in [false, true] {

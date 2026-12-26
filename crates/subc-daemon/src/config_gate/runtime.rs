@@ -2796,6 +2796,12 @@ impl RuntimeOwner {
         let programs = std::mem::take(&mut prepared.programs);
         let standard = prepared.standard.take();
         let evidence = prepared.evidence.take();
+        let same_service_file = previous_delivery
+            .as_ref()
+            .and_then(|previous| previous.daemon.as_ref())
+            .zip(delivery.daemon.as_ref())
+            .is_some_and(|(old, new)| old.bytes.is_some() && old.bytes == new.bytes);
+        let of_files = prepared.edits.is_none() && prepared.kind == PlanKind::Change;
         let OwnerState { gate, store, .. } = &mut *state;
         let mut view = gate.plan_reviewed_inner(
             store,
@@ -2838,12 +2844,10 @@ impl RuntimeOwner {
         view.skipped = project_skips;
         view.waiting_modules = waiting_modules;
         let approved = super::GateSnapshot::from_store(&store.loaded_admission_state().1.approved)?;
-        if !view.waiting_modules.is_empty()
-            && gate
-                .plans
-                .get(&view.digest)
-                .is_some_and(|plan| plan.changes_nothing(&approved))
-        {
+        if gate.plans.get(&view.digest).is_some_and(|plan| {
+            (!view.waiting_modules.is_empty() || of_files && !plan.changed.is_empty())
+                && plan.changes_nothing(&approved, same_service_file)
+        }) {
             // Nobody can be asked about an empty plan, so none may be applied.
             gate.expire_plan(&view.digest);
             view.nothing_to_approve = true;

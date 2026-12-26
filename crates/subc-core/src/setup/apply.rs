@@ -749,21 +749,16 @@ impl SetupBackend {
                 components::is_setup_installed(component, &self.paths.binary_home, &self.inventory)
             };
             if !request.uninstall && selected.contains(&component) {
+                let registered = registered_modules
+                    .as_ref()
+                    .is_some_and(|modules| modules.contains(component.label()));
                 if !binary_ok
-                    && component.stops_before_upgrade()
-                    && (registered_modules
-                        .as_ref()
-                        .is_some_and(|modules| modules.contains(component.label()))
-                        || components::installation_binary_paths(
-                            component,
-                            &self.paths.binary_home,
-                        )
-                        .iter()
-                        .any(|path| {
-                            components::OWNED_BINARY_KINDS
-                                .iter()
-                                .any(|kind| self.inventory.owns_path(kind, path))
-                        }))
+                    && components::is_half_a_pair(
+                        component,
+                        &self.paths.binary_home,
+                        registered,
+                        &self.inventory,
+                    )
                 {
                     // Setup only installs a new pair. Adding one binary from
                     // a newer release could break the module already on disk.

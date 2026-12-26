@@ -13,6 +13,20 @@ use super::{left_out_text, status::name, terminal_safe_string};
 
 pub(super) fn text(reply: &Value) -> Option<String> {
     let view: ConfigPlanView = serde_json::from_value(reply.get("view")?.clone()).ok()?;
+    if view.plan.changeset.apply_plan["operation"] != "change" || view.unstamped {
+        return None;
+    }
+    let mut text = String::from("Your approval would change this:\n");
+    settings_text(&mut text, &view, reply)?;
+    let digest = view.digest.as_str();
+    let _ = write!(
+        text,
+        "\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}.\nEvery detail: ck config plan --json\n"
+    );
+    Some(text)
+}
+
+pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Value) -> Option<()> {
     let changes = &view.plan.changeset;
     // A plan with programs, with `subc.jsonc` or with anything that this doesn't
     // say in words is shown whole. After an update, a plan also notes that the new
@@ -24,11 +38,9 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             .any(|row| row["path"] != "reviewed_program")
         || !changes.launch_manifests.is_empty()
         || !changes.apply_plan["review"].is_null()
-        || changes.apply_plan["operation"] != "change"
         || !view.programs.is_empty()
         || !view.program_changes.is_empty()
         || !view.refusals.is_empty()
-        || view.unstamped
     {
         return None;
     }
@@ -39,7 +51,6 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             .or_default()
             .push(field);
     }
-    let mut text = String::from("Your approval would change this:\n");
     let mut line = |indent: &str, content: &str| {
         let _ = writeln!(text, "{indent}{}", terminal_safe_string(content));
     };
@@ -86,12 +97,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     for sentence in left_out_text(&reply["view"]) {
         line("", &sentence);
     }
-    let digest = view.digest.as_str();
-    let _ = write!(
-        text,
-        "\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}.\nEvery detail: ck config plan --json\n"
-    );
-    Some(text)
+    Some(())
 }
 
 /// The project's own settings file, if this plan approves it.

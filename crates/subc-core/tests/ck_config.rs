@@ -5,6 +5,46 @@ mod common;
 use common::kit::Kit;
 
 #[test]
+fn ck_config_stamp_explains_the_next_step_in_a_terminal() {
+    let kit = Kit::boot_with_config_gate("ck-config-stamp-terminal", &[]);
+    let mut command = kit.ck_command();
+    command
+        .arg("--subc")
+        .arg(kit.connection())
+        .args(["config", "stamp"]);
+    let screen = common::terminal::screen(&command);
+    let text = screen.screen().contents();
+    assert!(
+        text.contains("Prepared a plan to turn Settings protection on. Nothing has changed yet."),
+        "{text}"
+    );
+    assert!(
+        text.contains("To approve it: ck config apply sha256:"),
+        "{text}"
+    );
+    assert!(!text.contains("\"op\":"), "{text}");
+
+    command.arg("--json");
+    let screen = common::terminal::screen(&command);
+    let text = screen.screen().contents();
+    assert!(text.contains("\"unstamped\": true"), "{text}");
+    assert!(!text.contains("To approve it:"), "{text}");
+}
+
+#[test]
+fn ck_config_stamp_preserves_the_piped_reply() {
+    let kit = Kit::boot_with_config_gate("ck-config-stamp-pipe", &[]);
+    let output = kit.ck(&["config", "stamp"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["op"], "config.stamp");
+    assert!(reply["view"]["digest"].is_string());
+    let json = kit.ck(&["config", "stamp", "--json"]);
+    assert!(json.status.success(), "{:?}", json.stderr);
+    assert_eq!(output.stdout, json.stdout);
+}
+
+#[test]
 fn ck_config_commands_reach_the_daemon_and_status_retains_all_diagnostics() {
     let kit = Kit::boot_with_config_gate("ck-config", &[]);
     let output = kit.ck(&["--json", "config", "status"]);

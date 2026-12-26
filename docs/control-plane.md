@@ -1760,11 +1760,14 @@ too, which lets only a person's own changes apply without a question.
 the recovery unstamp included, before anything is shown to a person. An apply of a
 plan that turns settings approval on or off, or goes back to earlier settings, is
 refused in the same way. `config.stamp` itself is answered, because it only makes
-a plan. This holds with settings approval off, too.
+a plan. This holds with settings approval off, too. If the caller is an Alfonso that
+isn't a released one, such as a build that the person trusted with `ck app trust`,
+`detail.reason` is `app_not_released`, and the message says what helps. For any
+other caller there is no `detail`.
 Everything else works as for every other caller while approval is off.
 
-Samples are `apply-waiting.json` and `unstamp-person-only.json` in
-`vectors/config-settings-v1/`.
+Samples are `apply-waiting.json`, `unstamp-person-only.json` and
+`unstamp-app-not-released.json` in `vectors/config-settings-v1/`.
 
 #### Safety-level reads, answer state and plans
 

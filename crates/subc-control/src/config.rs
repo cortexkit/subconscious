@@ -1050,6 +1050,11 @@ pub enum ConfigControlResponse {
 /// on or off, and going back to earlier settings.
 pub const PERSON_ONLY: &str = "person_only";
 
+/// The `detail.reason` of [`PERSON_ONLY`] for an Alfonso that the person runs but
+/// that isn't a released one, such as a build they trusted with `ck app trust`.
+/// Other callers get no `detail`.
+pub const APP_NOT_RELEASED: &str = "app_not_released";
+
 /// The reply to `config.apply` from a process of a module while settings
 /// approval is on: the change stands in the settings files and waits for the
 /// person's card. Nothing was applied.

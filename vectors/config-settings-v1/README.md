@@ -273,6 +273,8 @@ and immutable baseline. No module process is started.
   `person_only` before anything is shown to the person. `config.rollback`
   gets the same refusal, and so does an apply of a plan that turns settings
   approval on or off or goes back to earlier settings.
+- `unstamp-app-not-released.json`: the same request from an Alfonso that isn't a
+  released one. `detail.reason` says so, and the message says what helps.
 - `workspace-settings-card.json`: a plan view projection illustrating a single
   workspace file with separate field effects for two inheriting projects.
   `view.settings_file_change` is display-only; consent sees the digest-bound plan,

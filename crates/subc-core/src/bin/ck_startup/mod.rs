@@ -153,16 +153,29 @@ pub(super) fn require_installation(json: bool, subc: Option<&Path>) -> Result<()
     }
 }
 
+/// What helps when the service didn't answer.
+pub(super) fn no_answer_step(subc: Option<&Path>) -> String {
+    if !uses_default_connection(subc) {
+        return "Check the path of the connection file that you gave.".into();
+    }
+    match service_status(subc) {
+        ServiceStatus::NotLoaded => next_step("ck stack start", "to start CortexKit", None),
+        _ => STARTING.into(),
+    }
+}
+
+/// Also right after the computer started: the service manager has the service,
+/// but the service doesn't answer yet.
+const STARTING: &str =
+    "CortexKit may still be starting. Try again in a moment. If it still doesn't answer, run `ck doctor`.";
+
 pub(super) fn decorate_error(error: CkError, json: bool, subc: Option<&Path>) -> CkError {
     let error = or_not_set_up(error, json, subc);
     if json || matches!(error, CkError::NotSetUp { .. }) {
         return error;
     }
     let footer = match &error {
-        CkError::Discovery { .. } | CkError::Connection { .. } => Some(
-            "Check the connection file path above, then run `ck daemon --subc <connection-file>`"
-                .to_string(),
-        ),
+        CkError::Discovery { .. } | CkError::Connection { .. } => Some(no_answer_step(subc)),
         CkError::Rejected { message, .. }
             if message.contains("module_id '") && message.contains("not supervised") =>
         {

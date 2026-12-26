@@ -8,6 +8,9 @@ use crate::config_gate::runtime::RuntimeOwner;
 
 const PERSON_ONLY: &str = "Only a person can turn settings protection on or off or go back to earlier settings, in Alfonso or in a terminal of their own.";
 
+/// The app is the person's, but the service recognises only a released one for this.
+const APP_NOT_RELEASED: &str = "This Alfonso isn't a released one, so it can't turn settings protection on or off or go back to earlier settings. Use a released Alfonso, or `ck config protect` in a terminal.";
+
 impl ControlHandler {
     /// Whether the caller belongs to one of the supervised modules, or can't be
     /// placed. The Alfonso app never does, whoever started it, and neither does a
@@ -129,6 +132,14 @@ impl ControlHandler {
             _ => false,
         };
         if person_only && self.caller_is_a_modules(connection).await {
+            if self.is_alfonso(connection).await {
+                return Err(
+                    GateError::new(subc_control::config::PERSON_ONLY, APP_NOT_RELEASED)
+                        .with_wire_detail(serde_json::json!({
+                            "reason": subc_control::config::APP_NOT_RELEASED,
+                        })),
+                );
+            }
             return Err(GateError::new(
                 subc_control::config::PERSON_ONLY,
                 PERSON_ONLY,

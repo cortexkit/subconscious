@@ -873,9 +873,7 @@ fn print_degraded_dashboard(
         }
     }
     print_static_domains();
-    print_help_footer(&[
-        "Check the connection file path above, then run `ck daemon --subc <connection-file>`",
-    ]);
+    print_help_footer(&[ck_startup::no_answer_step(None)]);
 }
 
 fn dashboard_connection_error(path: &Path, error: CkError) -> CkError {

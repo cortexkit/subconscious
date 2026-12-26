@@ -10843,7 +10843,9 @@ fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
     let text_stderr = text(&text_output.stderr);
     assert!(text_stderr.contains("next:"), "stderr:\n{text_stderr}");
     assert!(
-        text_stderr.contains("ck daemon --subc <connection-file>"),
+        ["ck stack start", "Try again in a moment"]
+            .iter()
+            .any(|step| text_stderr.contains(step)),
         "stderr:\n{text_stderr}"
     );
 }

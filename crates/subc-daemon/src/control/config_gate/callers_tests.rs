@@ -479,6 +479,46 @@ async fn config_app_caller_keeps_the_immediate_check_for_its_ck() {
     fixture.stop().await;
 }
 
+/// Recognised as the app for ordinary confirmations, as a build that the person
+/// trusted is, but not as one that may review settings.
+fn mark_as_an_alfonso_that_is_not_released(fixture: &Fixture) {
+    let app = "alfonso-desktop";
+    let pid = std::process::id();
+    let incarnation = fixture.handler.launch_table.publish(
+        app,
+        pid,
+        subc_os::Process::open(pid).unwrap().unwrap(),
+        None,
+    );
+    let mut stamp = crate::operator_apps::OperatorAppStamp::fixture(app, pid);
+    stamp.launch_incarnation = Some(incarnation);
+    let mut apps = fixture.handler.operator_apps.lock().unwrap();
+    apps.insert(CALLER, stamp);
+}
+
+#[tokio::test]
+async fn config_an_alfonso_that_is_not_released_hears_what_can_turn_protection_off() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let before = ask(&fixture, ConfigControlRequest::Unstamp {})
+        .await
+        .unwrap_err();
+    assert!(before.wire_detail.is_none());
+    mark_as_an_alfonso_that_is_not_released(&fixture);
+    let refused = ask(&fixture, ConfigControlRequest::Unstamp {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "person_only");
+    assert_eq!(
+        refused.wire_detail.as_deref(),
+        Some(&json!({"reason": "app_not_released"}))
+    );
+    assert!(refused.detail.contains("Use a released Alfonso"));
+    assert_eq!(counter.count(), 0);
+    fixture.stop().await;
+}
+
 /// `UPDATE_GOLDEN=1` writes the samples. Their rows in SHA256SUMS are separate.
 #[tokio::test]
 async fn config_module_caller_vectors_match_the_real_replies() {
@@ -494,8 +534,12 @@ async fn config_module_caller_vectors_match_the_real_replies() {
     let samples = [
         ("apply-waiting", ConfigControlRequest::Apply { digest }),
         ("unstamp-person-only", ConfigControlRequest::Unstamp {}),
+        ("unstamp-app-not-released", ConfigControlRequest::Unstamp {}),
     ];
     for (name, request) in samples {
+        if name == "unstamp-app-not-released" {
+            mark_as_an_alfonso_that_is_not_released(&fixture);
+        }
         let mut wire = serde_json::to_value(&request).unwrap();
         let frame = Frame::build(
             FrameType::Request,

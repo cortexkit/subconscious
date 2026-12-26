@@ -892,8 +892,8 @@ impl ControlHandler {
             .await
     }
 
-    /// For the name in a question only. It approves nothing.
-    async fn is_alfonso(&self, connection: ConnectionId) -> bool {
+    /// For the words of a question or a refusal only. It approves nothing.
+    pub(crate) async fn is_alfonso(&self, connection: ConnectionId) -> bool {
         self.operator_shortcut_stamp(connection)
             .await
             .is_some_and(|stamp| stamp.is_alfonso())

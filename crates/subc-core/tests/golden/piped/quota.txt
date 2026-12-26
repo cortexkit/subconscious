@@ -18,13 +18,13 @@ Claude — 3 accounts
   ○ dev@example.test [credential_expired] — token expired
   capacity: 5h → 1.15/2 accounts used (0.85× quota left)
 
-Codex — 1 account
-  ● oauth account
+Codex — 1 key
+  ● Codex
       ● 5h   ██░░░░░░░░░░░░░░  12.5% used · resets Jan 01 05:00 UTC
       ○ 30d  ················  no data
 
-Kimi — 1 account
-  ○ account [quota-module defect] — the quota module crashed
+Kimi — 1 key
+  ○ Kimi [quota-module defect] — the quota module crashed
 
 Windsurf — not running locally
 
@@ -33,8 +33,8 @@ Claude Console — 1 account
       API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription
       Bought credit  5.00 USD left · bought credit
 
-Deepseek — 1 account
-  ● account
+DeepSeek — 1 key
+  ● DeepSeek
       Balance  24.02 CNY left
 
 2 providers not configured

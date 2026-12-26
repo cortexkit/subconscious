@@ -1,0 +1,169 @@
+//! `ck config plan` at a terminal, for a plan that changes nothing but settings.
+//! Every other plan, and every plan that goes into a file or another program,
+//! stays the service's complete reply.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use serde_json::Value;
+use subc_config::{FieldChange, RecordedValue};
+use subc_control::config::ConfigPlanView;
+
+use super::{left_out_text, status::name, terminal_safe_string};
+
+pub(super) fn text(reply: &Value) -> Option<String> {
+    let view: ConfigPlanView = serde_json::from_value(reply.get("view")?.clone()).ok()?;
+    let changes = &view.plan.changeset;
+    // A plan with programs, with `subc.jsonc` or with anything that this doesn't
+    // say in words is shown whole.
+    if changes.fields.is_empty()
+        || !changes.policy_changes.is_empty()
+        || !changes.launch_manifests.is_empty()
+        || !changes.apply_plan["review"].is_null()
+        || changes.apply_plan["operation"] != "change"
+        || !view.programs.is_empty()
+        || !view.program_changes.is_empty()
+        || !view.refusals.is_empty()
+        || view.unstamped
+    {
+        return None;
+    }
+    let mut groups: BTreeMap<(&str, Option<&str>), Vec<&FieldChange>> = BTreeMap::new();
+    for field in &changes.fields {
+        groups
+            .entry((&field.module_id, field.project_id.as_deref()))
+            .or_default()
+            .push(field);
+    }
+    let mut text = String::from("Your approval would change this:\n");
+    let mut line = |indent: &str, content: &str| {
+        let _ = writeln!(text, "{indent}{}", terminal_safe_string(content));
+    };
+    for ((module, project), fields) in groups {
+        let place = match project {
+            Some(project) => format!(
+                ", {}",
+                project_file(&changes.apply_plan, module, project)
+                    .unwrap_or_else(|| format!("project {project}"))
+            ),
+            None => String::new(),
+        };
+        line("  ", &format!("{}{place}", name(module)));
+        for field in fields {
+            line(
+                "    ",
+                &format!(
+                    "{}: {} becomes {}",
+                    field.path,
+                    shown(&field.old),
+                    shown(&field.new)
+                ),
+            );
+        }
+    }
+    let skipped = |row: &subc_control::config::ConfigPlanRefusal| {
+        let project = row
+            .project_id
+            .as_deref()
+            .map(|id| format!(", project {id}"));
+        format!(
+            "{}{}: {}",
+            name(&row.module_id),
+            project.unwrap_or_default(),
+            row.message
+        )
+    };
+    if !view.skipped.is_empty() {
+        line("", "Left out of this plan:");
+        for row in &view.skipped {
+            line("  ", &skipped(row));
+        }
+    }
+    for sentence in left_out_text(&reply["view"]) {
+        line("", &sentence);
+    }
+    let digest = view.digest.as_str();
+    let _ = write!(
+        text,
+        "\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n"
+    );
+    Some(text)
+}
+
+/// The project's own settings file, if this plan approves it.
+fn project_file(apply_plan: &Value, module: &str, project: &str) -> Option<String> {
+    apply_plan["project_file_approvals"]
+        .as_array()?
+        .iter()
+        .map(|file| &file["target"])
+        .find(|target| target["module"] == module && target["project_id"] == project)
+        .and_then(|target| {
+            let root = std::path::Path::new(target["root"].as_str()?);
+            Some(
+                root.join(target["relative_path"].as_str()?)
+                    .display()
+                    .to_string(),
+            )
+        })
+}
+
+fn shown(value: &RecordedValue) -> String {
+    match value {
+        RecordedValue::Value { value } if value.is_null() => "not set".into(),
+        RecordedValue::Value { value } => value.to_string(),
+        _ => "a value that isn't shown".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn recorded(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vectors/config-settings-v1")
+            .join(name);
+        let sample: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        sample.get("reply").cloned().unwrap_or(sample)
+    }
+
+    #[test]
+    fn a_plan_for_a_projects_file_is_said_in_words() {
+        let mut reply = recorded("project-plan-capture.json");
+        reply["view"]["plan"]["changeset"]["fields"][0]["old"]["value"] = json!(2);
+        let digest = reply["view"]["digest"].as_str().unwrap().to_owned();
+        assert_eq!(
+            text(&reply).unwrap(),
+            format!("Your approval would change this:\n  a, /home/example/repos/project/.cortexkit/a.jsonc\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n")
+        );
+    }
+
+    #[test]
+    fn a_plan_that_isnt_only_settings_is_shown_whole() {
+        let whole = |change: &dyn Fn(&mut Value)| {
+            let mut reply = recorded("project-plan-capture.json");
+            change(&mut reply["view"]);
+            assert_eq!(text(&reply), None, "{reply}");
+        };
+        whole(&|view| view["plan"]["changeset"]["fields"] = json!([]));
+        whole(&|view| view["plan"]["changeset"]["policy_changes"] = json!([{"path":"subc.jsonc"}]));
+        whole(&|view| view["plan"]["changeset"]["launch_manifests"] = json!({"a":{}}));
+        whole(&|view| view["plan"]["changeset"]["apply_plan"]["review"] = json!({"x":1}));
+        whole(&|view| view["plan"]["changeset"]["apply_plan"]["operation"] = json!("stamp"));
+        whole(&|view| {
+            view["refusals"] =
+                json!([{"module_id":"a","path":"/limit","code":"x","message":"No."}]);
+        });
+        whole(&|view| view["unstamped"] = json!(true));
+    }
+
+    #[test]
+    fn a_value_that_the_plan_hides_stays_hidden() {
+        let mut reply = recorded("project-plan-capture.json");
+        reply["view"]["plan"]["changeset"]["fields"][0]["new"] = json!({"kind":"redacted","digest":format!("sha256:{}", "a".repeat(64)),"redacted":true});
+        assert!(text(&reply)
+            .unwrap()
+            .contains("/limit: not set becomes a value that isn't shown\n"));
+    }
+}

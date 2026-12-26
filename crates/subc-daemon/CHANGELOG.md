@@ -7,6 +7,7 @@
 - A computer at rest has less to do. The service looks at the projects' settings every two seconds, and each time it copied the whole list of settings of every module. All looks share one copy now, and they wait less often for each other.
 - When a module has a setting that comes from your other computers, a change of its settings file on this computer is checked against the projects again. Settings didn't say that a project's value no longer fits.
 - With Settings protection on, a project's settings file without any setting no longer shows as waiting for an approval in Settings.
+- Older lines of a module's log load without a repeated line when the log file was rotated between two pages.
 
 ## 0.75.3
 

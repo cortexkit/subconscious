@@ -14,8 +14,8 @@ use subc_protocol::MAX_DELIVERED_FRAME_LEN;
 
 use super::{
     app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
-    rotation_generation, stream_log_source, LogDirs, LogEntry, LogError, LogFilterCounts,
-    LogFollower, LogSink, LogSource,
+    follow::FileMark, rotation_generation, stream_log_source, LogDirs, LogEntry, LogError,
+    LogFilterCounts, LogFollower, LogSink, LogSource,
 };
 
 const MAX_LINE_BYTES: usize = 4 * 1024;
@@ -28,7 +28,7 @@ pub(crate) struct LogQuery {
     levels: Option<Vec<SupervisorLogLevel>>,
     text: Option<String>,
     limit: usize,
-    before: Option<Position>,
+    before: Option<Cursor>,
 }
 
 impl LogQuery {
@@ -118,36 +118,79 @@ struct Position {
     offset: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Cursor {
     module_id: String,
     position: Position,
+    /// Absent in a cursor from an earlier version.
+    #[serde(default)]
+    mark: Option<FileMark>,
 }
 
 impl Cursor {
-    fn decode(token: &str, module_id: &str) -> Option<Position> {
+    fn decode(token: &str, module_id: &str) -> Option<Self> {
         let token = token.strip_prefix("1.")?;
         if token.len() > MAX_CURSOR_BYTES {
             return None;
         }
         let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
         let cursor: Self = serde_json::from_slice(&bytes).ok()?;
-        (cursor.module_id == module_id).then_some(cursor.position)
+        (cursor.module_id == module_id).then_some(cursor)
     }
 
-    fn encode(module_id: &str, position: Position) -> String {
+    fn encode(module_id: &str, position: Position, mark: Option<FileMark>) -> String {
         let cursor = Self {
             module_id: module_id.to_owned(),
             position,
+            mark,
         };
         format!(
             "1.{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("serialize log cursor"))
         )
     }
+
+    /// The position among the files as they are named now. A rotation since the
+    /// last page renamed the file of the position, and with its old name the
+    /// lines that were already returned would count as older.
+    fn position_in(&self, sources: &[LogSource]) -> Position {
+        let mut position = self.position.clone();
+        let Some(mark) = &self.mark else {
+            return position;
+        };
+        let file = sources
+            .iter()
+            .filter(|source| !source.daemon && source.lane == position.lane)
+            .find(|source| mark.is_of(&source.path));
+        match file {
+            Some(source) => {
+                position.generation = Reverse(rotation_generation(&source.path));
+                position.file = file_name(source);
+            }
+            // The oldest files go first, so whatever is left in this lane with
+            // the same time is newer.
+            None => {
+                position.generation = Reverse(u32::MAX);
+                position.file.clear();
+                position.offset = 0;
+            }
+        }
+        position
+    }
+}
+
+fn file_name(source: &LogSource) -> String {
+    source
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 struct Kept {
+    /// Which of the sources the line is from.
+    source: usize,
     position: Position,
     line: SupervisorLogLine,
 }
@@ -174,6 +217,8 @@ impl Ord for Kept {
 
 struct PageSink<'a> {
     query: &'a LogQuery,
+    before: Option<&'a Position>,
+    index: usize,
     source: &'a LogSource,
     newest: &'a mut BinaryHeap<Reverse<Kept>>,
 }
@@ -185,28 +230,21 @@ impl LogSink for PageSink<'_> {
             timestamp: entry.timestamp,
             lane: entry.lane.clone(),
             generation: Reverse(rotation_generation(&self.source.path)),
-            file: self
-                .source
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            file: file_name(self.source),
             offset: entry.offset,
         };
-        if self
-            .query
-            .before
-            .as_ref()
-            .is_some_and(|before| position >= *before)
-        {
+        if self.before.is_some_and(|before| position >= *before) {
             return;
         }
         let Some(line) = self.query.line(entry, self.source.capture) else {
             return;
         };
         // Keep one extra match to distinguish an exactly full last page.
-        let kept = Reverse(Kept { position, line });
+        let kept = Reverse(Kept {
+            source: self.index,
+            position,
+            line,
+        });
         if self.newest.len() <= self.query.limit {
             self.newest.push(kept);
         } else if let Some(mut oldest) = self.newest.peek_mut() {
@@ -230,7 +268,15 @@ pub(crate) fn read(
     let mut newest = BinaryHeap::new();
     let mut source_order = 0;
     let mut cursors = HashMap::new();
-    for source in sources.iter().filter(|source| !source.daemon) {
+    let mut marks = HashMap::new();
+    let before = query
+        .before
+        .as_ref()
+        .map(|cursor| cursor.position_in(&sources));
+    for (index, source) in sources.iter().enumerate() {
+        if source.daemon {
+            continue;
+        }
         let result = stream_log_source(
             module_id,
             source,
@@ -238,27 +284,36 @@ pub(crate) fn read(
             &mut counts,
             &mut PageSink {
                 query,
+                before: before.as_ref(),
+                index,
                 source,
                 newest: &mut newest,
             },
             &mut source_order,
         );
         match result {
-            Ok(cursor) if follow && rotation_generation(&source.path) == 0 => {
-                cursors.insert(source.path.clone(), cursor);
+            Ok(cursor) => {
+                if follow && rotation_generation(&source.path) == 0 {
+                    cursors.insert(source.path.clone(), cursor.clone());
+                }
+                marks.insert(index, cursor.into_mark());
             }
-            Ok(_) => (),
             // A rollover can remove a listed file before it is opened.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(LogError(format!("{}: {error}", source.path.display()))),
         }
     }
-    let page = page(module_id, newest, query.limit);
+    let page = page(module_id, newest, query.limit, marks);
     let follower = LogFollower::from_cursors(module_id, dirs, cursors).module_output_only();
     Ok((page, follower))
 }
 
-fn page(module_id: &str, rows: BinaryHeap<Reverse<Kept>>, limit: usize) -> SupervisorLogPage {
+fn page(
+    module_id: &str,
+    rows: BinaryHeap<Reverse<Kept>>,
+    limit: usize,
+    mut marks: HashMap<usize, FileMark>,
+) -> SupervisorLogPage {
     let mut lines = Vec::new();
     let mut oldest = None;
     let mut has_older = false;
@@ -272,7 +327,7 @@ fn page(module_id: &str, rows: BinaryHeap<Reverse<Kept>>, limit: usize) -> Super
             break;
         }
         bytes += encoded + 1;
-        oldest = Some(kept.position);
+        oldest = Some((kept.position, kept.source));
         lines.push(kept.line);
     }
     lines.reverse();
@@ -280,7 +335,7 @@ fn page(module_id: &str, rows: BinaryHeap<Reverse<Kept>>, limit: usize) -> Super
         lines,
         before: oldest
             .filter(|_| has_older)
-            .map(|pos| Cursor::encode(module_id, pos)),
+            .map(|(position, source)| Cursor::encode(module_id, position, marks.remove(&source))),
     }
 }
 
@@ -399,6 +454,47 @@ mod supervisor_reads_tests {
                 LogQuery::new("example", options, None).is_ok(),
                 count == 200
             );
+        }
+    }
+
+    #[test]
+    fn supervisor_reads_keep_the_page_boundary_across_a_rotation() {
+        let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-rotation");
+        let dirs = dirs(scratch.path());
+        let capture = dirs.run_logs.as_ref().unwrap().join("example.stderr.log");
+        let rotated = capture.with_extension("log.1");
+        let options = SupervisorLogOptions {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let next = |before: Option<&str>| {
+            let query = LogQuery::new("example", options.clone(), before).unwrap();
+            let (page, _) = read("example", dirs.clone(), &query, false).unwrap();
+            let texts: Vec<_> = page.lines.into_iter().map(|line| line.text).collect();
+            (texts, page.before)
+        };
+        for [one, two, three, four] in [
+            [
+                "2026-11-02T00:00:00Z WARN example one",
+                "2026-11-02T00:00:01Z WARN example two",
+                "2026-11-02T00:00:02Z WARN example three",
+                "2026-11-02T00:00:03Z WARN example four",
+            ],
+            ["one", "two", "three", "four"],
+        ] {
+            let _ = fs::remove_file(&rotated);
+            fs::write(&capture, format!("{one}\n{two}\n{three}\n")).unwrap();
+            let (lines, before) = next(None);
+            assert_eq!(lines, ["three"]);
+            fs::rename(&capture, &rotated).unwrap();
+            fs::write(&capture, format!("{four}\n")).unwrap();
+            let (lines, before) = next(before.as_deref());
+            assert_eq!(lines, ["two"], "the page after the rotation");
+            let (lines, end) = next(before.as_deref());
+            assert_eq!((lines, end), (vec!["one".to_owned()], None));
+
+            fs::remove_file(&rotated).unwrap();
+            assert_eq!(next(before.as_deref()), (vec![], None), "its file is gone");
         }
     }
 

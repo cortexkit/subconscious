@@ -17,6 +17,8 @@ use std::{
     time::SystemTime,
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
     rotation_generation, LogDirs, LogEntry, LogError, LogFilterCounts, LogSource,
@@ -60,6 +62,35 @@ impl LogCursor {
             created,
             prefix,
             pending: Vec::new(),
+        })
+    }
+
+    pub(super) fn into_mark(self) -> FileMark {
+        FileMark {
+            created: self.created,
+            prefix: self.prefix,
+        }
+    }
+}
+
+/// What tells a log file from the others of its lane after a rotation has given
+/// it another name: its creation time and its first bytes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct FileMark {
+    created: Option<SystemTime>,
+    prefix: Vec<u8>,
+}
+
+impl FileMark {
+    pub(super) fn is_of(&self, path: &Path) -> bool {
+        fs::File::open(path).is_ok_and(|mut file| {
+            let created = file
+                .metadata()
+                .ok()
+                .and_then(|metadata| metadata.created().ok());
+            created == self.created
+                && read_prefix(&mut file, self.prefix.len() as u64)
+                    .is_ok_and(|prefix| prefix == self.prefix)
         })
     }
 }

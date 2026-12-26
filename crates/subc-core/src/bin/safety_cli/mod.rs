@@ -83,6 +83,24 @@ async fn read(client: &mut CkClient) -> Result<(Levels, Value), CkError> {
 
 async fn plan(client: &mut CkClient, level: SafetyLevel) -> Result<Vec<ConfigPlanView>, CkError> {
     let reply = client
+        .rpc_value_with_timeout(Request::PlanLevelAll { level }, CONTROL_RESPONSE_TIMEOUT)
+        .await;
+    match reply {
+        Ok(reply) => {
+            return match serde_json::from_value(reply)? {
+                Response::PlanLevelAll { plans } => Ok(plans),
+                _ => Err(CkError::Message(
+                    "unexpected config.plan_level_all response".into(),
+                )),
+            };
+        }
+        // An older service refused the request before it could create a plan.
+        Err(CkError::Rejected {
+            code: Some(code), ..
+        }) if code == "unknown_control_op" => {}
+        Err(error) => return Err(error),
+    }
+    let reply = client
         .rpc_value_with_timeout(Request::PlanLevel { level }, CONTROL_RESPONSE_TIMEOUT)
         .await?;
     match serde_json::from_value(reply)? {
@@ -91,6 +109,13 @@ async fn plan(client: &mut CkClient, level: SafetyLevel) -> Result<Vec<ConfigPla
             "unexpected config.plan_level response".into(),
         )),
     }
+}
+
+fn writes_unchanged_value(view: &ConfigPlanView, field: &subc_config::FieldChange) -> bool {
+    view.level_written.is_some()
+        && field.old_source == subc_config::Layer::Default
+        && field.new_source == subc_config::Layer::User
+        && field.old == field.new
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

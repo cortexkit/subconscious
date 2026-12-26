@@ -19,6 +19,8 @@ pub(super) const CAP_OPERATOR_PROMPT_SETUP: &str = "operator-prompt-setup/v1";
 /// Announced to clients only. An app offers to turn Settings protection on only
 /// where this stands: with an older service the modules could stay off after it.
 pub(super) const CAP_SETTINGS_PROTECTION: &str = "settings-protection/v1";
+/// A client can write safety-level settings that already match their defaults.
+pub(super) const CAP_CONFIG_LEVEL_ALL: &str = "config-level-all/v1";
 
 impl ControlHandler {
     pub(crate) fn with_disk_status(mut self, status: crate::disk_monitor::StatusReceiver) -> Self {

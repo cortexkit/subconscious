@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use subc_config::{FieldChange, RecordedValue, Schema};
+use subc_config::{FieldChange, Layer, RecordedValue, Schema};
 use subc_control::config::{ConfigFieldDirection, FieldDirection};
 use subc_protocol::config::ConfigView;
 
@@ -159,12 +159,16 @@ impl PendingPlan {
             let before = tuple_view(approved, &tuple)?;
             let current = tuple_view(active, &tuple)?;
             let candidate = tuple_view(delivery, &tuple)?;
-            if !permits_layer_changes(&schema, before, candidate, ordinary)?
-                || !schema.permits_tightening(
-                    &current.effective,
-                    &ordinary.guarding(&schema, &current.effective, &candidate.effective),
-                )
-            {
+            if !permits_layer_changes(
+                &schema,
+                before,
+                candidate,
+                ordinary,
+                self.view.level_written.is_some(),
+            )? || !schema.permits_tightening(
+                &current.effective,
+                &ordinary.guarding(&schema, &current.effective, &candidate.effective),
+            ) {
                 return Some(false);
             }
             effective_change |= before.effective != candidate.effective;
@@ -288,6 +292,7 @@ fn permits_layer_changes(
     before: &ConfigView,
     candidate: &ConfigView,
     ordinary: Ordinary,
+    writes_level: bool,
 ) -> Option<bool> {
     let effective = ordinary.guarding(schema, &before.effective, &candidate.effective);
     if !schema.permits_tightening(&before.effective, &effective) {
@@ -301,13 +306,27 @@ fn permits_layer_changes(
             return Some(false);
         }
         if old.bytes != new.bytes {
+            let writes_level =
+                writes_level && old.layer == subc_protocol::config::ConfigLayer::User;
             let old = parse_layer(old.bytes.as_deref().unwrap_or(b"{}")).ok()?;
             let new = parse_layer(new.bytes.as_deref().unwrap_or(b"{}")).ok()?;
             let new = ordinary.guarding(schema, &old, &new);
-            // Defaults and overlays can hide raw edits, so require any added key
-            // to be new under an existing effective object. The comparison above
-            // proves that object's schema allows the addition.
-            if !keys_tighten(&old, &new, Some(&before.effective), Some(&effective)) {
+            // A level may explicitly write a default. Other additions must
+            // already have passed the effective-value comparison as new keys.
+            let writes_same_default = |path: &str, value: &Value| {
+                writes_level
+                    && before.effective.pointer(path) == Some(value)
+                    && candidate.effective.pointer(path) == Some(value)
+                    && has_writable_default(&before.sources, path)
+            };
+            if !keys_tighten(
+                &old,
+                &new,
+                Some(&before.effective),
+                Some(&effective),
+                "",
+                &writes_same_default,
+            ) {
                 return Some(false);
             }
         }
@@ -317,6 +336,8 @@ fn permits_layer_changes(
         new: &Value,
         before: Option<&Value>,
         candidate: Option<&Value>,
+        path: &str,
+        writes_same_default: &impl Fn(&str, &Value) -> bool,
     ) -> bool {
         match (old.as_object(), new.as_object()) {
             (Some(old), Some(new)) => {
@@ -329,13 +350,18 @@ fn permits_layer_changes(
                             next,
                             before.and_then(|object| object.get(key)),
                             candidate.and_then(|object| object.get(key)),
+                            &child_path(path, key),
+                            writes_same_default,
                         )
                     })
                 }) && (old.len() == new.len()
                     || before.zip(candidate).is_some_and(|(before, candidate)| {
-                        new.keys()
-                            .filter(|key| !old.contains_key(*key))
-                            .all(|key| !before.contains_key(key) && candidate.contains_key(key))
+                        new.iter()
+                            .filter(|(key, _)| !old.contains_key(*key))
+                            .all(|(key, value)| {
+                                !before.contains_key(key) && candidate.contains_key(key)
+                                    || writes_same_default(&child_path(path, key), value)
+                            })
                     }))
             }
             (None, None) => true,
@@ -343,7 +369,32 @@ fn permits_layer_changes(
         }
     }
 
+    fn child_path(path: &str, key: &str) -> String {
+        format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+    }
+
     Some(true)
+}
+
+pub(super) fn has_writable_default(sources: &BTreeMap<String, Layer>, path: &str) -> bool {
+    // An object can list a source for each leaf instead of for the whole object.
+    // Leave fleet values alone even when other leaves inherit defaults.
+    let prefix = format!("{path}/");
+    let mut default = false;
+    let layers = sources.get(path).into_iter().chain(
+        sources
+            .range(prefix.clone()..)
+            .take_while(|(source_path, _)| source_path.starts_with(&prefix))
+            .map(|(_, layer)| layer),
+    );
+    for layer in layers {
+        match layer {
+            Layer::Fleet => return false,
+            Layer::Default => default = true,
+            _ => {}
+        }
+    }
+    default
 }
 
 #[cfg(test)]
@@ -416,7 +467,7 @@ mod tests {
             assert!(old.effective.pointer("/limits/tools").is_none());
             assert_eq!(new.effective["limits"]["tools"], 8);
             assert_eq!(
-                permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+                permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo, false),
                 Some(marked)
             );
         }
@@ -434,7 +485,7 @@ mod tests {
             assert_ne!(old.effective, new.effective);
             assert!(schema.permits_tightening(&old.effective, &new.effective));
             assert_eq!(
-                permits_layer_changes(&schema, old, new, Ordinary::AsksToo),
+                permits_layer_changes(&schema, old, new, Ordinary::AsksToo, false),
                 Some(false)
             );
         }
@@ -458,7 +509,7 @@ mod tests {
         assert_eq!(new.effective["limits"]["tools"], 8);
         assert!(schema.permits_tightening(&old.effective, &new.effective));
         assert_eq!(
-            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo, false),
             Some(false)
         );
     }
@@ -488,7 +539,7 @@ mod tests {
         assert_eq!(old.effective["policy"]["mode"], "a");
         assert_eq!(new.effective["policy"]["mode"], "b");
         assert_eq!(
-            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo),
+            permits_layer_changes(&schema, &old, &new, Ordinary::AsksToo, false),
             Some(false)
         );
     }

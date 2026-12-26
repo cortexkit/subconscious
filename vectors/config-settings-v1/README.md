@@ -137,6 +137,9 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match
 | `safety-asked.request.json` | Record that the safety question has been answered |
 | `safety-asked.reply.json` | The daemon now has an answer marker |
 | `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
+| `plan-level-all-stamped.json` | One Locked plan with changed values and matching defaults written down |
+| `plan-level-all-only-written.json` | A Balanced plan that writes down matching defaults without changing any values |
+| `plan-level-all-unstamped.json` | Separate Locked plans for each user file, including a file that only writes down a matching default |
 | `plan-level-unstamped.json` | Three Locked plans in entry order, each editing one user file |
 | `plan-level-empty.json` | No plans after the settings already match Locked |
 

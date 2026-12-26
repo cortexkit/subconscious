@@ -2,6 +2,7 @@
 
 ## 0.52.27
 
+- Add `config.plan_level_all` and the display-only `level_written` plan member, without changing `config.plan_level`.
 - The `policy_root` module and the `PolicyRoot`, `PolicyRootSet` and `PolicyRootRecover` variants of `ClientControlRequest` and `ClientControlResponse` are marked deprecated. The daemon removed these operations and `ck policy-root`; permissions come from shared permission records now. The types and constants stay and keep their old wire shape, and the daemon answers these operations like unknown ones, so nobody has to do anything about old messages or records.
 
 ## 0.52.26

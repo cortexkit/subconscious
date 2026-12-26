@@ -40,8 +40,13 @@ fn fixture() -> (Rig, Arc<RuntimeOwner>) {
     rig.write_native_program("sleep");
     rig.declaration.schema["properties"] = json!({
         "limit": {"type":"integer", "description":"Limit", "default":20, "x-ck-bound":"raise_only"},
-        "unbounded": {"type":"integer", "description":"No bound", "default":0}
+        "unbounded": {"type":"integer", "description":"No bound", "default":0},
+        "confirm": {"type":"boolean", "description":"Confirm a change", "default":true,
+            "x-ck-bound":"raise_only", "x-ck-ordering":[false,true],
+            "x-ck-safety":{"balanced":{"value":true,"line":"Confirm changes"}}}
     });
+    rig.declaration.schema["properties"]["limit"]["x-ck-safety"] =
+        json!({"balanced":{"value":15,"line":"Use a higher limit"}});
     std::fs::write(
         rig.path.join("cortexkit/a.jsonc"),
         br#"{"limit":10,"unbounded":1}"#,
@@ -115,6 +120,54 @@ fn set(path: &str, value: u64) -> serde_json::Value {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn config_plan_level_all_tightening_with_written_defaults_needs_no_question() {
+    use subc_control::config::SafetyLevel;
+
+    let (rig, owner) = fixture();
+    let plans = owner
+        .prepare_level(SafetyLevel::Balanced, "linux".into(), true)
+        .await
+        .unwrap();
+    let batch = plans
+        .into_iter()
+        .map(|plan| {
+            let captured = &plan.candidate.modules["a"];
+            let mut changes = Changeset::new();
+            changes.fields = crate::config_gate::review::expected_fields(
+                "a",
+                &captured.schema,
+                plan.bases.get("a"),
+                plan.base_schemas.get("a"),
+                &captured.view,
+            )
+            .unwrap()
+            .into_values()
+            .collect();
+            (plan, changes)
+        })
+        .collect();
+    let [plan]: [ConfigPlanView; 1] = owner.finish_level_plans(batch).unwrap().try_into().unwrap();
+    let fields = &plan.plan.changeset.fields;
+    assert!(fields
+        .iter()
+        .any(|field| field.path == "/confirm" && field.old == field.new));
+    assert!(fields
+        .iter()
+        .any(|field| field.path == "/limit" && field.old != field.new));
+    assert!(plan.tightening_only);
+    owner.desktop_view_delivered(CLIENT, &plan).unwrap();
+    let (reply, questions) = apply(&rig, owner, &plan, true, false).await;
+    assert_eq!(questions, 0);
+    assert_eq!(reply["op"], "config.apply", "{reply}");
+    let file = std::fs::read(rig.path.join("cortexkit/a.jsonc")).unwrap();
+    assert_eq!(
+        subc_config::parse_layer(&file).unwrap(),
+        json!({"limit":15,"unbounded":1,"confirm":true})
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn local_fleet_override_tightening_requires_an_existing_user_key() {
     use crate::config_gate::fleet::{subject::FleetValue, test_support};
     use subc_protocol::fleet_settings::FleetRecordState;
@@ -123,7 +176,8 @@ async fn local_fleet_override_tightening_requires_an_existing_user_key() {
     rig.write_native_program("sleep");
     rig.declaration.schema["properties"] = json!({
         "limit": {"type":"integer", "description":"Limit", "x-ck-required":false,
-            "x-ck-bound":"lower_only", "x-ck-fleet":true}
+            "x-ck-bound":"lower_only", "x-ck-fleet":true,
+            "x-ck-safety":{"balanced":{"value":100,"line":"Limit to 100"}}}
     });
     std::fs::write(rig.path.join("cortexkit/a.jsonc"), b"{}").unwrap();
     let owner = Arc::new(rig.owner("fleet-tightening-approval"));
@@ -153,6 +207,28 @@ async fn local_fleet_override_tightening_requires_an_existing_user_key() {
     assert_eq!(delivered.results[0].state, FleetRecordState::Applied);
     let generation = owner.history().unwrap().0.last().unwrap().id;
     activate(&owner, generation);
+
+    let preview = serde_json::to_value(owner.safety_levels("linux").unwrap()).unwrap();
+    let row = preview["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["module_id"] == "a" && row["path"] == "/limit")
+        .unwrap();
+    assert_eq!(row["matched_levels"], json!(["balanced"]));
+    let level = owner
+        .prepare_level(
+            subc_control::config::SafetyLevel::Balanced,
+            "linux".into(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(!level.is_empty(), "the daemon's defaults are still written");
+    assert!(
+        level.iter().all(|plan| !plan.review_modules.contains("a")),
+        "a matching fleet value must not be written"
+    );
 
     let first = plan(&owner, generation, &[set("/limit", 75)]);
     let [field] = first.plan.changeset.fields.as_slice() else {

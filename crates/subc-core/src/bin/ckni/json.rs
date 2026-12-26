@@ -610,6 +610,7 @@ mod tests {
             "SafetyQuestion",
             "SafetyAsked",
             "PlanLevel",
+            "PlanLevelAll",
             "ProgramCheck",
             "PlanProgram",
             "FleetStatus",

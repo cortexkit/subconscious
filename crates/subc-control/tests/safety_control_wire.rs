@@ -29,6 +29,12 @@ fn safety_control_wire_config_requests_are_strict() {
                 level: SafetyLevel::Locked,
             },
         ),
+        (
+            json!({"op": "config.plan_level_all", "level": "careful"}),
+            ConfigControlRequest::PlanLevelAll {
+                level: SafetyLevel::Careful,
+            },
+        ),
     ] {
         assert_eq!(expected.op(), wire["op"]);
         assert_eq!(to_value(&expected).unwrap(), wire);
@@ -48,6 +54,8 @@ fn safety_control_wire_config_requests_are_strict() {
     for wire in [
         json!({"op": "config.plan_level"}),
         json!({"op": "config.plan_level", "level": "extra_safe"}),
+        json!({"op": "config.plan_level_all"}),
+        json!({"op": "config.plan_level_all", "level": "extra_safe"}),
     ] {
         assert!(from_value::<ConfigControlRequest>(wire).is_err());
     }

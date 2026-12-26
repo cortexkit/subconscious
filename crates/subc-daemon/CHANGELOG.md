@@ -2,6 +2,7 @@
 
 ## 0.77.0
 
+- `config.plan_level_all` saves matching defaults when a person chooses a safety level, so a change to a module's defaults doesn't change that choice. `server.describe` advertises `config-level-all/v1`.
 - The agent policy root and its `policy_root.get`, `policy_root.set`, `policy_root.rotate` and `policy_root.recover` operations are removed. The service no longer advertises or serves them: a module that sends one gets `unsupported_control_frame` and a client gets `unknown_control_op`, as for any other unknown operation. Permissions come from shared permission records now, and nobody has to do anything for the removal.
 - An `agent_policy_root` member left in `subc.jsonc` is ignored like any other unknown member, with no effect and no extra approval question. Removing it from `subc.jsonc` goes through the normal settings gate like removing any other member the service does not use. Any old `policy-root/ledger.json` file in the service's `cortexkit` data folder is left alone and is never read or deleted. Approved settings stores from earlier versions that hold `policy_root_ledger` in their change sets still open, list their history and roll back.
 - `ck policy-root` is removed and no longer appears in `ck --help` or command help. Running it is refused locally as an unknown command rather than searching PATH for an external `ck-policy-root` program.

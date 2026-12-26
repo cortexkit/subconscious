@@ -244,6 +244,14 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
+    fn writes_only_unchanged_level_values(&self) -> bool {
+        let fields = &self.view.plan.changeset.fields;
+        !fields.is_empty()
+            && fields
+                .iter()
+                .all(|field| super::plan_texts::writes_unchanged_value(&self.view, field))
+    }
+
     /// Whether this plan turns Settings protection on for a standard
     /// installation. In recovery nobody knows what was approved before.
     pub(super) fn is_standard(&self) -> bool {
@@ -390,7 +398,20 @@ impl PendingPlan {
             return None;
         }
         let changes = &self.view.plan.changeset;
-        if proxy.is_none() && changes.fields.len() != 1
+        if proxy.is_none()
+            && changes.policy_changes.is_empty()
+            && changes.launch_manifests.is_empty()
+            && self.user_layer_only()
+            && self.writes_only_unchanged_level_values()
+        {
+            return gate_question(WRITE_LEVEL, None, &[], caller, details);
+        }
+        let mut fields = changes
+            .fields
+            .iter()
+            .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field));
+        let field = fields.next();
+        if proxy.is_none() && (field.is_none() || fields.next().is_some())
             || !changes.policy_changes.is_empty()
             || !changes.launch_manifests.is_empty()
             || self.changed.len() != 1
@@ -407,7 +428,7 @@ impl PendingPlan {
                 .filter(|text| text.chars().count() <= module_set::QUESTION_LIMIT)?;
             return gate_question(&text, None, &[], caller, details);
         }
-        let field = &changes.fields[0];
+        let field = field?;
         if self
             .changed
             .iter()
@@ -435,6 +456,8 @@ impl PendingPlan {
         )
     }
 }
+
+const WRITE_LEVEL: &str = "Write down the safety level's values. No settings values change.";
 
 impl ConfigGate {
     /// How many approvals somebody asked for. The service's own cards wait for
@@ -590,14 +613,17 @@ impl ConfigGate {
                 if !facts.os_prompt_available {
                     return Err(unavailable());
                 }
-                let question = gate_question(
-                    &format!("Approve config plan {digest}"),
-                    Some("Approve the settings change"),
-                    &[],
-                    &facts.caller,
-                    details,
-                )
-                .ok_or_else(unavailable)?;
+                let (description, plain) = if plan.writes_only_unchanged_level_values() {
+                    (format!("{WRITE_LEVEL} Plan {digest}"), WRITE_LEVEL)
+                } else {
+                    (
+                        format!("Approve config plan {digest}"),
+                        "Approve the settings change",
+                    )
+                };
+                let question =
+                    gate_question(&description, Some(plain), &[], &facts.caller, details)
+                        .ok_or_else(unavailable)?;
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {

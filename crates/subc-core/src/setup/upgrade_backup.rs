@@ -7,6 +7,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     inventory::Inventory,
+    model::Component,
     release_index::{ReleaseIndex, ReleaseIndexStores},
     release_stores::installed_named_formats,
     store_snapshot,
@@ -244,6 +245,7 @@ pub(super) fn copy_stores_again(
 ) -> Result<(), String> {
     upgrade_recording::record(|recording| {
         let capture = plan.capture(&recording.drop_copies(module)?)?;
+        recording.set_data_folder(module, plan.data_folder());
         for store in &capture.stores {
             match &store.snapshot {
                 Some(copy) => {
@@ -606,29 +608,9 @@ impl UpgradeBackupPlan {
                 (!formats.is_empty()).then_some(formats)
             })
             .unwrap_or_default();
-        // Older configurations may omit a version and still be edited by setup.
-        // Only a declared storage override needs the daemon's strict decoder.
-        let document = super::config::read_registration_config(config)?
-            .map(|(_, document)| document)
-            .unwrap_or_default();
-        let storage = if document["storage"].is_null() {
-            None
-        } else {
-            subc_daemon::daemon_config::load(config)
-                .map_err(|error| error.to_string())?
-                .and_then(|config| config.storage)
-        };
-        let data_home = match storage {
-            // Where the settings name no folder, the decoder fills in the one of
-            // this process, which can differ from the service's.
-            Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home })
-                if !document["storage"]["data_home"].is_null() =>
-            {
-                data_home
-            }
-            _ => service_data_home(module)?,
-        };
-        let folder = data_home.join("cortexkit").join(module);
+        // The module can still make its first database before it is replaced, so
+        // this folder is only checked for the last copies.
+        let folder = data_folder(config, module, |homes| homes.data_home(module, false))?;
         self.native_stores.insert(
             module.into(),
             NativeStores {
@@ -661,28 +643,139 @@ impl UpgradeBackupPlan {
     }
 }
 
-/// The folder in which the service keeps the data of `module`. The terminal can
-/// name another one than the service uses, and a backup must hold the data that
-/// the new version is about to change.
-fn service_data_home(module: &str) -> Result<PathBuf, String> {
-    let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    let definition = subc_transport::ServiceHomes::installed_definition(
-        &super::user_home()?,
-        config_home.as_deref(),
-    );
-    let of_service = match definition {
-        Some(text) => {
-            subc_transport::ServiceHomes::read_definition(&text)
-                .map_err(|name| {
-                    format!("{name} in the definition of the CortexKit service can't be read, so the data of {module} can't be found. Correct that line, then try again.")
-                })?
-                .data
-        }
-        None => None,
+/// The folder with the data of `module`, looked up once more now that the module
+/// has ended. Everything that its old version has saved is on the disk by now.
+/// Without a sure answer there is no copy that a rollback could trust.
+pub(super) fn final_data_folder(
+    config: &Path,
+    module: &str,
+    runner: &mut dyn super::runtime::CommandRunner,
+) -> Result<PathBuf, String> {
+    data_folder(config, module, |homes| {
+        homes.ask_service_manager(runner);
+        homes.data_home(module, true)
+    })
+    .map_err(|error| {
+        format!(
+            "{} keeps its old version. {error}",
+            Component::module_name(None, module)
+        )
+    })
+}
+
+fn data_folder(
+    config: &Path,
+    module: &str,
+    of_service: impl FnOnce(&mut Homes) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    // Older configurations may omit a version and still be edited by setup.
+    // Only a declared storage override needs the daemon's strict decoder.
+    let document = super::config::read_registration_config(config)?
+        .map(|(_, document)| document)
+        .unwrap_or_default();
+    let storage = if document["storage"].is_null() {
+        None
+    } else {
+        subc_daemon::daemon_config::load(config)
+            .map_err(|error| error.to_string())?
+            .and_then(|config| config.storage)
     };
-    let here = subc_daemon::daemon_config::default_data_home();
-    let (usual, _) = super::runtime::usual_homes()?;
-    data_home_with(module, of_service, here, usual)
+    let data_home = match storage {
+        // Where the settings name no folder, the decoder fills in the one of
+        // this process, which can differ from the service's.
+        Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home })
+            if !document["storage"]["data_home"].is_null() =>
+        {
+            data_home
+        }
+        _ => of_service(&mut Homes::current()?)?,
+    };
+    Ok(data_home.join("cortexkit").join(module))
+}
+
+/// What is known about the folder in which the service keeps its data. The
+/// terminal can name another one than the service uses, and a backup must hold
+/// the data that the new version is about to change.
+#[derive(Clone, Debug)]
+struct Homes {
+    /// The texts of the definitions that the service may have been started from.
+    definitions: Vec<String>,
+    here: PathBuf,
+    usual: PathBuf,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOMES: std::cell::RefCell<Option<Homes>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Look for data below `here` or `usual`, as if no definition of the service
+/// said which one it uses.
+#[cfg(all(test, unix))]
+pub(super) fn set_test_homes(here: PathBuf, usual: PathBuf) {
+    TEST_HOMES.set(Some(Homes {
+        definitions: Vec::new(),
+        here,
+        usual,
+    }));
+}
+
+impl Homes {
+    fn current() -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(homes) = TEST_HOMES.with_borrow(Clone::clone) {
+            return Ok(homes);
+        }
+        let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = super::user_home()?;
+        let first =
+            subc_transport::ServiceHomes::installed_definition(&home, config_home.as_deref());
+        // With another settings folder, Linux can have two unit files.
+        let usual = subc_transport::ServiceHomes::installed_definition(&home, None);
+        let mut definitions: Vec<_> = first.into_iter().chain(usual).collect();
+        definitions.dedup();
+        Ok(Self {
+            definitions,
+            here: subc_daemon::daemon_config::default_data_home(),
+            usual: super::runtime::usual_homes()?.0,
+        })
+    }
+
+    /// Only the unit file that systemd has loaded counts, not another one that lies
+    /// where this terminal looks first.
+    fn ask_service_manager(&mut self, runner: &mut dyn super::runtime::CommandRunner) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let loaded = super::systemd_unit::loaded_fragment(runner)
+            .ok()
+            .flatten()
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        if let Some(loaded) = loaded {
+            self.definitions = vec![loaded];
+        }
+    }
+
+    /// With `certain`, a guess is an error.
+    fn data_home(&self, module: &str, certain: bool) -> Result<PathBuf, String> {
+        let mut named = Vec::new();
+        for definition in &self.definitions {
+            let homes = subc_transport::ServiceHomes::read_definition(definition).map_err(|name| {
+                format!("{name} in the definition of the CortexKit service can't be read, so the data of {module} can't be found. Correct that line, then try again.")
+            })?;
+            named.push(homes.data);
+        }
+        if certain && named.windows(2).any(|two| two[0] != two[1]) {
+            return Err("There are two definitions of the CortexKit service with different data folders, and the system doesn't say which one it uses. Remove the old one, then try again.".into());
+        }
+        data_home_with(
+            module,
+            named.into_iter().next().flatten(),
+            self.here.clone(),
+            self.usual.clone(),
+            certain,
+        )
+    }
 }
 
 fn data_home_with(
@@ -690,6 +783,7 @@ fn data_home_with(
     of_service: Option<PathBuf>,
     here: PathBuf,
     usual: PathBuf,
+    certain: bool,
 ) -> Result<PathBuf, String> {
     if let Some(of_service) = of_service {
         return Ok(of_service);
@@ -707,6 +801,11 @@ fn data_home_with(
             usual.display()
         )),
         (false, true) => Ok(usual),
+        (false, false) if certain => Err(format!(
+            "It has no data yet, neither below {} nor below {}, and nothing says which one the service uses. Start the update again when it has saved something.",
+            here.display(),
+            usual.display()
+        )),
         _ => Ok(here),
     }
 }

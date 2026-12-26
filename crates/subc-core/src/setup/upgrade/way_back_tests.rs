@@ -762,6 +762,45 @@ fn a_module_that_is_started_again_twice_keeps_its_old_version_and_its_data() {
     );
 }
 
+/// The settings name no data folder, and the terminal has another one than the
+/// service. The module makes its first database only after the backup was taken.
+#[test]
+fn the_last_copy_is_taken_where_the_service_keeps_the_data() {
+    for appears in [true, false] {
+        let world = World::new();
+        let root = world.fixture.root.path().to_owned();
+        let settings = json!({"version": 1, "modules": {}, "storage": {"backend": "sqlite"}});
+        fs::write(&world.fixture.backend.config_path, settings.to_string()).unwrap();
+        let (data, not_yet) = (root.join("data/cortexkit/aft"), root.join("not-yet"));
+        fs::rename(&data, &not_yet).unwrap();
+        upgrade_backup::set_test_homes(root.join("terminal"), root.join("data"));
+        let after = world.update(Keeps::Backup, |plan, mut backend| {
+            if appears {
+                fs::rename(&not_yet, &data).unwrap();
+                unattended(plan, backend);
+                return;
+            }
+            backend.set_unattended();
+            let failure = execute_upgrade(plan, &mut backend).unwrap_err();
+            assert_eq!(failure.stage, "destination-replacement", "{failure}");
+            assert!(
+                failure.reason.contains("keeps its old version"),
+                "{failure}"
+            );
+        });
+        assert!(after.has_old_program());
+        if appears {
+            assert_eq!(after.starts(), NEW_THEN_OLD);
+            assert_eq!(
+                notes(&after.data("state.db")),
+                ["before the update", "when it was stopped"]
+            );
+        } else {
+            assert_eq!(after.starts(), [Start { old: true, data: 0 }]);
+        }
+    }
+}
+
 /// The person switches the module off before the update asks for its stop. The
 /// service then answers that it has changed nothing.
 #[test]

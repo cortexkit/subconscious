@@ -1045,15 +1045,19 @@ fn upgrade_backup_labels_the_primary_binary_for_store_floor_checks() {
 fn a_backup_takes_the_data_that_the_service_uses_not_the_terminals() {
     let root = cortexkit_test_support::ScratchDir::new("backup-data-home");
     let (here, usual) = (root.join("here"), root.join("usual"));
-    let chosen = |of_service: Option<&Path>| {
+    let look = |of_service: Option<&Path>, certain| {
         super::data_home_with(
             "claustrum",
             of_service.map(Path::to_path_buf),
             here.clone(),
             usual.clone(),
+            certain,
         )
     };
+    let chosen = |of_service| look(of_service, false);
     assert_eq!(chosen(None).unwrap(), here, "without data, as before");
+    assert!(look(None, true).unwrap_err().contains("no data yet"));
+    assert_eq!(look(Some(&usual), true).unwrap(), usual);
     std::fs::create_dir_all(usual.join("cortexkit/claustrum")).unwrap();
     assert_eq!(chosen(None).unwrap(), usual);
     assert_eq!(chosen(Some(&here)).unwrap(), here);

@@ -1113,7 +1113,9 @@ old version saved. `ck` waits for the end as long as for a restart, and longer
 while the module finishes its work. If the module doesn't end, or can't be copied,
 nothing of it is replaced and its old version goes on.
 
-Right before the new program is placed, `ck`
+The folder of the data is looked up again for the second copy, because a module can
+make its first database after the backup was taken. If that folder isn't certain,
+the module keeps its old version. Right before the new program is placed, `ck`
 looks once more whether the module is still stopped. If somebody has started it, it
 is stopped and copied once more. The second time it keeps its old version.
 

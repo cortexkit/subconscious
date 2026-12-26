@@ -512,7 +512,9 @@ impl SystemUpgradeBackend {
                         super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
                     )?;
                 }
-                upgrade_backup::copy_stores_again(module, &plan)?;
+                let folder =
+                    upgrade_backup::final_data_folder(&self.config_path, module, &mut self.runner)?;
+                upgrade_backup::copy_stores_again(module, &plan.clone().in_folder(folder))?;
                 #[cfg(test)]
                 before_last_look();
                 if !self.runs(main)? {

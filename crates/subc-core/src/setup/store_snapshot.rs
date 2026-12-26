@@ -89,6 +89,12 @@ impl StorePlan {
         &self.data_folder
     }
 
+    /// The same databases in another data folder.
+    pub(super) fn in_folder(mut self, data_folder: PathBuf) -> Self {
+        self.data_folder = data_folder;
+        self
+    }
+
     /// Whether the new version changes the format of a database, or brings one.
     pub(super) fn changes_a_format(&self) -> bool {
         self.candidates

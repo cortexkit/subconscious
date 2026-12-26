@@ -733,6 +733,14 @@ impl Recording {
         )))
     }
 
+    /// The data of `module` lies in `folder`, where its databases were copied for
+    /// the last time.
+    pub(crate) fn set_data_folder(&mut self, module: &str, folder: &Path) {
+        if let Some(stores) = self.metadata.native_stores.get_mut(module) {
+            stores.folder = folder.to_owned();
+        }
+    }
+
     /// Add `copy` of a database of `module` to the update.
     pub(crate) fn copy_of_store(
         &mut self,

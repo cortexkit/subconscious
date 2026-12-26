@@ -538,7 +538,9 @@ struct OwnerState {
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
     last_settings_decline: Option<(Digest, u64)>,
     expired_plans: VecDeque<Digest>,
-    declarations: HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
+    // A declaration carries its module's whole schema, and the polls take one
+    // for each project they look at, so they share it.
+    declarations: HashMap<ConnectionId, (String, std::sync::Arc<ConfigDeclareRequest>)>,
     live_project_schemas:
         HashMap<ConnectionId, std::sync::Arc<super::project_layers::ProjectLayerSchema>>,
     active_declarations: BTreeMap<String, ConnectionId>,
@@ -685,13 +687,22 @@ fn declared<'a>(
         .declarations
         .get(&connection)
         .filter(|(id, _)| id == module)
-        .map(|(_, declaration)| declaration)
+        .map(|(_, declaration)| &**declaration)
         .ok_or_else(|| {
             GateError::new(
                 "declaration_order",
                 "config.declare must precede get or applied on this connection",
             )
         })
+}
+
+/// Whether two declarations say the same. Most often they are one, and then
+/// their schemas needn't be compared.
+fn same_declaration(
+    one: &std::sync::Arc<ConfigDeclareRequest>,
+    other: &std::sync::Arc<ConfigDeclareRequest>,
+) -> bool {
+    std::sync::Arc::ptr_eq(one, other) || one == other
 }
 
 /// The approved views of a module, before a delivery attempt is assigned.
@@ -1757,6 +1768,13 @@ impl RuntimeOwner {
                 "configuration is declared once per connection",
             ));
         }
+        // A replacement process most often declares what the running one does.
+        let known = state
+            .declarations
+            .values()
+            .find(|(id, known)| id == module && **known == declaration)
+            .map(|(_, known)| known.clone());
+        let declaration = known.unwrap_or_else(|| std::sync::Arc::new(declaration));
         state
             .declarations
             .insert(connection, (module.into(), declaration));
@@ -2018,7 +2036,7 @@ impl RuntimeOwner {
         };
         for (module, connection) in &state.active_declarations {
             if let Some((_, declaration)) = state.declarations.get(connection) {
-                declarations.insert(module.clone(), declaration.clone());
+                declarations.insert(module.clone(), ConfigDeclareRequest::clone(declaration));
             }
         }
         declarations.insert(

@@ -251,7 +251,8 @@ impl RuntimeOwner {
             watch.version = version;
             return Ok(UserFilePoll::Unchanged);
         }
-        let declarations = BTreeMap::from([(module.to_owned(), declaration.clone())]);
+        let declarations =
+            BTreeMap::from([(module.to_owned(), ConfigDeclareRequest::clone(&declaration))]);
         let captured = self
             .capturer
             .capture_module_settings(&declarations, &BTreeSet::from([module.to_owned()]))
@@ -334,7 +335,9 @@ impl RuntimeOwner {
             || !state
                 .declarations
                 .get(&connection)
-                .is_some_and(|(id, declared)| id == module && declared == &declaration)
+                .is_some_and(|(id, declared)| {
+                    id == module && same_declaration(declared, &declaration)
+                })
         {
             return Ok(watch.stop());
         }

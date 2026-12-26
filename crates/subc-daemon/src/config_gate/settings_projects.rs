@@ -361,12 +361,13 @@ impl Drop for ProjectSettingsWatch {
     }
 }
 
-fn project_declarations(view: &polled::Projection) -> BTreeMap<String, ConfigDeclareRequest> {
-    let mut declarations = view.config_declarations.clone();
-    if let Some(daemon) = &view.daemon_declaration {
-        declarations.insert(DAEMON_SETTINGS_MODULE.into(), daemon.clone());
-    }
-    declarations
+/// Whether both hold the same declarations. Until one changes they are one map,
+/// and then no schema needs to be compared.
+fn same_declarations(
+    one: &Arc<BTreeMap<String, ConfigDeclareRequest>>,
+    other: &Arc<BTreeMap<String, ConfigDeclareRequest>>,
+) -> bool {
+    Arc::ptr_eq(one, other) || one == other
 }
 
 struct CachedUsers {
@@ -530,7 +531,7 @@ impl RuntimeOwner {
         })?;
         let users = &mut caches[slot];
         if let Some(users) = users.as_ref().filter(|users| {
-            users.declarations == declarations
+            same_declarations(&users.declarations, &declarations)
                 && users.carried == self.capturer.fleet.carried()
                 && !users.capture.configuration.daemon_uses_script()
                 && users.versions.iter().all(|(path, version)| {
@@ -772,7 +773,7 @@ impl RuntimeOwner {
             return Ok(());
         }
         let incarnation = view.authority_incarnation.clone();
-        let declarations = Arc::new(project_declarations(view));
+        let declarations = view.all_declarations.clone();
         let previous = self
             .settings_projects
             .cached
@@ -935,7 +936,9 @@ impl RuntimeOwner {
                     || !state
                         .declarations
                         .get(&registration.connection)
-                        .is_some_and(|(module, request)| declarations.get(module) == Some(request))
+                        .is_some_and(|(module, request)| {
+                            declarations.get(module) == Some(&**request)
+                        })
                 {
                     return Ok(());
                 }
@@ -945,7 +948,8 @@ impl RuntimeOwner {
             };
             // If a declaration changed during the capture, retry with its new
             // schema on the next tick rather than publishing obsolete errors.
-            let current = project_declarations(&published.projection);
+            let current = published.projection.all_declarations.clone();
+            let same = same_declarations(&current, &declarations);
             let mut cached = owner.settings_projects.cached.lock().map_err(|_| {
                 GateError::new(
                     "config_unavailable",
@@ -966,7 +970,7 @@ impl RuntimeOwner {
                 incomplete: true,
             });
             if all {
-                changed |= snapshot.full_scan_declarations != declarations;
+                changed |= !same_declarations(&snapshot.full_scan_declarations, &declarations);
                 snapshot.full_scan_declarations = declarations.clone();
                 changed |= snapshot.incomplete != scan.incomplete;
                 snapshot.incomplete = scan.incomplete;
@@ -991,7 +995,7 @@ impl RuntimeOwner {
             let fingerprints = Arc::make_mut(&mut snapshot.fingerprints);
             fingerprints.retain(|tuple, _| keep(tuple));
             for (tuple, (fingerprint, mut files)) in scan.files {
-                if current.get(&tuple.module) != declarations.get(&tuple.module) {
+                if !same && current.get(&tuple.module) != declarations.get(&tuple.module) {
                     continue;
                 }
                 if let Some(fingerprint) = fingerprint {

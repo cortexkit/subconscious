@@ -331,6 +331,53 @@ fn config_many_modules_a_change_is_published_when_the_owner_is_released() {
         .contains_key("m03"));
 }
 
+/// The polls look at all declarations again and again. They get the same ones
+/// until a module declares something else.
+#[test]
+fn config_many_modules_a_publication_copies_no_unchanged_declaration() {
+    let many = Many::unstamped("pid-sleep");
+    many.declare(&many.owner);
+    let declarations = || {
+        let snapshot = many.owner.polled_snapshot().unwrap();
+        let view = &snapshot.projection;
+        (
+            view.config_declarations.clone(),
+            view.all_declarations.clone(),
+        )
+    };
+    let (modules, all) = declarations();
+    assert_eq!((modules.len(), all.len()), (MODULES, MODULES + 1));
+    let before = projection_builds(&many.owner);
+    many.owner.lock().unwrap().changed = true;
+    assert_eq!(projection_builds(&many.owner), before + 1);
+    let (modules_after, all_after) = declarations();
+    assert!(Arc::ptr_eq(&modules, &modules_after));
+    assert!(Arc::ptr_eq(&all, &all_after));
+
+    let mut changed = declaration(&many.rig, "m03");
+    changed.schema["properties"]["setting_1"]["default"] = json!(77);
+    many.owner
+        .declare(ConnectionId::new(1), "m03", changed.clone(), true)
+        .unwrap();
+    let (modules, all) = declarations();
+    assert_eq!(modules["m03"], changed);
+    assert_eq!(all["m03"], changed);
+}
+
+/// Each wait for the owner takes a thread of its own.
+#[tokio::test]
+async fn config_many_modules_a_poll_takes_the_owner_once() {
+    let many = Many::stamped("pid-sleep");
+    many.deliver(&[]);
+    let guards = || many.owner.owner_guards.load(SeqCst);
+    let before = guards();
+    many.owner.take_config_hints(many.connection(0)).unwrap();
+    assert_eq!(guards(), before + 1, "a module's hints");
+    let before = guards();
+    many.owner.pending_settings_fingerprints().await.unwrap();
+    assert_eq!(guards(), before + 1, "the look at the settings files");
+}
+
 /// Every generation holds the approved inputs of all modules. Copies in memory
 /// would be parsed one by one at each publication.
 #[test]

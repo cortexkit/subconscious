@@ -144,7 +144,9 @@ impl RuntimeOwner {
         }
     }
 
-    pub(super) fn poll_daemon_settings(&self) -> Result<()> {
+    /// Returns the owner's state, so that a caller that goes on with it doesn't
+    /// wait for it a second time.
+    pub(super) fn poll_daemon_settings(&self) -> Result<OwnerGuard<'_>> {
         let mut state = self.lock()?;
         if state.store.loaded_admission_state().0 == StoreState::Stamped {
             if daemon_settings_to_acknowledge(&state).is_some() {
@@ -153,7 +155,7 @@ impl RuntimeOwner {
         } else {
             self.reread_unstamped_daemon_settings(&mut state);
         }
-        Ok(())
+        Ok(state)
     }
 
     /// Without Settings protection the file itself counts. Read it again if it changed.

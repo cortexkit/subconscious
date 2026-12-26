@@ -620,14 +620,10 @@ async fn module_worker(
             else {
                 break;
             };
-            let anchor_hint = owner
-                .on_blocking(move |owner| owner.take_anchor_hint(connection))
+            let (anchor_hint, unstamp_hint) = owner
+                .on_blocking(move |owner| owner.take_config_hints(connection))
                 .await
-                .unwrap_or(None);
-            let unstamp_hint = owner
-                .on_blocking(move |owner| owner.take_unstamp_hint(connection))
-                .await
-                .unwrap_or(false);
+                .unwrap_or((None, false));
             if anchor_hint.is_some() || unstamp_hint {
                 let hint =
                     subc_protocol::config::ConfigChanged::new(anchor_hint.unwrap_or(0), vec![]);

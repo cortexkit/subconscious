@@ -206,6 +206,33 @@ async fn poll(rig: &CaptureRig) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn unstamped_polls_share_the_declared_schema() {
+    let rig = unstamped();
+    let project = root(&rig.project_scratch, "private");
+    rig.set_projects(vec![
+        member("P", None, &[&project]),
+        member("Q", Some("W"), &[]),
+    ]);
+    let other = ConnectionId::new(11);
+    rig.owner
+        .declare(other, "a", rig.rig.declaration.clone(), false)
+        .unwrap();
+    for connection in [CONNECTION, other] {
+        for id in ["P", "Q"] {
+            get(&rig, connection, id).await.unwrap();
+        }
+    }
+    assert_eq!(rig.owner.polled_declaration_copies(), 1);
+
+    let mut declaration = rig.rig.declaration.clone();
+    declaration.schema["properties"]["limit"]["maximum"] = json!(9);
+    rig.owner
+        .declare(ConnectionId::new(12), "a", declaration, false)
+        .unwrap();
+    assert_eq!(rig.owner.polled_declaration_copies(), 2);
+}
+
+#[tokio::test]
 async fn unstamped_poll_shares_observation_between_equal_declarations() {
     let rig = unstamped();
     let project = root(&rig.project_scratch, "private");

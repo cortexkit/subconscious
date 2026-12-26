@@ -4,6 +4,7 @@
 
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
 - Reading the activity history holds up new entries for less time, because a query opens only the files that it needs instead of all of them.
+- A computer at rest has less to do. The service looks at the projects' settings every two seconds, and each time it copied the whole list of settings of every module. All looks share one copy now, and they wait less often for each other.
 
 ## 0.75.3
 

@@ -2047,7 +2047,7 @@ impl RuntimeOwner {
         } else {
             active_declaration
         };
-        if expected.as_ref() != Some(&declaration) {
+        if expected.as_ref() != Some(&*declaration) {
             return Err(GateError::new(
                 "config_gated",
                 "candidate declaration differs from the approved declaration",

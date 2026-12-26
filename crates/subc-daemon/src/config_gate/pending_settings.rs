@@ -891,8 +891,7 @@ impl RuntimeOwner {
     ) -> Result<Option<(u64, SettingsFiles)>> {
         let Some((base, paths, modules, declared, registry_required, daemon_approved)) = self
             .on_blocking(|owner| {
-                owner.poll_daemon_settings()?;
-                let state = owner.lock()?;
+                let state = owner.poll_daemon_settings()?;
                 let (store_state, body) = state.store.loaded_admission_state();
                 if state.recovery_exit_hold || store_state != StoreState::Stamped {
                     return Ok(None);
@@ -1050,7 +1049,7 @@ impl RuntimeOwner {
                 .delivery
                 .program_of(*connection)
                 .map(super::admission::AdmittedProgram::base);
-            if let Ok(bytes) = serde_json::to_vec(&(declaration, program)) {
+            if let Ok(bytes) = serde_json::to_vec(&(&**declaration, program)) {
                 known.insert(
                     module.clone(),
                     (*connection, subc_config::raw_digest(&bytes)),

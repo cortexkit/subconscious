@@ -286,9 +286,9 @@ fn config_settings_file_error_is_per_module_and_does_not_relax_planning() {
 impl SettingsRig {
     fn bad_number_declaration(&self) -> (String, ConfigDeclareRequest) {
         let module = "sample-extra".to_owned();
-        let mut declaration = self.owner.lock().unwrap().declarations[&ConnectionId::new(10)]
-            .1
-            .clone();
+        let mut declaration = ConfigDeclareRequest::clone(
+            &self.owner.lock().unwrap().declarations[&ConnectionId::new(10)].1,
+        );
         declaration.schema["properties"]["limit"]["maximum"] = json!(u64::MAX);
         declaration.user_file = self
             .root
@@ -308,9 +308,10 @@ impl SettingsRig {
         .unwrap();
         let connection = ConnectionId::new(11);
         let mut state = self.owner.lock().unwrap();
-        state
-            .declarations
-            .insert(connection, (module.clone(), declaration));
+        state.declarations.insert(
+            connection,
+            (module.clone(), std::sync::Arc::new(declaration)),
+        );
         state.active_declarations.insert(module, connection);
     }
 
@@ -496,9 +497,9 @@ async fn declared_stamped_view_diagnoses_approved_bytes_not_live_file_or_old_def
     let rig = SettingsRig::new();
     rig.stamp();
     rig.activate();
-    let mut declaration = rig.owner.lock().unwrap().declarations[&ConnectionId::new(10)]
-        .1
-        .clone();
+    let mut declaration = ConfigDeclareRequest::clone(
+        &rig.owner.lock().unwrap().declarations[&ConnectionId::new(10)].1,
+    );
     declaration.schema["properties"]
         .as_object_mut()
         .unwrap()

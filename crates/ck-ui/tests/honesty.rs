@@ -666,7 +666,7 @@ fn an_empty_day_says_so_under_starts_and_exits() {
 #[test]
 fn the_live_app_advertises_only_what_it_serves() {
     use ck_ui::app::Overlay;
-    use ck_ui::model::{Serves, TabSet};
+    use ck_ui::model::{ModuleCommand, PaletteAction, Serves, TabSet};
     use ck_ui::screens::overlays::{help_columns, shown_commands};
     let mut s = Snapshot::fixture();
     s.serves = Serves::LIVE;
@@ -902,28 +902,84 @@ fn the_live_app_advertises_only_what_it_serves() {
         ["Home", "Modules", "Activity", "Usage", "Fonsos", "Devices", "Settings"]
     );
 
-    // Every palette command runs: a restart request or the log view.
+    // Every palette command does what it says, to the module it names.
     for cmd in palette {
-        app = App::new(Theme::test());
-        app.overlay = Some(Overlay::Palette);
-        app.palette_query = cmd.title.clone();
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &s);
-        let did = !app.requests.is_empty()
-            || app.confirm.is_some()
-            || app.log.is_some()
-            || app.metrics.is_some()
-            || app.overlay.is_some()
-            || app.quit
-            || app.theme.mode() != Theme::test().mode()
-            || app.tab == Tab::Modules
-            || app.tab == Tab::Activity
-            || app.tab == Tab::Usage
-            || app.tab == Tab::Agents
-            || app.tab == Tab::Devices
-            || app.tab == Tab::Settings
-            || cmd.title == "Home";
-        assert!(did, "{:?} did nothing", cmd.title);
+        let app = choose(&s, &cmd.title);
+        match &cmd.action {
+            PaletteAction::Switch(tab) => assert_eq!(app.tab, *tab),
+            PaletteAction::Keys => assert_eq!(app.overlay, Some(Overlay::Help)),
+            PaletteAction::LightOrDark => {
+                assert!(app.theme.mode() != Theme::test().mode())
+            }
+            PaletteAction::Quit => assert!(app.quit),
+            PaletteAction::Module { id, command } => {
+                assert_eq!(s.modules.data[app.mod_sel].id, *id);
+                match command {
+                    ModuleCommand::Act(kind) => assert_eq!(acted(&app), (*kind, id.clone())),
+                    ModuleCommand::Logs => assert!(app.log.is_some()),
+                    ModuleCommand::Metrics => assert_eq!(app.metrics, Some(0)),
+                }
+            }
+            PaletteAction::Unserved => panic!("{:?} does nothing", cmd.title),
+        }
     }
+}
+
+/// Opens the palette, picks the command titled `title` and presses enter.
+fn choose(s: &Snapshot, title: &str) -> App {
+    use ck_ui::screens::overlays::{matches, shown_commands};
+    let mut app = App::new(Theme::test());
+    app.overlay = Some(ck_ui::app::Overlay::Palette);
+    app.palette_query = title.into();
+    let shown = shown_commands(&s.commands, s.visible_tabs());
+    app.palette_sel = matches(&shown, title, None)
+        .iter()
+        .position(|c| c.title == title)
+        .expect("the palette lists it");
+    press(&mut app, s, KeyCode::Enter);
+    app
+}
+
+/// The action the app asks about first, or the one it sent at once.
+fn acted(app: &App) -> (ActionKind, String) {
+    match (&app.confirm, &app.requests[..]) {
+        (Some(c), []) => (c.kind, c.module.clone()),
+        (None, [Request::Act { kind, module }]) if *kind == ActionKind::Start => {
+            (*kind, module.clone())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Module ids may read like the palette's own words and may have spaces.
+#[test]
+fn a_palette_command_acts_on_its_module_whatever_the_modules_are_called() {
+    let mut s = Snapshot::fixture();
+    s.serves = ck_ui::model::Serves::LIVE;
+    s.modules.data.truncate(3);
+    for (m, (id, status)) in s.modules.data.iter_mut().zip([
+        ("Stop", Status::Stopped),
+        ("worker", Status::Ok),
+        ("my worker", Status::Ok),
+    ]) {
+        m.id = id.into();
+        m.status = status;
+        m.action = None;
+    }
+    s.commands = ck_ui::live::palette_commands(&s.modules.data);
+    for (title, kind, id) in [
+        ("Stop worker", ActionKind::Stop, "worker"),
+        ("Start Stop", ActionKind::Start, "Stop"),
+        ("Restart Stop", ActionKind::Restart, "Stop"),
+        ("Stop my worker", ActionKind::Stop, "my worker"),
+    ] {
+        assert_eq!(acted(&choose(&s, title)), (kind, id.to_string()), "{title}");
+    }
+
+    // A module that stopped since the command was listed isn't started.
+    s.modules.data[1].status = Status::Stopped;
+    let app = choose(&s, "Stop worker");
+    assert!(app.confirm.is_none() && app.requests.is_empty());
 }
 
 /// The fixture without `module` in its roster.
@@ -1222,17 +1278,21 @@ fn m_lists_every_metric_with_its_full_key() {
 
 #[test]
 fn the_palette_ranks_prefix_then_word_start_then_scattered() {
-    use ck_ui::model::PaletteCommand;
+    use ck_ui::model::{ModuleCommand, PaletteAction, PaletteCommand};
     use ck_ui::screens::overlays::matches;
-    let cmd = |t: &str| PaletteCommand {
+    let cmd = |t: &str, id: &str| PaletteCommand {
         title: t.into(),
         area: "Modules".into(),
+        action: PaletteAction::Module {
+            id: id.into(),
+            command: ModuleCommand::Logs,
+        },
     };
     let commands = [
-        cmd("Restart magic-context"),
-        cmd("Restart motor"),
-        cmd("motor logs"),
-        cmd("Some other thing"),
+        cmd("Restart magic-context", "magic-context"),
+        cmd("Restart motor", "motor"),
+        cmd("motor logs", "motor"),
+        cmd("Some other thing", "other"),
     ];
     let titles = |q: &str, p: Option<&str>| -> Vec<String> {
         matches(&commands, q, p)

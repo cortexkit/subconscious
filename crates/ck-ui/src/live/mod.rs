@@ -38,8 +38,8 @@ use crate::app::Request;
 use crate::model::{
     ActionKind, ActionPhase, ActionResult, ActivityEntry, ActivityLog, AgentSources, Agents,
     Approvals, Backups, BuildServer, Daemon, DaemonDown, DaemonRunning, Devices, Fault, FaultKind,
-    Host, LogLine, LogView, Module, ModuleAction, PaletteCommand, Panel, ProcessEvent,
-    ProcessEventKind, Provider, Snapshot, Status, Usage,
+    Host, LogLine, LogView, Module, ModuleAction, ModuleCommand, PaletteAction, PaletteCommand,
+    Panel, ProcessEvent, ProcessEventKind, Provider, Snapshot, Status, Usage,
 };
 use crate::time::{Timestamp, UtcOffset};
 
@@ -1196,26 +1196,39 @@ fn log_view(state: &State) -> Option<Panel<LogView>> {
 /// the palette leaves out the tabs that don't show
 /// ([`crate::screens::overlays::shown_commands`]).
 pub fn palette_commands(modules: &[Module]) -> Vec<PaletteCommand> {
-    let cmd = |title: String, area: &str| PaletteCommand {
-        title,
-        area: area.into(),
+    let app = |title: &str, action| PaletteCommand {
+        title: title.into(),
+        area: "App".into(),
+        action,
     };
-    let tabs = crate::model::Tab::ALL.map(crate::model::Tab::name);
-    let mut out: Vec<PaletteCommand> = tabs
+    let mut out: Vec<PaletteCommand> = crate::model::Tab::ALL
         .into_iter()
-        .chain(["Keys", "Light or dark", "Quit"])
-        .map(|t| cmd(t.to_string(), "App"))
+        .map(|tab| app(tab.name(), PaletteAction::Switch(tab)))
         .collect();
+    out.push(app("Keys", PaletteAction::Keys));
+    out.push(app("Light or dark", PaletteAction::LightOrDark));
+    out.push(app("Quit", PaletteAction::Quit));
     for m in modules {
-        out.push(cmd(format!("Restart {}", m.id), "Modules"));
-        let stop_or_start = if m.status == Status::Stopped {
-            "Start"
-        } else {
-            "Stop"
+        let id = &m.id;
+        let mut add = |title: String, command| {
+            out.push(PaletteCommand {
+                title,
+                area: "Modules".into(),
+                action: PaletteAction::Module {
+                    id: id.clone(),
+                    command,
+                },
+            })
         };
-        out.push(cmd(format!("{stop_or_start} {}", m.id), "Modules"));
-        out.push(cmd(format!("Open {} logs", m.id), "Modules"));
-        out.push(cmd(format!("All metrics for {}", m.id), "Modules"));
+        let act = ModuleCommand::Act;
+        add(format!("Restart {id}"), act(ActionKind::Restart));
+        if m.status == Status::Stopped {
+            add(format!("Start {id}"), act(ActionKind::Start));
+        } else {
+            add(format!("Stop {id}"), act(ActionKind::Stop));
+        }
+        add(format!("Open {id} logs"), ModuleCommand::Logs);
+        add(format!("All metrics for {id}"), ModuleCommand::Metrics);
     }
     out
 }

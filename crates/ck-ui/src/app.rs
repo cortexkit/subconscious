@@ -16,7 +16,8 @@ use tokio::sync::watch;
 
 use crate::draw::{tab_spans, Canvas};
 use crate::model::{
-    ActionKind, Daemon, LogView, Module, PaletteCommand, Panel, ServiceStatus, Snapshot, Status,
+    ActionKind, Daemon, LogView, Module, ModuleCommand, PaletteAction, PaletteCommand, Panel,
+    ServiceStatus, Snapshot, Status,
 };
 use crate::pairing::flow::{Flow, Reading};
 use crate::screens::activity::ActivityState;
@@ -275,20 +276,19 @@ impl App {
     fn palette_commands(&self, snap: &Snapshot) -> Vec<PaletteCommand> {
         let mut commands = overlays::shown_commands(&snap.commands, snap.visible_tabs());
         commands.retain(|cmd| {
-            if cmd.area != "Modules" {
+            let PaletteAction::Module {
+                id,
+                command: ModuleCommand::Act(_),
+            } = &cmd.action
+            else {
                 return true;
-            }
-            ["Start ", "Stop ", "Restart "]
-                .iter()
-                .find_map(|prefix| cmd.title.strip_prefix(prefix))
-                .is_none_or(|id| {
-                    !self.stop_pending(snap, id)
-                        && !snap.modules.data.iter().any(|m| {
-                            m.id == id
-                                && m.action
-                                    .as_ref()
-                                    .is_some_and(|a| a.kind == ActionKind::Stop)
-                        })
+            };
+            !self.stop_pending(snap, id)
+                && !snap.modules.data.iter().any(|m| {
+                    m.id == *id
+                        && m.action
+                            .as_ref()
+                            .is_some_and(|a| a.kind == ActionKind::Stop)
                 })
         });
         commands
@@ -788,23 +788,40 @@ impl App {
         true
     }
 
-    /// `s` on Modules: a stopped module starts at once; any other is stopped
-    /// after asking first, naming what stopping interrupts.
+    /// `s` on Modules: a stopped module starts and any other stops.
     fn stop_or_start(&mut self, snap: &Snapshot) -> bool {
+        match self.selected(snap) {
+            Some(m) if m.status == Status::Stopped => self.start(snap),
+            _ => self.stop(snap),
+        }
+    }
+
+    /// Starts the selected module at once, if it is stopped.
+    fn start(&mut self, snap: &Snapshot) -> bool {
         let Some(m) = self.selected(snap) else {
             return false;
         };
-        if m.action.is_some() || self.stop_pending(snap, &m.id) {
+        if m.action.is_some() || self.stop_pending(snap, &m.id) || m.status != Status::Stopped {
+            return false;
+        }
+        let module = m.id.clone();
+        self.requests.push(Request::Act {
+            kind: ActionKind::Start,
+            module,
+        });
+        true
+    }
+
+    /// Asks whether to stop the selected module, naming what stopping
+    /// interrupts, unless it is stopped already.
+    fn stop(&mut self, snap: &Snapshot) -> bool {
+        let Some(m) = self.selected(snap) else {
+            return false;
+        };
+        if m.action.is_some() || self.stop_pending(snap, &m.id) || m.status == Status::Stopped {
             return false;
         }
         let id = m.id.clone();
-        if m.status == Status::Stopped {
-            self.requests.push(Request::Act {
-                kind: ActionKind::Start,
-                module: id,
-            });
-            return true;
-        }
         self.confirm = Some(Confirm {
             kind: ActionKind::Stop,
             module: id.clone(),
@@ -1436,51 +1453,9 @@ impl App {
                 let Some(cmd) = list.get(self.palette_sel.min(list.len().saturating_sub(1))) else {
                     return false;
                 };
-                let (area, title) = (cmd.area.clone(), cmd.title.clone());
+                let action = cmd.action.clone();
                 self.overlay = None;
-                // Commands for Modules open it on the module they name, and
-                // the app's own commands do what their keys do. Commands for
-                // the other areas have no action yet, so the palette just
-                // closes.
-                if area == "Modules" {
-                    let named = snap
-                        .modules
-                        .data
-                        .iter()
-                        .position(|m| title.split_whitespace().any(|w| w == m.id));
-                    if let Some(i) = named {
-                        self.mod_sel = i;
-                    }
-                    self.tab = Tab::Modules;
-                    self.back = None;
-                    // A command naming a module and a verb does what it
-                    // says, through the same path as the key for it.
-                    if named.is_some() {
-                        if title.starts_with("Restart ") {
-                            self.restart(snap);
-                        } else if title.starts_with("Stop ") || title.starts_with("Start ") {
-                            self.stop_or_start(snap);
-                        } else if title.contains(" logs") {
-                            self.log = Some(LogState::default());
-                        } else if title.starts_with("All metrics") {
-                            self.metrics = Some(0);
-                        }
-                    }
-                } else if area == "App" {
-                    // The app's own commands, each what its key does.
-                    match title.as_str() {
-                        "Keys" => self.overlay = Some(Overlay::Help),
-                        "Light or dark" => self.theme = self.theme.toggled(),
-                        "Quit" => self.request_quit(),
-                        // A tab's name switches to it; the list holds only
-                        // the tabs that show.
-                        name => {
-                            if let Some(tab) = Tab::from_name(name) {
-                                self.switch(tab);
-                            }
-                        }
-                    }
-                }
+                self.run_command(action, snap);
             }
             KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.palette_query.push(ch);
@@ -1489,6 +1464,38 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Runs a palette command, each through the same path as its key.
+    fn run_command(&mut self, action: PaletteAction, snap: &Snapshot) {
+        match action {
+            PaletteAction::Switch(tab) => self.switch(tab),
+            PaletteAction::Keys => self.overlay = Some(Overlay::Help),
+            PaletteAction::LightOrDark => self.theme = self.theme.toggled(),
+            PaletteAction::Quit => self.request_quit(),
+            PaletteAction::Module { id, command } => {
+                let Some(i) = snap.modules.data.iter().position(|m| m.id == id) else {
+                    return;
+                };
+                self.mod_sel = i;
+                self.tab = Tab::Modules;
+                self.back = None;
+                match command {
+                    ModuleCommand::Act(ActionKind::Restart) => {
+                        self.restart(snap);
+                    }
+                    ModuleCommand::Act(ActionKind::Stop) => {
+                        self.stop(snap);
+                    }
+                    ModuleCommand::Act(ActionKind::Start) => {
+                        self.start(snap);
+                    }
+                    ModuleCommand::Logs => self.log = Some(LogState::default()),
+                    ModuleCommand::Metrics => self.metrics = Some(0),
+                }
+            }
+            PaletteAction::Unserved => {}
+        }
     }
 
     fn move_by(&mut self, delta: i32, snap: &Snapshot) -> bool {

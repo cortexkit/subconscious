@@ -160,9 +160,22 @@ impl FakeService {
                 let stays_open = asks || request["arguments"]["stays_open"] == true;
                 if asks {
                     let _ = tx.send(question(&frame, "approve"));
+                    let ending = match request["arguments"]["and_then"].as_str() {
+                        Some("answers") => {
+                            let result = br#"{"content":[]}"#.to_vec();
+                            Some(about_call(FrameType::Response, &frame, corr, result))
+                        }
+                        Some("leaves") => {
+                            Some(about_call(FrameType::Goodbye, &frame, 0, Vec::new()))
+                        }
+                        _ => None,
+                    };
+                    if let Some(ending) = ending {
+                        let _ = tx.send(ending);
+                    }
                 }
                 state.last_call = Some((frame.clone(), tx.clone()));
-                state.calls.push((frame.header.channel, request));
+                state.calls.push((frame.header.channel, request.clone()));
                 if stays_open {
                     return;
                 }
@@ -445,9 +458,20 @@ impl HostSession {
 
     /// Calls `tool`, whose module asks the person something before it answers.
     async fn call_that_asks(&self, tool: &'static str) -> CallToolResponse {
-        let asks = serde_json::from_value(serde_json::json!({ "asks": true })).unwrap();
-        let call = CallToolRequestParams::new(tool).with_arguments(asks);
-        self.client.peer().call_tool_once(call).await.unwrap()
+        self.call_that_asks_and(tool, "waits").await.unwrap()
+    }
+
+    /// Calls `tool`, whose module asks the person something `and_then` at once
+    /// "answers" the call or "leaves".
+    async fn call_that_asks_and(
+        &self,
+        tool: &'static str,
+        and_then: &str,
+    ) -> std::result::Result<CallToolResponse, ServiceError> {
+        let arguments = serde_json::json!({ "asks": true, "and_then": and_then });
+        let arguments = serde_json::from_value(arguments).unwrap();
+        let call = CallToolRequestParams::new(tool).with_arguments(arguments);
+        self.client.peer().call_tool_once(call).await
     }
 
     /// What the app sends once the person has answered: the call of `tool`
@@ -844,6 +868,33 @@ async fn an_answer_to_a_withdrawn_question_never_counts_for_the_next_one() {
     }
     let answers = [FrameType::Error, FrameType::Response];
     assert_eq!(service.state().answers, answers);
+}
+
+/// The gateway reads the question and the end of the call in one go. Which of
+/// two things that are ready a call takes up is random, so there are many calls.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_has_ended_asks_nothing_any_more() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    for takes_tasks in [false, true] {
+        let session = HostSession::open_2026(&subc, "launch", takes_tasks).await;
+        for _ in 0..40 {
+            let answer = session.call_that_asks_and("mc_note", "answers").await;
+            let complete = matches!(answer, Ok(CallToolResponse::Complete(_)));
+            assert!(complete, "{answer:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_module_has_left_asks_nothing_any_more() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    for _ in 0..40 {
+        let session = HostSession::open_2026(&subc, "launch", false).await;
+        let answer = session.call_that_asks_and("mc_note", "leaves").await;
+        assert!(answer.is_err(), "{answer:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

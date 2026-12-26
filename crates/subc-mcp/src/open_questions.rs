@@ -21,10 +21,19 @@ impl Question {
 }
 
 impl PendingRelayEntry {
-    /// Takes the question off the host's screen. The host is told from a task
-    /// of its own: the connection's reader comes through here for every
-    /// session, and must not wait for one slow host.
-    pub(super) fn withdraw_from_host(self, reason: &'static str) {
+    /// Takes the question `key` of `session` off the host's screen, or off its
+    /// way there. The host is told from a task of its own: the connection's
+    /// reader comes through here for every session, and must not wait for one
+    /// slow host.
+    pub(super) fn withdraw_from_host(
+        self,
+        key: PendingKey,
+        session: Option<&RelaySession>,
+        reason: &'static str,
+    ) {
+        if let Some(session) = session {
+            session.close_input_ask(Question { key, id: self.id });
+        }
         if let Some(task) = self.task {
             task.abort();
         }
@@ -177,17 +186,18 @@ impl ReverseRelay {
             .await;
     }
 
-    /// Forgets a route that has ended. The calls on it are settled with
-    /// `message`. Nobody is left to hear the answers to its questions, so of
-    /// their end only the host is told.
+    /// Forgets a route that has ended. Its questions end first, and then the
+    /// calls on it are settled with `message`: a call must not find both its end
+    /// and a question for the host. Nobody is left to hear the answers to the
+    /// questions, so of their end only the host is told.
     pub(super) async fn end_route(&self, handle: RouteHandle, message: &str) {
         if handle.connection_token != self.connection_token {
             return;
         }
         let on_route = |key: &PendingKey| (key.0, key.1) == (handle.channel, handle.epoch);
-        let (calls, questions) = {
+        let (session, calls, questions) = {
             let mut calls = self.calls.lock().await;
-            self.routes.lock().await.remove(&handle);
+            let session = self.routes.lock().await.remove(&handle);
             {
                 let mut live_epochs = self.live_epochs.lock().await;
                 if live_epochs.get(&handle.channel) == Some(&handle.epoch) {
@@ -195,15 +205,20 @@ impl ReverseRelay {
                 }
             }
             (
+                session,
                 take_where(&mut calls, |key, _| on_route(key)),
                 self.remove_pending_where(|key, _| on_route(key)).await,
             )
         };
+        for (key, entry) in questions {
+            entry.withdraw_from_host(
+                key,
+                session.as_deref(),
+                "the module that asked is no longer connected",
+            );
+        }
         for (key, call) in calls {
             settle_route_closed(&call.reply, key, message);
-        }
-        for (_, question) in questions {
-            question.withdraw_from_host("the module that asked is no longer connected");
         }
     }
 
@@ -236,8 +251,8 @@ impl ReverseRelay {
                 .await;
             (call, questions)
         };
-        for (key, entry) in questions {
-            self.withdraw_question(key, entry, message);
+        for (question, entry) in questions {
+            self.withdraw_question(question, entry, message).await;
         }
         Some(call)
     }
@@ -257,20 +272,21 @@ impl ReverseRelay {
         let key = (handle.channel, handle.epoch, corr);
         let withdrawn = self.pending.lock().await.remove(&key);
         if let Some(entry) = withdrawn {
-            if let Some(session) = self.route_session(handle).await {
-                session.close_input_ask(Question { key, id: entry.id });
-            }
-            self.withdraw_question(key, entry, "the module withdrew its question");
+            self.withdraw_question(key, entry, "the module withdrew its question")
+                .await;
         }
     }
 
-    fn withdraw_question(&self, key: PendingKey, entry: PendingRelayEntry, message: &'static str) {
-        entry.withdraw_from_host(message);
-        self.refuse(
-            self.route_handle(key.0, key.1),
-            key.2,
-            ErrorData::internal_error(message, None),
-        );
+    async fn withdraw_question(
+        &self,
+        key: PendingKey,
+        entry: PendingRelayEntry,
+        message: &'static str,
+    ) {
+        let route = self.route_handle(key.0, key.1);
+        let session = self.route_session(route).await;
+        entry.withdraw_from_host(key, session.as_deref(), message);
+        self.refuse(route, key.2, ErrorData::internal_error(message, None));
     }
 }
 

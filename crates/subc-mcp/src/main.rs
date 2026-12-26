@@ -1081,11 +1081,12 @@ impl ReverseRelay {
     }
 
     async fn clear_all(&self) {
-        self.routes.lock().await.clear();
+        let sessions = std::mem::take(&mut *self.routes.lock().await);
         self.live_epochs.lock().await.clear();
         let entries = self.remove_pending_where(|_, _| true).await;
-        for (_, entry) in entries {
-            entry.withdraw_from_host("subc connection closed");
+        for (key, entry) in entries {
+            let session = sessions.get(&self.route_handle(key.0, key.1));
+            entry.withdraw_from_host(key, session.map(Arc::as_ref), "subc connection closed");
         }
     }
 
@@ -5700,10 +5701,11 @@ async fn subc_reader_loop_until_closed<R>(
         closed.store(true, Ordering::Release);
         calls.drain().collect::<Vec<_>>()
     };
+    // First the questions, as in `end_route`.
+    relay.clear_all().await;
     for ((channel, epoch, corr), request) in outstanding {
         settle_connection_lost(&request.reply, channel, epoch, corr);
     }
-    relay.clear_all().await;
     writer.abort();
 }
 

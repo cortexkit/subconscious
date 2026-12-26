@@ -21,6 +21,7 @@
 - When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
 - An answer or a cancel that an app sends only after it has reconnected no longer reaches a call of the new connection. Before, the first question and the first task of every connection had the same names, so an approval could count for another action.
 - When a module takes a question back and then asks another one, an answer to the first never counts for the second. That could happen if the module used the same number for both.
+- A tool call whose result is already there no longer comes back with a question that its module asked just before. The result could get lost when nobody answered that question.
 
 ## 0.2.59
 

@@ -21,6 +21,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Claude Code or Antigravity that your company manages.** If your company manages Claude Code or Antigravity on your computer, through a Windows policy, a macOS profile or a settings file, don't use that program in CortexKit yet. Your chats could go to the company's own address or proxy instead of the account that you chose.
 
+**A mistake in a project's settings file, with Settings protection off.** If a project's `magic-context.jsonc` can't be read, Context and Memory Manager uses your general settings for that project after its next start. If you had switched memory off for this project, it's on again until the file is right. After you edit such a file, run `ck config status`: it names a file with a mistake. With Settings protection on, the last version that you approved goes on counting.
+
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.

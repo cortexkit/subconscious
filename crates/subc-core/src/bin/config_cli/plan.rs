@@ -130,8 +130,7 @@ mod tests {
 
     #[test]
     fn a_plan_for_a_projects_file_is_said_in_words() {
-        let mut reply = recorded("project-plan-capture.json");
-        reply["view"]["plan"]["changeset"]["fields"][0]["old"]["value"] = json!(2);
+        let reply = recorded("project-plan-capture.json");
         let digest = reply["view"]["digest"].as_str().unwrap().to_owned();
         assert_eq!(
             text(&reply).unwrap(),
@@ -161,6 +160,7 @@ mod tests {
     #[test]
     fn a_value_that_the_plan_hides_stays_hidden() {
         let mut reply = recorded("project-plan-capture.json");
+        reply["view"]["plan"]["changeset"]["fields"][0]["old"]["value"] = Value::Null;
         reply["view"]["plan"]["changeset"]["fields"][0]["new"] = json!({"kind":"redacted","digest":format!("sha256:{}", "a".repeat(64)),"redacted":true});
         assert!(text(&reply)
             .unwrap()

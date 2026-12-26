@@ -237,4 +237,6 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Downloading the search models later.** If you download them while a project is open, the model that puts the best results first isn't used in that project until the Agent Foundational Toolkit starts again. Run `ck module restart aft` once after the download.
 
+**Speech-to-text on your own computer can leave out parts of a recording.** No CortexKit app uses these models yet, so this concerns you only if you download one and use it from your own program. `parakeet-tdt-0.6b-v3` can miss parts when several people speak or the loudness changes, `qwen3-asr-1.7b` in recordings of more than a few minutes, and sometimes in shorter ones with uneven loudness. Nothing says that text is missing. Short recordings of one voice are fine. Cut longer ones at pauses before you send them. The next version repairs both.
+
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

@@ -129,6 +129,12 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Setup stops at the Credential Vault.** If a login in your vault needs signing in again, `ck setup` can stop after the recovery key with "The Credential Vault did not report healthy". Run `ck setup` once more, and it goes on. For the same reason, `ck doctor` may advise you to undo an update because the Credential Vault was unhealthy. If another line says that a login needs signing in again, don't undo the update: sign in again.
 
+**A chat from OpenCode whose folder has moved.** If the folder of a chat was renamed or moved since, put it back under its old name before you bring in the chat, or leave that chat out for now. In another folder it can't start yet, and the import says "Couldn't start it."
+
+**Automations of a Fonso that moves to another computer.** The automations that it wrote itself stay switched off there, and nothing tells you so. Ask it there: "Please set up your automations again on this computer." Its reminders go on by themselves.
+
+**Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
+
 **Fonsos that run on Pi, and Windows.** You can't bring such a Fonso to a Windows computer yet. CortexKit refuses the move, and nothing is lost.
 
 **Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.

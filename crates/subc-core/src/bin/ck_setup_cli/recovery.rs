@@ -641,19 +641,6 @@ impl<'a> Offer<'a> {
         }
     }
 
-    pub(super) fn note_on_no_changes(&self, installed: bool) {
-        if installed && self.note_if_closed() {
-            return;
-        }
-        let summary = self.status_note(installed);
-        presentation::emit_with_stream(
-            SetupEvent::Notice {
-                line: summary.line().into(),
-            },
-            summary.stream_note(),
-        );
-    }
-
     fn status_note(&self, installed: bool) -> Summary {
         let status = installed.then(|| self.status()).flatten();
         let membership = self.current_membership(status.as_ref(), installed);

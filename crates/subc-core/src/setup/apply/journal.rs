@@ -681,6 +681,14 @@ impl SetupBackend {
             super::super::presentation::done(component, "not changed");
             self.active_part = None;
         } else {
+            // Uninstalling is one step for all parts, and each has a row of its own.
+            for operation in operations {
+                if let SetupOperation::RemoveManagedComponent { component: removed } = operation {
+                    if *removed != component {
+                        self.complete_part(*removed, operations);
+                    }
+                }
+            }
             self.complete_part(component, operations);
         }
         true

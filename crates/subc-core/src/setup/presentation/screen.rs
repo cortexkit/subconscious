@@ -410,6 +410,10 @@ impl ScreenRenderer {
         let (mark, text) = match state {
             _ if self.dry_run => (Mark::Planned, part.planned.clone()),
             PartState::Waiting if !self.live => (Mark::Planned, part.planned.clone()),
+            // Nothing works or waits any more on the last page of a run that stopped.
+            PartState::Waiting | PartState::Working { .. } if self.finished.is_some() => {
+                (Mark::Waiting, "not finished".to_string())
+            }
             PartState::Waiting => (Mark::Waiting, "waiting".to_string()),
             PartState::Working { phrase } | PartState::ModelDownload { phrase } => {
                 (Mark::Working, working_text(part, phrase))

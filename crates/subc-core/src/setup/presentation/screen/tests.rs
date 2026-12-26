@@ -191,6 +191,17 @@ fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     );
     assert_eq!(working.rows.len(), 3, "rows change in place, never repeat");
     assert_eq!(working.summary, None);
+
+    renderer.ensure_finished();
+    assert_eq!(
+        rows(&view(&renderer)),
+        [
+            (Mark::Done, "installed, running"),
+            (Mark::Waiting, "not finished"),
+            (Mark::Waiting, "not finished"),
+        ],
+        "the last page doesn't look as if something still goes on"
+    );
 }
 
 #[test]

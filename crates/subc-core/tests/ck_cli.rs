@@ -5694,6 +5694,17 @@ fn setup_callosum_uses_defaults_and_keeps_owned_legacy_profile_until_uninstall()
         .output()
         .unwrap();
     assert_exit(&output, 0);
+    let said = String::from_utf8_lossy(&output.stdout);
+    let removed = said
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Done. ")?
+                .strip_suffix(" parts were removed.")
+        })
+        .unwrap_or_else(|| panic!("{said}"));
+    let (done, all) = removed.split_once(" of ").unwrap();
+    assert!(done == all && done != "1", "{said}");
+    assert!(!said.contains("Recovery key"), "{said}");
     assert!(!path.exists());
     let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     assert!(!inventory["mutations"]

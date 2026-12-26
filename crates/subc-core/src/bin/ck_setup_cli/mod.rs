@@ -550,7 +550,6 @@ async fn run_setup(
             let started = backend.presentation_start(&observed, &plan, request);
             backend.show_plan(started);
         }
-        recovery.note_on_no_changes(vault_installed);
         for line in setup_no_change_summary(&observed, request) {
             session.important(&line);
         }
@@ -782,9 +781,6 @@ async fn run_setup(
             .map_err(|error| setup_preflight_error(stream, error))?;
     }
     let joining = computer == Some(setup::SetupComputer::Additional);
-    if request.uninstall {
-        recovery.note_only(vault_installed);
-    }
     let mut recovered_before_join = false;
     let replaced = backend.vault_replaced();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {

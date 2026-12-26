@@ -1922,8 +1922,8 @@ and for the other states. `app_placement` is absent if there is none.
 
 `apply` is the newest run of `ck upgrade`, whoever started it, and absent if there
 is none. Look at `result` and `reason` first: `state` is `failed` also when the
-person said no (`result: "nothing_changed"`, `reason: "not_approved"`,
-`error: null`). `result` has the values of the stream's last line and is null
+person said no or closed `ck` at its question in a terminal (`result:
+"nothing_changed"`, `reason: "not_approved"`, `error: null`). `result` has the values of the stream's last line and is null
 while the run goes on and when it was interrupted. `reason` is `up_to_date`,
 `not_approved`, `app_needs_newer_system` or null. `error` is the run's last `error` line, with `recovered`
 where that has it. `ck` asks the service for a fresh check at the start and at the

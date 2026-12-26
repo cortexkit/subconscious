@@ -22,6 +22,9 @@ pub const INTERRUPTED: (&str, &str) = (
     "The update stopped before it was finished. Start it again to finish it.",
 );
 
+/// The reason of a run that a person didn't say yes to.
+const NOT_APPROVED: &str = "not_approved";
+
 /// The member of a `plan_stale` error that tells what became of the part at which
 /// the update before it was cut off: `finished` or `put_back`.
 pub const RECOVERED: &str = "recovered";
@@ -113,7 +116,9 @@ fn began_ms(id: &str) -> Option<u64> {
 
 /// Read the run `id`. `None` means that there is no such run. A run whose writer
 /// is gone without a last line was cut off, also when its file has nothing that
-/// can be read: after a power loss, what was written last may be missing.
+/// can be read: after a power loss, what was written last may be missing. When it
+/// had its plan and no phase yet, `ck` was closed at a question in a terminal, and
+/// nothing was changed.
 pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
     let Some(mut file) = open(root, id)? else {
         return Ok(None);
@@ -135,8 +140,14 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
     seen = parse(id, &bytes);
     if seen.run.state == UpdateRunState::Running {
         seen.run.started_at_ms = seen.run.started_at_ms.or_else(|| began_ms(id));
-        seen.run.state = UpdateRunState::Interrupted;
-        seen.run.error = Some(UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1));
+        if seen.planned.is_some() && seen.phase.is_none() && seen.component.is_none() {
+            seen.run.state = UpdateRunState::Failed;
+            seen.run.result = Some(UpdateRunResult::NothingChanged);
+            seen.run.reason = Some(NOT_APPROVED.into());
+        } else {
+            seen.run.state = UpdateRunState::Interrupted;
+            seen.run.error = Some(UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1));
+        }
     }
     Ok(Some(seen))
 }
@@ -254,7 +265,7 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.state = match run.result {
                     Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,
                     Some(UpdateRunResult::NothingChanged)
-                        if run.reason.as_deref() != Some("not_approved") =>
+                        if run.reason.as_deref() != Some(NOT_APPROVED) =>
                     {
                         UpdateRunState::Succeeded
                     }
@@ -374,6 +385,37 @@ mod tests {
         assert_eq!(run.state, UpdateRunState::Interrupted);
         assert_eq!(run.error.unwrap().code, "interrupted");
         assert_eq!((run.result, run.finished_at_ms), (None, None));
+    }
+
+    /// Somebody typed `ck upgrade` and closed the terminal at its question.
+    #[test]
+    fn a_run_left_at_its_question_changed_nothing() {
+        let root = ScratchDir::new("update-runs-question");
+        let plan = json!({"type": "plan", "parts": [{"component": "insula"}]});
+        let mut file = write(&root, ID, &[start(), plan]);
+        subc_os::hold_readable_lock(&file).unwrap();
+        let seen = read(&root, ID).unwrap().unwrap();
+        assert_eq!(seen.run.state, UpdateRunState::Running);
+        drop(file);
+        let run = newest(&root).unwrap().unwrap().run;
+        assert_eq!(run.state, UpdateRunState::Failed);
+        assert_eq!(run.result, Some(UpdateRunResult::NothingChanged));
+        assert_eq!(run.reason.as_deref(), Some("not_approved"));
+        assert_eq!(run.error, None);
+        // It says nothing about an update that was cut off earlier.
+        assert_eq!(progress(&root, "ab"), None);
+
+        // Once it had begun to work, it was cut off.
+        file = fs::OpenOptions::new()
+            .append(true)
+            .open(super::file(&root, ID))
+            .unwrap();
+        file.write_all(&lines(&[json!({"type": "phase", "phase": "download"})]))
+            .unwrap();
+        drop(file);
+        let run = newest(&root).unwrap().unwrap().run;
+        assert_eq!(run.state, UpdateRunState::Interrupted);
+        assert_eq!(progress(&root, "ab"), Some((0, 1)));
     }
 
     /// The power went away before the lines were on the disk.

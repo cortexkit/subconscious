@@ -2,6 +2,7 @@
 
 ## 0.25.49
 
+- When you type `ck upgrade` and close it at its question, Alfonso and `ck upgrade --last` no longer say that the update stopped before it was finished. Nothing was changed, and that's what they say.
 - `ck setup` offers a model that turns voice messages into text on your computer. If you choose one, it downloads in the background. You can also choose Not now.
 - Right after `ck upgrade` from an older version, `ck doctor` no longer says that parts aren't "running the version that CortexKit installed". The service hadn't loaded its first list of our releases yet, so it knew no program at all.
 

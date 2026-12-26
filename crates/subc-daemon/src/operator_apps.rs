@@ -73,7 +73,7 @@ pub fn release_recognition() -> ReleaseRecognition {
 }
 
 #[cfg(any(target_os = "macos", windows, test, feature = "dev-desktop-approval"))]
-fn effective_release_floor() -> Version {
+pub(crate) fn effective_release_floor() -> Version {
     #[cfg(feature = "dev-desktop-approval")]
     {
         option_env!("SUBC_DEV_OPERATOR_APP_FLOOR")

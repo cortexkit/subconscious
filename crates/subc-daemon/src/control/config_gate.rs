@@ -14,10 +14,12 @@ pub(super) use daemon_readers::preview_approved_daemon;
 mod delivery_worker;
 mod edit_note;
 mod fleet;
+mod one_card;
 mod pending_settings;
 mod phone;
 mod plan_names;
 mod project_carry;
+mod project_settings;
 pub(crate) mod project_work;
 use project_work::ModuleProjectWork;
 mod recovery;
@@ -39,6 +41,7 @@ const CONFIG_PLAN_TIMEOUT: Duration = Duration::from_secs(25);
 /// After a phone answer, lock waits and freshness work have thirty seconds to
 /// reach durable publication. Publication already started returns its real result.
 const CONFIG_APPROVAL_COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::config_gate::runtime::DeclinedCard;
 use crate::config_gate::{
     ApplyChallenge, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply, GateError,
     PlanKind, PresenceDecision,
@@ -1180,7 +1183,7 @@ impl ControlHandler {
         frame: &Frame,
         runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
         request: ConfigControlRequest,
-        automatic: Option<pending_settings::AutomaticSettingsAttempt>,
+        automatic: Option<one_card::AutomaticSettingsAttempt>,
     ) -> std::result::Result<ConfigControlResponse, GateError> {
         if automatic.is_none() {
             self.check_person_only(ctx.connection_id, &runtime, &request)
@@ -1451,11 +1454,11 @@ impl ControlHandler {
                     })
                     .await?;
                 request_guard.request.ensure_live()?;
-                let (feedback, replaces) = automatic
-                    .map(|attempt| (attempt.feedback, attempt.replaces))
+                let (feedback, replaces, of_a_project) = automatic
+                    .map(|attempt| (attempt.feedback, attempt.replaces, attempt.of_a_project))
                     .unwrap_or_default();
                 if let Some(feedback) = &feedback {
-                    let _ = feedback.send(pending_settings::CardFeedback::Filed);
+                    let _ = feedback.send(one_card::CardFeedback::Filed);
                 }
                 let mut asked = None;
                 let reply = match &challenge {
@@ -1494,8 +1497,14 @@ impl ControlHandler {
                     }) => {
                         // A withdrawn card sends its cancel before yielding this
                         // slot, so a new phone request cannot overtake the cancel.
+                        // A project's card is out beside the others, and its worker
+                        // sends its cancel before the next one itself.
                         let _delivery = phone::until(*deadline, async {
-                            let guard = runtime.settings_phone_delivery.lock().await;
+                            let guard = if of_a_project {
+                                None
+                            } else {
+                                Some(runtime.settings_phone_delivery.lock().await)
+                            };
                             runtime
                                 .await_phone_withdrawal(ConnectionId::new(*connection))
                                 .await;
@@ -1531,7 +1540,7 @@ impl ControlHandler {
                             Some(ConsentDecision::Approved | ConsentDecision::Declined)
                         ) {
                             if let Some(feedback) = &feedback {
-                                let _ = feedback.send(pending_settings::CardFeedback::Answered);
+                                let _ = feedback.send(one_card::CardFeedback::Answered);
                             }
                         } else if daemon_settings
                             && (decision == Some(&ConsentDecision::Expired)
@@ -1559,9 +1568,14 @@ impl ControlHandler {
                         let declined = owner.accept_settings_decline(attempt, &facts, &reply)?;
                         // This blocking job owns the accepted decision even if
                         // the settings worker stops waiting for its result.
-                        let restore = declined.map(|digest| {
+                        let restore = declined.map(|declined| {
                             let owner = owner.clone();
                             tokio::spawn(async move {
+                                // A project's file belongs to its repository, so a
+                                // "no" leaves it as it is.
+                                let DeclinedCard::PutBack(digest) = declined else {
+                                    return Ok(Vec::new());
+                                };
                                 let _settings = restore_settings;
                                 let _operation = operation.lock_owned().await;
                                 let result = owner.revert_capture_plan(digest).await;

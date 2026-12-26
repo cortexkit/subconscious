@@ -5,7 +5,7 @@
 //! anything: the names stand beside a plan for a person to read.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -52,7 +52,12 @@ impl Note {
 /// The last notes, each with its file, in the order of their arrival. They live
 /// in memory only: after a restart nobody can say which notes are missing.
 #[derive(Default)]
-pub(super) struct EditNotes(VecDeque<(PathBuf, Note)>);
+pub(super) struct EditNotes {
+    notes: VecDeque<(PathBuf, Note)>,
+    /// Who wrote what lies in projects' files, from before the last start of the
+    /// service. It counts where no note names anybody.
+    remembered: BTreeMap<(PathBuf, FileBytes), Who>,
+}
 
 impl EditNotes {
     /// Keep a note about a file that the service watches. Nobody asks about any
@@ -69,17 +74,18 @@ impl EditNotes {
             author,
         };
         // A repeated note says nothing new and must not push another one out.
-        self.0.retain(|(of, known)| *of != path || *known != note);
-        self.0.push_back((path.clone(), note));
+        self.notes
+            .retain(|(of, known)| *of != path || *known != note);
+        self.notes.push_back((path.clone(), note));
         let of_the_file = |(of, _): &(PathBuf, Note)| *of == path;
-        if self.0.iter().filter(|note| of_the_file(note)).count() > NOTES_FOR_A_FILE {
-            if let Some(oldest) = self.0.iter().position(of_the_file) {
-                self.0.remove(oldest);
+        if self.notes.iter().filter(|note| of_the_file(note)).count() > NOTES_FOR_A_FILE {
+            if let Some(oldest) = self.notes.iter().position(of_the_file) {
+                self.notes.remove(oldest);
             }
         }
-        let mut size: usize = self.0.iter().map(|(path, note)| note.size(path)).sum();
+        let mut size: usize = self.notes.iter().map(|(path, note)| note.size(path)).sum();
         while size > NOTES_LIMIT {
-            let Some((path, note)) = self.0.pop_front() else {
+            let Some((path, note)) = self.notes.pop_front() else {
                 break;
             };
             size -= note.size(&path);
@@ -87,28 +93,50 @@ impl EditNotes {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.notes.is_empty()
     }
 
     /// Forget the notes about all files but these.
     pub(super) fn keep(&mut self, files: impl Fn(&Path) -> bool) {
-        self.0.retain(|(path, _)| files(path));
+        self.notes.retain(|(path, _)| files(path));
     }
 
     /// Forget all notes, because no file waits for an approval any more.
     pub(super) fn clear(&mut self) {
-        self.0.clear();
+        self.notes.clear();
+        self.remembered.clear();
+    }
+
+    /// The files that there are notes about.
+    pub(super) fn files(&self) -> BTreeSet<PathBuf> {
+        self.notes.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// Whether a note names exactly these contents of the file.
+    pub(super) fn name(&self, path: &Path, contents: &FileBytes) -> bool {
+        self.notes
+            .iter()
+            .any(|(of, note)| of == path && note.after == *contents)
+    }
+
+    pub(super) fn remember(&mut self, names: BTreeMap<(PathBuf, FileBytes), Who>) {
+        self.remembered = names;
     }
 
     /// Who brought this file from the approved bytes to those of the plan.
     pub(super) fn who_changed(&self, path: &Path, approved: &FileBytes, now: &FileBytes) -> Who {
         let notes: Vec<_> = self
-            .0
+            .notes
             .iter()
             .filter(|(of, _)| of == path)
             .map(|(_, note)| note)
             .collect();
-        who_changed(approved, now, &notes)
+        let who = who_changed(approved, now, &notes);
+        if who.authors.is_empty() {
+            let known = self.remembered.get(&(path.to_owned(), now.clone()));
+            return known.cloned().unwrap_or(who);
+        }
+        who
     }
 }
 

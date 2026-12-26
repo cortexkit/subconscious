@@ -38,6 +38,22 @@ impl SettingsFiles {
         self.incomplete |= other.incomplete;
     }
 
+    /// Take in a file of which only the contents count, not when or how they were
+    /// written. `Err` for one that can't be read now.
+    pub(super) fn record_contents(&mut self, path: PathBuf, contents: Result<Option<Digest>>) {
+        let state = contents
+            .map(|contents| match contents {
+                Some(digest) => InputState::Present { digest },
+                None => InputState::Absent,
+            })
+            .map_err(|error| (error.code, error.detail));
+        self.observed.insert(path, state);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.observed.is_empty()
+    }
+
     /// Whether a change in this file would be noticed.
     pub(crate) fn watches(&self, path: &Path) -> bool {
         self.observed.get(path).is_some_and(|state| state.is_ok())
@@ -234,6 +250,8 @@ pub(crate) enum SettingsEvent {
         result: SettingsReviewResult,
     },
     SurfaceConnected(Instant),
+    /// Another card left the surface, which shows only a few at once.
+    PlaceFreed(Instant),
     OthersDecided,
     CardFiled {
         digest: subc_config::Digest,
@@ -327,12 +345,13 @@ impl SettingsHistory {
                 base,
                 group: Some(group),
             },
-            (Phase::WaitingForDevice(group), Event::SurfaceConnected(now)) => {
-                Phase::WaitingForDevice(DeviceWait {
-                    retry_at: group.retry_at.min(now),
-                    ..group
-                })
-            }
+            (
+                Phase::WaitingForDevice(group),
+                Event::SurfaceConnected(now) | Event::PlaceFreed(now),
+            ) => Phase::WaitingForDevice(DeviceWait {
+                retry_at: group.retry_at.min(now),
+                ..group
+            }),
             (Phase::Unanswered, Event::SurfaceConnected(_)) => Phase::Ready,
             (Phase::Held, Event::OthersDecided) => Phase::Ready,
             (Phase::Reviewing { .. }, Event::Capture { covered: false }) => Phase::Ready,
@@ -464,6 +483,12 @@ impl SettingsHistory {
             });
         }
         changed
+    }
+
+    /// Forget all files but these.
+    pub(crate) fn keep_only(&mut self, files: &SettingsFiles) {
+        self.files
+            .retain(|path, _| files.observed.contains_key(path));
     }
 
     /// Take in the approved state that the files are compared with now, and what

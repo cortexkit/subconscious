@@ -120,6 +120,22 @@ pub(super) fn consent_request(view: &ConfigPlanView) -> Result<ConsentRequest, G
         .with_authors(authors, author_rows))
 }
 
+const USE_NEW: &str = "Use the new settings";
+const KEEP_APPROVED: &str = "Keep the approved ones";
+const KEEPING_WRITES_NOTHING: &str =
+    "If you keep the approved ones, the file stays as it is and its new values have no effect.";
+
+/// Put the words for the two answers on the card of a project's own files. The
+/// usual words of a surface say that a "no" puts the files back.
+pub(super) fn say_what_the_answers_do(request: &mut ConsentRequest) {
+    use subc_protocol::consent::{ConsentAnswer, ANSWER_APPROVE, ANSWER_DECLINE};
+    request.answers = vec![
+        ConsentAnswer::new(ANSWER_APPROVE, USE_NEW),
+        ConsentAnswer::new(ANSWER_DECLINE, KEEP_APPROVED),
+    ];
+    request.note = Some(KEEPING_WRITES_NOTHING.into());
+}
+
 /// All rows or none: a reader matches them with the plan's changes by position,
 /// and half a list would look like a complete one.
 fn card_rows<T: Serialize + Clone>(member: &str, rows: &[T], count: usize) -> Vec<T> {

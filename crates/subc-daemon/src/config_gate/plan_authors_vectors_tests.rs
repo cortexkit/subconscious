@@ -294,11 +294,14 @@ async fn edit_notes_are_kept_only_for_files_that_are_watched() {
         assert!(computer.record(step(path)).await, "{}", path.display());
         assert!(!computer.record(note(path, b"same", b"same", FIRST)).await);
     }
-    let elsewhere = computer.rig.project_scratch.canonicalize().unwrap();
+    // An accepted project's own file gets a card, too, if an agent changed it.
+    let folders = computer.rig.project_scratch.canonicalize().unwrap();
+    let own = folders.join("project/.cortexkit/a.jsonc");
+    assert!(computer.record(step(&own)).await);
     for path in [
         computer.user.with_file_name("unknown.jsonc"),
-        // A project's own file never gets a card.
-        elsewhere.join("project/.cortexkit/a.jsonc"),
+        folders.join("project/.cortexkit/unknown.jsonc"),
+        folders.join("no-project/.cortexkit/a.jsonc"),
         computer.workspace.with_file_name("unknown.jsonc"),
         "cortexkit/a.jsonc".into(),
     ] {

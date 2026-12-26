@@ -37,6 +37,8 @@ mod one_card_tests;
 mod pending_settings_tests;
 #[path = "plan_texts_card_tests.rs"]
 mod plan_texts_card_tests;
+#[path = "project_settings_tests.rs"]
+mod project_settings_tests;
 #[path = "waiting_modules_tests.rs"]
 mod waiting_modules_tests;
 
@@ -273,6 +275,21 @@ impl Fixture {
         development_module: bool,
         extra: Option<serde_json::Value>,
     ) -> Self {
+        Self::build_with_projects(lifecycle, development_module, extra, None).await
+    }
+
+    /// With `projects`, the modules `a` and `b` take settings from projects, too.
+    async fn build_with_projects(
+        lifecycle: bool,
+        development_module: bool,
+        extra: Option<serde_json::Value>,
+        projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
+    ) -> Self {
+        let layers = if projects.is_some() {
+            json!(["user", "workspace", "project"])
+        } else {
+            json!(["user"])
+        };
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/scratch")
@@ -330,7 +347,8 @@ impl Fixture {
         )
         .unwrap();
         std::fs::write(path.join("cortexkit/a.jsonc"), b"{\"limit\":1}").unwrap();
-        let owner = Arc::new(RuntimeOwner::new(
+        let with_projects = projects.is_some();
+        let owner = RuntimeOwner::new(
             "phone-adapter".into(),
             ConfigStore::open_digest_only_for_tests(
                 StoreRoot::from_service_definition(path.join("store")).unwrap(),
@@ -339,21 +357,26 @@ impl Fixture {
                 fleet: Default::default(),
                 daemon_path: path.join("subc.jsonc"),
                 config_home: path.clone(),
-                projects: Arc::new(OfflineProjectRegistry),
+                projects: projects.unwrap_or_else(|| Arc::new(OfflineProjectRegistry)),
             },
-        ));
+        );
+        let owner = Arc::new(if with_projects {
+            owner.enable_project_settings()
+        } else {
+            owner
+        });
         for (id, connection) in [("a", ConnectionId::new(20)), ("callosum", PHONE)] {
             owner.declare(connection, id, ConfigDeclareRequest::new(json!({
                 "$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
                 "properties": if id == "a" { json!({"limit":{"type":"integer","description":"Limit","default":1}}) } else { json!({}) },
-                "unevaluatedProperties":false,"x-ck-layers":["user"],"x-ck-apply":"live"
+                "unevaluatedProperties":false,"x-ck-layers":layers,"x-ck-apply":"live"
             }), path.join(format!("cortexkit/{id}.jsonc")).to_string_lossy(), vec![]), true).unwrap();
         }
         if let Some(properties) = extra {
             owner.declare(ConnectionId::new(21), "b", ConfigDeclareRequest::new(json!({
                 "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
                 "properties":properties, "unevaluatedProperties":false,
-                "x-ck-layers":["user"], "x-ck-apply":"live"
+                "x-ck-layers":layers, "x-ck-apply":"live"
             }), path.join("cortexkit/b.jsonc").to_string_lossy(), vec![]), true).unwrap();
         }
         let view = owner

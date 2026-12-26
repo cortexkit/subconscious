@@ -3,7 +3,7 @@ use super::*;
 use crate::config_gate::{
     capture::CapturedFile,
     capture_plan::approved_user,
-    project_registry::{approved_workspace_root, layer_path, RegistryScope},
+    project_registry::{approved_workspace_root, layer_path, project_root_paths, RegistryScope},
     GateSnapshot, InputKey,
 };
 use std::path::{Path, PathBuf};
@@ -56,7 +56,33 @@ impl OwnerState {
             .map(|_| (digest, *attempt, *phone))
     }
 
+    /// Whether the card of a project with this plan is out.
+    pub(super) fn project_card_is_out(&self, digest: &Digest) -> bool {
+        self.project_cards
+            .get(digest)
+            .is_some_and(|attempt| self.gate.approval_digest(*attempt).is_ok())
+    }
+
     pub(super) fn check_settings_approval(&self, digest: &Digest, daemon: bool) -> Result<()> {
+        if self.project_card_is_out(digest) {
+            return Err(approval_pending(digest));
+        }
+        if daemon
+            && self
+                .gate
+                .plans
+                .get(digest)
+                .is_some_and(|plan| plan.project_card.is_some())
+        {
+            return if self.gate.has_open_approval(digest) {
+                Err(GateError::new(
+                    "config_busy",
+                    "this settings plan is being approved",
+                ))
+            } else {
+                Ok(())
+            };
+        }
         if let Some((open, _, phone)) = self.active_settings_approval() {
             if daemon {
                 return Err(GateError::new(
@@ -72,6 +98,48 @@ impl OwnerState {
     }
 }
 
+/// More than the cards that can be out at once.
+const REMEMBERED_DECLINES: usize = 16;
+
+/// What a "no" on the service's own card asks for.
+pub(crate) enum DeclinedCard {
+    /// Put the approved contents of the plan's files back.
+    PutBack(Digest),
+    /// Leave a project's files as they are. That they stay unapproved is noted.
+    Kept,
+}
+
+/// The files of a project's card, as its plan shows them.
+fn project_file_change(
+    plan: &super::super::PendingPlan,
+) -> subc_control::config::ConfigSettingsFileChange {
+    let affected = &plan.view.plan.changeset.affected_projects;
+    let files = plan.project_files.iter().filter_map(|file| {
+        let target = file.target();
+        let path = target.path()?;
+        let readers = plan
+            .project_capture
+            .as_ref()
+            .and_then(|capture| capture.authority.get(&target.module))
+            .map(|authority| authority.readers_of(&path))
+            .unwrap_or_default();
+        Some(subc_control::config::ConfigSettingsFile {
+            layer: subc_config::Layer::Project,
+            module_id: target.module.clone(),
+            path,
+            workspace_id: None,
+            affected_projects: readers
+                .into_iter()
+                .filter(|project| affected.contains(project))
+                .collect(),
+        })
+    });
+    subc_control::config::ConfigSettingsFileChange {
+        label: "A settings file changed".into(),
+        files: files.collect(),
+    }
+}
+
 fn approval_pending(digest: &Digest) -> GateError {
     GateError::new(
         "config_approval_pending",
@@ -80,7 +148,7 @@ fn approval_pending(digest: &Digest) -> GateError {
     .with_wire_detail(serde_json::json!({"digest": digest}))
 }
 
-fn fingerprint_paths(paths: impl IntoIterator<Item = PathBuf>) -> SettingsFiles {
+fn fingerprint_paths(paths: Vec<PathBuf>) -> SettingsFiles {
     let mut files = SettingsFiles::default();
     for path in paths {
         if files.capture(&path).is_err() {
@@ -904,12 +972,29 @@ struct WatchedFiles {
     daemon_approved: bool,
 }
 
+/// The folders outside the person's own that have watched files.
+#[derive(Default)]
+struct WatchedFolders {
+    workspaces: BTreeMap<PathBuf, BTreeMap<PathBuf, String>>,
+    /// The project of each folder.
+    projects: BTreeMap<PathBuf, String>,
+}
+
+impl WatchedFolders {
+    fn watch(&self, modules: &BTreeSet<String>, path: &Path) -> bool {
+        self.workspaces
+            .values()
+            .any(|files| files.contains_key(path))
+            || RuntimeOwner::is_a_projects_file(&self.projects, modules, path)
+    }
+}
+
 /// What became of a note about who changed a settings file.
 pub(crate) enum EditNoteAnswer {
     /// Whether it is kept. It isn't for a file that nobody watches, and when it
     /// says that nothing changed.
     Recorded(bool),
-    /// Only the list of workspaces tells whether the file is watched.
+    /// Only the list of projects and workspaces tells whether the file is watched.
     AsksForWorkspaces(WorkspaceEditNote),
 }
 
@@ -963,14 +1048,23 @@ impl RuntimeOwner {
         }))
     }
 
-    /// The watched files in each workspace, by its folder, with the module of
-    /// each file.
-    async fn watched_workspace_files(
+    /// The store revision, the approved modules and what the running ones declare.
+    /// `None` while no file is watched.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn watched_modules(
         &self,
-        modules: &BTreeSet<String>,
-    ) -> Result<BTreeMap<PathBuf, BTreeMap<PathBuf, String>>> {
+        state: &OwnerState,
+    ) -> Result<Option<(u64, BTreeSet<String>, BTreeMap<String, Digest>)>> {
+        Ok(self
+            .watched_files(state)?
+            .map(|watched| (watched.base, watched.modules, watched.declared)))
+    }
+
+    /// The watched files in each workspace, by its folder, with the module of
+    /// each file, and the folder of every accepted project.
+    async fn watched_folders(&self, modules: &BTreeSet<String>) -> Result<WatchedFolders> {
         if !self.project_capture_enabled || modules.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(WatchedFolders::default());
         }
         let reply = self.capturer.projects.enumerate_for_poll().await?;
         let roots = reply
@@ -978,12 +1072,12 @@ impl RuntimeOwner {
             .iter()
             .flat_map(|project| project.roots.iter().map(String::as_str))
             .collect::<BTreeSet<_>>();
-        Ok(reply
+        let workspaces = reply
             .workspaces
             .iter()
             .filter_map(approved_workspace_root)
-            // When a root serves both layers, report unapplied edits in settings
-            // status without opening a review card.
+            // A folder that serves both layers has a project's own files, and
+            // those get another card.
             .filter(|root| !roots.contains(root))
             .map(|root| {
                 let files = modules
@@ -992,7 +1086,11 @@ impl RuntimeOwner {
                     .collect();
                 (PathBuf::from(root), files)
             })
-            .collect())
+            .collect();
+        Ok(WatchedFolders {
+            workspaces,
+            projects: project_root_paths(&reply),
+        })
     }
 
     /// Keep a note about who changed a settings file, if the service's own state
@@ -1023,7 +1121,7 @@ impl RuntimeOwner {
             return Ok(EditNoteAnswer::Recorded(true));
         }
         // Asking for the project list can take a while, so only a path that can
-        // be a workspace's file is worth it.
+        // be the file of a workspace or project is worth it.
         let in_a_workspace = watched
             .modules
             .iter()
@@ -1038,18 +1136,15 @@ impl RuntimeOwner {
         })
     }
 
-    /// Keep a note about a workspace's file. False if the file isn't watched.
-    /// This waits for the module that knows the workspaces.
+    /// Keep a note about the file of a workspace or project. False if the file
+    /// isn't watched. This waits for the module that knows the folders.
     pub(crate) async fn record_workspace_edit_note(&self, asked: WorkspaceEditNote) -> bool {
         let WorkspaceEditNote { note, modules } = asked;
+        let path = Path::new(&note.path);
         let watched = self
-            .watched_workspace_files(&modules)
+            .watched_folders(&modules)
             .await
-            .is_ok_and(|files| {
-                files
-                    .values()
-                    .any(|files| files.contains_key(Path::new(&note.path)))
-            });
+            .is_ok_and(|folders| folders.watch(&modules, path));
         if watched {
             self.edit_notes().record(note);
         }
@@ -1057,11 +1152,12 @@ impl RuntimeOwner {
     }
 
     /// Forget the notes about files that aren't watched any more, for example
-    /// because their workspace is gone. The arguments must name all that are.
+    /// because their workspace or project is gone. The arguments must name all that are.
     fn forget_edit_notes_of_others(
         &self,
         users: &BTreeMap<PathBuf, String>,
-        workspaces: &BTreeMap<PathBuf, BTreeMap<PathBuf, String>>,
+        modules: &BTreeSet<String>,
+        folders: &WatchedFolders,
     ) {
         let mut notes = self.edit_notes();
         if notes.is_empty() {
@@ -1072,7 +1168,7 @@ impl RuntimeOwner {
             users.contains_key(path)
                 || path == own
                 || path == self.capturer.daemon_path
-                || workspaces.values().any(|files| files.contains_key(path))
+                || folders.watch(modules, path)
         });
     }
 
@@ -1109,7 +1205,7 @@ impl RuntimeOwner {
         let (user_files, user_declared) = (users.clone(), declared.clone());
         let mut files = self
             .on_blocking(move |owner| {
-                let mut files = fingerprint_paths(user_files.keys().cloned());
+                let mut files = fingerprint_paths(user_files.keys().cloned().collect());
                 for (path, module) in user_files.iter() {
                     if let Some(declared) = user_declared.get(module) {
                         files.declare(path.clone(), declared.clone());
@@ -1123,11 +1219,11 @@ impl RuntimeOwner {
                 Ok(files)
             })
             .await?;
-        match self.watched_workspace_files(&modules).await {
-            Ok(workspaces) => {
-                self.forget_edit_notes_of_others(&users, &workspaces);
+        match self.watched_folders(&modules).await {
+            Ok(folders) => {
+                self.forget_edit_notes_of_others(&users, &modules, &folders);
                 let mut work = BTreeMap::new();
-                for (root, paths) in workspaces {
+                for (root, paths) in folders.workspaces {
                     for (path, module) in &paths {
                         if let Some(declared) = declared.get(module) {
                             files.declare(path.clone(), declared.clone());
@@ -1135,42 +1231,55 @@ impl RuntimeOwner {
                     }
                     work.insert(root, paths.into_keys().collect::<Vec<_>>());
                 }
-                if let Some(pool) = self.capturer.projects.root_io() {
-                    let mut work = work.into_iter();
-                    loop {
-                        let batch: Vec<_> = work
-                            .by_ref()
-                            .take(pool.batch_slots())
-                            .map(|(root, paths)| {
-                                pool.submit(root, move || fingerprint_paths(paths))
-                            })
-                            .collect();
-                        if batch.is_empty() {
-                            break;
-                        }
-                        for job in batch {
-                            match job {
-                                Ok(job) => match job.wait().await {
-                                    Ok(current) => files.merge(current),
-                                    Err(_) => files.mark_incomplete(),
-                                },
-                                Err(_) => files.mark_incomplete(),
-                            }
-                        }
-                    }
-                } else {
-                    files.merge(
-                        self.on_blocking(move |_| {
-                            Ok(fingerprint_paths(work.into_values().flatten()))
-                        })
-                        .await?,
-                    );
+                let (looks, complete) = self.in_folders(work, fingerprint_paths).await?;
+                for current in looks {
+                    files.merge(current);
+                }
+                if !complete {
+                    files.mark_incomplete();
                 }
             }
             Err(_) if registry_required => files.mark_incomplete(),
             Err(_) => {}
         }
         Ok(Some((base, files)))
+    }
+
+    /// `look` at the files in each folder. A folder that doesn't answer holds up
+    /// no other one. The second value is false if some couldn't be looked at.
+    pub(super) async fn in_folders<T: Send + 'static>(
+        self: &std::sync::Arc<Self>,
+        work: BTreeMap<PathBuf, Vec<PathBuf>>,
+        look: fn(Vec<PathBuf>) -> T,
+    ) -> Result<(Vec<T>, bool)> {
+        let mut looks = Vec::new();
+        let mut complete = true;
+        let Some(pool) = self.capturer.projects.root_io() else {
+            let all = work.into_values().flatten().collect();
+            looks.push(self.on_blocking(move |_| Ok(look(all))).await?);
+            return Ok((looks, complete));
+        };
+        let mut work = work.into_iter();
+        loop {
+            let batch: Vec<_> = work
+                .by_ref()
+                .take(pool.batch_slots())
+                .map(|(root, paths)| pool.submit(root, move || look(paths)))
+                .collect();
+            if batch.is_empty() {
+                return Ok((looks, complete));
+            }
+            for job in batch {
+                let Ok(job) = job else {
+                    complete = false;
+                    continue;
+                };
+                match job.wait().await {
+                    Ok(current) => looks.push(current),
+                    Err(_) => complete = false,
+                }
+            }
+        }
     }
 
     /// What each running module declares and which program it was started from,
@@ -1251,6 +1360,23 @@ impl RuntimeOwner {
         phone: bool,
         daemon: bool,
     ) {
+        if daemon
+            && state
+                .gate
+                .plans
+                .get(digest)
+                .is_some_and(|plan| plan.project_card.is_some())
+        {
+            let OwnerState {
+                gate,
+                project_cards,
+                ..
+            } = state;
+            // An approval ends the attempt and takes its plan with it.
+            project_cards.retain(|_, attempt| gate.approval_digest(*attempt).is_ok());
+            project_cards.insert(digest.clone(), attempt);
+            return;
+        }
         if let Some((open, prior, _)) = state.active_settings_approval() {
             debug_assert!(!daemon);
             let withdrawn = open.clone();
@@ -1371,13 +1497,64 @@ impl RuntimeOwner {
                 .plans
                 .get(digest)
                 .is_none_or(|plan| plan.restoring || plan.view.base_revision != body.base_revision)
-            || state
-                .active_settings_approval()
-                .is_some_and(|(_, current, _)| current != attempt))
+            || (!state.project_cards.contains_key(digest)
+                && state
+                    .active_settings_approval()
+                    .is_some_and(|(_, current, _)| current != attempt)))
     }
 
-    pub(crate) fn claim_automatic_settings_plan(&self, digest: &Digest, token: u64) -> Result<()> {
-        self.lock()?.claim_automatic_settings_plan(digest, token)
+    /// Reserve a plan for the service's own card. `project` has the project whose
+    /// own files the plan is about. Returns the files that the card shows.
+    pub(crate) fn claim_automatic_settings_plan(
+        &self,
+        digest: &Digest,
+        token: u64,
+        project: Option<String>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut state = self.lock()?;
+        state.claim_automatic_settings_plan(digest, token)?;
+        let plan = state
+            .gate
+            .plans
+            .get_mut(digest)
+            .expect("claimed the plan just now");
+        if project.is_some() {
+            plan.view.settings_file_change = Some(project_file_change(plan));
+            plan.project_card = project;
+        }
+        Ok(plan
+            .view
+            .settings_file_change
+            .iter()
+            .flat_map(|change| change.files.iter().map(|file| file.path.clone()))
+            .collect())
+    }
+
+    /// Whether the service has another card out than the one of this plan.
+    pub(crate) fn other_settings_card_out(&self, digest: &Digest) -> Result<bool> {
+        let state = self.lock()?;
+        let personal = state
+            .pending_settings_card
+            .as_ref()
+            .is_some_and(|(open, attempt)| {
+                open != digest && state.gate.approval_digest(*attempt).is_ok()
+            });
+        Ok(personal
+            || state
+                .project_cards
+                .keys()
+                .any(|open| open != digest && state.project_card_is_out(open)))
+    }
+
+    /// How many cards have left the approving surface since the service started.
+    pub(crate) fn settings_places_freed(&self) -> u64 {
+        self.settings_places_freed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn free_settings_place(&self) {
+        self.settings_places_freed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn withdraw_settings_card(
@@ -1395,7 +1572,9 @@ impl RuntimeOwner {
         {
             return Ok(());
         }
-        if let Some((_, attempt)) = state
+        if let Some(attempt) = state.project_cards.remove(digest) {
+            state.cancel_approval(attempt);
+        } else if let Some((_, attempt)) = state
             .pending_settings_card
             .take_if(|(open, _)| open == digest)
         {
@@ -1512,12 +1691,19 @@ impl RuntimeOwner {
         attempt: u64,
         facts: &ApprovalFacts,
         reply: &ApplyReply,
-    ) -> Result<Option<Digest>> {
+    ) -> Result<Option<DeclinedCard>> {
         let mut state = self.lock()?;
-        let Some((digest, open)) = state.pending_settings_card.as_ref() else {
+        let open = state
+            .pending_settings_card
+            .as_ref()
+            .map(|(digest, open)| (digest, open))
+            .into_iter()
+            .chain(&state.project_cards)
+            .find(|(_, open)| **open == attempt);
+        let Some((digest, _)) = open else {
             return Ok(None);
         };
-        if *open != attempt || !state.gate.settings_declined(attempt, facts, reply) {
+        if !state.gate.settings_declined(attempt, facts, reply) {
             return Ok(None);
         }
         let digest = digest.clone();
@@ -1532,16 +1718,29 @@ impl RuntimeOwner {
         // Commit the decision before trying the restore. Kept-path capacity
         // is charged only if the restore fails and leaves paths to retain.
         plan.decline_accepted = true;
-        state.last_settings_decline = Some((digest.clone(), token));
-        Ok(Some(digest))
+        let project = plan.project_card.clone();
+        if state.settings_declines.len() == REMEMBERED_DECLINES {
+            state.settings_declines.pop_front();
+        }
+        state.settings_declines.push_back((digest.clone(), token));
+        let Some(project) = project else {
+            return Ok(Some(DeclinedCard::PutBack(digest)));
+        };
+        // The answer is about these contents and nothing else. No file is touched,
+        // so nothing can fail and no plan has to stay for another try.
+        self.keep_approved_project_files(&state.gate.plans[&digest], &project);
+        state.project_cards.remove(&digest);
+        state.cancel_approval(attempt);
+        Self::discard_settings_plan(&mut state, &digest);
+        Ok(Some(DeclinedCard::Kept))
     }
 
     pub(crate) fn settings_decline_accepted(&self, digest: &Digest, token: u64) -> Result<bool> {
         Ok(self
             .lock()?
-            .last_settings_decline
-            .as_ref()
-            .is_some_and(|(declined, owner)| declined == digest && *owner == token))
+            .settings_declines
+            .iter()
+            .any(|(declined, owner)| declined == digest && *owner == token))
     }
 
     #[cfg(all(test, unix))]

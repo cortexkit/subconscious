@@ -95,10 +95,11 @@ fn request_with_token(
             .request_pending_settings_approval(
                 owner,
                 digest,
-                super::super::pending_settings::AutomaticSettingsAttempt {
+                super::super::one_card::AutomaticSettingsAttempt {
                     token,
                     feedback: None,
                     replaces: None,
+                    of_a_project: false,
                 },
             )
             .await
@@ -222,10 +223,11 @@ async fn config_pending_settings_withdrawing_a_decline_during_restore_keeps_its_
                 .request_pending_settings_approval(
                     owner,
                     digest,
-                    super::super::pending_settings::AutomaticSettingsAttempt {
+                    super::super::one_card::AutomaticSettingsAttempt {
                         token,
                         feedback: Some(feedback),
                         replaces: None,
+                        of_a_project: false,
                     },
                 )
                 .await
@@ -236,7 +238,7 @@ async fn config_pending_settings_withdrawing_a_decline_during_restore_keeps_its_
     let held = restore_gate.lock().await;
     assert!(matches!(
         replies.recv().await,
-        Some(super::super::pending_settings::CardFeedback::Filed)
+        Some(super::super::one_card::CardFeedback::Filed)
     ));
     let (accepted, observed) = tokio::sync::oneshot::channel();
     fixture
@@ -1143,7 +1145,7 @@ async fn config_pending_settings_unreserved_cleanup_cannot_discard_a_replaced_ex
     // there is no old reservation to distinguish it from a later Apply.
     fixture
         .owner
-        .claim_automatic_settings_plan(&target, token)
+        .claim_automatic_settings_plan(&target, token, None)
         .unwrap();
     let explicit = fixture.apply();
     let (old_corr, _) = fixture.request().await;

@@ -145,7 +145,7 @@ extension FedShareLedgerTransaction {
     }
 
     func validateUploads() throws {
-        var ids = Set<String>()
+        var ownerByShareID: [String: String] = [:]
         for (key, upload) in uploads {
             guard upload.id == key, !upload.members.isEmpty, upload.visibleMember == upload.members.count - 1 else {
                 throw FedShareError.storage
@@ -157,7 +157,7 @@ extension FedShareLedgerTransaction {
                     }
                     continue
                 }
-                guard FedShareCodec.isCanonicalShareID(id), ids.insert(id).inserted,
+                guard FedShareCodec.isCanonicalShareID(id), ownerByShareID.updateValue(key, forKey: id) == nil,
                       slot.module != nil, slot.head != nil, slot.framed != nil,
                       (slot.outcomeBody?.count ?? 0) <= FedShareCodec.maximumOutcomeBytes else { throw FedShareError.storage }
                 // Entries may be pruned after their retention horizon, but never
@@ -175,7 +175,7 @@ extension FedShareLedgerTransaction {
         }
         for (id, entry) in entries {
             if let owner = entry.uploadID {
-                guard uploads[owner]?.members.contains(where: { $0.shareID == id }) == true else { throw FedShareError.storage }
+                guard ownerByShareID[id] == owner else { throw FedShareError.storage }
             }
         }
     }

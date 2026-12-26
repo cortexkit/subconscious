@@ -150,6 +150,47 @@ extension FedShareTests {
         }
     }
 
+    func testLedgerRefusesSharesAndUploadsThatDoNotNameEachOther() async throws {
+        let dir = try directory(), ledger = shareTestLedger(directoryURL: dir), target = try await uploadTarget(dir)
+        let upload = try await ledger.createUpload(memberCount: 3), other = try await ledger.createUpload(memberCount: 1)
+        for _ in 0..<2 {
+            let member = try XCTUnwrap(prepare(ledger, upload: upload.id, target: target))
+            try ledger.record(FedShareOutcome(.sent), shareID: member.request.shareID, claim: member.claim)
+        }
+        let original = try Data(contentsOf: ledger.fileURL)
+        let document = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        let uploads = try XCTUnwrap(document["uploads"] as? [String: [String: Any]])
+        let entries = try XCTUnwrap(document["entries"] as? [String: [String: Any]])
+        let members = try XCTUnwrap(uploads[upload.id]?["members"] as? [[String: Any]])
+        let share = try XCTUnwrap(members[1]["shareID"] as? String)
+
+        func changingMembers(_ members: [[String: Any]]) -> [String: Any] {
+            var changed = document, changedUploads = uploads
+            changedUploads[upload.id]?["members"] = members
+            changed["uploads"] = changedUploads
+            return changed
+        }
+        func changingOwner(_ owner: String) -> [String: Any] {
+            var changed = document, changedEntries = entries
+            changedEntries[share]?["uploadID"] = owner
+            changed["entries"] = changedEntries
+            return changed
+        }
+        for (name, invalid) in [
+            ("the upload has no member for the share", changingMembers([members[0], [:], members[2]])),
+            ("two members have one share", changingMembers([members[0], members[1], members[1]])),
+            ("the share names another upload", changingOwner(other.id)),
+            ("the share names an upload that isn't there", changingOwner("missing")),
+        ] {
+            try JSONSerialization.data(withJSONObject: invalid).write(to: ledger.fileURL)
+            XCTAssertThrowsError(try ledger.entry(shareID: share), name) { error in
+                XCTAssertEqual(error as? FedShareError, .storage, name)
+            }
+        }
+        try original.write(to: ledger.fileURL)
+        XCTAssertEqual(try ledger.entry(shareID: share)?.uploadID, upload.id)
+    }
+
     func testVersionOneLedgerStillDecodesWithOptionalUploadFieldsAbsent() throws {
         let dir = try directory(), ledger = shareTestLedger(directoryURL: dir)
         let claim = try ledger.claim(id)

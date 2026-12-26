@@ -4,6 +4,7 @@
 
 - `CatalogListRequest`, the whole request of `catalog.list`, with the new optional `provides`: only the modules that declare this capability.
 - No change in behaviour: the documentation of `SupervisorStopForUpdateRequest` says that the module now stops as in a restart.
+- `ConfigPlanView` has the optional members `authors`, `field_authors` and `service_file_authors`: which agents changed the settings files of a plan, for each change and for `subc.jsonc`, and whether somebody else changed them, too. For display only, and outside the plan digest. `config.plan_get` can name an agent that the first reply didn't know yet.
 
 ## 0.52.25
 
@@ -12,9 +13,6 @@
 ## 0.52.24
 
 - `operator_prompt::refusal_sentence` has a sentence for `provider_stuck`: an earlier "Verify it's you" question is still open on the screen, and the person has to cancel it there.
-## 0.52.24
-
-- `ConfigPlanView` has the optional members `authors`, `field_authors` and `service_file_authors`: which agents changed the settings files of a plan, for each change and for `subc.jsonc`, and whether somebody else changed them, too. For display only, and outside the plan digest. `config.plan_get` can name an agent that the first reply didn't know yet.
 
 ## 0.52.23
 

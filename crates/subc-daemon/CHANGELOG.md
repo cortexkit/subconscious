@@ -26,7 +26,7 @@
 - On Linux, the list of modules says again for each of them whether it runs the program file on disk, which `ck upgrade` asks for after a restart. The service compared two modules at a time, and one of the two then often had no answer yet.
 - No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
 - `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started.
-- Bound running-image probes and share a short deadline across list diagnostics, returning unknown resource readings instead of delaying control replies.
+- An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). A change that nobody told about is marked with `others`, so it's never put on an agent. The names are for display: what a person approves is as before. The service keeps the last 64 notes for each file in memory and knows no name after a restart.
 
 ## 0.75.3
 
@@ -34,9 +34,6 @@
 - `config.status` names projects' settings files that wait for an approval (`waiting_project_files`). A change that came with a commit had no effect, and nothing said so until somebody asked for a plan.
 - A module that takes a project's new settings in time never loses them because the service was busy when the answer arrived.
 - When Settings protection goes on, the settings files of projects and workspaces go on counting as they are at that moment. Until now every value from a project's file stopped counting then, and nothing said so. The service takes these files over by itself right after the approval, which covers them, and `config.history` shows that as a generation of its own. A file that changed in the meantime, or that its module refuses, waits for an approval, and the log names it.
-## 0.75.3
-
-- An approval of changed settings can say who changed them. Code Tools tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). A change that nobody told about is marked with `others`, so it's never put on an agent. The names are for display: what a person approves is as before. The service keeps the last 64 notes for each file in memory and knows no name after a restart.
 
 ## 0.75.2
 
@@ -1630,6 +1627,7 @@ Fixes from a review of the router and forwarding code:
   shortening their per-spawn identity suffix.
 - Count automatic crash-budget replacements when they spawn, so backoff or a
   configuration publication cannot age a restart out of the window before it starts.
+
 ## 0.50.20
 
 - Refuse a rollback plan whose target was approved for a different build of a

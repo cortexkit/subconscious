@@ -129,7 +129,7 @@ ck module rescan             # apply it
 
 ## Safety levels
 
-Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
+Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. If CortexKit doesn't accept a module's settings file, that module keeps its settings, and the command names the file. Correct it and set the level again. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
 
 ### Declaring a setting for a preset
 

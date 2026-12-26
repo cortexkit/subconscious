@@ -1867,8 +1867,11 @@ approved `daemon` layer can be replaced as a whole. An unrelated hand edit
 remains pending. If a touched file changes after planning, apply stops with
 `config_changed_since_review`.
 
-If any plan has refusals, apply none. Otherwise send `config.apply` with each
-plan's `digest` in order, stopping at the first failure. Discard unapplied
+A plan with refusals can't be applied. If it also has changed fields, or if
+every plan has refusals, apply none. Otherwise discard the plans with refusals,
+tell the person which modules keep their settings because of them, and send
+`config.apply` with the `digest` of each of the others in order, stopping at the
+first failure. Discard unapplied
 plans with `config.plan_discard {digest}`. Two callers planning the same edits
 from the same base share a pending digest; discarding it removes it for both.
 An unstamped partial apply leaves earlier files written, so re-read the level

@@ -15,7 +15,9 @@ use subc_core::setup::{
     self,
     presentation::{SetupEvent, SetupSession},
 };
-use subc_daemon::config_gate::{record_safety_asked, safety_asked_path};
+use subc_daemon::config_gate::{
+    module_name, record_safety_asked, safety_asked_path, settings_file_problem,
+};
 
 use super::{
     discover_connection_file, CkClient, CkError, ClientControlRequest, Command, JsonOutput,
@@ -108,10 +110,60 @@ fn refuses_this_caller(error: &CkError) -> bool {
 
 const REFUSED: &str = "The CortexKit service changes settings only for the account that it runs under, and it couldn't tell that this request came from it. Trying again won't help. If you ran ck with sudo, run it without. Otherwise, please send a report: ck doctor --issue";
 
+/// A module that keeps its settings, because the service refuses to change its
+/// settings file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeftOut {
+    module_id: String,
+    /// The file and, if one is at fault, the JSON pointer of the setting. No
+    /// file if the refusal is about something else.
+    file: Option<String>,
+    setting: Option<String>,
+    sentence: String,
+}
+
+impl LeftOut {
+    /// One row for each module with a refusal. `shown` says what is wrong with
+    /// its file.
+    fn of(shown: &Levels, plans: &[ConfigPlanView]) -> Vec<Self> {
+        let mut rows = Vec::<Self>::new();
+        for refusal in plans.iter().flat_map(|plan| &plan.refusals) {
+            let module = &refusal.module_id;
+            if rows.iter().any(|row| &row.module_id == module) {
+                continue;
+            }
+            let error = shown
+                .entries
+                .iter()
+                .filter(|entry| &entry.module_id == module)
+                .find_map(|entry| entry.file_error.as_ref());
+            let why = error.map_or_else(
+                || format!("{}.", refusal.message.trim_end_matches('.')),
+                |error| settings_file_problem(module, error),
+            );
+            let sentence = format!("{} isn't included: {why}", module_name(module));
+            rows.push(Self {
+                module_id: module.clone(),
+                file: error.and_then(|error| error.path.clone()),
+                setting: error.and_then(|error| error.pointer.clone()),
+                sentence: text::plain(&sentence),
+            });
+        }
+        rows
+    }
+
+    fn json(&self) -> Value {
+        json!({"module_id": self.module_id, "file": self.file, "setting": self.setting})
+    }
+}
+
 struct Outcome {
     level: SafetyLevel,
     changed: Option<bool>,
     reason: Option<Reason>,
+    /// With a level that is in force: the modules it isn't in force for. With
+    /// one that failed: the modules that kept it from being set.
+    left_out: Vec<LeftOut>,
 }
 
 impl Outcome {
@@ -120,6 +172,7 @@ impl Outcome {
             level,
             changed: Some(changed),
             reason: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -128,6 +181,7 @@ impl Outcome {
             level,
             changed,
             reason: Some(Reason::Failed),
+            left_out: Vec::new(),
         }
     }
 
@@ -136,6 +190,7 @@ impl Outcome {
             level,
             changed: Some(false),
             reason: Some(Reason::Waiting),
+            left_out: Vec::new(),
         }
     }
 
@@ -155,6 +210,7 @@ impl Outcome {
             level,
             changed: Some(changed),
             reason: Some(reason),
+            left_out: Vec::new(),
         }
     }
 
@@ -165,8 +221,26 @@ impl Outcome {
         });
         if let Some(reason) = self.reason {
             value["safety_level_reason"] = json!(reason.as_str());
+        } else if !self.left_out.is_empty() {
+            value["safety_level_left_out"] = self.left_out.iter().map(LeftOut::json).collect();
         }
         value
+    }
+
+    /// Which modules are left out, and what the person can do about it. Empty if
+    /// that isn't what this outcome is about.
+    fn left_out_lines(&self) -> Vec<String> {
+        if self.left_out.is_empty() || !matches!(self.reason, None | Some(Reason::Failed)) {
+            return Vec::new();
+        }
+        let command = format!("ck safety set {}", self.level.as_str());
+        let what_helps = if self.left_out.iter().any(|row| row.file.is_some()) {
+            format!("Correct the file or remove that entry, then run: {command}")
+        } else {
+            format!("To try again: {command}")
+        };
+        let sentences = self.left_out.iter().map(|row| row.sentence.clone());
+        sentences.chain([what_helps]).collect()
     }
 
     fn answered(&self) -> bool {
@@ -200,21 +274,21 @@ impl Outcome {
         }
     }
 
-    fn app_note(&self, lines: Vec<String>) -> SetupEvent {
+    fn app_note(&self, mut lines: Vec<String>) -> SetupEvent {
         let mut line = self.app_sentence();
         // The service's lines say it for most levels, and better.
         let told = lines.iter().any(|line| line.contains("later in Settings"));
         if self.reason.is_none() && !told {
             line.push_str(" You can change it later in Settings.");
         }
+        if self.reason.is_some() {
+            lines.clear();
+        }
+        lines.extend(self.left_out_lines());
         SetupEvent::StreamNote {
             kind: "safety_level",
             line,
-            lines: if self.reason.is_none() {
-                lines
-            } else {
-                Vec::new()
-            },
+            lines,
         }
     }
 
@@ -239,7 +313,11 @@ impl Outcome {
                 return print(&format!("Safety level {name}: not set. {REFUSED}"));
             }
         }
-        if self.reason.is_some() {
+        let left_out = self.left_out_lines();
+        for line in &left_out {
+            print(line);
+        }
+        if self.reason.is_some() && left_out.is_empty() {
             print(&format!(
                 "To try again: ck safety set {}",
                 self.level.as_str()

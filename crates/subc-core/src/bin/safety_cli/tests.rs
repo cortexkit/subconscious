@@ -68,6 +68,7 @@ fn safety_marker_is_requested_only_for_answered_outcomes() {
             level: SafetyLevel::Locked,
             reason,
             changed: Some(false),
+            left_out: Vec::new(),
         };
         assert_eq!(outcome.answered(), reason != Some(Reason::Failed));
     }
@@ -115,6 +116,7 @@ fn setup_is_unfinished_unless_the_level_is_set_or_the_person_declined() {
             level: SafetyLevel::Balanced,
             changed: Some(false),
             reason,
+            left_out: Vec::new(),
         };
         assert_eq!(outcome.unfinished(), unfinished, "{reason:?}");
     }

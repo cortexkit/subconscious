@@ -1598,6 +1598,12 @@ settings changed. If the level isn't in force the object also includes
 if the change waits for the person's approval. Only `"waiting"` ends with exit
 code 0.
 
+`safety_level_left_out` is present if the level is in force except for modules
+whose settings file CortexKit doesn't accept: `[{module_id:string, file:string|null,
+setting:string|null}]`, with the file's full path and a JSON pointer to the
+setting at fault. The exit code is 0 then. If nothing could be changed because of
+such a file, the level is `"failed"`.
+
 ### `ck.stack.status/v1`
 
 `stack status [--timeout <secs>] [--quick]`: `{schema, source:"daemon"|"manager+roster",

@@ -13,6 +13,7 @@ pub mod capture;
 mod capture_plan;
 pub mod daemon_settings;
 mod edit_notes;
+mod file_problem;
 pub mod fleet;
 mod left_out;
 mod plan_authors;
@@ -39,6 +40,7 @@ mod value_diagnostics;
 
 pub(crate) use apply::Transition;
 pub use approval::*;
+pub use file_problem::{module_name, settings_file_problem};
 pub use runtime::{refused_after_restore, refused_by_list};
 pub(crate) use safety_asked::default_safety_data_directory;
 pub use safety_asked::{record_safety_asked, safety_asked_path};

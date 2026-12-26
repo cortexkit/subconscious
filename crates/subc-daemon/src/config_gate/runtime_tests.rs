@@ -1526,7 +1526,13 @@ fn config_owner_refused_literal_is_absent_from_persisted_artifacts_and_views() {
     rig.declare(&owner, 10);
     rig.stamp(&owner);
     let literal = "never-persist-this-literal-secret";
-    for value in [json!(literal), json!("{env:REFUSED_SECRET}")] {
+    for (value, detail) in [
+        (json!(literal), "a: /credential"),
+        (
+            json!("{env:REFUSED_SECRET}"),
+            "a: /credential: {env:…} and {file:…} aren't filled in",
+        ),
+    ] {
         std::fs::write(
             rig.path.join("cortexkit/a.jsonc"),
             serde_json::to_vec(&json!({"credential":value})).unwrap(),
@@ -1537,7 +1543,7 @@ fn config_owner_refused_literal_is_absent_from_persisted_artifacts_and_views() {
             .err()
             .expect("refused input");
         assert_eq!(error.code, "value_invalid");
-        assert_eq!(error.detail, "a: /credential");
+        assert_eq!(error.detail, detail);
     }
     let history = serde_json::to_string(&owner.history().unwrap()).unwrap();
     assert!(!history.contains(literal));

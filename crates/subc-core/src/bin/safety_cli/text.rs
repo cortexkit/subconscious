@@ -21,6 +21,20 @@ pub(super) fn label(level: SafetyLevel) -> &'static str {
     }
 }
 
+/// A sentence for a person: only what a terminal would interpret is escaped, so
+/// quotes, a Windows path and "…" stay as they are.
+pub(in super::super) fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control() || safety_line_forbidden(ch) {
+            escaped(&mut out, ch.encode_utf8(&mut [0; 4]));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// JSON escaping also needs to neutralize controls that a terminal would
 /// interpret even though JSON permits them, including bidirectional-text overrides.
 fn escaped(out: &mut String, text: &str) {
@@ -243,18 +257,6 @@ pub(super) fn plans(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
                 recorded(&field.new)
             ));
         }
-    }
-}
-
-pub(super) fn refusals(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
-    for refusal in plans.iter().flat_map(|plan| &plan.refusals) {
-        print(&format!(
-            "  {} {}: {}: {}",
-            inline(&refusal.module_id),
-            inline(&refusal.path),
-            inline(&refusal.code),
-            inline(&refusal.message)
-        ));
     }
 }
 

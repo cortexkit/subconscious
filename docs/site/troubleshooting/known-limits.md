@@ -52,6 +52,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
 
+**A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
+
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
 **When your own spending limit stops the history summary.** If the model for summaries costs money and your limit is reached, a chat says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.

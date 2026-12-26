@@ -48,7 +48,10 @@ const KV_LEGACY_INDEX = "index.json";
 const KV_LEGACY_SIG = "index.json.sig";
 
 // A run finishes the archive it is processing, then lets a follow-up alarm
-// start the next one. The wall clock is the available proxy for CPU time.
+// start the next one. The wall clock is the available proxy for CPU time. It
+// starts with the first download: before that, a run mostly waits for GitHub's
+// answers about releases that are already checked, and with many of them that
+// alone took the whole time, so each run got through only one archive.
 const MAX_RUN_MS = 20_000;
 const MAX_NEW_ARCHIVE_BYTES_PER_RUN = 256 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -503,7 +506,7 @@ class DownloadBudget {
   verifiedArchives = 0;
   leftoverArchives = 0;
   private readonly now: () => number;
-  private readonly startedAt: number;
+  private startedAt: number | undefined;
   private readonly maxRunMs: number;
   private readonly maxNewArchiveBytes: number;
   private newArchiveBytes = 0;
@@ -512,13 +515,13 @@ class DownloadBudget {
 
   constructor(options: RebuildOptions) {
     this.now = options.now ?? Date.now;
-    this.startedAt = this.now();
     this.maxRunMs = options.maxRunMs ?? MAX_RUN_MS;
     this.maxNewArchiveBytes = options.maxNewArchiveBytes ?? MAX_NEW_ARCHIVE_BYTES_PER_RUN;
   }
 
   canStart(size: number): boolean {
     const firstArchive = this.newArchives === 0;
+    this.startedAt ??= this.now();
     const outOfTime = this.now() - this.startedAt >= this.maxRunMs;
     // Time and byte limits gate only new archives. Even an old run may verify
     // its first one, ensuring that a continuation always has a chance to advance.

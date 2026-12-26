@@ -1078,6 +1078,36 @@ describe("rebuild", () => {
     expect(capture.downloads?.filter((d) => d.range === null && d.url.endsWith(".zip"))).toEqual([]);
   });
 
+  it("verifies several new archives in one run however long the finished components took to read", async () => {
+    const storage = new MemoryStorage();
+    const body = new TextEncoder().encode(ABC);
+    const core: ReleaseFixture = { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"] };
+    const others: ReleaseFixture[] = [
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"] },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"] },
+    ];
+    for (const fixture of [core, ...others]) {
+      fixture.zipBodies = Object.fromEntries(fixture.zips.map((zip) => [zip, body]));
+    }
+    await rebuildFixtures([core], { storage });
+    let now = 0;
+
+    const run = await rebuildFixtures([core, ...others], {
+      storage,
+      now: () => now,
+      wrapFetch: (github) => async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("ck-linux-x64.zip.sha256")) now += 60_000;
+        return github(request);
+      },
+    });
+
+    expect(now).toBe(60_000);
+    expect(run.result).toEqual({ ok: true });
+    expect(run.doc.components.aft.release).toBe("v1.0.0");
+    expect(run.doc.components.insula.release).toBe("v1.0.0");
+  });
+
   it("publishes one of three clock-limited new archives in each of exactly three runs", async () => {
     const storage = new MemoryStorage();
     const body = new TextEncoder().encode(ABC);

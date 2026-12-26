@@ -524,7 +524,7 @@ async fn config_project_carry_takes_the_files_of_a_module_that_starts_later() {
     let mut rig = SwitchRig::accepting(&["a"]);
     // A new try by the clock would come too late for this test.
     rig.change(|test| {
-        test.pause = Some(Duration::from_secs(60));
+        test.pause = Some(Duration::from_secs(120));
         test.limit = Some(Duration::from_secs(300));
     });
     let roots = rig.projects(&["P"]);
@@ -541,6 +541,9 @@ async fn config_project_carry_takes_the_files_of_a_module_that_starts_later() {
     assert_eq!(rig.limit("a", "P").await, 9);
     assert_eq!(rig.limit("b", "P").await, 1);
 
+    // The job looks once more after its approval and then waits. Started before
+    // that look, the module would be found without a new try.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     rig.run_module("b", |_| None);
     let report = rig.report().await;
 
@@ -718,6 +721,52 @@ async fn config_project_carry_ends_when_protection_goes_off_again() {
     assert_eq!(rig.limit("a", "P").await, 9);
 }
 
+/// The job has nothing to do any more, also when all that is left is a file
+/// that couldn't be taken anyway. So it ends and names none.
+#[tokio::test]
+async fn config_project_carry_ends_with_files_left_when_protection_goes_off_or_on_again() {
+    for on_again in [false, true] {
+        let mut rig = SwitchRig::accepting(&["a"]);
+        let roots = rig.projects(&["P"]);
+        write_module(&roots[0], "b", r#"{"limit":7}"#);
+        let go = rig.hold();
+        rig.approve("config.stamp").await;
+        let mut last = rig.approve("config.unstamp").await;
+        if on_again {
+            // Without a job of its own, so that the only report is the first one's.
+            rig.change(|test| test.off = true);
+            last = rig.approve("config.stamp").await;
+        }
+        go.send(()).unwrap();
+        assert_eq!(
+            rig.report().await,
+            CarryReport::default(),
+            "on again: {on_again}"
+        );
+        assert_eq!(rig.last_generation(), last);
+    }
+}
+
+/// Nothing tells the service that a module would answer differently now. Only
+/// the clock brings the next try.
+#[tokio::test]
+async fn config_project_carry_tries_again_what_a_module_refused_at_first() {
+    let mut rig = SwitchRig::new();
+    let roots = rig.projects(&["P"]);
+    write_layer(&roots[0], 9);
+    let refusals = AtomicUsize::new(0);
+    rig.run_module("a", move |_| {
+        (refusals.fetch_add(1, Ordering::Relaxed) < 2).then(|| vec!["/limit".into()])
+    });
+
+    let (switch, report) = rig.switch().await;
+
+    assert_eq!(report.files, 1, "{report:?}");
+    assert_eq!(report.out, out(&[]));
+    assert_eq!(rig.limit("a", "P").await, 9);
+    assert_eq!(rig.last_generation(), switch + 1);
+}
+
 /// What was approved for a project before protection went off is old. The files
 /// counted since, also one that was deleted.
 #[tokio::test]
@@ -785,4 +834,62 @@ async fn config_project_carry_approves_no_other_plan() {
         .err()
         .unwrap();
     assert_eq!(error.code, "plan_refused");
+}
+
+/// What counts is what the plan would approve, not what its rows say. Here an
+/// input beside the files of projects changes, and no row names it.
+#[tokio::test]
+async fn config_project_carry_refuses_a_plan_with_an_input_that_no_row_names() {
+    let rig = SwitchRig::accepting(&["a", "b"]);
+    rig.projects(&["P"]);
+    rig.change(|test| test.off = true);
+    let switch = rig.approve("config.stamp").await;
+    write_layer(&rig.capture.workspace, 4);
+    let owner = &rig.capture.owner;
+    let begin = |mut prepared: PreparedPlan| {
+        let replies: Vec<_> = prepared
+            .project_reviews()
+            .map(|(tuple, review)| (tuple.clone(), reply(review)))
+            .collect();
+        let mut fields = Vec::new();
+        for (tuple, reply) in replies {
+            fields.extend(prepared.accept_project_review(&tuple, reply).unwrap());
+        }
+        let view = owner
+            .finish_plan(prepared, |_, _| {
+                let mut changeset = Changeset::new();
+                changeset.fields = fields;
+                Ok(changeset)
+            })
+            .unwrap();
+        assert_eq!(view.plan.changeset.policy_changes, [] as [Value; 0]);
+        assert!(view.plan.changeset.launch_manifests.is_empty());
+        owner
+            .begin_project_carry(
+                &view.digest,
+                switch,
+                &Rig::facts(),
+                &ApprovalRequest::for_attempt(0),
+            )
+            .map(|challenge| owner.cancel_approval(challenge.attempt()))
+            .map_err(|error| error.code)
+    };
+
+    // The same plan passes as long as it holds the workspace's file alone.
+    let plan = owner.prepare_pending_settings().await.unwrap().unwrap();
+    assert_eq!(begin(plan), Ok(()));
+
+    let mut plan = owner.prepare_pending_settings().await.unwrap().unwrap();
+    let service = plan
+        .candidate
+        .diagnostic
+        .inputs
+        .get_mut(&InputKey::Daemon)
+        .unwrap();
+    let other = json!({"version":1,"modules":{},"log_level":"debug"});
+    service.state = subc_config::InputState::Present {
+        digest: subc_config::raw_digest(other.to_string().as_bytes()),
+    };
+    service.value = subc_config::RecordedValue::new(other);
+    assert_eq!(begin(plan), Err("plan_refused".to_owned()));
 }

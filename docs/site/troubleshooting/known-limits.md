@@ -95,6 +95,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **A move to another computer that was stopped halfway.** If the Fonso had been on that computer before, every later move there can end with "Model Runner has newer data", although that isn't so. Your Fonso goes on where it is, and moves to other computers still work. An update repairs it, also where it has already happened.
 
+**Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
+
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.

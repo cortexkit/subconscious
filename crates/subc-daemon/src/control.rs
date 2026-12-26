@@ -3059,6 +3059,41 @@ fn route_close_reason_for_opener(
     }
 }
 
+/// Which channels each recipient hears about, and for which reason. The groups
+/// come in the order of their first route, and each has its channels sorted.
+fn group_by_recipient(
+    routes: Vec<EndpointRoute>,
+    reason: RouteCloseReason,
+) -> Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> {
+    let mut groups: Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> = Vec::new();
+    // A connection hears the reason itself, the one that older readers
+    // understand, or each of them for different routes.
+    let mut index = HashMap::<(ConnectionId, bool), usize>::new();
+    for route in routes {
+        let recipient_reason =
+            route_close_reason_for_opener(reason, route.accepts_close_reasons.as_deref());
+        let target = route.goodbye_target;
+        let channel = target.channel;
+        let position = *index
+            .entry((target.connection_id, recipient_reason == reason))
+            .or_insert(groups.len());
+        if let Some((existing, _, channels)) = groups.get_mut(position) {
+            debug_assert_eq!(
+                existing.negotiated_ver, target.negotiated_ver,
+                "one connection cannot negotiate multiple frame versions"
+            );
+            channels.push(channel);
+        } else {
+            groups.push((target, recipient_reason, vec![channel]));
+        }
+    }
+    for (_, _, channels) in &mut groups {
+        channels.sort_unstable();
+        channels.dedup();
+    }
+    groups
+}
+
 pub(crate) fn send_route_control_pushes(
     forwarding: &ForwardingTable,
     routes: Vec<EndpointRoute>,
@@ -3068,28 +3103,7 @@ pub(crate) fn send_route_control_pushes(
         ClientControlPush::RouteClosing { reason, .. }
         | ClientControlPush::RouteClosed { reason, .. } => *reason,
     };
-    let mut targets: Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> = Vec::new();
-    for route in routes {
-        let recipient_reason =
-            route_close_reason_for_opener(reason, route.accepts_close_reasons.as_deref());
-        let target = route.goodbye_target;
-        if let Some((existing, _, channels)) = targets.iter_mut().find(|(existing, reason, _)| {
-            existing.connection_id == target.connection_id && *reason == recipient_reason
-        }) {
-            debug_assert_eq!(
-                existing.negotiated_ver, target.negotiated_ver,
-                "one connection cannot negotiate multiple frame versions"
-            );
-            if !channels.contains(&target.channel) {
-                channels.push(target.channel);
-            }
-            continue;
-        }
-        let channel = target.channel;
-        targets.push((target, recipient_reason, vec![channel]));
-    }
-    for (target, recipient_reason, mut channels) in targets {
-        channels.sort_unstable();
+    for (target, recipient_reason, channels) in group_by_recipient(routes, reason) {
         let mut push = push.clone();
         match &mut push {
             ClientControlPush::RouteClosing {

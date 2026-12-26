@@ -2781,6 +2781,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             thread::sleep(Duration::from_millis(250));
         }
+        if let Some(report) = &settling.report {
+            let line = format!(
+                "{} is updated and runs. It says: {report}",
+                super::Component::module_name(None, module)
+            );
+            self.lines.completed(line.clone());
+            say(line);
+        }
         Ok(format!(
             "module {} {:.0}s after restart (budget {}s)",
             settling.outcome(),

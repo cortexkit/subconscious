@@ -3,6 +3,7 @@
 ## 0.25.46
 
 - `ck setup` installs CortexKit again after `ck setup --uninstall` when Settings protection was on. It stopped with "failed to spawn module … ck-mcp-stdio-adapter" and installed nothing.
+- An update goes on when the new version of a part runs and says that something needs your attention, for example a login that has to be renewed. `ck upgrade` waits a minute, repeats that sentence and counts the part as updated. It gave up on such a part before, or put the old version back, at every try.
 - On Windows, the CortexKit service could end by itself at a second "Verify it's you" and come back a minute later.
 - When an approval is refused, Setup's last page says "Not finished" and why. It said "Done", and the reason came only after the page was closed.
 

@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { readRefusals, rebuild, type RebuildResult } from "./rebuild";
+import { isListHeld, readRefusals, rebuild, type RebuildResult } from "./rebuild";
 
 export const DEBOUNCE_MS = 30_000;
 const IMMEDIATE_ALARM_DELAY_MS = 1_000;
@@ -93,7 +93,10 @@ export class RebuildCoordinator {
       const interruptedAt = !this.running && active?.phase === "running" && lastRebuild?.outcome === "running"
         ? active.started_at_ms
         : undefined;
-      return Response.json(publicHealth(lastRebuild, interruptedAt));
+      return Response.json({
+        ...publicHealth(lastRebuild, interruptedAt),
+        ...(isListHeld(this.env) ? { held: true } : {}),
+      });
     }
     return new Response("not found\n", { status: 404 });
   }

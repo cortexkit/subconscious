@@ -57,11 +57,26 @@ pub(super) fn check_stamp(snapshot: &GateSnapshot) -> Result<()> {
     if !unsupported.is_empty() {
         return Err(GateError::new(
             subc_control::REGISTRATION_CHANNEL_UNSUPPORTED,
-            format!(
-                "enabled modules lack registration_channel: true: {}",
-                unsupported.join(", ")
-            ),
+            unsupported_in_words(&unsupported),
         ));
     }
     Ok(())
+}
+
+/// For the person: `ck` and Alfonso show it as it is. Every CortexKit module
+/// has the line, so this is about modules that people add themselves.
+fn unsupported_in_words(modules: &[&str]) -> String {
+    let names = modules.join(", ");
+    let (entry, line, them) = match modules {
+        [_] => ("its entry in subc.jsonc has no line", "line", "it"),
+        _ => ("their entries in subc.jsonc have no line", "lines", "them"),
+    };
+    let stop = modules
+        .iter()
+        .map(|module| format!("ck module stop {module}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{names} can't start with Settings protection on: {entry} \"registration_channel\": true. Add the {line} if the module supports it, or switch {them} off: {stop}."
+    )
 }

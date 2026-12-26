@@ -128,8 +128,23 @@ struct Container<'a> {
     #[serde(borrow)]
     signer: &'a RawValue,
     signature: String,
+    /// The digests that one signature covers together, this record's among them.
+    #[serde(
+        borrow,
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    digests: Option<&'a RawValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     payload: Option<String>,
+}
+
+/// Keeps a `null`, which the record format refuses, instead of reading it as absent.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<&'de RawValue>, D::Error> {
+    <&RawValue>::deserialize(deserializer).map(Some)
 }
 
 impl Delivered {

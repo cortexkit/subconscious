@@ -170,6 +170,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             expected_archive: options.expected_archive.as_deref(),
             updated: None,
             chosen: None,
+            fresh_start: None,
         },
     )
     .await

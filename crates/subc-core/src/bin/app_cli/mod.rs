@@ -14,7 +14,7 @@ use subc_control::{
     AppTrustedReply, AppTrustedRequest, AppUntrustReply, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app place-waiting [--wait] [--reopen]\n  ck [--json] app trust <path>\n  ck [--json] app list  (alias: trusted)\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.\n\n`ck upgrade` never changes Alfonso while it may be open: it downloads a new version and keeps it. place-waiting installs that version once Alfonso is closed. With --wait it goes on in the background for up to two minutes, and with --reopen Alfonso is opened afterwards.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app place-waiting [--wait] [--reopen]\n  ck [--json] app trust <path>\n  ck [--json] app trusted\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.\n\n`ck upgrade` never changes Alfonso while it may be open: it downloads a new version and keeps it. place-waiting installs that version once Alfonso is closed. With --wait it goes on in the background for up to two minutes, and with --reopen Alfonso is opened afterwards.";
 
 const ALFONSO: &str = "alfonso-desktop";
 const AFTER_SETUP: &str = "--after-setup";
@@ -132,6 +132,7 @@ pub(super) async fn run(
             request_open(&mut client, &app, OPEN_TIMEOUT).await
         }
         .await
+        .map_err(|error| ck_startup::or_not_set_up(error, output.enabled, connection))
         .map_err(|error| match error {
             CkError::Discovery { .. } | CkError::Connection { .. } => CkError::Message(format!(
                 "Could not reach the local CortexKit service: {error}"

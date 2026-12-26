@@ -6,6 +6,9 @@ and its custom domain are unchanged.
 
 Do not deploy from this checkout; the operator deploys.
 
+`/privacy`, `/terms` and `/support` are the files in `src/pages/`. A change of the privacy
+policy or the terms needs the operator's approval of the text and a new date on the page.
+
 The component table in `src/components.ts` accepts an optional `withheldReleases`
 map from exact release tags to one-line reasons. Use it to keep a known unsuitable
 release out of the public index without blocking future releases: rebuilds log
@@ -89,6 +92,22 @@ Daily rebuild at `0 4 * * *` (04:00 UTC), in addition to the webhook and
 sources queue the same single-flight coordinator; reingest starts immediately,
 while webhook and cron requests use a 30-second debounce.
 
+## Publishing several components together
+
+A rebuild publishes after each of its runs, so while a large release is being
+checked, the public list has only a part of it. A new CortexKit whose vault isn't
+listed yet can't be installed. To publish everything at once:
+
+1. `npx wrangler deploy --var HOLD_LIST:1`. From then on a rebuild makes and
+   signs the next list and leaves the public one as it is. `/releases/v1/health`
+   says `"held": true`.
+2. Publish the releases. The webhook starts the rebuilds. `refusals.json` names
+   what the next list lacks.
+3. Install from the next list: `CK_RELEASE_INDEX_URL=https://cortexkit.io/releases/v1/next/index.json`.
+   It answers only while the list is held, and it has the real signature.
+4. `npx wrangler deploy`, then `POST /releases/v1/reingest`. Every archive is
+   remembered, so one run publishes the whole list.
+
 ## Incremental rebuilds
 
 A verified ZIP is stored in the coordinator's Durable Object storage before the
@@ -141,6 +160,48 @@ release page per component. The seven KV operations bring that path to at most
 183 counted subrequests before redirects. [Cloudflare's limits](https://developers.cloudflare.com/workers/platform/limits/#subrequests)
 are 50 subrequests per invocation on Workers Free and 10,000 by default on
 Workers Paid, configurable up to 10 million; each redirect counts separately.
+
+## Candidate list
+
+`scripts/candidate-list.ts` makes the list that this Worker would serve if the
+packages in some local folders were already released, so that they can be
+installed and tested before anything is public. It runs `src/rebuild.ts` itself
+and only answers its GitHub requests from the folders. A package that the Worker
+would refuse is therefore an error here. It needs Node 24 and no `npm ci`.
+
+```json
+{
+  "base_url": "http://<address of this computer>:8765",
+  "public_key": "<base64 of the expected key's 32 bytes; optional>",
+  "core": { "folder": "~/candidate", "tag": "subc-core-v0.3.0" },
+  "aft": { "folder": "../aft/release", "tag": "v0.1.0" }
+}
+```
+
+Every other key is a component id of `src/components.ts` with the folder of its
+release files and the tag that the release will have. Relative folders start at
+the config file. Files are also taken from subfolders; two files with one name
+are refused, because a release has no folders. A component that isn't named isn't
+in the list. `alfonso-desktop` is accepted even while
+`ALFONSO_DESKTOP_RELEASE_PUBLISHED` is `false`.
+
+```sh
+<command that prints the signing key> | node scripts/candidate-list.ts build config.json out
+node scripts/candidate-list.ts serve out --host <address of this computer> --port 8765
+```
+
+`build` takes the PKCS#8 Ed25519 PEM only from standard input and prints its
+public key. It exits with 1 and writes nothing if a component is refused or
+missing, or if a `.zip` file isn't in the list. Otherwise it writes `index.json`,
+`index.json.sig` and `files.json`, which names the local file and SHA-256 behind
+each archive's address. The archives aren't copied.
+
+`serve` first compares every archive with its SHA-256 and refuses to start if one
+changed. `/loopback/index.json` and `/loopback/index.json.sig` are the same list
+with `http://127.0.0.1:<port>` in every address, for a computer that reaches this
+one through a forwarder on its own loopback address.
+
+`npm test` also runs the tool's tests, with Node's own test runner.
 
 ## Release index health
 

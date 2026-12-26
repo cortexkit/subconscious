@@ -926,6 +926,16 @@ impl<'a> OwnerGuard<'a> {
         } else {
             return;
         };
+        // The end of a phone card's withdrawal doesn't wait for this guard. It can
+        // come after the release looked at the flag, and the next release publishes it.
+        drop(self.owner.phone_withdrawals.lock());
+        if self
+            .owner
+            .projection_stale
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         panic!(
             "the owner was changed without publishing it: {missed}, taken at {}",
             self.taken_at

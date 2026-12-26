@@ -228,6 +228,71 @@ fn config_edit_refusals_are_keyed_and_block_the_whole_plan() {
     );
 }
 
+/// Settings for a time of quiet, which has a start and an end or isn't set at all.
+fn quiet_rig() -> Rig {
+    let mut rig = rig();
+    let time = |title: &str| {
+        json!({
+            "type": "string", "title": title, "description": title, "x-ck-required": false,
+            "x-ck-apply": "live", "x-ck-layers": ["user"]
+        })
+    };
+    rig.declaration.schema["properties"]["quiet"] = json!({
+        "type": "object",
+        "description": "Quiet hours",
+        "required": ["start", "end"],
+        "x-ck-required": false,
+        "unevaluatedProperties": false,
+        "properties": {"start": time("Start time"), "end": time("End time")}
+    });
+    rig
+}
+
+#[test]
+fn config_edit_judges_the_edits_of_one_file_together() {
+    let rig = quiet_rig();
+    std::fs::write(file(&rig), b"{\"limit\":1}").unwrap();
+    let owner = rig.owner("edit-together");
+    rig.declare(&owner, 10);
+    let times = vec![
+        edit("/quiet/start", json!({"set":"22:00"})),
+        edit("/limit", json!({"set":3})),
+        edit("/quiet/end", json!({"set":"07:00"})),
+    ];
+    let view = plan(&owner, 0, times.clone());
+    assert!(view.refusals.is_empty(), "{:?}", view.refusals);
+    owner.apply_unstamped_edits(&view.digest).unwrap();
+    assert_eq!(
+        user_document(&rig),
+        json!({"limit":3,"quiet":{"start":"22:00","end":"07:00"}})
+    );
+}
+
+/// With one wrong edit among them, the plan names what is wrong by itself, and
+/// nothing of a refused edit stays in the plan's settings.
+#[test]
+fn config_edit_names_the_wrong_edit_among_several_of_one_file() {
+    let rig = quiet_rig();
+    std::fs::write(file(&rig), b"{\"limit\":1}").unwrap();
+    let owner = rig.owner("edit-one-wrong");
+    rig.declare(&owner, 10);
+    let prepared = owner
+        .prepare_edits(
+            BTreeMap::from([("a".into(), 0)]),
+            vec![
+                edit("/limit", json!({"set":3})),
+                edit("/quiet/end", json!({"set":"07:00"})),
+            ],
+        )
+        .unwrap();
+    let edits = prepared.edits.as_ref().unwrap();
+    let refused: Vec<_> = edits.refusals.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(refused, ["/quiet/end"]);
+    assert_eq!(edits.refusals[0].code, "value_invalid");
+    let written: serde_json::Value = serde_json::from_slice(&edits.files[0].bytes).unwrap();
+    assert_eq!(written, json!({"limit":3}));
+}
+
 #[test]
 fn config_edit_generation_checks_only_touched_modules() {
     let rig = rig();

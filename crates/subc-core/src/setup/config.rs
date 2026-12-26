@@ -269,6 +269,14 @@ pub(super) fn is_module_declaration(key: &str) -> bool {
         .is_some_and(|(_, name)| DECLARATIONS.contains(&name))
 }
 
+/// What those declarations do, for the person.
+pub(super) fn only_our_program(module_id: &str) -> String {
+    format!(
+        "Only the program that CortexKit starts can register as {} now",
+        Component::module_name(None, module_id)
+    )
+}
+
 /// Plan only the missing declarations for a matching managed program's existing entry.
 pub(super) fn plan_registration_channel(
     path: &Path,

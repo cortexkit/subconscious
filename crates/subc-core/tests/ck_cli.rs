@@ -72,6 +72,9 @@ mod setup_desktop_app;
 mod setup_desktop_bootstrap;
 #[path = "ck_cli/setup_over_old.rs"]
 mod setup_over_old;
+#[cfg(windows)]
+#[path = "ck_cli/setup_powershell.rs"]
+mod setup_powershell;
 #[cfg(unix)]
 #[path = "ck_cli/setup_proxy.rs"]
 mod setup_proxy;
@@ -2245,10 +2248,11 @@ impl SetupFixture {
                         "subc-mcp": {
                             "program": bin.join(platform_binary("ck-subc-mcp")),
                             "args": ["module"],
+                            "registration_channel": true,
                             "reserved": true,
                         },
-                        "aft": {"program": bin.join(platform_binary("ck-aft"))},
-                        "claustrum": installed_claustrum_entry(&bin),
+                        "aft": installed_entry(&bin, "ck-aft"),
+                        "claustrum": installed_entry(&bin, "ck-claustrum"),
                         "ckbus": {"program": bin.join(platform_binary("ck-bus")), "args": [],
                             "env": bus_env(&nats), "registration_channel": true, "reserved": true, "enabled": true},
                         "nats-server": {"program": bin.join(platform_binary("ck-nats-server")),
@@ -2256,7 +2260,7 @@ impl SetupFixture {
                             "protocol": "subc", "health": {"cadence_ms": 30000, "deadline_ms": 5000},
                             "registration_channel": true, "reserved": true, "enabled": true},
                         "nats-hub": fixture_hub_entry(&bin, &cortexkit),
-                        "insula": {"program": bin.join(platform_binary("ck-insula"))},
+                        "insula": installed_entry(&bin, "ck-insula"),
                     },
                 }))
                 .unwrap(),
@@ -2487,9 +2491,10 @@ fn assert_setup_maintenance_summary(output: &Output) {
 const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub: nothing changed\nAllow the message bus to use its keys\nMessage bus keys: nothing changed\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
-fn installed_claustrum_entry(bin: &Path) -> Value {
+fn installed_entry(bin: &Path, program: &str) -> Value {
     json!({
-        "program": bin.join(platform_binary("ck-claustrum")),
+        "program": bin.join(platform_binary(program)),
+        "registration_channel": true,
         "reserved": true,
     })
 }
@@ -3638,7 +3643,7 @@ fn daemon_build_info_is_offline_and_reports_the_core_release() {
     assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     let info: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(info["core_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(info["recognised_alfonso"]["oldest_version"], "0.2.0");
+    assert_eq!(info["recognised_alfonso"]["oldest_version"], "0.2.1");
     for (key, length) in [("build_git_sha", 40), ("build_lock_digest", 64)] {
         let value = info.get(key).expect("offline identity field");
         assert!(
@@ -3840,6 +3845,27 @@ fn setup_rerun_applies_the_missing_core_gateway_entry() {
     );
     assert_eq!(written["modules"]["aft"], config["modules"]["aft"]);
     assert_eq!(*index.requests.lock().unwrap(), vec!["/index.json"]);
+}
+
+/// An earlier version wrote only the program. Settings protection needs the other lines.
+#[test]
+fn setup_rerun_completes_an_entry_of_an_earlier_version() {
+    let fixture = SetupFixture::installed("ck-setup-complete-entry");
+    let path = fixture.config_home.join("cortexkit/subc.jsonc");
+    let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut earlier = current.clone();
+    let entry = earlier["modules"]["aft"].as_object_mut().unwrap();
+    entry.retain(|name, _| name == "program");
+    fs::write(&path, serde_json::to_vec_pretty(&earlier).unwrap()).unwrap();
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+
+    let output = fixture.command(&index, &["setup"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("Done."), "{output:?}");
+    let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, current);
 }
 
 #[test]
@@ -10696,10 +10722,20 @@ fn discovery_failure_without_a_service_suggests_setup_in_text_and_json() {
     };
     let message = "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
 
-    let output = run(&["module", "list"]);
-    assert_exit(&output, 2);
-    assert!(output.stdout.is_empty());
-    assert_eq!(text(&output.stderr), format!("{message}\n"));
+    for command in [
+        &["module", "list"][..],
+        &["stack", "status"],
+        &["stack", "start"],
+        &["stack", "restart"],
+        &["safety"],
+        &["safety", "set", "balanced"],
+        &["app", "open", "alfonso"],
+    ] {
+        let output = run(command);
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "{command:?}");
+        assert_eq!(text(&output.stderr), format!("{message}\n"), "{command:?}");
+    }
 
     let output = run(&["module", "list", "--json"]);
     assert_exit(&output, 2);

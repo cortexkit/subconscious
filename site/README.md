@@ -12,7 +12,9 @@ The documentation workflow runs `site/scripts/build.sh --build-ck` to build
 artifact. Only a manual run from the default branch can deploy, and only with
 `DOCS_SITE_DEPLOY=true` and a `CLOUDFLARE_API_TOKEN` secret. Set the
 `CLOUDFLARE_ACCOUNT_ID` repository variable to select the Cloudflare account.
-The Worker config does not publish to a domain or enable a `workers.dev` URL.
+The Worker serves `docs.cortexkit.io/*` and has no `workers.dev` URL. The pages under
+`/magic-context` there belong to the Magic Context plugin: its own Worker has the more
+specific routes, and Cloudflare prefers those.
 
 Assembly replaces `content/docs/` with stack pages and a page for every module
 in `components.json`. It reads GitHub releases using `GITHUB_TOKEN` when set;

@@ -29,8 +29,8 @@ fn operator_app_production_recognises_released_apps_from_the_first_public_versio
     assert_eq!(app.linux_release_index_identity, Some("alfonso-desktop"));
     assert!(MACOS_REQUIREMENT.contains("5R5846NBPW"));
     assert!(MACOS_REQUIREMENT.contains("io.cortexkit.alfonso.desktop"));
-    // Everything signed with the release certificate before 0.2.0 stays out.
-    assert_eq!(RELEASE_FLOOR.to_string(), "0.2.0");
+    // Everything signed with the release certificate before 0.2.1 stays out.
+    assert_eq!(RELEASE_FLOOR.to_string(), "0.2.1");
     #[cfg(target_os = "linux")]
     assert_eq!(
         cortexkit_release_index::linux::LINUX_RELEASE_FLOOR,
@@ -40,9 +40,10 @@ fn operator_app_production_recognises_released_apps_from_the_first_public_versio
         (None, false),
         (Some("newest"), false),
         (Some("0.1.9"), false),
-        (Some("0.2.0-rc.1"), false),
-        (Some("0.2.0"), true),
+        (Some("0.2.0"), false),
+        (Some("0.2.1-rc.1"), false),
         (Some("0.2.1"), true),
+        (Some("0.2.2"), true),
         (Some("1.0.0"), true),
     ] {
         assert_eq!(

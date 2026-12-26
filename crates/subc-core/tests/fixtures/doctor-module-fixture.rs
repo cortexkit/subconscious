@@ -91,6 +91,11 @@ fn main() {
     }
     let home = PathBuf::from(env::var_os("XDG_DATA_HOME").expect("data home"));
     let root = home.join("doctor-fixture");
+    // A test can give the whole answer.
+    if let Ok(answer) = fs::read(root.join(format!("{name}.answer"))) {
+        io::stdout().write_all(&answer).unwrap();
+        return;
+    }
     let scenario: Scenario =
         serde_json::from_slice(&fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
     let marker = root.join(format!("{name}.fixed"));

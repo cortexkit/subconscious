@@ -224,6 +224,20 @@ impl BusTrust {
     }
 }
 
+/// Let the installation that `new` records take over the bus entries that the
+/// one of `old` wrote into the settings, which stay when it makes room. Keys and
+/// trust files of its own come with the next setup.
+pub(super) fn keep_entries(old: &Inventory, new: &mut Inventory, nats_dir: &Path) {
+    if old.paths_for_kind(BUS_TRUST).is_empty() {
+        return;
+    }
+    let fields = serde_json::to_value(BusTrust::pending()).expect("a record is plain JSON");
+    let Value::Object(fields) = fields else {
+        unreachable!("BusTrust serializes to an object");
+    };
+    new.record(BUS_TRUST, nats_dir, fields);
+}
+
 fn valid_half(half: &str) -> bool {
     half.len() == 64
         && half

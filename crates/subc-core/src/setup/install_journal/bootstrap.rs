@@ -95,7 +95,7 @@ pub(in crate::setup) fn destination(root: &Path) -> PathBuf {
         .join(if cfg!(windows) { "ck.exe" } else { "ck" })
 }
 
-pub(super) fn place(
+pub(in crate::setup) fn place(
     root: &Path,
     source: &Path,
     archive_sha256: String,

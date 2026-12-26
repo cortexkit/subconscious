@@ -77,8 +77,7 @@ class StaticCheckTests(unittest.TestCase):
         ):
             with self.subTest(command):
                 original = (self.root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-                # Only the first: the macOS job has two ways to package and upload.
-                self.edit(".github/workflows/release.yml", command, "true", 1)
+                self.edit(".github/workflows/release.yml", command, "true")
                 self.assert_problem("uploads archives without checking their notices")
                 (self.root / ".github/workflows/release.yml").write_text(original, encoding="utf-8")
 

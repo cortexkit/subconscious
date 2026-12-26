@@ -1491,13 +1491,13 @@ mod windows_tests {
             with_app_fixture(ControlHandler::default().with_test_operator_app_policy(policy));
         handler.operator_app_policy.windows_release_index_dir = Some(root.clone());
 
-        for version in ["0.1.9", "0.2.0-rc.1", "0.2"] {
+        for version in ["0.2.0", "0.2.1-rc.1", "0.2"] {
             list(version);
             let (code, _) = error_code(&call_app_open(&handler, TEST_APP).await[0]);
             assert_eq!(code, subc_control::APP_VERIFICATION_FAILED, "{version}");
             assert_eq!(spawn_attempts(&handler), 0, "{version}");
         }
-        for version in ["0.2.0", "0.2.1", "1.0.0"] {
+        for version in ["0.2.1", "0.2.2", "1.0.0"] {
             list(version);
             let pid = launched_pid_of(&call_app_open(&handler, TEST_APP).await[0]);
             assert!(
@@ -1529,7 +1529,7 @@ mod windows_tests {
         }
 
         let attempts = spawn_attempts(&handler);
-        list("0.2.0");
+        list("0.2.1");
         std::io::Write::write_all(
             &mut std::fs::OpenOptions::new()
                 .append(true)

@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy - CortexKit</title>
+<style>
+:root { color-scheme: light; }
+body { margin: 0; background: #fff; color: #1f2328; font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, main, footer { max-width: 42rem; margin: 0 auto; padding: 0 1.25rem; }
+header { padding-top: 1.5rem; font-weight: 600; }
+main { padding-bottom: 2rem; }
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 1.5rem 0 .5rem; }
+h2 { font-size: 1.25rem; line-height: 1.35; margin: 2.25rem 0 .5rem; }
+li { margin: .4rem 0; }
+code { white-space: nowrap; font-size: .92em; background: #f3f4f6; padding: .1em .3em; border-radius: 4px; }
+a { color: #0b57d0; }
+header a { color: inherit; text-decoration: none; }
+footer { border-top: 1px solid #d8dee4; padding-top: 1rem; padding-bottom: 2.5rem; }
+footer a { margin-right: 1.25rem; }
+</style>
+</head>
+<body>
+<header><a href="https://docs.cortexkit.io">CortexKit</a></header>
+<main>
+<h1>Privacy policy</h1>
+<p>Last updated: 25 December 2026</p>
+<p>CortexKit is software that runs AI agents on your own computer. This policy explains what
+CortexKit's hosted services receive when you use them, what we keep, and for how long.
+CortexKit ("we") runs these services. Questions: <a href="mailto:privacy@cortexkit.io">privacy@cortexkit.io</a>.</p>
+<h2>What stays on your computer</h2>
+<p>CortexKit keeps your conversations, files, settings and credentials on your computer. Sign-ins
+for AI providers and for the services you connect are stored in the CortexKit vault on your
+computer.</p>
+<p>The vault contacts AI providers and the services you connect directly from your computer, only to
+sign you in, keep the sign-in fresh, and read your account's plan. Your sign-ins and keys never
+pass through our servers. To use CortexKit's own hosted services, the vault proves it is your
+computer by signing a one-time challenge with a key that never leaves it.</p>
+<p>When an agent works for you, the data it needs goes to the AI model provider you chose, such as
+Anthropic, OpenAI or Google, under that provider's terms. When you dictate or call on your
+phone, sound and picture go from the phone directly to the speech provider, and we don't keep them. What you exchange with other services
+you connect, such as GitHub or a chat app, goes to those services under their terms.</p>
+<p>The hosted services below are used only by the features that need them.</p>
+<h2>Your CortexKit account (account.cortexkit.io)</h2>
+<p>When you sign in, we store:</p>
+<ul>
+<li>an account ID that we generate;</li>
+<li>for each sign-in method you link: the provider's user ID (your GitHub user ID, Google account
+  ID or Apple ID) and an email address the provider has verified, if it gives one: for GitHub,
+  your verified primary address; for Google, your address only when Google marks it verified;
+  for Apple, the address Apple gives us, which is often a private relay address. For email
+  sign-in, your email address. For a passkey, its credential ID and public key. When you sign up
+  with a passkey, we also ask for an email address and confirm it with a code we email you;</li>
+<li>we use these verified addresses to send you mail about credit on your account, and when cloud
+  backup is turned on;</li>
+<li>when you turn on cloud backup: the name of the computer that did it, and when;</li>
+<li>a security email address, once you have confirmed it with a code we emailed you. We send
+  security notices to it (a device asking to join, a device removed), each with a link to cancel,
+  and we record whether mail to it bounced;</li>
+<li>for each computer you add: its public key, its name (taken from the computer; you can rename
+  it), its operating system, and when it was added, last used and removed;</li>
+<li>for each device or computer that asks to join your account: its name, operating system and
+  public keys, the sign-in method used and when, and which of your devices approved or refused it;</li>
+<li>if you belong to an organization: your membership and role;</li>
+<li>your usage of hosted services, as amounts per service and per hour, so we can show it to you.
+  Usage and billing detail is kept for 13 calendar months and then
+  deleted, for every account. Your balance is a running total and stays while your account exists.
+  Records of credit we grant you (including credit for a service problem) are kept while your
+  account exists.</li>
+</ul>
+<p>We don't store your provider password or the provider's access tokens. We use the provider's
+token once, to read your user ID and email, and then discard it.</p>
+<p>Sign-in codes expire after 10 minutes, and one-time confirmation records within minutes.
+We use your IP address to limit the rate of sign-in attempts and of requests to add a device. For
+sign-in we keep only a fingerprint of it, for less than an hour. For requests to add a device, and
+for wrong cancel links, we keep it for one hour. It is never stored with your account.
+Everything else is kept while your account exists. When you merge two accounts, we keep a record
+of the merge with both account IDs and the merged account's email addresses. A removed computer's
+key ID is kept so the key can never be used again.</p>
+<h2>Phones and computers you connect (rdv.cortexkit.io)</h2>
+<p>This service lets your devices find and reach each other. It stores:</p>
+<ul>
+<li>for each device you add: its public keys (including the key your computers use to encrypt its
+  notifications), its name (taken from the device when it joins; you can rename it), its
+  operating system (macOS, Linux, Windows, iOS), which CortexKit features it supports, when it was
+  last seen, and details of its sign-in token. Removing a device marks it removed, and the removal
+  is kept so that device can never be used again;</li>
+<li>the network addresses your computers publish so your devices can connect directly: addresses on
+  your local network, on a private network such as Tailscale, and, when your router allows it, a
+  public address and port. They expire on their own. The service doesn't store the public
+  address it sees you connect from. It uses it while that connection is open, and a computer can
+  ask which address the service sees; the answer is not stored;</li>
+<li>a device asking to join your account: its name, operating system and public keys, kept until
+  one of your devices approves or refuses it or the request expires, with a record of which device
+  approved it;</li>
+<li>your phone's push token, which comes from Apple, and a record of the 200 most recent notifications: from which device,
+  to which device, when, and the outcome. It holds no content;</li>
+<li>messages waiting for a device that is offline, until it collects them or they expire.</li>
+</ul>
+<p>A notification's content is encrypted for your phone before it leaves your computer, and we
+can't read it. Apple and this service see only a fixed title, a short fixed text that depends on
+the kind of notification, an ID that lets a newer notification replace an older one, and when it
+was sent. Traffic relayed between your devices is end-to-end encrypted, and we forward it without
+being able to read it. We see only connection details: which two devices, message sizes and
+times, and IP addresses. The record of a relayed link (your account, the two devices' keys and
+the byte counts, never content) is deleted 30 minutes after the link closes.</p>
+<p>IP addresses are used only to limit the rate of connection attempts and token renewals. Those
+counters aren't tied to your account and are deleted within about an hour.</p>
+<h2>The Alfonso app on your iPhone</h2>
+<p>Nothing runs on the phone itself. The app shows what your own computers send it, and sends them
+what you write, tap or attach, over a link that only your phone and your computers can read.</p>
+<p><strong>What the app keeps on your phone:</strong></p>
+<ul>
+<li>copies of the chats, boards, rooms and pictures you've opened, so they show at once. The oldest
+  chats go when there are too many. You can delete the copies in Settings, under Storage. They
+  also go when you remove a computer or the phone, and with the app;</li>
+<li>words you haven't sent yet, half-written answers, and messages, photos and voice messages that
+  wait to be sent, until they're sent or you delete them. A voice message you never send is
+  deleted after 24 hours;</li>
+<li>your phone's own keys and its sign-in, in the phone's keychain. The key that signs your
+  approvals is made in the phone's security chip and can't leave it. iOS can keep keychain
+  entries after an app is deleted; they're of no use to anyone without your phone;</li>
+<li>short technical records, to find faults: the last 30 minutes of its connections, and its last
+  notifications and refused uploads, with times and error codes and no words from your chats.
+  They leave the phone only when you share them from Settings, under Diagnostics.</li>
+</ul>
+<p>The copies, the waiting messages and the records aren't part of your iPhone's or iCloud's backup.
+Your settings are, with your account's email address and the names and addresses of your
+computers.</p>
+<p><strong>What leaves the phone, and to whom:</strong></p>
+<ul>
+<li><strong>your computers:</strong> everything you do in the app. When a photo becomes part of a message to the
+  AI, the app first removes the place where it was taken. A file that you attach is sent as it is;</li>
+<li><strong>CortexKit's account and connection services:</strong> what's described above under "Your CortexKit
+  account" and "Phones and computers you connect";</li>
+<li><strong>the speech provider (OpenAI, or Google for calls if you choose it):</strong> your voice while you
+  dictate or are in a call, and the camera's picture while you have it on in a call, directly from
+  the phone. A voice message goes to your computer, which has it written down by the provider you
+  set there. With "Keep on my devices", the phone or your computer does that itself;</li>
+<li><strong>the CortexKit catalog and the websites of services you added:</strong> a request for their logo;</li>
+<li><strong>pages that your agents made:</strong> when you open one that uses the internet, it loads its parts
+  from there, as in a browser;</li>
+<li><strong>Apple:</strong> notifications, as described above. Apple also gives us crash reports and numbers of
+  installs if you allow that in your iPhone's settings or test the app through TestFlight.</li>
+</ul>
+<p>The app has no advertising, no tracking and no analytics.</p>
+<p><strong>What the app asks for, and when.</strong> You can refuse each one, and the rest keeps working:</p>
+<ul>
+<li><strong>Camera:</strong> to scan a computer's pairing code, to take a photo for a message, and in a call when
+  you turn the camera on.</li>
+<li><strong>Microphone and speech recognition:</strong> when you first record a voice message, dictate or call.</li>
+<li><strong>Photos:</strong> to show your recent photos when you attach one. Only the ones you pick are sent.</li>
+<li><strong>Local network:</strong> to reach your computer directly at home.</li>
+<li><strong>Notifications:</strong> after the first pairing.</li>
+<li><strong>Face ID or your passcode:</strong> before an approval. The app only learns that it worked.</li>
+</ul>
+<h2>GitHub events (hooks.cortexkit.io)</h2>
+<p>If you connect GitHub repositories, events GitHub sends for them are held until your computer
+collects them, for at most 7 days. Event IDs and content fingerprints are kept for 7 days to drop
+duplicates. For each connected GitHub installation we store its ID, the GitHub account's login name, and the
+number and IDs of its repositories. Repository names appear only inside the events themselves. Connection keys are stored only as hashes, and revoked
+keys are removed after 7 days. Each accepted event adds one count to your usage records. No IP
+addresses are stored.</p>
+<p>If you give an agent its own GitHub App, your computer sends us that App's ID and its webhook
+secret so we can check that events really come from GitHub. We keep the App's ID and its webhook
+secret, encrypted, until you remove that connection or delete your account. A replaced secret is
+kept for 10 minutes. The App's private key stays in your vault.</p>
+<p>For a private security report in a connected repository, we store only that there is one: its
+number and link, its severity, its date and its repository, not its title, its text or who sent it.</p>
+<h2>Catalog (catalog.cortexkit.io)</h2>
+<p>The catalog holds skills, personas, roles, memory packs, automations, plugins and abilities. Everything published to it is public
+and permanent: package names, versions, manifests, summaries, signatures and publisher public
+keys, under the publisher name they belong to. A publisher name is tied to a GitHub user or
+organization, and we store that GitHub ID with it; a personal publisher name is your GitHub user
+name. Not public: which CortexKit account or organization holds a publisher name, and requests to
+claim one (the account, the name, when, and the outcome). A withdrawn package leaves the lists, but
+its files and its signed history stay. We delete a package's files only when we remove it because
+it's harmful or for legal reasons. We count how often each package is
+requested, not who asked. IP addresses are used only to rate-limit write requests; the counter
+holds a count and a time window and is deleted within about an hour.</p>
+<p>Your computer fetches package records, archives and signed statuses from the catalog. It checks
+the statuses of the packages your agents use about once an hour (every 10 minutes for packages
+with running automations). A request carries your IP address and the program's name and version,
+and nothing about your account, agents, projects or conversations; reading is anonymous.
+Publishing a package sends the package and a signature made in your vault. Packages are checked on
+your computer, so the catalog can't change what's installed.</p>
+<p>The catalog also lists services that agents can connect to. That list holds nothing about you.</p>
+<h2>Model catalog (models.cortexkit.io)</h2>
+<p>CortexKit's Model Catalog module on your computer downloads a public list of AI models from this
+service: which models exist, what each can do, what each costs, and the history of those facts.
+Everything it serves is public, is the same for every user, and is signed so your computer can
+check it. Most of it comes from the public models.dev catalog; the rest is written by the
+CortexKit operator.</p>
+<p>Your computer asks for the newest version about once a minute. The request carries your IP
+address and a program name with its version (for example <code>ck-fusiform/0.1.0</code>), and nothing else:
+no account, no key, nothing about your agents, conversations or files. The service keeps no
+request logs, and nothing you send it is stored.</p>
+<p>From the same service your computer reads which versions of agent programs, such as Claude Code or
+OpenCode, CortexKit has tested. That request carries nothing more either.</p>
+<h2>Backups</h2>
+<p>Cloud backup is open to invited accounts for now. Backups on your own disks need no account and
+send us nothing.</p>
+<p>Backups cover the data CortexKit's modules choose to back up (their databases and files), the
+CortexKit settings folder, the folders you list in a project's <code>.engram</code> file, and your agents'
+saved conversations. Everything is encrypted on your computer before upload, with
+XChaCha20-Poly1305 under keys derived from a backup key. That key is created on your computer,
+kept in your computer's CortexKit vault, and never sent to us unencrypted. Your other computers
+receive it through an encrypted pairing that you confirm with a short code shown on both screens.
+Your recovery code protects one more copy of the key, which we store but can't open. If you lose
+every computer and your recovery code, nobody, including us, can decrypt your backups.</p>
+<p>Moving an agent between your computers doesn't use backup storage or our servers. The agent's
+data is encrypted on the sending computer for the receiving one and passes through the message hub
+on one of your own computers.</p>
+<p>We can see:</p>
+<ul>
+<li>the size, type and upload time of each encrypted piece, and which backup it belongs to;</li>
+<li>your backups and their times, and how many computers your account has;</li>
+<li>pseudonymous IDs for each device, entry and saved conversation, but not module names, file
+  names, paths or conversation content;</li>
+<li>your account, and the IP address of a request while we handle it;</li>
+<li>usage totals (bytes stored, uploaded and restored, and the number of restores), and an hourly
+  record of your storage use and limit, for billing and capacity.</li>
+</ul>
+<p>The last 7 days of backups are kept. Data that you changed or deleted is gone about 12 days after
+the last backup that used it. You can delete all your backups at any time, from Alfonso or with a command, confirmed with your
+computer's own check (Touch ID or password on macOS, Windows Hello on Windows); no sign-in is
+needed. When you delete your CortexKit account, all its backups are deleted within about 2 days.</p>
+<h2>This website (cortexkit.io)</h2>
+<p>This website serves the install scripts and the list of CortexKit releases. It keeps no request
+logs and stores no data about you. recovery.cortexkit.io serves one public file that lets your
+devices use a recovery passkey; it stores nothing and keeps no request logs.</p>
+<h2>Logs</h2>
+<p>Our services keep no log of every request. When something needs attention, they write a line with
+IDs, error codes and counts, never content. It can contain technical details of the request, such as
+your IP address. Cloudflare deletes these lines after at most 7 days. No logs are exported anywhere.</p>
+<p>We also count events to run the services, for example sign-ins by method or notifications by kind.
+The counts hold no content, no email address and no IP address. Some of them carry the account ID:
+a successful sign-in, a delivered notification, a forwarded GitHub event, and how many accounts
+were active in a day. Each such record holds only the
+account ID, the kind of event and its time. Backup and Restore counts each read and each upload of
+a stored backup piece the same way: a record with the account ID and the counts it is billed for,
+and for a read the size of the piece. Detailed counts are kept for up to three months and
+cannot be deleted earlier, so they also stay for up to three months after an account is deleted.
+Only daily totals, which hold no account ID, are kept after that.</p>
+<p>Our staff dashboard shows accounts by ID. Looking up an account's email address needs a written
+reason and is recorded.</p>
+<h2>Service providers</h2>
+<ul>
+<li><strong>Cloudflare</strong> hosts our services, stores their data, sends our emails and signs our staff in.
+  Our databases and your encrypted backups are stored in Western Europe. Your list of devices,
+  records of notifications, waiting GitHub events and the index of your backups are stored in the
+  region where your account first used that service. Requests are handled in
+  the Cloudflare location nearest to you, so your data may be processed outside your country.
+  To let us undo a fault, Cloudflare keeps earlier states of our databases for up to 30 days. Data
+  that we have deleted is gone from there after that time. Your encrypted backup files aren't part of
+  these copies.</li>
+<li><strong>Google</strong> hosts the mailbox that receives your mail to us.</li>
+<li><strong>Apple</strong> delivers notifications to your iPhone.</li>
+<li><strong>GitHub, Google and Apple</strong>, when you sign in with one of them, learn that you signed in to
+  CortexKit.</li>
+</ul>
+<p>We don't sell your data, and we don't use it for advertising.</p>
+<h2>Deleting your data and your rights</h2>
+<ul>
+<li><strong>Your account:</strong> delete it in Alfonso or with <code>ck account delete</code>, after signing in again. If
+  that isn't possible yet for your account, write to <a href="mailto:privacy@cortexkit.io">privacy@cortexkit.io</a> from the address on it. Unless the account never had a device or
+  data, we first wait 48 hours: every device and computer on the account gets a notice, your
+  security email address gets an email, and any of them can cancel. Then we delete the account
+  from every hosted service within 30 days. Cloudflare's recovery copies of our databases follow
+  within another 30 days. What stays: usage and billing records, for 13 months;
+  the event counts that carry the account ID (described above), until they age out after at most
+  three months; packages you published to the catalog (your publishing keys are revoked); and the account's ID
+  alone on a list, so it is never given to anyone else. If you signed in with Apple for the
+  request, we use Apple's token once to remove CortexKit's access to your Apple ID; we keep that
+  token, encrypted, only until the deletion starts or is cancelled. Nothing on your own computers
+  or phone is deleted.</li>
+<li><strong>Backups:</strong> delete them at any time, as described above.</li>
+<li><strong>Devices:</strong> remove them at any time, in Alfonso or with <code>ck account devices</code>.</li>
+</ul>
+<p>You can also ask us for a copy of your data or to correct it, by writing to <a href="mailto:privacy@cortexkit.io">privacy@cortexkit.io</a>. If
+you're in the European Union, you can complain to your data protection authority.</p>
+<p>CortexKit isn't meant for children under 16, and we don't knowingly collect their data.</p>
+<h2>Changes</h2>
+<p>We'll post changes here with a new date. For significant changes, we'll also email account
+holders.</p>
+</main>
+<footer><nav><a href="/privacy">Privacy policy</a><a href="/terms">Terms of service</a><a href="/support">Support</a></nav></footer>
+</body>
+</html>

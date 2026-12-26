@@ -1,0 +1,143 @@
+//! What a person at a terminal sees while an update downloads. On a slow
+//! connection that takes minutes, and nothing else is printed in that time.
+
+use std::io::{self, IsTerminal as _, Write};
+
+use subc_core::setup::presentation::rough_size;
+
+/// One line that is written over again, or only its first form where stdout
+/// isn't a terminal.
+pub(super) struct Downloads<W: Write> {
+    out: W,
+    terminal: bool,
+    /// How much of each part is there, and how large it is.
+    parts: Vec<(u64, u64)>,
+    shown: String,
+}
+
+impl Downloads<io::Stdout> {
+    pub(super) fn at_stdout(sizes: impl IntoIterator<Item = u64>) -> Self {
+        let stdout = io::stdout();
+        let terminal = stdout.is_terminal();
+        Self::new(stdout, terminal, sizes)
+    }
+}
+
+impl<W: Write> Downloads<W> {
+    fn new(out: W, terminal: bool, sizes: impl IntoIterator<Item = u64>) -> Self {
+        let mut downloads = Self {
+            out,
+            terminal,
+            parts: sizes.into_iter().map(|size| (0, size)).collect(),
+            shown: String::new(),
+        };
+        let total = downloads.total();
+        if total > 0 {
+            downloads.show(format!("Downloading {}.", rough_size(total)));
+            if !terminal {
+                downloads.end_line();
+            }
+        }
+        downloads
+    }
+
+    fn total(&self) -> u64 {
+        self.parts.iter().map(|(_, size)| size).sum()
+    }
+
+    pub(super) fn part(&mut self, part: usize, done: u64, size: u64) {
+        let Some(row) = self.parts.get_mut(part) else {
+            return;
+        };
+        *row = (done, size);
+        if self.terminal {
+            let done = self.parts.iter().map(|(done, _)| done).sum();
+            let text = format!(
+                "Downloading: {} of {}.",
+                rough_size(done),
+                rough_size(self.total())
+            );
+            self.show(text);
+        }
+    }
+
+    /// Everything is there, or a download failed. The next line starts anew.
+    pub(super) fn end(mut self, complete: bool) {
+        if self.terminal && !self.shown.is_empty() {
+            if complete {
+                self.show(format!("Downloaded {}.", rough_size(self.total())));
+            }
+            self.end_line();
+        }
+    }
+
+    /// What the terminal shows is never worth failing an update for.
+    fn show(&mut self, text: String) {
+        if text == self.shown {
+            return;
+        }
+        let start = if self.shown.is_empty() { "" } else { "\r" };
+        // Spaces cover what a longer text left behind.
+        let _ = write!(self.out, "{start}{text:<width$}", width = self.shown.len());
+        let _ = self.out.flush();
+        self.shown = text;
+    }
+
+    fn end_line(&mut self) {
+        let _ = writeln!(self.out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed(terminal: bool, sizes: &[u64], complete: bool, steps: &[(usize, u64)]) -> String {
+        let mut out = Vec::new();
+        let mut downloads = Downloads::new(&mut out, terminal, sizes.iter().copied());
+        for &(part, done) in steps {
+            downloads.part(part, done, sizes[part]);
+        }
+        downloads.end(complete);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_terminal_shows_one_line_with_what_is_there_already() {
+        let sizes = [34_000_000, 6_000_000];
+        let steps = [(0, 10_000_000), (1, 6_000_000), (0, 34_000_000)];
+        let text = printed(true, &sizes, true, &steps);
+        let lines: Vec<_> = text.split('\r').map(str::trim_end).collect();
+        assert_eq!(
+            lines,
+            [
+                "Downloading 40 MB.",
+                "Downloading: 10 MB of 40 MB.",
+                "Downloading: 16 MB of 40 MB.",
+                "Downloading: 40 MB of 40 MB.",
+                "Downloaded 40 MB.",
+            ]
+        );
+        assert_eq!(text.matches('\n').count(), 1);
+        // Nothing of the longer line before it stays on the screen.
+        assert!(text.ends_with(&format!("{:<28}\n", "Downloaded 40 MB.")));
+    }
+
+    #[test]
+    fn a_log_file_gets_one_plain_line() {
+        let text = printed(
+            false,
+            &[34_000_000],
+            true,
+            &[(0, 10_000_000), (0, 34_000_000)],
+        );
+        assert_eq!(text, "Downloading 34 MB.\n");
+    }
+
+    #[test]
+    fn a_failed_download_leaves_a_new_line_for_its_reason() {
+        let text = printed(true, &[34_000_000], false, &[(0, 10_000_000)]);
+        assert!(text.ends_with("Downloading: 10 MB of 34 MB.\n"), "{text:?}");
+        assert_eq!(printed(true, &[], true, &[]), "");
+    }
+}

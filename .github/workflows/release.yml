@@ -2,7 +2,11 @@ name: Release
 
 # Per-crate release. Tag format: `<crate>-v<version>` (for example,
 # `subc-transport-v0.1.0`). `subc-core` is publish=false: its tags publish the
-# installable subconscious archives below rather than a crates.io package.
+# installable subconscious archives rather than a crates.io package.
+#
+# The archives are never built for a tag. A manual run with `candidate` builds them,
+# people test exactly these files, and the tag names the run in its message. The tag's
+# run then publishes the files of that run. See docs/core-release.md.
 on:
   push:
     tags:
@@ -12,8 +16,14 @@ on:
       # excluded here; the classify job below skips any other tag whose name
       # is a folder under vectors/, so a new vector set needs no edit here.
       - "!fed-*-v*"
-  # Build unpublished archives to test ck setup against a private release index.
+  # Builds the archives without publishing them. A rehearsal (the default) tests ck
+  # setup against a private release index. A candidate can be published by a tag later.
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Build the notarized files that a subc-core tag can publish
+        type: boolean
+        default: false
 
 concurrency:
   # A retag at a different commit must not wait behind a stale release run.
@@ -67,59 +77,17 @@ jobs:
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
 
-  # Use the same verification matrix as pull requests before publishing any
-  # release asset.
+  # Use the same verification matrix as pull requests before publishing a crate.
+  # A core release doesn't repeat it: its job refuses a commit whose own run of
+  # that matrix didn't pass.
   verify:
     needs: classify
-    if: needs.classify.outputs.release == 'true'
+    if: needs.classify.outputs.release == 'true' && !startsWith(github.ref_name, 'subc-core-v')
     uses: ./.github/workflows/ci.yml
 
-  create-subconscious-release:
-    name: Create subconscious release
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v')
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Verify tag version and create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#subc-core-v}"
-          CARGO_VERSION=$(grep '^version' crates/subc-core/Cargo.toml | head -1 | sed -E 's/version *= *"([^"]+)"/\1/')
-          if [ "$VERSION" != "$CARGO_VERSION" ]; then
-            echo "::error::Tag wants ${VERSION} but crates/subc-core/Cargo.toml has ${CARGO_VERSION}"
-            exit 1
-          fi
-
-          # Created as a DRAFT and published only after every platform leg has
-          # uploaded. A release that is public while legs are still running is
-          # ingested by the release index the moment the first asset lands,
-          # and a leg that fails leaves a public release missing a platform —
-          # which the index then serves as "not yet published" for that
-          # platform, honestly and wrongly. Draft until complete means a failed
-          # leg leaves nothing an installer can see.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release ${TAG} already exists"
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --draft \
-              --title "$TAG" \
-              --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, ck-menu, ck-mcp-stdio-adapter, and ck-sandbox-launch (macOS and Linux). If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck."
-          fi
-
-  # The platform jobs require a draft for tag pushes, but a rehearsal has none.
   linux-binaries:
     name: Subconscious archives (linux-${{ matrix.arch }})
-    if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
-      needs.create-subconscious-release.result == 'success'))
-    needs: create-subconscious-release
+    if: github.event_name == 'workflow_dispatch'
     # arm64 rides GitHub's hosted arm runners: real ARM VPS users (and ARM
     # Linux VMs on Apple hosts) cannot execute the x64 assets.
     strategy:
@@ -133,11 +101,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: ${{ github.event_name == 'push' }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
@@ -200,11 +168,11 @@ jobs:
       - name: Check that the built programs answer ck doctor
         run: python3 scripts/release/check_doctor_manifests.py target/${{ matrix.target }}/release
 
-      # A failed leg keeps the release a draft, so nothing reaches an installer.
+      # A failed job fails the candidate run, and a tag can't publish a failed run.
       - name: Refuse to publish a service that recognises no released Alfonso
         run: >-
           python3 scripts/release/check_recognised_alfonso.py target/${{ matrix.target }}/release/ck-subc
-          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
+          ${{ !inputs.candidate && '--rehearsal' || '' }}
 
       # Only a warning: the list may be opened for Alfonso after this release.
       - name: Say whether the release list offers Alfonso
@@ -240,14 +208,21 @@ jobs:
         if: matrix.arch == 'x64'
         run: bash scripts/release/package-module-pages.sh dist
 
-      - name: Upload release archives
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Upload candidate archives and digests
+        if: inputs.candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-candidate-linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # The tests and the tag must fit in this time.
+          retention-days: 30
 
       - name: Upload rehearsal archives and digests
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: subc-core-rehearsal-linux-${{ matrix.arch }}
@@ -259,7 +234,7 @@ jobs:
           retention-days: 7
 
       - name: Package test-support ck separately from release archives
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         run: |
           # Only the ck-under-test build lets Alfonso Setup's first step read a test index, so no shipped name can.
           cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
@@ -267,7 +242,7 @@ jobs:
           zip -q -j ck-test-support-linux-${{ matrix.arch }}.zip target/rehearsal/${{ matrix.target }}/release/ck
 
       - name: Upload test-support ck
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: ck-test-support-linux-${{ matrix.arch }}
@@ -280,11 +255,7 @@ jobs:
 
   windows-binaries:
     name: Subconscious archives (windows-${{ matrix.arch }})
-    if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
-      needs.create-subconscious-release.result == 'success'))
-    needs: create-subconscious-release
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     env:
       # Release executables and the embedded registration helper must load on
@@ -292,7 +263,7 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -313,7 +284,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: ${{ github.event_name == 'push' }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
@@ -322,7 +293,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter
 
       - name: Build test-support ck in a separate target directory
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         run: cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
 
       - name: Build NATS engine with checksum-verified Go
@@ -376,7 +347,7 @@ jobs:
         shell: bash
         run: >-
           python -B scripts/release/check_recognised_alfonso.py ${{ matrix.source }}/ck-subc.exe
-          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
+          ${{ !inputs.candidate && '--rehearsal' || '' }}
       - name: Build pinned static Python runner
         shell: bash
         run: |
@@ -415,7 +386,7 @@ jobs:
         run: python scripts/release/third_party_notices.py check windows ${{ matrix.arch }} dist
 
       - name: Package test-support ck separately from release archives
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         shell: pwsh
         run: |
           $exe = 'target/rehearsal/${{ matrix.target }}/release/ck.exe'
@@ -424,15 +395,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -LiteralPath $exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
 
-      - name: Upload release archives
-        if: github.event_name == 'push'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$env:GITHUB_REF_NAME" dist/* --repo "$env:GITHUB_REPOSITORY" --clobber
+      - name: Upload candidate archives and digests
+        if: inputs.candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-candidate-windows-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # The tests and the tag must fit in this time.
+          retention-days: 30
 
       - name: Upload rehearsal archives and digests
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: subc-core-rehearsal-windows-${{ matrix.arch }}
@@ -444,7 +421,7 @@ jobs:
           retention-days: 7
 
       - name: Upload test-support ck
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: ck-test-support-windows-${{ matrix.arch }}
@@ -457,23 +434,19 @@ jobs:
 
   macos-binaries:
     name: >-
-      ${{ github.event_name == 'workflow_dispatch' && 'Signed rehearsal archives (darwin-arm64)' ||
-      'Signed and notarized subconscious archives (darwin-arm64)' }}
-    if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v') &&
-      needs.create-subconscious-release.result == 'success'))
-    needs: create-subconscious-release
+      ${{ inputs.candidate && 'Signed and notarized subconscious archives (darwin-arm64)' ||
+      'Signed rehearsal archives (darwin-arm64)' }}
+    if: github.event_name == 'workflow_dispatch'
     # GitHub retires each pinned macOS image (macos-14 on 2 November 2026,
     # with brownouts that fail every job before then), so float on the
     # current image, also used by the Python runner's branch checks.
     runs-on: macos-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: ${{ github.event_name == 'push' }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: actions/setup-python@v6
         with:
@@ -499,7 +472,7 @@ jobs:
       - name: Refuse to publish a service that recognises no released Alfonso
         run: >-
           python3 scripts/release/check_recognised_alfonso.py target/release/ck-subc
-          ${{ github.event_name == 'workflow_dispatch' && '--rehearsal' || '' }}
+          ${{ !inputs.candidate && '--rehearsal' || '' }}
 
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5
@@ -521,46 +494,7 @@ jobs:
       - name: Install Python archive decompressor
         run: brew install zstd
 
-      # Explicit fallback for a repository without Developer ID secrets; the
-      # signed arm below is the current release path. This alpha arm requires
-      # ALPHA_DARWIN_UNSIGNED=true and records its ad hoc provenance. Its daemon
-      # bundle has no profile or restricted entitlements, so it runs, but ck
-      # setup and ck upgrade refuse to install it: use it for test builds only.
-      - name: Package adhoc-signed archives (declared alpha arm)
-        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          DEVELOPER_ID_APPLICATION_IDENTITY=- bash scripts/release/build-script-runner.sh aarch64-apple-darwin darwin arm64
-          DEVELOPER_ID_APPLICATION_IDENTITY=- bash scripts/release/build-script-runner-python.sh aarch64-apple-darwin --sign
-          cp target/aarch64-apple-darwin/release/ck-script-runner-bun target/release/
-          cp target/aarch64-apple-darwin/release/ck-script-runner-python target/release/
-          for bin in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
-            if [ "$bin" = ck-script-runner-bun ]; then
-              codesign --force --options runtime --sign - --identifier "$bin" --entitlements clients/script-runner/entitlements.plist "target/release/$bin"
-              codesign -d --entitlements :- "target/release/$bin" 2>/dev/null | python3 scripts/release/check-runner-entitlements.py
-            elif [ "$bin" = ck-subc ]; then
-              bash scripts/release/macos-daemon-bundle.sh --unentitled "target/release/$bin" target/release "target/release/notices/$bin/THIRD-PARTY-NOTICES.md"
-            elif [ "$bin" = ck-menu ]; then
-              bash scripts/release/macos-menu-bundle.sh "target/release/$bin" target/release "target/release/notices/$bin/THIRD-PARTY-NOTICES.md"
-              codesign --force --options runtime --sign - target/release/CortexKit.app
-            elif [ "$bin" = ck-script-runner-python ]; then
-              codesign --force --options runtime --sign - --identifier "$bin" "target/release/$bin"
-              entitlements=$(codesign -d --entitlements :- "target/release/$bin" 2>/dev/null)
-              [ -z "$entitlements" ] || { echo "Python runner must not carry entitlements" >&2; exit 1; }
-            else
-              codesign --force --options runtime --sign - --identifier "$bin" "target/release/$bin"
-            fi
-          done
-          bash scripts/release/package-unix-archives.sh darwin arm64 target/release dist
-          python scripts/release/third_party_notices.py check darwin arm64 dist
-          ls -la dist/
-          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --notes "Subconscious alpha archives: ck, ck-subc, ck-subc-mcp, ck-script-runner-bun, ck-script-runner-python, ck-nats-server, ck-nats-engine, ck-bus, ck-menu, ck-mcp-stdio-adapter, and ck-sandbox-launch (macOS and Linux). If the previous release could not install the CortexKit menu during upgrade, run ck upgrade again or ck setup with the new ck. darwin-arm64 assets are adhoc-signed via the explicit alpha fallback, are not notarized, and the daemon bundle is unentitled."
-
       - name: Import Developer ID Application certificate
-        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
         env:
           DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
           DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
@@ -598,7 +532,7 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
       - name: Write App Store Connect API key
-        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED != 'true'
+        if: inputs.candidate
         env:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -611,13 +545,13 @@ jobs:
           umask 077
           printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
 
-      - name: Sign and package macOS archives (notarize on tags only)
-        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
+      - name: Sign and package macOS archives (notarize candidates only)
         env:
           MACOS_DAEMON_PROFILE_B64: ${{ secrets.MACOS_DAEMON_PROFILE_B64 }}
-          APP_STORE_CONNECT_API_KEY_PATH: ${{ github.event_name == 'push' && format('{0}/AuthKey_{1}.p8', runner.temp, secrets.APP_STORE_CONNECT_API_KEY_ID) || '' }}
-          APP_STORE_CONNECT_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_KEY_ID || '' }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_ISSUER_ID || '' }}
+          CANDIDATE: ${{ inputs.candidate }}
+          APP_STORE_CONNECT_API_KEY_PATH: ${{ inputs.candidate && format('{0}/AuthKey_{1}.p8', runner.temp, secrets.APP_STORE_CONNECT_API_KEY_ID) || '' }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ inputs.candidate && secrets.APP_STORE_CONNECT_API_KEY_ID || '' }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ inputs.candidate && secrets.APP_STORE_CONNECT_API_ISSUER_ID || '' }}
         run: |
           if [ -z "$MACOS_DAEMON_PROFILE_B64" ]; then
             echo "::error::Daemon Developer ID provisioning profile secret is required"
@@ -643,24 +577,30 @@ jobs:
           cp target/aarch64-apple-darwin/release/ck-script-runner-python target/release/
           # Keep the Developer ID signature and entitlements for ck setup,
           # without sending rehearsal binaries to Apple's notary service.
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist --sign-only
-          else
+          if [ "$CANDIDATE" = true ]; then
             DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist
+          else
+            DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/macos-sign-notarize.sh target/release dist --sign-only
           fi
 
       - name: Check the third-party notices inside every finished archive
-        if: github.event_name == 'workflow_dispatch' || vars.ALPHA_DARWIN_UNSIGNED != 'true'
         run: python scripts/release/third_party_notices.py check darwin arm64 dist
 
-      - name: Upload release archives
-        if: github.event_name == 'push' && vars.ALPHA_DARWIN_UNSIGNED != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Upload candidate archives and digests
+        if: inputs.candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-candidate-darwin-arm64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # The tests and the tag must fit in this time.
+          retention-days: 30
 
       - name: Upload rehearsal archives and digests
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: subc-core-rehearsal-darwin-arm64
@@ -672,7 +612,7 @@ jobs:
           retention-days: 7
 
       - name: Package test-support ck separately from release archives
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         run: |
           cargo build --release --locked --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
           mv target/rehearsal/release/ck-under-test target/rehearsal/release/ck
@@ -681,7 +621,7 @@ jobs:
           zip -q -j ck-test-support-darwin-arm64.zip target/rehearsal/release/ck
 
       - name: Upload test-support ck
-        if: github.event_name == 'workflow_dispatch'
+        if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: ck-test-support-darwin-arm64
@@ -694,47 +634,157 @@ jobs:
 
   # ck-aft is intentionally absent: its publication is a named cross-repository
   # dependency owned by the AFT repository's release lane.
-  publish-subconscious-release:
-    name: Publish subconscious release (all legs uploaded)
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'subc-core-v')
+  candidate-sums:
+    name: Check the candidate's inventory and sum it up
+    if: github.event_name == 'workflow_dispatch' && inputs.candidate
     needs: [linux-binaries, windows-binaries, macos-binaries]
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
-      - name: Verify the asset inventory, then undraft
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Every platform's name has a second dash, so this leaves out the sums that an
+      # earlier attempt of this job uploaded.
+      - name: Download the archives of every platform
+        uses: actions/download-artifact@v4
+        with:
+          pattern: subc-core-candidate-*-*
+          path: candidate/files
+
+      - name: Check the inventory and every sidecar, and write SHA256SUMS
+        run: |
+          python3 -B scripts/release/core_candidate.py write-sums candidate/files candidate/SHA256SUMS
+          VERSION=$(grep '^version' crates/subc-core/Cargo.toml | head -1 | sed -E 's/version *= *"([^"]+)"/\1/')
+          sums=$(sha256sum candidate/SHA256SUMS | cut -d ' ' -f 1)
+          {
+            echo "After the tests with these files, publish them with:"
+            echo '```sh'
+            echo "git tag -a subc-core-v${VERSION} ${GITHUB_SHA} -m subc-core-v${VERSION} -m 'Candidate-Run: ${GITHUB_RUN_ID}' -m 'Candidate-Sums: ${sums}'"
+            echo "git push origin subc-core-v${VERSION}"
+            echo '```'
+            echo "SHA256SUMS:"
+            echo '```'
+            cat candidate/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-candidate-sums
+          path: candidate/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # The only job that can change a release. It builds nothing and has no secret besides
+  # the repository's own token.
+  publish-subconscious-release:
+    name: Publish the files of the candidate run
+    if: needs.classify.outputs.release == 'true' && startsWith(github.ref_name, 'subc-core-v')
+    needs: classify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the candidate run and its artifacts.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Verify tag version
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # Every tuple the lanes above build, times its programs, plus a
-          # sidecar each. The sandbox launcher has no Windows build. A missing name refuses the publish by name; the
-          # draft stays for inspection and nothing reaches an installer.
-          expected=0; missing=""
-          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          for tuple in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
-            bins="ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter"
-            case "$tuple" in windows-*) ;; *) bins="$bins ck-sandbox-launch" ;; esac
-            for bin in $bins; do
-              for name in "$bin-$tuple.zip" "$bin-$tuple.zip.sha256"; do
-                expected=$((expected+1))
-                if ! printf '%s\n' "$assets" | grep -qxF "$name"; then missing="$missing $name"; fi
-              done
-            done
-          done
-          # The documentation site reads these pages from the newest release.
-          pages="ckbus subc-mcp"
-          for page in $pages; do
-            for name in "module-$page.md" "module-$page.md.sha256"; do
-              expected=$((expected+1))
-              if ! printf '%s\n' "$assets" | grep -qxF "$name"; then missing="$missing $name"; fi
-            done
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::release ${TAG} is missing assets:${missing}"
+          VERSION="${TAG#subc-core-v}"
+          CARGO_VERSION=$(grep '^version' crates/subc-core/Cargo.toml | head -1 | sed -E 's/version *= *"([^"]+)"/\1/')
+          if [ "$VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Tag wants ${VERSION} but crates/subc-core/Cargo.toml has ${CARGO_VERSION}"
             exit 1
           fi
-          echo "inventory complete: ${expected} assets"
+
+      - name: Require the commit's own green checks
+        run: |
+          commit=$(git rev-parse HEAD)
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&event=push&per_page=100" > "$RUNNER_TEMP/checks.json"
+          python3 -B scripts/release/core_candidate.py judge-checks "$RUNNER_TEMP/checks.json" "$commit"
+
+      # The tag's message comes from GitHub's API, because the checkout action replaces
+      # an annotated tag with a plain reference to its commit.
+      - name: Find the candidate run that the tag names
+        id: candidate
+        run: |
+          mkdir candidate
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/git/ref/tags/$GITHUB_REF_NAME" > candidate/ref.json
+          object=$(python3 -B scripts/release/core_candidate.py tag-object candidate/ref.json)
+          gh api "$api/git/tags/$object" > candidate/tag.json
+          commit=$(git rev-parse HEAD)
+          run=$(python3 -B scripts/release/core_candidate.py candidate-run candidate/tag.json "$commit")
+          if ! gh api "$api/actions/runs/$run" > candidate/run.json; then
+            echo "::error::GitHub gives no run ${run} of this repository, which the tag names. If the number is wrong, delete the tag and set it again with the right one."
+            exit 1
+          fi
+          gh api "$api/actions/runs/$run/artifacts?per_page=100" > candidate/artifacts.json
+          python3 -B scripts/release/core_candidate.py judge-run candidate/run.json candidate/artifacts.json "$GITHUB_REPOSITORY" "$commit"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      # Created as a DRAFT and published only after every file is there and was compared.
+      # The release index reads a public release the moment its first asset lands, and
+      # would then offer it without the platforms that are still missing. A failure in
+      # any later step leaves the draft, which no installer can see.
+      - name: Create the draft release
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = true ]; then
+            echo "draft release ${TAG} already exists"
+          elif [ "$draft" = false ]; then
+            echo "::error::Release ${TAG} is already public, and its files are never replaced. To publish other files, raise the version and set a new tag."
+            exit 1
+          else
+            notes=$(python3 -B scripts/release/core_candidate.py notes)
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --title "$TAG" \
+              --notes "$notes"
+          fi
+
+      - name: Download the candidate's archives
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.candidate.outputs.run }}
+          github-token: ${{ github.token }}
+          pattern: subc-core-candidate-*-*
+          path: candidate/files
+
+      - name: Download the candidate's SHA256SUMS
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.candidate.outputs.run }}
+          github-token: ${{ github.token }}
+          name: subc-core-candidate-sums
+          path: candidate/sums
+
+      - name: Check every file against its sidecar and SHA256SUMS
+        run: |
+          python3 -B scripts/release/core_candidate.py tested-sums candidate/tag.json candidate/sums/SHA256SUMS
+          python3 -B scripts/release/core_candidate.py check-files candidate/files candidate/sums/SHA256SUMS
+
+      - name: Upload the candidate's files to the draft
+        run: gh release upload "$GITHUB_REF_NAME" candidate/files/*/* --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Compare the draft with SHA256SUMS, then undraft
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          id=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" > candidate/assets.json
+          python3 -B scripts/release/core_candidate.py check-draft candidate/assets.json candidate/sums/SHA256SUMS
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   resolve-publish-tag:

@@ -75,11 +75,17 @@ fn uninstall_registration_notes(platform: RuntimePlatform) -> Vec<String> {
     } else {
         let notes = chrome_registrations(platform);
         #[cfg(target_os = "linux")]
-        let notes = notes
+        let notes: Vec<_> = notes
             .into_iter()
             .chain(super::operator_prompt::left_behind())
             .collect();
         notes
+            .into_iter()
+            .chain(
+                super::setup_steps::powershell_left_behind()
+                    .map(|program| format!("Kept, because other programs may use it: {program}")),
+            )
+            .collect()
     }
 }
 

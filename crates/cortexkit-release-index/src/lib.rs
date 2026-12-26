@@ -28,8 +28,8 @@ pub const RESERVED_RELEASE_FLOOR: Version = Version::new(u64::MAX, u64::MAX, u64
 
 /// The oldest Alfonso release that the CortexKit service recognises, on every
 /// system. Everything that was signed with the release certificate before the
-/// first public version is 0.1.x and stays out.
-pub const RELEASE_FLOOR: Version = Version::new(0, 2, 0);
+/// first public version stays out: 0.1.x, and 0.2.0, which only testers got.
+pub const RELEASE_FLOOR: Version = Version::new(0, 2, 1);
 
 /// Compare SemVer precedence, ignoring build metadata. An absent or unreadable
 /// version does not pass, and [`RESERVED_RELEASE_FLOOR`] admits nothing,

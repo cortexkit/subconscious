@@ -12,13 +12,13 @@
   │    ck module stop claustrum                                              │  
   │    ck auth recover --data-dir ~/.local/share/cortexkit/claustrum         │  
   │    ck module start claustrum                                             │  
+  │  No recovery key? Run `ck setup` in a terminal. There you can start      │  
+  │  from the beginning.                                                     │  
   │                                                                          │  
   │  ❯ Password:                                                             │  
   │                                                                          │  
   │  That's not the password.                                                │  
   │                                                                          │  
   ╰──────────────────────────────────────────────────────────────────────────╯  
-                                                                                
-                                                                                
 ────────────────────────────────────────────────────────────────────────────────
   ⏎  continue    ctrl-c  stop                                                   

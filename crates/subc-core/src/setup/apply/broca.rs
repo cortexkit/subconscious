@@ -45,6 +45,23 @@ fn intent_key(inventory: &Inventory, path: &Path) -> Result<Option<u16>, String>
         .transpose()
 }
 
+/// Have the next setup create the key that the settings at `path` name, if they
+/// name one. It is for a vault that starts empty: any other key would leave
+/// Model Runner without the one that it is told to use.
+pub(in crate::setup) fn keep_named_key(path: &Path, inventory: &mut Inventory) {
+    let named = subc_jsonc::read_document(path)
+        .ok()
+        .and_then(|(_, settings)| settings["session_storage"][FIELD].as_u64())
+        .and_then(|key| parse_id(&key.to_string()));
+    if let Some(key) = named {
+        inventory.record(
+            INTENT,
+            path,
+            Map::from_iter([(FIELD.into(), Value::String(key.to_string()))]),
+        );
+    }
+}
+
 pub(super) fn deployment_records(credentials: &[Credential]) -> Result<Records, String> {
     let mut records = Records::new();
     for record in credentials {

@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 /// Module-to-daemon operation that delivers fleet setting records.
 pub const FLEET_DELIVER_OP: &str = "config.fleet_deliver";
 
+/// The daemon reads a setting record whose signature covers a list of digests, so a
+/// person can confirm several settings with one signature. `HELLO_ACK` and
+/// `server.describe` list it; a daemon without it refuses such a record.
+pub const FLEET_SETTING_LIST_CAPABILITY: &str = "fleet-setting-list/v1";
+
 /// The most records one `config.fleet_deliver` call may carry.
 pub const FLEET_DELIVER_MAX_RECORDS: usize = 64;
 

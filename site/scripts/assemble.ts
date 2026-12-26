@@ -96,6 +96,17 @@ for (const component of components) {
   }
 }
 
+// A module's release text links to /<module id>/, which has to answer before
+// the first release exists. Magic Context's own site serves that address itself.
+mkdirSync(join(site, 'public'), { recursive: true });
+writeFileSync(join(site, 'public/_redirects'), components
+  .filter(({ id }) => id !== 'magic-context')
+  .flatMap(({ id }) => [`/${id} /modules/${id} 302`, `/${id}/ /modules/${id} 302`])
+  // The folder has no page of its own.
+  .concat('/modules /how-it-works/modules-and-daemon 302', '/modules/ /how-it-works/modules-and-daemon 302')
+  .map((line) => `${line}\n`)
+  .join(''));
+
 checkPublicText('site/content/docs');
 mkdirSync(assembled, { recursive: true });
 writeJson(join(assembled, 'manifest.json'), { modules: outcomes });

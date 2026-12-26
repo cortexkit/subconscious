@@ -19,7 +19,7 @@ The report has two parts. Under "things need attention", each line starting with
       Run: ck stack start
 ```
 
-Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes each module's own check left.
+Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes there are. `ck doctor --verbose` shows the notes.
 
 Run the command it suggests, then run `ck doctor` again. For what each finding means and how `ck doctor` can fix some problems for you, see [What ck doctor findings mean](./doctor-findings.md).
 
@@ -47,7 +47,7 @@ It reports the state of the stack even when the service is offline. To start eve
 ck stack start
 ```
 
-It asks before it acts, then waits up to two minutes for the service and its modules to become healthy.
+It asks whether it's you, then waits up to two minutes for the service and its modules to become healthy.
 
 If the service is running but doesn't answer, look at what it left behind:
 
@@ -91,9 +91,24 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
 
-**A proxy set only in your system's settings.** CortexKit doesn't use it yet, so a computer that reaches the internet only through such a proxy can't run it.
+**A proxy set only in your system's settings.** On macOS and Windows, `ck setup`, `ck upgrade` and `ck doctor` use it, but a part of CortexKit may not. On Linux, `ck` doesn't read it. If a part can't connect, save the proxy in CortexKit's settings: see [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
 **A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
+
+**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
+
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
+
+**Removing a computer that you lost or sold.** Alfonso can't do this yet. Use a terminal on another computer of your account:
+
+1. Only if it was your main computer: `ck hub move <this computer's name>`.
+2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
+3. `ck account human-token --output sign-in.txt`, and sign in once more. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. The file is good for one removal, within 15 minutes.
+4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. Type the code that it shows, and confirm that it's you. Then delete `sign-in.txt`.
+
+Its Fonsos come over with `ck agents take <name>`.
+
+**Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 

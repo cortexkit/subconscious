@@ -762,6 +762,17 @@ fn protection_goes_on_with_one_question_that_names_the_proxy() {
     );
 
     computer.write_settings("aft", r#"{"asks": "sometimes"}"#);
+    // A proxy that can't be used is a mistake in the file, and no question can settle that.
+    computer.write_settings("daemon", r#"{"proxy": {"address": "ftp://proxy.example"}}"#);
+    let view = plan(&owner, PlanKind::Stamp);
+    assert_eq!(view.refusals.len(), 1);
+    assert_eq!(view.refusals[0].path, "/proxy/address");
+    assert_eq!(
+        begin(&owner, &view, &facts).err().unwrap().code,
+        "plan_refused"
+    );
+
+    computer.write_settings("daemon", PROXY);
     let view = plan(&owner, PlanKind::Stamp);
     assert_eq!(
         begin(&owner, &view, &person(false)).err().unwrap().code,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.101
+
+- While the Credential Vault is locked, the bus says that it waits for it, instead of "Not
+  working" without a reason.
+
 ## 0.13.100
 
 - Where Settings protection is on, the bus could count as a stranger to Connected Devices

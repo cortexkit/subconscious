@@ -270,6 +270,7 @@ pub fn view(name: &str) -> SetupView {
                 "  ck module stop claustrum",
                 "  ck auth recover --data-dir ~/.local/share/cortexkit/claustrum",
                 "  ck module start claustrum",
+                "No recovery key? Run `ck setup` in a terminal. There you can start from the beginning.",
             ]
             .map(String::from);
             let form = PasswordForm::unlock_vault()
@@ -289,6 +290,7 @@ pub fn view(name: &str) -> SetupView {
             let note = [
                 "Forgot it? You need your recovery key. Run this in another terminal while Setup waits here:",
                 "  ck auth recover --data-dir ~/.local/share/cortexkit/claustrum",
+                "No recovery key? Run `ck setup` in a terminal. There you can start from the beginning.",
             ]
             .map(String::from);
             let form = PasswordForm::unlock_kept_vault()

@@ -9,7 +9,7 @@ Alfonso doesn't run the Fonsos. CortexKit does, in the background, so they go on
 
 ## Open Alfonso
 
-Alfonso Setup and `ck setup` both install Alfonso together with CortexKit. See [Install CortexKit](./index.md).
+Alfonso comes with CortexKit: [first-time setup](./first-setup.md) asks whether to install it.
 
 - **macOS:** open Alfonso from the Applications folder in your home folder.
 - **Windows:** open Alfonso from the Start menu.
@@ -113,7 +113,7 @@ Raising a limit asks you to verify it's you. Pictures, video and other media hav
 
 **Settings** has an **Updates** page. It lists new versions for this computer and of the packages you installed.
 
-- **To update CortexKit,** run `ck upgrade` in a terminal. Your Fonsos pause for about a minute while CortexKit restarts.
+- **To update CortexKit,** run `ck upgrade` in a terminal. On macOS and Linux, running chats usually go on during the update. If CortexKit has to restart, as it always does on Windows, your Fonsos pause until it's back.
 - **To finish an update of Alfonso,** press **Restart Alfonso…** on that page, or quit Alfonso and open it again. Your Fonsos keep working meanwhile.
 
 ## If CortexKit doesn't answer
@@ -179,6 +179,7 @@ To remove CortexKit and Alfonso, see the end of the page for your system: [macOS
 - **Through the CortexKit relay:** the traffic between your devices when they can't reach each other directly. It's encrypted, and the relay can't read it.
 - **To CortexKit's cloud storage:** your backups, if you turn on cloud backup. They are encrypted on your computer first, and CortexKit can't read them.
 - **To your other computer:** a Fonso that you move there. It is encrypted for that computer on its way.
+- **To `cortexkit.io`:** a request for the list of new versions, every ten minutes while CortexKit runs. The updates that you install are downloaded from GitHub.
 - **To the CortexKit catalog:** a request for its public list of packages. It carries no account or key.
 - **To websites whose secrets you keep in Sign-ins & keys:** a request for the site's icon, which the list shows.
 

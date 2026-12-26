@@ -1312,4 +1312,295 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         );
         assert!(!text.contains("ck setup operator-prompt"), "{text}");
     }
+
+    /// PowerShell 7 on Windows. `CK_TEST_WINGET` names a stand-in for winget and with
+    /// it says that this computer is a Windows.
+    mod powershell {
+        use super::*;
+
+        const STEP: &str = r#"{"id":"aft.powershell"}"#;
+        const SHELL: &str = "Microsoft/WindowsApps/pwsh.exe";
+        const INSTALLS: &str = "mkdir -p \"$LOCALAPPDATA/Microsoft/WindowsApps\"
+touch \"$LOCALAPPDATA/Microsoft/WindowsApps/pwsh.exe\"
+echo 'Successfully installed'";
+        const COMMAND: &str = "install --id Microsoft.PowerShell --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity";
+        const PROBLEM: &str = "Fonsos can't run commands on this computer.";
+
+        struct Windows(Computer);
+
+        impl Windows {
+            fn new(name: &str, step: &str) -> Self {
+                let computer = Computer::new(name, UBUNTU, step);
+                let shell = computer.fixture.data_home.join(SHELL);
+                computer.module(step, &format!("[ -e '{}' ]", shell.display()));
+                computer.program("winget", INSTALLS);
+                Self(computer)
+            }
+
+            fn command(&self, args: &[&str]) -> Command {
+                let mut command = self.0.command("ready", "must not run", args);
+                command
+                    .env("CK_TEST_WINGET", self.0.path("winget"))
+                    .env("CK_TEST_PACKAGE_PATIENCE", "60")
+                    .env_remove("ProgramFiles");
+                command
+            }
+
+            fn stream(&self, choice: Option<usize>, sample: Option<&str>) -> Vec<Value> {
+                let command = self.command(&["setup", "--stream", "--first-computer"]);
+                follow(command, choice, sample)
+            }
+
+            fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+                let output = self.command(args).output().unwrap();
+                (
+                    output.status.code(),
+                    text(&output.stdout),
+                    text(&output.stderr),
+                )
+            }
+
+            /// `ck setup operator-prompt` in a terminal, with this answer.
+            fn terminal(&self, answer: &str) -> (u32, String) {
+                let command = self.command(&["setup", "operator-prompt"]);
+                let answers = [("Choose an answer [1]:", answer)];
+                let (code, text) = vault_password::in_terminal(&command, &answers);
+                (code, words(&text))
+            }
+        }
+
+        fn words(text: &str) -> String {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn no_prompt(lines: &[Value]) {
+            let prompts = lines
+                .iter()
+                .filter(|line| ["prompt", "prompt_end"].contains(&line["type"].as_str().unwrap()));
+            assert_eq!(prompts.count(), 0, "{lines:?}");
+        }
+
+        #[test]
+        fn setup_installs_it_with_one_command_and_asks_the_module_again() {
+            let computer = Windows::new("setup-stream-powershell", STEP);
+            let lines = computer.stream(Some(0), Some("operator-prompt-powershell"));
+            assert_eq!(planned(&lines).len(), 1);
+            assert_eq!(planned(&lines)[0]["name"], "PowerShell 7");
+            assert_eq!(
+                last_part(&lines),
+                [
+                    (
+                        "working".to_owned(),
+                        "Installing PowerShell 7. This can take a few minutes.".to_owned()
+                    ),
+                    ("done".to_owned(), PROBLEM.replace("can't", "can")),
+                ]
+            );
+            no_prompt(&lines);
+            assert_eq!(computer.0.log(), format!("winget {COMMAND}\n"));
+            let log = fs::read_to_string(lines[0]["log_path"].as_str().unwrap()).unwrap();
+            assert!(log.contains("Successfully installed"), "{log}");
+            // The next run finds nothing to do.
+            assert!(planned(&computer.stream(None, None)).is_empty());
+
+            let (code, text, _) = computer.run(&["setup", "--uninstall", "--yes"]);
+            assert_eq!(code, Some(0), "{text}");
+            assert!(
+                words(&text).contains("Kept, because other programs may use it: PowerShell 7"),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_powershell_that_was_there_before_is_not_called_setups_own() {
+            let computer = Windows::new("setup-uninstall-powershell-not-ours", STEP);
+            let shell = computer.0.fixture.data_home.join(SHELL);
+            fs::create_dir_all(shell.parent().unwrap()).unwrap();
+            fs::write(shell, "").unwrap();
+            computer.0.module(STEP, "false");
+            computer.stream(Some(0), None);
+            assert_eq!(computer.0.log(), format!("winget {COMMAND}\n"));
+            let (_, text, _) = computer.run(&["setup", "--uninstall", "--yes"]);
+            assert!(!text.contains("PowerShell"), "{text}");
+        }
+
+        #[test]
+        fn not_now_installs_nothing_and_the_page_comes_again() {
+            let computer = Windows::new("setup-stream-powershell-not-now", STEP);
+            for sample in [Some("operator-prompt-powershell-not-now"), None] {
+                let lines = computer.stream(None, sample);
+                assert_eq!(
+                    last_part(&lines),
+                    [("not_now".to_owned(), format!("Not set up yet. {PROBLEM}"))]
+                );
+            }
+            assert_eq!(computer.0.log(), "");
+        }
+
+        /// winget succeeded, and the module still reports its finding.
+        #[test]
+        fn a_finding_that_stays_is_no_success() {
+            let computer = Windows::new("setup-stream-powershell-stays", STEP);
+            computer.0.module(STEP, "false");
+            let lines = computer.stream(Some(0), Some("operator-prompt-powershell-limited"));
+            assert_eq!(states(&lines), ["working", "limited"]);
+            assert!(last_part(&lines)[1].1.contains("still can't run commands"));
+            no_prompt(&lines);
+        }
+
+        #[test]
+        fn a_failure_is_a_limit_and_the_log_has_what_winget_said() {
+            let computer = Windows::new("setup-stream-powershell-fails", STEP);
+            computer
+                .0
+                .program("winget", "echo 'the reason of winget'; exit 7");
+            let lines = computer.stream(Some(0), None);
+            assert_eq!(states(&lines), ["working", "limited"]);
+            assert_eq!(
+                last_part(&lines)[1].1,
+                "PowerShell 7 couldn't be installed. Setup's log says why. To try again, run Setup again."
+            );
+            let log = fs::read_to_string(lines[0]["log_path"].as_str().unwrap()).unwrap();
+            assert!(log.contains("the reason of winget"), "{log}");
+        }
+
+        #[test]
+        fn a_winget_that_never_ends_is_ended() {
+            let computer = Windows::new("setup-stream-powershell-hangs", STEP);
+            computer
+                .0
+                .program("winget", "echo $$ >\"$root/number\"; exec sleep 600");
+            let mut command = computer.command(&["setup", "operator-prompt", "--stream"]);
+            command.env("CK_TEST_PACKAGE_PATIENCE", "2");
+            let started = std::time::Instant::now();
+            let lines = follow(command, Some(0), None);
+            assert!(started.elapsed() < Duration::from_secs(50));
+            assert_eq!(states(&lines), ["working", "limited"]);
+            assert!(last_part(&lines)[1].1.contains("after 15 minutes"));
+            let number = fs::read_to_string(computer.0.path("number")).unwrap();
+            let there = Path::new("/proc").join(number.trim()).exists();
+            assert!(!there, "winget still runs");
+        }
+
+        /// Without the rest of a setup, the page is the same.
+        #[test]
+        fn an_app_opens_the_page_alone() {
+            let computer = Windows::new("operator-prompt-alone-powershell", STEP);
+            let args = ["setup", "operator-prompt", "--stream"];
+            let lines = follow(computer.command(&args), Some(0), None);
+            assert_eq!(planned(&lines)[0]["action"], "configure");
+            assert_eq!(states(&lines), ["working", "done"]);
+            no_prompt(&lines);
+            let next = follow(computer.command(&args), None, None);
+            assert_eq!(planned(&next)[0]["action"], "keep");
+            assert!(asked(&next).is_empty());
+        }
+
+        #[test]
+        fn nothing_runs_without_winget_or_for_another_id_or_on_linux() {
+            let ids = [
+                STEP,
+                r#"{"id":"aft.something_else"}"#,
+                r#"{"id":"aft.bubblewrap"}"#,
+            ];
+            for (name, step, winget) in [
+                ("no-winget", ids[0], Some("not-there")),
+                ("unknown-id", ids[1], Some("winget")),
+                ("other-id", ids[2], Some("winget")),
+                ("on-linux", ids[0], None),
+            ] {
+                let computer = Windows::new(&format!("setup-stream-powershell-{name}"), step);
+                for args in [
+                    ["setup", "--stream", "--first-computer"],
+                    ["setup", "operator-prompt", "--stream"],
+                ] {
+                    let mut command = computer.command(&args);
+                    match winget {
+                        Some(program) => command.env("CK_TEST_WINGET", computer.0.path(program)),
+                        None => command.env_remove("CK_TEST_WINGET"),
+                    };
+                    let lines = follow(command, Some(0), None);
+                    assert!(asked(&lines).is_empty(), "{name}: {lines:?}");
+                }
+                assert_eq!(computer.0.log(), "", "{name}");
+            }
+        }
+
+        #[test]
+        fn without_a_terminal_it_only_says_how() {
+            let computer = Windows::new("setup-yes-powershell", STEP);
+            let (code, text, _) = computer.run(&["setup", "--yes"]);
+            assert_eq!(code, Some(0), "{text}");
+            assert!(
+                words(&text).contains(&format!("PowerShell 7: not set up yet. {PROBLEM} Do it later with `ck setup operator-prompt`.")),
+                "{text}"
+            );
+            let (code, text, why) = computer.run(&["setup", "operator-prompt"]);
+            assert_eq!(code, Some(1), "{text}");
+            assert_eq!(text, format!("winget {COMMAND}\n"));
+            assert!(why.contains(PROBLEM), "{why}");
+            assert_eq!(computer.0.log(), "");
+        }
+
+        #[test]
+        fn the_command_shows_the_page_in_a_terminal() {
+            let computer = Windows::new("operator-prompt-terminal-powershell", STEP);
+            let (code, text) = computer.terminal("2\n");
+            assert_eq!(code, 0, "{text}");
+            assert!(
+                text.contains("One thing that Fonsos need on Windows"),
+                "{text}"
+            );
+            assert!(text.contains("PowerShell 7: not set up."), "{text}");
+            assert_eq!(computer.0.log(), "");
+
+            computer.0.program("winget", "exit 7");
+            let (code, text) = computer.terminal("1\n");
+            assert_eq!(code, 1, "{text}");
+            assert!(
+                text.contains("winget ended with the code 0x00000007. To try again, run `ck setup operator-prompt`."),
+                "{text}"
+            );
+
+            computer.0.program("winget", INSTALLS);
+            let (code, text) = computer.terminal("1\n");
+            assert_eq!(code, 0, "{text}");
+            assert!(text.contains("Installing PowerShell 7."), "{text}");
+            assert!(
+                text.contains("PowerShell 7: Fonsos can run commands on this computer."),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn status_and_doctor_name_it_until_it_is_there() {
+            let computer = Windows::new("status-powershell", STEP);
+            let status = || {
+                let (code, report, _) = computer.run(&["stack", "status", "--json"]);
+                assert_eq!(code, Some(0), "{report}");
+                serde_json::from_str::<Value>(&report).unwrap()["unfinished"].take()
+            };
+            let entry = json!({
+                "component": "operator_prompt", "name": "PowerShell 7",
+                "text": PROBLEM, "in_setup": true,
+            });
+            let left = status();
+            assert!(left.as_array().unwrap().contains(&entry), "{left}");
+            let doctor = || {
+                let output = computer
+                    .command(&["doctor"])
+                    .env_remove("SUBC_CONNECTION_FILE")
+                    .env("TMPDIR", computer.0.path(""))
+                    .output()
+                    .unwrap();
+                text(&output.stdout)
+            };
+            let said = doctor();
+            assert!(said.contains("Run: ck setup operator-prompt"), "{said}");
+            computer.stream(Some(0), None);
+            let left = status();
+            assert!(!left.to_string().contains("PowerShell"), "{left}");
+            assert!(!doctor().contains("ck setup operator-prompt"));
+        }
+    }
 }

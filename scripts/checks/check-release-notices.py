@@ -4,8 +4,9 @@
 The release itself generates and checks THIRD-PARTY-NOTICES.md. This check finds the
 mistakes that would only show up there, or not at all:
 
-* an archive that the packaging scripts or release.yml build but
-  scripts/release/third_party_notices.py doesn't know, or the other way round;
+* an archive that the packaging scripts build but scripts/release/third_party_notices.py
+  doesn't know, or the other way round. The inventory that a release must have comes from
+  the same list, so it needs no comparison;
 * a release job that packages before generating the notices, or uploads archives that
   weren't checked;
 * a Go module in engine/nats/go.mod, an npm package that the Bun runner imports, or a
@@ -47,14 +48,7 @@ def archive_problems(root, notices):
     """Compare every list of archives with the one in third_party_notices.py."""
     release = root / "scripts/release"
     unix = r"^BINARIES=\(([^)]*)\)"
-    workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    everywhere = words(workflow, r'^\s*bins="(ck [^"$]*)"', "release.yml")
-    unix_only = words(workflow, r'\*\) bins="\$bins ([^"]*)"', "release.yml")
-    lists = [
-        ("release.yml inventory", "windows", everywhere),
-        ("release.yml inventory", "linux", everywhere | unix_only),
-        ("release.yml inventory", "darwin", everywhere | unix_only),
-    ]
+    lists = []
     for name, systems in (
         ("package-unix-archives.sh", ("linux", "darwin")),
         ("macos-sign-notarize.sh", ("darwin",)),

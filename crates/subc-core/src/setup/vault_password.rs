@@ -15,6 +15,8 @@ use std::{
 use ck_ui::setup::{Password, PasswordForm, Question, PASSWORD_WRONG};
 use serde_json::Value;
 
+use super::fresh_start::FreshStart;
+
 /// `ck auth bootstrap` found nothing but a password to lock the vault's key with.
 pub const NEEDS_PASSWORD: i32 = 50;
 /// The password for a new vault has fewer than 12 characters.
@@ -50,6 +52,30 @@ pub const START_AGAIN_IN_SETUP: &str =
 
 const START_AGAIN: usize = 1;
 
+/// Said where a person without a password and without a recovery key can do
+/// nothing: `ck setup` asks them [`what_helps`].
+pub const FRESH_START_IN_SETUP: &str =
+    "No recovery key? Run `ck setup` in a terminal. There you can start from the beginning.";
+
+/// What a person without a recovery key has to know before they need one.
+pub const WITHOUT_RECOVERY_KEY: &str =
+    "If you forget your password, everything saved in CortexKit on this computer is lost.";
+
+/// What a person does after a wrong password for a vault that holds something.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Helps {
+    EnterAgain,
+    RecoveryKey,
+    /// They have neither, and they agreed on the page that says what they lose.
+    FreshStart(FreshStart),
+}
+
+/// Whether the vault's key is locked with a password. `false` also for a vault
+/// that doesn't say.
+pub fn has_password(key_status: Option<&Value>) -> bool {
+    key_status.is_some_and(|status| status["key_source"] == "password")
+}
+
 /// Whether the vault says that nothing in it can come from a person. An older
 /// vault doesn't say, and then it may hold something.
 pub fn never_used(key_status: Option<&Value>) -> bool {
@@ -72,6 +98,60 @@ pub fn offer_to_start_again(ask: &QuestionPrompt) -> bool {
             "Start again with an empty vault",
         ],
     )) == Some(START_AGAIN)
+}
+
+/// Asks, after a wrong password for a vault that holds something, how to go on.
+/// `plan` names the folder for the old data. Only the last choice of the first
+/// page and then the last one of the second lead to a fresh start.
+pub fn what_helps(ask: &QuestionPrompt, plan: impl Fn() -> Result<FreshStart, String>) -> Helps {
+    const RECOVERY_KEY: usize = 1;
+    const NEITHER: usize = 2;
+    const BEGIN: usize = 1;
+
+    loop {
+        match ask(Question::paragraphs(
+            PASSWORD_WRONG,
+            &["Your vault stays locked until you enter its password or use your recovery key."],
+            &[
+                "Enter the password again",
+                "Open it with the recovery key",
+                "I have neither: start from the beginning",
+            ],
+        )) {
+            Some(RECOVERY_KEY) => return Helps::RecoveryKey,
+            Some(NEITHER) => {}
+            _ => return Helps::EnterAgain,
+        }
+        let fresh_start = match plan() {
+            Ok(fresh_start) => fresh_start,
+            Err(error) => {
+                super::presentation::log(format!("no fresh start: {error}"));
+                return Helps::EnterAgain;
+            }
+        };
+        match ask(before_a_fresh_start(fresh_start.moves_to())) {
+            Some(BEGIN) => return Helps::FreshStart(fresh_start),
+            Some(_) => {}
+            None => return Helps::EnterAgain,
+        }
+    }
+}
+
+/// The page that says what stays behind.
+#[doc(hidden)]
+pub fn before_a_fresh_start(moves_to: &Path) -> Question {
+    Question::paragraphs(
+        "Start from the beginning?",
+        &[
+            "All sign-ins, saved keys, chats and memories of CortexKit on this computer stay behind in the old folder and can't be opened without the password.",
+            &format!(
+                "Nothing is deleted: the folder moves to {}",
+                moves_to.display()
+            ),
+            "Setup then starts from the beginning. After that, connect this computer with your phone and your other computers again.",
+        ],
+        &["Go back", "Start from the beginning"],
+    )
 }
 
 /// What helps with a forgotten password while setup's own step waits for it.
@@ -223,8 +303,9 @@ pub fn waits_for_vault(module: &str) -> bool {
     use super::{apply::vault::component_grants, components::component_needs, model::Component};
 
     // The message bus signs with the vault's keys. Setup installs it with the
-    // CortexKit service, so no `Component` stands for it.
-    module == "ckbus"
+    // CortexKit service, so no `Component` stands for it. Automations reads no key,
+    // but hears its events over the bus.
+    ["ckbus", "basal"].contains(&module)
         || Component::ALL.into_iter().any(|component| {
             component.module_id() == Some(module)
                 && (component == Component::Claustrum
@@ -277,6 +358,80 @@ mod tests {
         }
     }
 
+    /// Asks with these answers, one for each page. Returns what came of it and the
+    /// titles of the pages.
+    fn helps(answers: &[Option<usize>]) -> (Helps, Vec<String>) {
+        use std::sync::Mutex;
+        let answers = Mutex::new(answers.to_vec());
+        let pages = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&pages);
+        let ask: QuestionPrompt = Arc::new(move |question| {
+            assert_eq!(question.selected, 0, "Enter alone must change nothing");
+            seen.lock().unwrap().push(question.title);
+            answers.lock().unwrap().remove(0)
+        });
+        let helps = what_helps(&ask, FreshStart::plan);
+        drop(ask);
+        (helps, Arc::try_unwrap(pages).unwrap().into_inner().unwrap())
+    }
+
+    #[test]
+    fn only_a_yes_on_the_second_page_leads_to_a_fresh_start() {
+        const WRONG: &str = "That's not the password.";
+        const SURE: &str = "Start from the beginning?";
+        for (answers, pages) in [
+            (&[Some(0)][..], &[WRONG][..]),
+            (&[None], &[WRONG]),
+            (&[Some(2), None], &[WRONG, SURE]),
+            (&[Some(2), Some(0), Some(0)], &[WRONG, SURE, WRONG]),
+        ] {
+            assert_eq!(
+                helps(answers),
+                (
+                    Helps::EnterAgain,
+                    pages.iter().map(|page| (*page).into()).collect()
+                ),
+                "{answers:?}"
+            );
+        }
+        assert_eq!(helps(&[Some(1)]).0, Helps::RecoveryKey);
+        assert_eq!(helps(&[Some(2), Some(0), Some(1)]).0, Helps::RecoveryKey);
+        let (yes, pages) = helps(&[Some(2), Some(1)]);
+        assert!(matches!(yes, Helps::FreshStart(_)), "{yes:?}");
+        assert_eq!(pages, [WRONG, SURE]);
+    }
+
+    #[test]
+    fn the_second_page_says_what_stays_behind_in_four_sentences() {
+        let page = before_a_fresh_start(Path::new("/srv/cortexkit.before-20261225-182233"));
+        let text = page.body.join(" ");
+        assert!(
+            text.contains("the folder moves to /srv/cortexkit.before-20261225-182233 "),
+            "the whole path can be copied: {text}"
+        );
+        for word in [
+            "sign-ins",
+            "saved keys",
+            "chats",
+            "memories",
+            "phone",
+            "other computers",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert_eq!(text.matches(". ").count() + 2, 4, "{text}");
+        assert_eq!(page.choices, ["Go back", "Start from the beginning"]);
+    }
+
+    #[test]
+    fn only_a_vault_that_says_so_has_a_password() {
+        assert!(has_password(Some(&json!({"key_source": "password"}))));
+        for status in [json!({"key_source": "keyring"}), json!({"open": true})] {
+            assert!(!has_password(Some(&status)), "{status}");
+        }
+        assert!(!has_password(None));
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_recovery_command_can_be_copied_for_every_folder() {
@@ -317,7 +472,14 @@ mod tests {
 
     #[test]
     fn modules_that_read_the_vault_wait_for_it() {
-        for module in ["claustrum", "broca", "thalamus-harness", "engram", "ckbus"] {
+        for module in [
+            "claustrum",
+            "broca",
+            "thalamus-harness",
+            "engram",
+            "ckbus",
+            "basal",
+        ] {
             assert!(waits_for_vault(module), "{module}");
         }
         for module in ["insula", "cingulate", "nats-server", "example"] {

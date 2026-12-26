@@ -15,7 +15,7 @@ use super::{
     ALREADY_CURRENT,
 };
 use crate::setup::{
-    first_app::InstalledApp, left_over, Component, SetupChecklist, SetupChoiceError,
+    first_app::InstalledApp, setup_steps, Component, SetupChecklist, SetupChoiceError,
 };
 
 /// Setup's last part in the stream's `component` members.
@@ -927,7 +927,7 @@ impl State {
 
 fn operator_prompt_row(action: &str, planned: &str) -> Value {
     json!({
-        "component": OPERATOR_PROMPT, "name": left_over::VERIFY, "module_id": null,
+        "component": OPERATOR_PROMPT, "name": setup_steps::part_name(), "module_id": null,
         "action": action, "version": null, "from_version": null,
         "planned": planned, "download_bytes": 0, "limit": null,
     })

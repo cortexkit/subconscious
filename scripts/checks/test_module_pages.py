@@ -24,7 +24,7 @@ class ModulePageTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        for name in ("site/components.json", checker.WORKFLOW, checker.INVENTORY, PACKER):
+        for name in ("site/components.json", checker.WORKFLOW, checker.CANDIDATE, checker.INVENTORY, PACKER):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.root / name)
         shutil.copytree(ROOT / "docs/module", self.root / "docs/module")
@@ -56,8 +56,8 @@ class ModulePageTests(unittest.TestCase):
         self.assert_problem("must start with '# MCP Gateway'")
 
     def test_page_missing_from_the_expected_release_files(self):
-        self.edit(checker.WORKFLOW, 'pages="ckbus ', 'pages="')
-        self.assert_problem("release.yml: its list of expected files lacks the page of ckbus")
+        self.edit(checker.CANDIDATE, 'MODULE_PAGES = ("ckbus", ', "MODULE_PAGES = (")
+        self.assert_problem("core_candidate.py: its list of expected files lacks the page of ckbus")
 
     def test_page_missing_from_the_operator_inventory(self):
         self.edit(checker.INVENTORY, 'MODULE_PAGES=("ckbus" ', "MODULE_PAGES=(")
@@ -73,7 +73,7 @@ class ModulePageTests(unittest.TestCase):
         before, after = text.split(checker.PACK, 1)
         after = after.replace("\n      - name: Upload rehearsal archives", f"\n      - run: bash {checker.PACK}\n      - name: Upload rehearsal archives", 1)
         path.write_text(before + "true" + after, encoding="utf-8")
-        self.assert_problem("the release doesn't upload the module pages")
+        self.assert_problem("the candidate doesn't upload the module pages")
 
     def test_packed_pages_have_the_names_and_digests_that_the_site_reads(self):
         dist = self.root / "dist"

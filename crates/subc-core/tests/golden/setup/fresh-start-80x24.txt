@@ -1,0 +1,24 @@
+ ◆ CortexKit setup
+────────────────────────────────────────────────────────────────────────────────
+  ╭─ Start from the beginning? ──────────────────────────────────────────────╮
+  │  All sign-ins, saved keys, chats and memories of CortexKit on this       │
+  │  computer stay behind in the old folder and can't be opened without      │
+  │  the password.                                                           │
+  │                                                                          │
+  │  Nothing is deleted: the folder moves to                                 │
+  │  /home/ada/.local/share/cortexkit.before-20261225-182233                 │
+  │                                                                          │
+  │  Setup then starts from the beginning. After that, connect this          │
+  │  computer with your phone and your other computers again.                │
+  │                                                                          │
+  │  ❯ Go back                                                               │
+  │    Start from the beginning                                              │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select

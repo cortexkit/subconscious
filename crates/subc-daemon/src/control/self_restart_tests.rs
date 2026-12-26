@@ -129,6 +129,16 @@ impl Fixture {
         self.module.status().unwrap().spawn_generation
     }
 
+    /// Wait until process number `number` runs the module's own program. On macOS its
+    /// pid shows only then, and before it, time that a test lets pass ends the launch.
+    async fn runs(&self, number: u64) {
+        until("the new process", || {
+            let status = self.module.status().unwrap();
+            status.spawn_generation == number && status.pid.is_some()
+        })
+        .await;
+    }
+
     /// Wait for the process number `number` and register it.
     async fn restarted(&mut self, number: u64) {
         until("the restart", || self.started() == number).await;
@@ -420,8 +430,7 @@ async fn a_reload_gives_the_new_process_the_modules_own_time_to_register() {
     let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
     let module = fixture.module.clone();
     let reload = tokio::spawn(async move { module.reload().await });
-    until("the new process", || fixture.started() == 2).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    fixture.runs(2).await;
     pass(MINUTE).await;
     fixture.still(2).await;
     assert!(!reload.is_finished());
@@ -488,7 +497,7 @@ async fn another_module_can_be_started_while_a_reload_waits() {
             .await
     });
     // The new process never says HELLO.
-    until("the new process", || fixture.started() == 2).await;
+    fixture.runs(2).await;
     let start =
         request(json!({"op": "supervisor.set_enabled", "module_id": "other", "enabled": true}));
     tokio::time::timeout(

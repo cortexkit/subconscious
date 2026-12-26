@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.75.1"
+version = "0.75.2"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -55,7 +55,7 @@ base64 = "0.22"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-project-identity = "0.1.7"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.2" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.3" }
 ed25519-dalek = "2"
 fs4 = "1"
 getrandom = "0.2"
@@ -67,15 +67,15 @@ rlimit = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_jcs = "0.2"
-cortexkit-fleet-records = "0.2.0"
+cortexkit-fleet-records = "0.2.7"
 semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.2.18" }
-subc-control = { path = "../subc-control", version = "0.52.23" }
+subc-control = { path = "../subc-control", version = "0.52.24" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.7" }
 subc-os = { path = "../subc-os", version = "0.1.93", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.14" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.15" }
 subc-transport = { path = "../subc-transport", version = "0.20.3" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }

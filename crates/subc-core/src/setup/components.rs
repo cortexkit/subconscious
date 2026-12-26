@@ -2134,7 +2134,7 @@ fn windows_start_failure(code: i32) -> Option<&'static str> {
 /// line against what the release lets it prove. Prevents a release that
 /// carries the wrong binary from becoming a supervised module, and pays the
 /// first-exec toll on the destination inode before the daemon spawns it.
-fn verify_acceptance(path: &Path, acceptance: &Acceptance) -> Result<(), String> {
+pub(super) fn verify_acceptance(path: &Path, acceptance: &Acceptance) -> Result<(), String> {
     if *acceptance == Acceptance::DigestOnly {
         return Ok(());
     }

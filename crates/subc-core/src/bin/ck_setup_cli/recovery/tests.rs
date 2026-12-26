@@ -310,6 +310,7 @@ fn answer_first_computer(input: &str, runner: &mut Fake) -> (Option<Attempt>, Ve
     let mut input = input.as_bytes();
     let mut transcript = Vec::new();
     let result = offer_create(
+        false,
         |question| {
             let mut out = Vec::new();
             let choice =
@@ -382,14 +383,34 @@ fn first_computer_frames_match_golden() {
     use ck_ui::screens::setup::{paragraph_question_fits, render};
     use ck_ui::setup::{Mark, Row, SetupView};
     use ratatui::{buffer::Buffer, layout::Rect};
+    use subc_core::setup::vault_password::{before_a_fresh_start, what_helps};
+
+    // After a wrong password for a vault that holds something.
+    let (seen, asked) = std::sync::mpsc::channel();
+    let ask: subc_core::setup::vault_password::QuestionPrompt = std::sync::Arc::new(move |page| {
+        seen.send(page).unwrap();
+        None
+    });
+    what_helps(&ask, || unreachable!("nobody chose it"));
+    let forgotten = asked.recv().unwrap();
+    let fresh_start = before_a_fresh_start(Path::new(
+        "/home/ada/.local/share/cortexkit.before-20261225-182233",
+    ));
 
     for (name, question, sizes) in [
         ("vault-intro", vault_intro(), &[(100, 30), (160, 40)][..]),
         (
             "recovery-key",
-            recovery_question(true),
+            recovery_question(true, false),
             &[(80, 24), (100, 30), (160, 40)],
         ),
+        (
+            "recovery-key-password",
+            recovery_question(false, true),
+            &[(80, 24), (100, 30)],
+        ),
+        ("vault-forgotten", forgotten, &[(80, 24)]),
+        ("fresh-start", fresh_start, &[(80, 24), (100, 30)]),
     ] {
         assert!(!paragraph_question_fits(&question, 40, 16));
         let view = SetupView {
@@ -419,6 +440,68 @@ fn first_computer_frames_match_golden() {
             check_golden(&format!("{name}-{columns}x{rows}"), &rendered);
         }
     }
+}
+
+/// With a password, nothing but the recovery key helps somebody who forgets it.
+/// Where a keyring or the system keeps the vault's key, there is no password.
+#[test]
+fn only_a_vault_with_a_password_warns_beside_the_choice_to_skip() {
+    const WARNING: &str =
+        "If you forget your password, everything saved in CortexKit on this computer is lost.";
+    for passkeys in [false, true] {
+        let with = recovery_question(passkeys, true);
+        assert_eq!(with.body.last().unwrap(), WARNING);
+        assert_eq!(with.choices[1], "Skip for now");
+        let without = recovery_question(passkeys, false);
+        assert!(!without.body.contains(&WARNING.to_owned()), "{without:?}");
+    }
+    let mut transcript = Vec::new();
+    let asked = offer_create(
+        true,
+        |question| {
+            transcript.push(question.body.join("\n"));
+            Ok::<_, io::Error>(Some(transcript.len() - 1))
+        },
+        || Ok(()),
+    );
+    assert_eq!(asked.unwrap(), None, "the second page was left with a skip");
+    assert!(!transcript[0].contains(WARNING), "{transcript:?}");
+    assert!(transcript[1].ends_with(WARNING), "{transcript:?}");
+
+    let (terminal, stream) = with_warning(Summary::NotNow);
+    assert_eq!(
+        terminal,
+        SetupEvent::SummaryNote {
+            line: format!("Recovery key: not now. {WARNING}")
+        }
+    );
+    let SetupEvent::StreamNote { kind, line, .. } = stream else {
+        panic!("{stream:?}");
+    };
+    assert_eq!(kind, "recovery_key");
+    assert_eq!(line, format!("Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer. {WARNING}"));
+    let without: Vec<_> = [
+        Summary::Created,
+        Summary::Imported,
+        Summary::Kept,
+        Summary::NotNow,
+        Summary::NotSetUp,
+        Summary::Pending { kept: true },
+        Summary::Pending { kept: false },
+        Summary::Conflict,
+    ]
+    .into_iter()
+    .filter(|summary| !summary.has_key())
+    .collect();
+    assert_eq!(
+        without,
+        [
+            Summary::NotNow,
+            Summary::NotSetUp,
+            Summary::Pending { kept: false },
+            Summary::Conflict
+        ]
+    );
 }
 
 fn check_golden(name: &str, actual: &str) {

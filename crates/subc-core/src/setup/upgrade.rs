@@ -2409,10 +2409,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if independent {
             self.close_upgrade_journal(true)?;
         }
-        let detail = format!(
-            "Only the program that CortexKit starts can register as {} now",
-            super::Component::module_name(None, module_id)
-        );
+        let detail = super::config::only_our_program(module_id);
         self.lines.completed(detail.clone());
         Ok((true, detail))
     }
@@ -2954,6 +2951,15 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let expected_version = if target.accepts_reported_version()
             || self.assets.accepts_reported_version(target, self.platform)
         {
+            version.clone()
+        } else if let Some(reports) = self
+            .assets
+            .reports(target, self.platform)
+            .filter(|_| !target.is_daemon() && !target.is_self_replacing())
+        {
+            // The same check as after a first install. A release can have a name that
+            // isn't the program's version, so the two aren't compared.
+            components::verify_acceptance(&destination, &components::Acceptance::Reports(reports))?;
             version.clone()
         } else {
             self.expected_version(target)?.to_string()
@@ -4247,6 +4253,30 @@ pub(super) mod tests {
         })).unwrap());
         backend.set_expected_version(target, "ck-mc-deadbeef".into());
         assert!(backend.post_verify(target).is_ok());
+    }
+
+    /// The release list names what the program prints. An update once compared the name
+    /// of the release with the program's version, and no update of such a module ended well.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_checks_what_the_list_says_that_the_program_reports() {
+        let root = ScratchDir::new("listed-reports");
+        let target = upgrade_target("ck-mc");
+        version_binary(&root.join("ck-mc"), "1.0.0-alpha0");
+        let mut backend = isolated_backend(&root, target);
+        backend.set_expected_version(target, "ck-mc-alpha.1".into());
+        let mut verify = |reports: &str| {
+            let platform = backend.platform.label();
+            backend.assets = ReleaseUpgradeAssetFetcher::from_index(serde_json::from_value(serde_json::json!({
+                "schema":1, "channel":"alpha", "generated_at_ms":0,
+                "components":{"mc":{"release":"ck-mc-alpha.1", "version":null,
+                    "assets":{platform:{"ck-mc":{"url":"https://example.invalid/mc.zip", "sha256":"00", "reports":reports}}}}}
+            })).unwrap());
+            backend.post_verify(target)
+        };
+        assert_eq!(verify("1.0.0-alpha0").map(|_| ()), Ok(()));
+        let other = verify("1.0.0-alpha1").unwrap_err();
+        assert!(other.contains("1.0.0-alpha1"), "{other}");
     }
 
     #[cfg(unix)]

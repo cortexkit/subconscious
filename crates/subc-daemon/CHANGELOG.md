@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.75.2
+
+- Several changes to one module's settings for "Everywhere" are checked together, as for a project. A setting whose parts are all required, such as the start and the end of quiet hours, couldn't be set there: the first change was refused because the second was still missing.
+- Shared settings can be confirmed together: the service reads a setting whose signature covers a list of up to 64 digests (`cortexkit-fleet-records` 0.2.7), and says so with `fleet-setting-list/v1` in `HELLO_ACK` and `server.describe`. Older services refuse such a setting.
+- On Windows with Settings protection on, `ck module list` no longer says "pending (spec)" for every module. The service compared two spellings of the same program.
+
 ## 0.75.1
 
 - With many projects, a computer at rest has less to do. The service asked for the whole list of projects up to three times a second, and for each time Agents and Projects looked at every project's folder on the disk. It now asks whether the list has changed (`projects.generation`, Agents and Projects 0.1.180), and for the list itself only then and every five minutes.
-- On Windows, a large module such as Code Tools starts with Settings protection on. Windows notes beside a program that it has checked its signature, shortly after the program's start, and that moves one of the file's times. The service was still reading the file then, took it for changed, ended the module, and started it again without end.
+- On Windows, a large module such as Agent Foundational Toolkit starts with Settings protection on. Windows notes beside a program that it has checked its signature, shortly after the program's start, and that moves one of the file's times. The service was still reading the file then, took it for changed, ended the module, and started it again without end.
 - On a Mac, the approval that turns Settings protection on also counts when the power goes out just before the keychain has noted it. The service started without any module then, until somebody approved again.
 - When the approved settings can't be verified at a start, the log says why.
 - A running module no longer counts as gone for a moment while somebody lists the modules. An approval of settings was refused then ("review requires the current admitted supervised channel"), and a card could miss the phone. The refusal of a module that really starts or ends names it.

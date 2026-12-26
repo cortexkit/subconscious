@@ -34,9 +34,9 @@ export interface ComponentSpec {
   withheldReleases?: Readonly<Record<string, string>>;
 }
 
-// Enable after the first desktop release publishes its ZIPs and checksums. Until
-// then no computer is offered the Alfonso app.
-export const ALFONSO_DESKTOP_RELEASE_PUBLISHED = false;
+// While this is false, no computer is offered the Alfonso app. True with the first
+// public Alfonso release: before that exists, the list only lacks the app.
+export const ALFONSO_DESKTOP_RELEASE_PUBLISHED = true;
 export const ALFONSO_DESKTOP_RELEASE: ComponentSpec = {
   id: "alfonso-desktop", repository: "cortexkit/alfonso-desktop", resolve: "latest-non-draft",
 };
@@ -169,6 +169,9 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
       return { version: m[1], train: null };
     }
     case "mc": {
+      // The repository's plain `v` tags are releases of the plugin.
+      const release = /^ck-mc-v(\d.*)$/.exec(tag);
+      if (release) return { version: release[1], train: null };
       const m = /^ck-mc-alpha\.(.+)$/.exec(tag);
       if (!m || m[1].length === 0) return null;
       const lastDot = tag.lastIndexOf(".");
@@ -186,7 +189,7 @@ export function parseTag(component: ComponentId, tag: string): TagFields | null 
  * tags apply to every binary unless a release-manifest.json overrides.
  */
 export function derivedReports(component: ComponentId, binaryName: string, fields: TagFields): string | null {
-  if (component === "mc") return fields.train;
+  if (component === "mc") return fields.version ?? fields.train;
   if (component === "core") {
     if (binaryName === "ck-subc" || binaryName === "ck") return fields.version;
     return null;

@@ -1547,6 +1547,64 @@ never get such a card.
   waiting. How long a card stays, and when the service asks again, is under
   [Approval cards on a paired device](#approval-cards-on-a-paired-device).
 
+#### Who changed a settings file
+
+The service sees that a file changed, not who changed it. Agent Foundational Toolkit knows it for
+every Fonso, so it tells the service with `config.edit_note`:
+
+```json
+{"op": "config.edit_note", "path": "/home/you/.config/cortexkit/aft.jsonc",
+ "before": "sha256:…", "after": "sha256:…", "by": "tool",
+ "agent_id": "agent_…", "worker": false, "description": "Raise the output limit"}
+```
+
+- `before` and `after` are the SHA-256 of the file's bytes around the change, or
+  `null` where there was no file.
+- `by` is `tool` for a write, edit, move, delete or undo with a file tool, which is
+  exact. It is `command` for a command: the file changed while it ran, and nobody
+  knows more than that.
+- `agent_id` is the Fonso's id. It is absent for a quick session. `worker: true`
+  means that a worker of this Fonso did it.
+- `description` is optional: the command's own description, in the Fonso's words. The
+  service keeps one line of at most 300 characters and drops control characters.
+
+Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
+stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, such as the
+one in core 0.25.42, doesn't know it yet, and its plans name nobody. The reply is
+`{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
+doesn't watch and for a note that changes nothing. Notes may come late and in any
+order. The service keeps the last 64 for each file, in memory only.
+
+**From notes to names.** For a changed file the service starts at the approved bytes
+and follows the notes from `before` to `after`. If they lead to what lies there now,
+everybody whose note is on such a way changed the file, and nobody else. If they
+don't, it follows them back from what lies there now as far as they go, names those,
+and says that somebody else changed it, too. So a missing note never puts another's
+change on a Fonso. After a restart of the service, no name is known.
+
+A plan for changed settings files then has two more optional members, in
+`config.plan_get` and on the phone card:
+
+```json
+"authors": [
+  {"agent_id": "agent_…", "by": "tool"},
+  {"agent_id": "agent_…", "by": "command", "worker": true, "description": "Tidy the settings"}],
+"field_authors": [{"authors": [0, 1]}, {"authors": [0], "others": true}, {"others": true}]
+```
+
+- `field_authors` has one row for every change, in the plan's order. The numbers point
+  into `authors`. A row names everybody who changed the change's file, because a file
+  is all that a note is about.
+- `others: true` means a person, a program, or somebody unknown. A plan about which
+  nothing at all is known has neither member.
+- For an author with `by: "command"`, say that the file changed while a command of
+  that Fonso ran, not that the Fonso changed it.
+- `description` is what the Fonso wrote. Show it as a quotation. It can say anything.
+- Neither member is part of the plan's digest or of what a person signs. Each is left
+  out of the phone card when it would take more than 16 KB.
+- A name that comes after the phone card was filed shows in `config.plan_get`, but the
+  card isn't filed again for a name alone.
+
 `status.pending_proposals` follows the files. It counts a change only while a file
 says something else than the approved one, so nothing waits once the file is put
 back, and a card for only that change is withdrawn. A change of comments or layout
@@ -1707,6 +1765,12 @@ Clients cannot supply `level_plan` in a request.
 A new `config.plan` with the same edits is an ordinary plan and gets no
 level-plan approval exemption. An unknown digest fails with `plan_unknown`
 without a prompt.
+
+**Several edits of one file.** The edits of one plan that go into the same file are
+checked together, after the last of them, so a client may set an object whose members
+are all required one member at a time. If the result isn't valid in a user file, each
+edit is checked by itself, in the plan's order, and `refusals` names those that aren't
+valid there.
 
 **Project-tuple plans.** A capture plan (`config.plan` without `edits`) checks
 registered roots for external changes. An edit names `layer: "workspace"`
@@ -2272,7 +2336,7 @@ omitted when no app would be stamped. If the check did not finish, the reply
 includes `"check_incomplete":true`; ask again after a short pause. If neither
 `operator_app` nor `check_incomplete` is present, the daemon looked and
 recognised nothing. See the [incomplete-check reply sample](../vectors/app-trust-v1/connection-describe-check-incomplete.json).
-A released Alfonso is recognised from version 0.2.0 on, on macOS, Windows and
+A released Alfonso is recognised from version 0.2.1 on, on macOS, Windows and
 Linux. The three systems share this one version floor (`RELEASE_FLOOR` in
 `cortexkit-release-index`). Pre-releases of 0.2.0 and an app without a readable
 version stay unrecognised. A development build can be stamped after explicit
@@ -2954,7 +3018,7 @@ because they do not recognize desktop builds by local peer code identity.
 
 | Refusal | Meaning |
 | --- | --- |
-| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.0 or was changed after signing; it can't be trusted by hand, so install it again. |
+| `operator_carrier_required` | This Alfonso Desktop build is not trusted. Do not retry on the same connection. For a development build, use `ck app trust <path to .app>` and reconnect once it is approved. A released app gets this when it is older than 0.2.1 or was changed after signing; it can't be trusted by hand, so install it again. |
 | `operator_verification_unavailable` | The daemon could not finish checking the build, for example because the verifier is busy or the trusted-build store is unavailable. The opener can retry within its deadline. |
 
 These refusals do not close the connection or disable channel-0 operations.
@@ -4159,6 +4223,12 @@ on the order and doesn't check it. A container may leave out its value (the reco
 carry exactly the delivered one, of at most 64 KiB. A container may be at most
 8 KiB as delivered (base64url), so a value carried inline must be small.
 
+One device signature can cover up to 64 records: each container then carries
+the whole ascending list of their digests as `digests`. The daemon checks each
+such record by itself, so one that is refused doesn't hold up the others. A
+container with a full list fits the 8 KiB only with its value detached.
+Daemons before 0.75.2 refuse `digests`.
+
 The daemon verifies each record itself with the fleet record format
 (`cortexkit-fleet-records`): kind, fleet id, the device signature against
 `devices` only (never a computer key), issue time, and the payload digest. It
@@ -4293,9 +4363,10 @@ only in `server.describe`.
 | `app-trust-expected-cdhash/v1` | macOS only. `app.trust` accepts `expected_cdhash` and refuses a changed build before prompting or using the already-trusted shortcut. Older macOS daemons ignore the member, so send it only when this capability is present. |
 | `config.settings/v1` | A config runtime is active and channel-0 settings reads and watches are available to authorized readers. |
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
+| `fleet-setting-list/v1` | Beside `config.settings/v1`. The daemon reads a shared setting whose signature covers a list of digests ([section 5.2](#52-configfleet_deliver)), so a person can confirm several settings at once. It speaks for this computer only: an app signs a list only when it knows this of every computer of the person, because a daemon without it refuses each of those settings. Since 0.75.2. |
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
-| `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow. An app checks it before it shows a button for that. |
+| `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
 
 A client checks for a capability before sending a field or op that depends on

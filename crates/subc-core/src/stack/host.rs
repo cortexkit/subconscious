@@ -41,6 +41,13 @@ pub(super) trait Host {
     fn executable(&mut self, child: &LiveChild) -> Option<SurvivorReason>;
     fn same_boot(&mut self, child: &LiveChild) -> Option<bool>;
     fn container_empty(&mut self, child: &LiveChild) -> bool;
+    /// Whether everything that a module started ends with the service. On Windows
+    /// only the service holds the job that a module and its programs run in, and
+    /// Windows ends them all when that last handle closes. The record can't say
+    /// that a job is empty, as it can for a cgroup or a process group.
+    fn programs_end_with_the_service(&self) -> bool {
+        cfg!(windows)
+    }
 }
 
 pub(super) struct SystemHost<'a> {

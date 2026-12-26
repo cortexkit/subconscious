@@ -864,6 +864,8 @@ impl ControlHandler {
         if CONFIG_SETTINGS_SURFACE_ENABLED {
             if let Some(owner) = &self.config_runtime {
                 capabilities.push(subc_control::config::CONFIG_SETTINGS_CAPABILITY.to_owned());
+                capabilities
+                    .push(subc_protocol::fleet_settings::FLEET_SETTING_LIST_CAPABILITY.to_owned());
                 if owner.project_settings_enabled() {
                     capabilities
                         .push(subc_control::config::CONFIG_SETTINGS_PROJECTS_CAPABILITY.to_owned());

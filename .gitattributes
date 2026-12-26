@@ -27,3 +27,5 @@ clients/*/tests/golden/** -text
 # Windows because the folder was not listed. This also preserves the published
 # bytes and SHA256SUMS in vectors/ck-doctor-stream-v1 and vectors/ck-setup-stream-v1.
 vectors/** -text
+# Signed bytes, served as they are.
+infra/cortexkit-io-worker/src/keys/*.bin binary

@@ -11,7 +11,7 @@ The CortexKit service and each module write their own log files. The easiest way
 ck module logs <id>
 ```
 
-This shows the newest 200 lines from the module's own log, its plugins, the error output the service captured, and the service's lines about that module. Useful options:
+This shows the newest 200 lines from the module's own log, its plugins, the error output the service captured, and the service's lines about that module. Without an id, `ck module logs` lists every module's log files with their size and the time of the last line. Useful options:
 
 ```sh
 ck module logs <id> -n 500           # the newest 500 lines
@@ -34,6 +34,8 @@ Two more commands help when a module keeps failing:
 ck module stderr <id> -n 50    # the module's recent error output
 ck module terminals <id>       # when and how the module's process exited
 ```
+
+These commands need the CortexKit service to run. When it's down, open the files yourself; [Logs on each platform](#logs-on-each-platform) says where they are.
 
 Each module writes one log file per day. Module log files are kept for 14 days by default.
 

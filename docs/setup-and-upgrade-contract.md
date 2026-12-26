@@ -392,11 +392,10 @@ The command surface is:
 - `ck setup` selects CortexKit and all components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
   `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
-  `occipital`, `colliculus`, and `engram`. Bare setup explains why it left out each
+  `occipital`, `colliculus`, and `engram`. The plan with
+  `--verbose` says why bare setup left out an
   optional component, including dependents whose needs could not be satisfied.
-  It still installs the rest. CortexKit and the vault cannot be left out. The plan
-  marks fusiform, striatum and broca as Windows previews: they are offered
-  before their own tests run natively there.
+  It still installs the rest. CortexKit and the vault cannot be left out.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot
@@ -438,8 +437,21 @@ The command surface is:
     vault aside. The line with its folder goes into the setup log. Exit 53 means
     that the vault holds something after all and that nothing was changed. For
     that, for `false`, and for an older vault that leaves the member out, setup
-    names `ck auth recover` instead.
-  - Only a plain `ck setup` makes that offer, because only its plan gives a new
+    asks how to go on: enter the password again, use the recovery key (it names
+    `ck auth recover`), or start from the beginning.
+  - **From the beginning**, after a second page that says what stays behind. Setup
+    stops the service, checks that no program from the data folder runs, and
+    prepares a new data folder with this `ck` and a first install record under the
+    old folder's future name, `cortexkit.before-<date>-<time>`. The record takes
+    over what setup owns outside the data folder: the service's start file, its
+    entries in the settings and the shell profile. Then the two folders change
+    names in one step (`RENAME_EXCHANGE`), and `ck setup` starts again from the new
+    one with the same arguments. Nothing is copied or deleted. If anything fails,
+    the folders change back and the service starts again. A run that is killed
+    leaves either the old installation, stopped, or a new one in which `ck setup`
+    and the install script work. A data folder that is a link or a mount point
+    stays, and so does one on a file system that can't exchange two names.
+  - Only a plain `ck setup` makes these offers, because only its plan gives a new
     vault every module's permissions, Model Runner's deployment key and the
     message bus's keys, and only it has the recovery key's step. A run for
     single modules, `--choose` and `ck upgrade` point to `ck setup`. Without a
@@ -465,8 +477,10 @@ The command surface is:
   `--choose`) and `ck upgrade` need it open, so they look before they change
   anything. With a person at the terminal they ask for the password, up to three
   times, hand it to `ck auth unlock --password-stdin` and wait until the vault
-  isn't locked any more. Without a person they stop with a sentence that names
-  `ck auth unlock`, and have changed nothing; a stream ends with the error code
+  isn't locked any more. A plain `ck setup` asks how to go on after each wrong
+  password, so it doesn't count them for a vault that holds something. Without a
+  person they stop with a sentence that names `ck auth unlock` and, for a
+  forgotten password, `ck setup`, and have changed nothing; a stream ends with the error code
   `vault_locked`. A dry run, `ck setup --uninstall`, `ck upgrade --check` and
   `ck upgrade --undo` work with a locked vault. For a forgotten password the
   rules above hold here, too. This vault runs, so setup stops it for the
@@ -942,7 +956,7 @@ refresh; `ck setup` is the explicit reconciliation path in that case.
 ## Update checks
 
 Only a user-invoked `ck` process may use or refresh the 24-hour update metadata
-cache. The daemon never checks for updates or contacts release infrastructure.
+cache. The daemon runs its own check every ten minutes and installs nothing.
 
 Bare `ck` starts cache refresh asynchronously and has a hard 800 ms refresh
 budget. On cache expiry, timeout, offline release infrastructure, or rate
@@ -1198,6 +1212,9 @@ Connect API-key authentication, one identity for every binary in an archive,
 and `notarytool submit --wait`. It hard-fails if only an Apple Development
 identity is available. Staple-pending is the documented degradation; ad-hoc
 development identities never enter the release path.
+
+A release tag builds nothing. It publishes the files of an earlier candidate run, so the
+published files are the ones that were tested. See [`core-release.md`](core-release.md).
 
 ## Verification requirements
 

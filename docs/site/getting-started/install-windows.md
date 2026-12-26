@@ -8,7 +8,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 ## Requirements
 
 - Windows on x64 or arm64.
-- PowerShell. Both Windows PowerShell, which comes with Windows, and PowerShell 7 work.
+- PowerShell. The installer works in both Windows PowerShell, which comes with Windows, and PowerShell 7. Your Fonsos' commands need PowerShell 7. If it's missing, setup offers to install it.
 - You don't need administrator rights. Everything installs into your own account.
 
 ## Install
@@ -25,16 +25,16 @@ The script:
 2. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 3. Places `ck.exe` at `%LOCALAPPDATA%\cortexkit\cmd\ck.exe`.
 4. Adds that folder to your user `PATH`.
-5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, and shows its plan. On a fresh install, it asks a few more questions, such as whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains them.
 6. Checks that a new terminal finds this `ck.exe` before any other `ck` on your `PATH`.
 
-When it finishes, open a new PowerShell or terminal window so the new `PATH` applies.
+When it finishes, `ck` works at once in the PowerShell window in which you ran the command. Close other terminal windows and open them again, so that the new `PATH` applies there.
 
 If the install stops, it prints one line starting with `refusal:` that says why. For example, `refusal: cli-shadowed` means another `ck` comes first on your `PATH`; the message names it. If that entry is in the system `PATH`, an administrator may need to change it. If setup itself didn't finish, run `ck setup` again.
 
 ## Check the install
 
-In a new window, run:
+Run:
 
 ```powershell
 ck --version
@@ -47,7 +47,7 @@ On Windows, CortexKit runs as the Task Scheduler task `\CortexKit\subc-daemon`. 
 
 Over SSH, and on Windows Server without a desktop, setup doesn't ask about the Alfonso app. On a computer with a desktop, `ck setup alfonso-desktop` installs it from there, too.
 
-Not every module runs on Windows yet. Setup leaves out Context and Memory Manager and Agent Coordination, and says so in its plan. It marks Model Catalog, AI Model Routing, and Model Runner as Windows previews.
+If a module has no version for your Windows yet, setup leaves it out and installs everything else. To see which ones and why, run `ck setup --dry-run --verbose`.
 
 When an action needs your approval, Windows asks you to verify it's you, with Windows Hello or your password. See [Approvals and prompts](../how-it-works/approvals.md).
 
@@ -60,4 +60,4 @@ ck setup --uninstall --dry-run
 ck setup --uninstall
 ```
 
-Uninstall removes the programs it placed, the `PATH` entry, and the scheduled task. It keeps your settings and every module's data, and lists what it kept. To remove those too, delete `%APPDATA%\cortexkit\` and `%LOCALAPPDATA%\cortexkit\` yourself.
+Uninstall removes the programs it placed, the Alfonso app that setup installed, the `PATH` entry, and the scheduled task. It keeps your settings and every module's data, and lists what it kept. To remove those too, delete `%APPDATA%\cortexkit\` and `%LOCALAPPDATA%\cortexkit\` yourself. That deletes your chats and your vault, too, with every key and sign-in in it.

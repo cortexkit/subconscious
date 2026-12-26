@@ -315,8 +315,9 @@ service then recognises CortexKit's own modules, also those that already run.
 `ck upgrade` upgrades the daemon first, then modules, then `ck` itself. For
 each target it verifies the archive's SHA-256, keeps a rollback copy, places
 the new binary, restarts the target, and checks that it came back healthy at
-the new version. If that check fails, it offers to roll back to the copy it
-kept.
+the new version. If that check fails, the update stops. An app's update and the
+full-screen `ck` can put the kept copy back; a plain `ck upgrade` leaves the new
+version in place unless `CK_UPGRADE_ROLLBACK=accept` is set.
 
 - The daemon restarts through the service manager, with a 30-second drain.
   Windows and macOS wait for the old daemon PID (checked against the daemon
@@ -407,8 +408,8 @@ If a `ck-bus` binary that the installer does not own occupies its managed
 binary directory, both `ck setup` and `ck upgrade` refuse before making changes.
 Move the file aside before rerunning either command.
 
-The daemon never checks for updates itself. Bare `ck` refreshes a 24-hour
-update cache in the background and never waits on the network for more than a
+The daemon checks every ten minutes and installs nothing. Bare `ck` refreshes a
+24-hour update cache in the background and never waits on the network for more than a
 moment.
 
 Only one of `ck setup`, `ck upgrade`, `ck setup --uninstall`, and bootstrap changes an

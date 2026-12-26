@@ -819,9 +819,6 @@ fn rejection(error: ErrorBody) -> String {
                 "refused without asking: too many Verify it's you requests are waiting"
             }
             Some("module_limit") => "refused without asking: too many pending operator requests",
-            Some("provider_stuck") => {
-                "couldn't show the Verify it's you prompt: an earlier one is stuck"
-            }
             other => other
                 .and_then(subc_control::operator_prompt::refusal_sentence)
                 .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL),

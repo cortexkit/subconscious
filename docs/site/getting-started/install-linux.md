@@ -38,7 +38,7 @@ The script:
 3. Downloads the `ck` archive for your system and checks its SHA-256 against that list. A mismatch stops the install.
 4. Places `ck` at `~/.local/share/cortexkit/cmd/ck`. If you set `XDG_DATA_HOME`, it uses `$XDG_DATA_HOME/cortexkit/cmd/ck` instead.
 5. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.bashrc` for bash, `~/.zshrc` for zsh, `config.fish` for fish).
-6. Runs `ck setup` in your terminal. On a computer with a desktop, setup asks whether to install the Alfonso app, too. It shows its plan and, on a fresh install, asks whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains the choices.
+6. Runs `ck setup` in your terminal. On a computer with a desktop, setup asks whether to install the Alfonso app, too. Then it shows its plan. On a fresh install, it asks a few more questions, such as whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains them.
 
 When it finishes, the script prints how to load `ck` in the terminal you're using:
 
@@ -92,9 +92,9 @@ A few Linux kernels are built without this setting. Setup can't change anything 
 
 ### Limits for commands
 
-Code Tools limits what a command may do. On Linux it needs bubblewrap for that, a small program that many computers don't have. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.
+Agent Foundational Toolkit limits what a command may do. On Linux it needs bubblewrap for that, a small program that many computers don't have. Without it, a command that runs with limits can still use your SSH keys, and it can change CortexKit's own files.
 
-When Code Tools misses it, `ck setup` and `ck setup operator-prompt` offer to install it, with the same password as the rest of the page:
+When Agent Foundational Toolkit misses it, `ck setup` and `ck setup operator-prompt` offer to install it, with the same password as the rest of the page:
 
 | System | What Setup does |
 | --- | --- |
@@ -106,11 +106,13 @@ Systems made from one of these, such as Linux Mint or Rocky Linux, are treated t
 
 This can take a few minutes. If your system is installing updates at that moment, Setup waits up to three minutes for them. Once the packages are being unpacked, Setup doesn't stop halfway, not even when you press Ctrl-C. If an administrator already has another rule with that name, Setup leaves it as it is.
 
-Afterwards Setup asks Code Tools whether it really works, and tells you if it doesn't. If you remove CortexKit, bubblewrap and its rule stay, because other programs may use them.
+Afterwards Setup asks Agent Foundational Toolkit whether it really works, and tells you if it doesn't. If you remove CortexKit, bubblewrap and its rule stay, because other programs may use them.
 
 ### On a server, without a screen
 
 Without a desktop, the question appears in the terminal in which you typed the command, also over SSH:
+
+This example is from a computer with the safety level Locked, which also asks before a module restarts:
 
 ```text
 $ ck module restart aft
@@ -146,7 +148,7 @@ ck setup --key-path ~/ck-vault-key
 
 The file has to hold 64 hexadecimal characters, and only your account may read it. Keep a copy in a safe place: without the file, only your recovery key opens the vault.
 
-After every restart of the computer, and after your last logout unless you [keep CortexKit running](#keep-it-running-on-a-server), enter the password once:
+After every restart of the computer, enter the password once:
 
 ```sh
 ck auth unlock
@@ -190,4 +192,4 @@ ck setup --uninstall --dry-run
 ck setup --uninstall
 ```
 
-Uninstall removes the programs it placed, the `PATH` block, and the systemd service. It keeps your settings and every module's data, and lists what it kept. If your vault has a password, a later `ck setup` asks for it and opens the vault again. To remove those too, delete `~/.config/cortexkit/` and `~/.local/share/cortexkit/` yourself.
+Uninstall removes the programs it placed, the Alfonso app that setup installed, the `PATH` block, and the systemd service. It keeps your settings and every module's data, and lists what it kept. If your vault has a password, a later `ck setup` asks for it and opens the vault again. To remove those too, delete `~/.config/cortexkit/`, `~/.local/share/cortexkit/` and `~/.local/state/cortexkit/` yourself. That deletes your chats and your vault, too, with every key and sign-in in it.

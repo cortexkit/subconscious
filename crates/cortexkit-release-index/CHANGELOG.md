@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- Released versions of Alfonso are accepted from 0.2.1 on, the first public one. 0.2.0 was the number of the test builds.
+
 ## 0.3.2
 
 - Released versions of Alfonso from 0.2.0 on are accepted, on every system. The new constant `RELEASE_FLOOR` holds that version for all of them, and `linux::LINUX_RELEASE_FLOOR` is the same value. Before, the Linux floor accepted no release at all.

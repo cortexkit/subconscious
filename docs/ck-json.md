@@ -703,7 +703,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
-| `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Code Tools finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
+| `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Agent Foundational Toolkit finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
 | `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
@@ -1073,7 +1073,7 @@ rows are locked. It does not indicate which rows are ticked.
 
 Adding a removed part back installs and starts it again.
 
-**The last part, `operator_prompt`** (Linux only). When CortexKit can't ask "Verify
+**The last part, `operator_prompt`** (Linux, and on Windows for PowerShell 7, as described at the end). When CortexKit can't ask "Verify
 it's you" yet, `plan` ends with a row whose `component` is `operator_prompt`, with
 the action `configure`. It isn't a module: `module_id` is null and nothing is
 downloaded. It comes last, after everything else is installed, and it never makes
@@ -1088,7 +1088,7 @@ states are the same, whatever is missing; only the texts differ. With more than 
 thing, `body` has a numbered heading as an entry of its own before each thing's text.
 
 It also installs the packages that a module's own doctor asks for with a
-`setup_step`. The only one now that installs something is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
+`setup_step`. On Linux, the only one that installs something is `aft.bubblewrap`: bubblewrap, on Ubuntu, Debian,
 Fedora, Red Hat and systems made from them. The commands are `ck`'s own; the module
 names only the id, and an unknown id changes nothing. When the module itself is still
 to be installed, the row is there if the step may be needed, and ends as `done` when it
@@ -1133,6 +1133,22 @@ The [sample](../vectors/ck-setup-stream-v1/README.md) is
 A run that installs only Alfonso has this part when the setting is 0. A run for one module, `--choose`, `--uninstall` and `--dry-run` don't have this part.
 In a terminal, `sudo` asks instead. `ck setup --yes` neither asks nor does it; it
 says how to do it later.
+
+**PowerShell 7 on Windows** (since `ck` 0.25.42). Windows' sandbox can't start the
+PowerShell that comes with Windows. When Agent Foundational Toolkit finds neither PowerShell 7 nor Git
+Bash, its doctor asks for the step `aft.powershell`, and setup installs PowerShell 7 with
+winget. The component, the action, the question's kind, `headings` and the states are
+those from above. Without winget, setup offers nothing, and the module's finding only
+informs. These things differ:
+
+- The row's `name` is "PowerShell 7", and not "Verify it's you".
+- There are no `prompt` and `prompt_end` lines: Windows asks nothing, and no
+  administrator is needed. After "Do it now", the state is `working` until winget has ended.
+- `limited` says that the download failed, that the disk is full, that it took more than
+  15 minutes and setup ended it, or that another reason is in the log. It is also
+  `limited` when winget succeeded and the module's doctor still has the finding. There is
+  never a `reason` or a `command`.
+- The samples are `operator-prompt-powershell.jsonl`, `-not-now.jsonl` and `-limited.jsonl`.
 
 The v1 error codes are `bad_args`, `ckni`, `setup_running` (another installer
 holds the install lock; retry), `plan_changed` (the installation changed while
@@ -1195,10 +1211,13 @@ doesn't have the command.
 start (mode operator_prompt), plan, question, part, prompt, prompt_end, part, summary, end
 ```
 
+On Windows, `prompt` and `prompt_end` are missing.
+
 - `plan` has only the row `operator_prompt`. It covers everything that is missing, as at the
   end of a setup: the question whether it's you, the Linux setting and the packages.
 - When nothing is missing, the row's action is `keep`. No question follows, and the part
-  is `done` with a sentence. macOS and Windows always answer like this.
+  is `done` with a sentence. macOS always answers like this, and Windows unless
+  PowerShell 7 is missing.
 - `question`, `part` and `prompt` are those of the part in a setup, with the same texts.
 - The part's state says what came of it. `exit_code` is 0 for every one of them, also for
   `limited`. Another exit code comes with an `error` line, or with 130 after `stop`.
@@ -1616,7 +1635,8 @@ the member is `null`. Each entry is
 | `operator_prompt` | true | "Verify it's you" can't be asked, or only at this computer's own screen. |
 | `operator_prompt` | false | It can't be asked because the account has no password, or because polkit isn't there. |
 | `operator_prompt` | true | Programs may look into each other: commands get no saved keys, and Alfonso's window stays empty where it is installed. |
-| `operator_prompt` | true | Code Tools misses bubblewrap, and setup can install it on this system. |
+| `operator_prompt` | true | Agent Foundational Toolkit misses bubblewrap, and setup can install it on this system. |
+| `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, Fonsos can't run commands there. |
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
 | `synapse` | true | Local AI Engine runs and has none of its search models. |

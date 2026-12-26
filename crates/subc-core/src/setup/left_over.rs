@@ -35,6 +35,8 @@ pub enum LeftOver {
     },
     /// A program is missing that keeps commands within their limits.
     Limits,
+    /// Windows has no shell that keeps commands within their limits.
+    PowerShell,
     SafetyLevel,
     RecoveryKey(RecoveryKey),
     /// Local AI Engine runs and has none of its search models.
@@ -67,7 +69,9 @@ impl LeftOver {
         match self {
             Self::CutOff => Component::Core.label(),
             Self::NoVault | Self::VaultLocked => Component::Claustrum.label(),
-            Self::Confirm(_) | Self::Protection { .. } | Self::Limits => OPERATOR_PROMPT,
+            Self::Confirm(_) | Self::Protection { .. } | Self::Limits | Self::PowerShell => {
+                OPERATOR_PROMPT
+            }
             Self::SafetyLevel => "safety_level",
             Self::RecoveryKey(_) => "recovery_key",
             Self::SearchModels => Component::Synapse.label(),
@@ -82,6 +86,7 @@ impl LeftOver {
             Self::Protection { app: true } => "Alfonso and saved keys",
             Self::Protection { app: false } => "Saved keys",
             Self::Limits => LIMITS,
+            Self::PowerShell => "PowerShell 7",
             Self::SafetyLevel => "Safety level",
             Self::RecoveryKey(_) => "Recovery key",
             Self::SearchModels => part_plain_name(Component::Synapse),
@@ -106,6 +111,7 @@ impl LeftOver {
             Self::Confirm(_) => "CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here.",
             Self::Protection { app } => return sentence(without_protection(*app)),
             Self::Limits => return sentence(WITHOUT_LIMITS),
+            Self::PowerShell => "Fonsos can't run commands on this computer.",
             Self::SafetyLevel => "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.",
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",
             Self::RecoveryKey(RecoveryKey::Conflict) => "Your computers keep different recovery keys.",
@@ -256,6 +262,7 @@ mod tests {
             LeftOver::Protection { app: true },
             LeftOver::Protection { app: false },
             LeftOver::Limits,
+            LeftOver::PowerShell,
             LeftOver::SafetyLevel,
             LeftOver::RecoveryKey(RecoveryKey::Nowhere),
             LeftOver::RecoveryKey(RecoveryKey::Elsewhere("ab".repeat(16))),

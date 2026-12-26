@@ -3,6 +3,12 @@
   "compatibility_date": "2026-12-05",
   "workers_dev": false,
   "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "docs.cortexkit.io/*",
+      "zone_name": "cortexkit.io"
+    }
+  ],
   "assets": {
     "directory": "./out",
     "not_found_handling": "404-page"

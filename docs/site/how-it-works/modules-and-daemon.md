@@ -40,7 +40,7 @@ A module is a separate program that provides one part of CortexKit. A few exampl
 - [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp) lets MCP clients, such as coding agents, use the tools that modules offer.
 - [Approvals](https://docs.cortexkit.io/modules/cingulate) shows requests that need your decision.
 
-Every module has its own page under Modules in the sidebar. `ck setup` installs the modules you choose; the vault and the message bus are always installed.
+Every module has its own page under Modules in the sidebar. `ck setup` installs every available module, or only the ones you choose. The vault, the message bus, MCP Gateway and the program for your CortexKit account are always installed.
 
 Modules run as your user, with your permissions. Install only modules you would be willing to run yourself.
 
@@ -51,7 +51,7 @@ ck module list
 ck health
 ```
 
-`ck module list` shows each module with its state and health. `ck health` prints one line of health per module. A health of `unknown` means the module doesn't report its health, not that it is broken.
+`ck module list` shows each module with its state and health. `ck health` prints one line of health per module. A health of `unknown` means the module doesn't report its health, not that it is broken. If your vault is locked, a line above the list says so, because other modules wait for it.
 
 For one module in detail, use its id, for example:
 
@@ -61,7 +61,7 @@ ck module status claustrum
 
 ## Restarts and updates
 
-The service restarts a module on its own when the module crashes. If a module crashes too often in a short time, the service stops restarting it and leaves it down. Start it again with:
+The service restarts a module on its own when the module crashes. If a module crashes again after three restarts within ten minutes, the service waits ten minutes before it tries again. If the module keeps failing, the pauses get longer, up to one hour. To start it at once, run:
 
 ```sh
 ck module start <id>
@@ -79,6 +79,6 @@ A restart waits for calls already in progress to finish, then stops the module a
 
 Some settings changes also restart a module. See [Settings and how they are approved](./settings.md).
 
-When you update CortexKit with `ck upgrade`, the service is updated first, then each module, then `ck` itself. Each one is restarted and checked before the next. See [Updates](./updates.md).
+When you update CortexKit with `ck upgrade`, the service is updated first, then each module, then `ck` itself. The service and each module are checked before the next part. See [Updates](./updates.md).
 
 If the service itself stops, the next start cleans up any module it left running before it starts them again. If it doesn't answer, see [Troubleshooting](../troubleshooting/index.md).

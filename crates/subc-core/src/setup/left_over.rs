@@ -115,7 +115,7 @@ impl LeftOver {
             Self::SafetyLevel => "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.",
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",
             Self::RecoveryKey(RecoveryKey::Conflict) => "Your computers keep different recovery keys.",
-            Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when a computer is lost.",
+            Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.",
             Self::SearchModels => "Search works by exact words only, because the models that search by meaning aren't downloaded yet.",
         }
         .into()
@@ -289,6 +289,13 @@ mod tests {
             }
             assert_eq!(item.elsewhere().is_some(), !item.in_setup(), "{text}");
         }
+    }
+
+    /// The vault can't be opened on another computer from a backup.
+    #[test]
+    fn a_missing_recovery_key_promises_nothing_for_a_lost_computer() {
+        let text = LeftOver::RecoveryKey(RecoveryKey::Nowhere).problem();
+        assert_eq!(text, "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.");
     }
 
     #[test]

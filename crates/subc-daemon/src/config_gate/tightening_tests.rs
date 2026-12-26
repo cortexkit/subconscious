@@ -118,14 +118,14 @@ fn set(path: &str, value: u64) -> serde_json::Value {
     json!({"module_id":"a", "layer":"user", "path":path, "set":value})
 }
 
+/// The one plan for choosing `level`, with every value of it.
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn config_plan_level_all_tightening_with_written_defaults_needs_no_question() {
-    use subc_control::config::SafetyLevel;
-
-    let (rig, owner) = fixture();
+async fn level_plan(
+    owner: &Arc<RuntimeOwner>,
+    level: subc_control::config::SafetyLevel,
+) -> ConfigPlanView {
     let plans = owner
-        .prepare_level(SafetyLevel::Balanced, "linux".into(), true)
+        .prepare_level(level, "linux".into(), true)
         .await
         .unwrap();
     let batch = plans
@@ -147,6 +147,16 @@ async fn config_plan_level_all_tightening_with_written_defaults_needs_no_questio
         })
         .collect();
     let [plan]: [ConfigPlanView; 1] = owner.finish_level_plans(batch).unwrap().try_into().unwrap();
+    plan
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn config_plan_level_all_tightening_with_written_defaults_needs_no_question() {
+    use subc_control::config::SafetyLevel;
+
+    let (rig, owner) = fixture();
+    let plan = level_plan(&owner, SafetyLevel::Balanced).await;
     let fields = &plan.plan.changeset.fields;
     assert!(fields
         .iter()
@@ -157,6 +167,36 @@ async fn config_plan_level_all_tightening_with_written_defaults_needs_no_questio
     assert!(plan.tightening_only);
     owner.desktop_view_delivered(CLIENT, &plan).unwrap();
     let (reply, questions) = apply(&rig, owner, &plan, true, false).await;
+    assert_eq!(questions, 0);
+    assert_eq!(reply["op"], "config.apply", "{reply}");
+    let file = std::fs::read(rig.path.join("cortexkit/a.jsonc")).unwrap();
+    assert_eq!(
+        subc_config::parse_layer(&file).unwrap(),
+        json!({"limit":15,"unbounded":1,"confirm":true})
+    );
+}
+
+/// A level that already matches by its defaults: choosing it writes them down, and
+/// nobody is asked, because every value stays the approved one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn config_plan_level_all_that_only_writes_defaults_needs_no_question() {
+    use subc_control::config::SafetyLevel;
+
+    let (rig, owner) = fixture();
+    let generation = owner.history().unwrap().0.last().unwrap().id;
+    let matching = plan(&owner, generation, &[set("/limit", 15)]);
+    owner.desktop_view_delivered(CLIENT, &matching).unwrap();
+    let (reply, _) = apply(&rig, owner.clone(), &matching, true, false).await;
+    assert_eq!(reply["op"], "config.apply", "{reply}");
+    activate(&owner, owner.history().unwrap().0.last().unwrap().id);
+
+    let view = level_plan(&owner, SafetyLevel::Balanced).await;
+    let fields = &view.plan.changeset.fields;
+    assert!(!fields.is_empty() && fields.iter().all(|field| field.old == field.new));
+    assert!(view.tightening_only);
+    owner.desktop_view_delivered(CLIENT, &view).unwrap();
+    let (reply, questions) = apply(&rig, owner, &view, true, false).await;
     assert_eq!(questions, 0);
     assert_eq!(reply["op"], "config.apply", "{reply}");
     let file = std::fs::read(rig.path.join("cortexkit/a.jsonc")).unwrap();

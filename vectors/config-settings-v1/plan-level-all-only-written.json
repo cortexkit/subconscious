@@ -49,7 +49,7 @@
             "module_name": "sample-sync",
             "path": "/confirm",
             "title": "confirm",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Off",
@@ -57,7 +57,7 @@
             "module_name": "CortexKit service",
             "path": "/confirm_module_control",
             "title": "Ask before restarting or stopping modules",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Off",
@@ -65,7 +65,7 @@
             "module_name": "CortexKit service",
             "path": "/confirm_update_undo",
             "title": "Ask before undoing an update",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Ask",
@@ -73,7 +73,7 @@
             "module_name": "CortexKit service",
             "path": "/dangerous_from_terminal",
             "title": "Dangerous actions from the terminal",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Don't ask in the Alfonso app",
@@ -81,7 +81,7 @@
             "module_name": "CortexKit service",
             "path": "/routine_actions",
             "title": "Routine actions",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Allow one check for 15 minutes",
@@ -89,7 +89,7 @@
             "module_name": "CortexKit service",
             "path": "/screen_reader_actions",
             "title": "Screen-reader actions",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Ask when a change loosens a rule",
@@ -97,7 +97,7 @@
             "module_name": "CortexKit service",
             "path": "/settings_changes",
             "title": "Settings changes",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           }
         ],
         "level_written": "balanced",

@@ -19,7 +19,7 @@ The report has two parts. Under "things need attention", each line starting with
       Run: ck stack start
 ```
 
-Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes there are. `ck doctor --verbose` shows the notes.
+Under "Fine", it sums up what is working: whether the service is running, how many modules are running, and how many notes there are. It names those that say why something doesn't work as you may expect, for example a project's setting that isn't used. `ck doctor --verbose` shows all notes.
 
 Run the command it suggests, then run `ck doctor` again. For what each finding means and how `ck doctor` can fix some problems for you, see [What ck doctor findings mean](./doctor-findings.md).
 

@@ -77,7 +77,12 @@ pub(super) fn write_summary(
         if options.verbose
             || matches!(
                 note.id.as_str(),
-                "network.inspected" | "window.closed_low_space" | "window.low_space_blocked"
+                "network.inspected"
+                    | "window.closed_low_space"
+                    | "window.low_space_blocked"
+                    // Otherwise nobody learns why a project's setting does nothing.
+                    | "module.project_setting_unused"
+                    | "module.project_settings_unused_partial"
             )
         {
             write_finding(out, report, note, "  ", options.verbose)?;

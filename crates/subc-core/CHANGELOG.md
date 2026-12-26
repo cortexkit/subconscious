@@ -60,6 +60,7 @@
 - When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
 - `ck setup` offers a third way to keep your recovery key: "Save a protected file". It asks for a place for a new file, never replaces one, and you type a password for it twice. Before, setup only showed the 24 words.
 - The help of `ck setup` and the Linux page no longer explain how to keep the vault's key in a plain text file. `--key-path` still works if you have such a file.
+- `ck doctor` names a setting in a project's settings file that this computer doesn't use, and says why. It only counted it, and you had to know `--verbose`.
 
 ## 0.25.46
 

@@ -298,7 +298,7 @@ fn undescribed_stand_in() -> (Arc<Shared>, Arc<SubcConsumer>, mpsc::Receiver<Wri
 }
 
 /// Install a new connection the way a reconnect does, with a scripted wire.
-fn install_scripted_connection(shared: &Arc<Shared>) -> mpsc::Receiver<WriteCommand> {
+pub(super) fn install_scripted_connection(shared: &Arc<Shared>) -> mpsc::Receiver<WriteCommand> {
     let (client, _daemon) = tokio::io::duplex(1024);
     shared
         .install_reconnected(OpenedConnection {

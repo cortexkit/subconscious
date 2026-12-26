@@ -11,6 +11,7 @@
 - Add `ModuleHandle::config_edit_note` for Agent Foundational Toolkit: it tells the service which agent changed a settings file. A service that doesn't list `config.edit_note` gives `ScopeCallError::NotSupported`, and nothing is sent.
 - Export `ConfigPlanAuthor`, `ConfigAuthorRow` and `ConfigAuthorBy`, the types of the new members of `ConfigPlanView` that say who changed a plan's settings files.
 - When a module takes a question back, it can go away instead of staying on the screen. Register the handler with the new `on_request_cancellable`, whose token is cancelled when the module takes its question back or the route ends. For handlers registered as before, only the late answer is dropped.
+- An answer to a module's question is never sent over a new connection when the one that the question came on is lost. Before, in rare cases another module could get it as the answer to its own question.
 - A question that a module takes back at the moment its answer is ready always ends as cancelled. Before, the answer could still be sent.
 - A module with large requests needs less memory: a request's body is kept a second time only if it is binary.
 - The documentation of `close_route` says when it closes more than one route: with a `ReverseRequestRegistry` that no call has carried.

@@ -267,3 +267,38 @@ async fn a_question_withdrawn_after_its_handler_finished_gets_the_cancellation()
     assert_eq!(answered.body, b"answer");
     shared.close_sync("test complete");
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_never_moves_to_the_connection_that_replaced_its_own() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let (_, handle) = open_answered_with(
+        &shared,
+        &consumer,
+        &mut receiver,
+        call_options(&answering(b"answer")),
+        41,
+        "the route is opened",
+    )
+    .await;
+    let reconnecting = Arc::clone(&shared);
+    let (tell, replaced) = tokio::sync::oneshot::channel();
+    test_hook::set(test_hook::Step::RouteChecked, move || {
+        let wire = target_pin_tests::install_scripted_connection(&reconnecting);
+        assert!(tell.send(wire).is_ok());
+    });
+    let question = br#"{"method":"elicitation/create"}"#.to_vec();
+    assert!(dispatch_frame(&shared, 1, reverse_request_frame(handle, 900, question)).await);
+
+    let mut new_wire = replaced.await.unwrap();
+    // The old writer ends when the last sender is gone, so nothing is still on its way then.
+    let mut old_wire = Vec::new();
+    while let Some(command) = receiver.recv().await {
+        old_wire.push(command.frame.body);
+    }
+    assert!(
+        new_wire.try_recv().is_err(),
+        "the new connection got an answer to a question of the old one"
+    );
+    assert_eq!(old_wire, [b"answer".to_vec()]);
+    shared.close_sync("test complete");
+}

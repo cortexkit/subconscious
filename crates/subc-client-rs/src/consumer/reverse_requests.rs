@@ -3,6 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use subc_protocol::{ErrorBody, Flags, Frame, FrameType, Priority};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -77,6 +78,17 @@ pub(super) fn withdraw_reverse_request(handle: RouteHandle, corr: u64) {
     }
 }
 
+/// The writer of the connection that a question came on, while its route is open.
+/// One lock covers both, or a reconnect in between would put the answer on the new
+/// connection, where the same channel can belong to another module.
+fn answer_writer(shared: &Shared, handle: RouteHandle) -> Option<mpsc::Sender<WriteCommand>> {
+    let inner = shared.lock_inner();
+    if inner.route_epochs.get(&handle.channel) != Some(&handle) {
+        return None;
+    }
+    inner.writer.clone()
+}
+
 pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handle: RouteHandle) {
     let corr = frame.header.corr;
     let method = serde_json::from_slice::<serde_json::Value>(&frame.body)
@@ -91,7 +103,6 @@ pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handl
     let question = method_family
         .as_deref()
         .and_then(|family| open_question(handle, family, corr));
-    let generation = handle.connection_token();
     let shared = Arc::clone(shared);
 
     tokio::spawn(async move {
@@ -127,9 +138,11 @@ pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handl
                 refusal(REVERSE_REQUEST_UNHANDLED, message)
             };
 
-        if shared.ingress_handle(generation, handle.channel, handle.epoch) != Some(handle) {
+        let Some(writer) = answer_writer(&shared, handle) else {
             return;
-        }
+        };
+        #[cfg(test)]
+        test_hook::run(test_hook::Step::RouteChecked);
         let reply = match Frame::build_with_version(
             frame.header.ver,
             frame_type,
@@ -142,15 +155,12 @@ pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handl
             Ok(reply) => reply,
             Err(_) => return,
         };
-        let writer = shared.lock_inner().writer.clone();
-        if let Some(writer) = writer {
-            let _ = writer
-                .send(WriteCommand {
-                    frame: reply,
-                    pending: None,
-                })
-                .await;
-        }
+        let _ = writer
+            .send(WriteCommand {
+                frame: reply,
+                pending: None,
+            })
+            .await;
     });
 }
 
@@ -184,6 +194,8 @@ pub(super) mod test_hook {
     pub(in crate::consumer) enum Step {
         /// The handler's answer is there, but the question still counts as open.
         Answered,
+        /// The route was found open, but the answer isn't sent yet.
+        RouteChecked,
     }
 
     type Hook = (Step, Box<dyn FnOnce()>);

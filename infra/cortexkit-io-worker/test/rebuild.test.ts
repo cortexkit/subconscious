@@ -589,6 +589,16 @@ describe("rebuild", () => {
       }
     });
 
+    it("is listed alone when its release also has the app for a first installation", async () => {
+      const fixture = release();
+      fixture.zips = [...fixture.zips, ...targets.map((target) => `alfonso-setup-${target}.zip`)];
+      const { doc, refusals } = await rebuildFixtures([fixture], { components });
+      expect(refusals).toEqual([]);
+      for (const target of targets) {
+        expect(Object.keys(doc.components[app].assets[target]), target).toEqual([app]);
+      }
+    });
+
     it.each(targets)("is refused as a whole when the %s archive has no main program", async (target) => {
       const { doc, refusals } = await rebuildFixtures([release(target)], { components });
       expect(doc.components[app]).toBeUndefined();

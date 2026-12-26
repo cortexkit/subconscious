@@ -358,6 +358,9 @@ async function buildEntry(
 
   const zipAssets = (release.assets ?? []).flatMap((asset) => {
     const parsed = parseZipName(asset.name);
+    // Alfonso's release also has "Alfonso Setup", which a person downloads for a first
+    // installation. `ck` installs only the app itself, so the list doesn't name the other.
+    if (parsed && spec.id === "alfonso-desktop" && parsed.binary !== spec.id) return [];
     return parsed ? [{ asset, parsed, sidecar: assetsByName.get(`${asset.name}.sha256`) }] : [];
   });
   // Sidecars are small and independent. Six matches the runtime's documented

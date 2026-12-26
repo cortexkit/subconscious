@@ -3,11 +3,11 @@
 ## 0.1.32
 
 - No change in behaviour: its dependencies are newer.
+- On Windows, the program protects its threads from other programs of the same account, as
+  the CortexKit service does.
 
 ## 0.1.31
 
-- On Windows, the program protects its threads from other programs of the same account, as
-  the CortexKit service does.
 - After a power cut, health says "The message server checks its messages after an
   unexpected stop. This can take a few minutes." while the server does that, instead of
   counting it as failed. This needs `ck-nats-engine` 0.1.9.

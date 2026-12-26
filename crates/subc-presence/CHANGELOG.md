@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.2.14
+## 0.2.15
 
 - Linux: a wrong password is no longer reported as a "No". If polkit doesn't say that the person closed the question, the outcome is `ProviderErrorWithReason` with the new reason `NOT_AUTHENTICATED` (`not_authenticated`). A question that ends like that within 1.2 seconds is still asked once more.
+
+## 0.2.14
+
 - Windows: the CortexKit service could end by itself at the second or a later "Verify it's you". It asked Windows each time anew whether Windows Hello is set up, and Windows could take the library for that out of the program between two questions.
 
 ## 0.2.13

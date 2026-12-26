@@ -98,13 +98,11 @@ fn project_file(apply_plan: &Value, module: &str, project: &str) -> Option<Strin
         .map(|file| &file["target"])
         .find(|target| target["module"] == module && target["project_id"] == project)
         .and_then(|target| {
-            let root = std::path::Path::new(target["root"].as_str()?);
-            Some(
-                root.join(target["relative_path"].as_str()?)
-                    .display()
-                    .to_string(),
-            )
+            let root = std::path::PathBuf::from(target["root"].as_str()?);
+            let relative = target["relative_path"].as_str()?;
+            Some(relative.split('/').fold(root, |path, part| path.join(part)))
         })
+        .map(|path| path.display().to_string())
 }
 
 fn shown(value: &RecordedValue) -> String {
@@ -132,9 +130,13 @@ mod tests {
     fn a_plan_for_a_projects_file_is_said_in_words() {
         let reply = recorded("project-plan-capture.json");
         let digest = reply["view"]["digest"].as_str().unwrap().to_owned();
+        let file = std::path::Path::new("/home/example/repos/project")
+            .join(".cortexkit")
+            .join("a.jsonc");
+        let file = file.display();
         assert_eq!(
             text(&reply).unwrap(),
-            format!("Your approval would change this:\n  a, /home/example/repos/project/.cortexkit/a.jsonc\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n")
+            format!("Your approval would change this:\n  a, {file}\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n")
         );
     }
 

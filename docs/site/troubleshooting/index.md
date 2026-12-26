@@ -97,7 +97,7 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
-**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
 **Removing a computer that you lost or sold.** Alfonso can't do this yet. Use a terminal on another computer of your account:
 
@@ -108,9 +108,15 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 Its Fonsos come over with `ck agents take <name>`.
 
+**Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
+
+**Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
+
 **Another place for your data or settings folder.** `ck setup` takes over `XDG_DATA_HOME` and `XDG_CONFIG_HOME` from its terminal, also for the CortexKit service. A CortexKit that was installed without them stays in its usual folders. So set them before you install, and don't change them later. If your whole Linux session has `XDG_CONFIG_HOME`, for example from `~/.config/environment.d/`, set it for SSH sessions, too.
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+
+**Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. The Fonso hears that the command was cut off. If it doesn't run the command again by itself, ask it to.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 

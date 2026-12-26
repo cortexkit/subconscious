@@ -31,6 +31,10 @@
 - An older folder that somebody left commented out in the service's file on macOS no longer counts. The backup before an update could look for the data there, and the update could move the service to that folder. When the file has two folders for the same variable and it isn't certain which one the service uses, `ck` says so and changes nothing.
 - `ck module logs -f` shows the first lines after a restart also when the new log file begins like the old one and is already as long. When the log was rotated more than once between two looks, it shows the files in between, too.
 
+## 0.25.44
+
+- On a Mac, Alfonso can set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages again. It said "Can't be set up".
+
 ## 0.25.43
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. Every attempt ended with "The proposed changes don't match your edits."

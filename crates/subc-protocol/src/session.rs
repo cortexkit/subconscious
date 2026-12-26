@@ -654,6 +654,9 @@ pub const RESTART_SELF_REASON_MAX_BYTES: usize = 64;
 /// The module would declare other settings now than it did at its start.
 pub const RESTART_SELF_DECLARATION_CHANGED: &str = "declaration_changed";
 
+/// A person granted the module a permission that only a new process can use.
+pub const RESTART_SELF_OS_PERMISSION_GRANTED: &str = "os_permission_granted";
+
 /// The refusal code for a registered module that may not ask right now. The
 /// error's `detail.reason` is `candidate`, `draining` or `stopping`.
 pub const RESTART_SELF_REFUSED: &str = "restart_self_refused";
@@ -667,7 +670,7 @@ pub struct ModuleRestartSelf {
     op: ModuleRestartSelfOp,
     /// Why, in the module's own words. An open string of at most
     /// [`RESTART_SELF_REASON_MAX_BYTES`] bytes, such as
-    /// [`RESTART_SELF_DECLARATION_CHANGED`].
+    /// [`RESTART_SELF_DECLARATION_CHANGED`] or [`RESTART_SELF_OS_PERMISSION_GRANTED`].
     pub reason: String,
 }
 
@@ -1453,13 +1456,23 @@ mod tests {
 
     #[test]
     fn restart_self_names_a_reason_and_never_a_module() {
-        let wire = r#"{"op":"module.restart_self","reason":"declaration_changed"}"#;
-        let request = ModuleRestartSelf::new(RESTART_SELF_DECLARATION_CHANGED);
-        assert_eq!(serde_json::to_string(&request).unwrap(), wire);
-        assert_eq!(
-            serde_json::from_str::<ModuleRestartSelf>(wire).unwrap(),
-            request
-        );
+        for (reason, wire) in [
+            (
+                RESTART_SELF_DECLARATION_CHANGED,
+                r#"{"op":"module.restart_self","reason":"declaration_changed"}"#,
+            ),
+            (
+                RESTART_SELF_OS_PERMISSION_GRANTED,
+                r#"{"op":"module.restart_self","reason":"os_permission_granted"}"#,
+            ),
+        ] {
+            let request = ModuleRestartSelf::new(reason);
+            assert_eq!(serde_json::to_string(&request).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<ModuleRestartSelf>(wire).unwrap(),
+                request
+            );
+        }
         for refused in [
             r#"{"op":"module.restart_self"}"#,
             r#"{"op":"module.restart_self","reason":"x","module_id":"other"}"#,

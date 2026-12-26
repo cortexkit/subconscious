@@ -2,6 +2,7 @@
 
 ## 0.75.6
 
+- A module can ask for a restart after a person grants a permission that only a new process can use. These requests allow three restarts in ten minutes, separate from the limit for other reasons. One restart can serve both and counts toward both limits.
 - An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
 - Reading the activity history holds up new entries for less time, because a query opens only the files that it needs instead of all of them.

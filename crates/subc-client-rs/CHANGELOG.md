@@ -2,6 +2,7 @@
 
 ## 0.52.33
 
+- Use `RESTART_SELF_OS_PERMISSION_GRANTED` to ask for a new process after a person grants an OS permission.
 - A module whose request for its settings gets no answer in time asks again, after 5 seconds at first and after a minute at most, until the service answers. Before, a module that started while the computer was busy could wait for its first settings until somebody changed one. Modules that call `refresh_config` for this themselves can keep it; it does no harm.
 - Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
 - Many small messages cost less processor time: a connection reads those that arrive together at once, not each in two or three parts.

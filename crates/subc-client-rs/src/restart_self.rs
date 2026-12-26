@@ -2,7 +2,9 @@
 
 use std::{fmt, sync::Arc};
 
-pub use subc_protocol::session::RESTART_SELF_DECLARATION_CHANGED;
+pub use subc_protocol::session::{
+    RESTART_SELF_DECLARATION_CHANGED, RESTART_SELF_OS_PERMISSION_GRANTED,
+};
 use subc_protocol::{
     session::{ModuleRestartSelf, ModuleRestartSelfReply, MODULE_RESTART_SELF_OP},
     ErrorBody, Frame, FrameType,

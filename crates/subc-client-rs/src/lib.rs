@@ -125,7 +125,9 @@ use std::{
 pub use async_trait::async_trait;
 pub use subc_control::{CatalogEntry, CatalogState, ConsumerIdentity};
 mod restart_self;
-pub use restart_self::{RestartSelfError, RESTART_SELF_DECLARATION_CHANGED};
+pub use restart_self::{
+    RestartSelfError, RESTART_SELF_DECLARATION_CHANGED, RESTART_SELF_OS_PERMISSION_GRANTED,
+};
 mod scope_served_by;
 pub use scope_served_by::{ScopeServedByAnswer, ScopeServedByReply};
 pub mod registration;
@@ -991,17 +993,20 @@ impl ModuleHandle {
         trust_keys::get(self, refresh).await
     }
 
-    /// Ask the daemon for one planned restart of this module, because what it
-    /// declared at its start no longer fits: a person installed an add-on, and
-    /// the module now has settings for it. The reason for that is
-    /// [`RESTART_SELF_DECLARATION_CHANGED`]; others are free text of at most 64
-    /// bytes. The restart's record keeps it as the module's own words.
+    /// Ask the daemon for one planned restart of this module. Use
+    /// [`RESTART_SELF_DECLARATION_CHANGED`] for new settings, or
+    /// [`RESTART_SELF_OS_PERMISSION_GRANTED`] when only a new process can use
+    /// a permission a person granted. Reasons are open strings of at most 64
+    /// bytes. The restart's record keeps the latest reason.
     ///
     /// `true` means that the restart is scheduled. The module goes on working
     /// and must not exit by itself: the daemon drains and restarts it when
-    /// nothing stands in the way, at most once in ten minutes. A later request
-    /// waits, and several become one. `false` means that the daemon is too old
-    /// to do this. Nothing was sent then, and the module goes on as before.
+    /// nothing stands in the way. Permission requests allow three restarts in
+    /// ten minutes, apart from the one allowed for other reasons. Several
+    /// waiting requests become one restart that counts toward each limit they
+    /// use. Older daemons that support the operation accept the permission reason
+    /// but apply the old limit of one restart in ten minutes for all reasons.
+    /// `false` means that the daemon doesn't support the operation. Nothing was sent.
     ///
     /// Don't use this to get rid of a fault. Exit instead, so that the daemon
     /// counts it.

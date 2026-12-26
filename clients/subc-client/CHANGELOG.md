@@ -2,6 +2,7 @@
 
 ## 0.31.0
 
+- `restartSelf` now lists `os_permission_granted` as a reason to ask for a new process after a person grants an OS permission.
 - A module whose request for its settings gets no answer in time asks again,
   after 5 seconds at first and after a minute at most, until the service
   answers. Before, a module that started while the computer was busy could wait

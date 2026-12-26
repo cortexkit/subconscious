@@ -3773,7 +3773,7 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
-| `module.restart_self` | Request | Ask for one planned restart of the calling module, because what it declared at its start has changed (below). |
+| `module.restart_self` | Request | Ask for one planned restart of the calling module, for new settings or a newly granted OS permission (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
@@ -3797,10 +3797,11 @@ add-on package, the module sends
 `{"op":"module.restart_self","reason":"declaration_changed"}` and gets
 `{"op":"module.restart_self","state":"scheduled"}` at once. The daemon takes the
 module from the connection, so the request names none. `reason` is an open
-string of at most 64 bytes; `declaration_changed` is the only defined value. The
-old process's terminal record (`ck module status`, `supervisor.terminals`) keeps
-it as the module's own words. How a module uses this, and when it shouldn't, is
-in [`module-surface.md`](module-surface.md#a-restart-the-module-asks-for).
+string of at most 64 bytes. Use `os_permission_granted` when a person granted an
+OS permission that only a new process can use. The old process's terminal
+record (`ck module status`, `supervisor.terminals`) keeps the latest request's
+reason. See the [module's duties](module-surface.md#a-restart-the-module-asks-for)
+when using the operation.
 
 The restart is the one that `supervisor.restart` does, with the same drain and
 the same `restart` reason on the routes, but it leaves the crash budget as it
@@ -3812,12 +3813,23 @@ over.
 The daemon waits with the restart while an update by `ck upgrade` or `ck setup`
 runs, a restart of the daemon is announced, a rescan, an approval or a person's
 command holds the supervisor, the module itself starts, drains or swaps, or an
-exclusive module isn't ready yet. It also waits until ten minutes have passed
-since the last restart or swap that this operation caused for the module.
-Several waiting requests become one, and any newer process of the module fulfils
-them, no matter who restarted it. A stop or disable forgets them. An in-place
-upgrade of the daemon restarts a module with a waiting request instead of
-carrying it over, and the ten minutes then start afresh.
+exclusive module isn't ready yet. A module can have up to three self-requested
+restarts or swaps for `os_permission_granted` in ten minutes. The separate
+limit for `declaration_changed` and other reason strings is one in ten minutes.
+A failed swap also counts. The ten minutes run from the end of each restart or
+swap.
+
+Several requests waiting when the daemon starts the restart become one. It
+counts once for each limit those requests use, even though the terminal record
+shows only the latest reason. If either limit is reached, the restart waits
+until both allow it; the reply is still `scheduled`. Any newer process fulfils
+older requests, no matter who restarted the module. A stop or disable forgets
+waiting requests. An in-place upgrade of the daemon restarts a module with a
+waiting request instead of carrying it over. The limits then start afresh.
+
+An older daemon that supports `module.restart_self` accepts
+`os_permission_granted` as free text and replies `scheduled` if it can accept
+the request. Its original limit of one restart in ten minutes covers all reasons.
 
 | Refusal | Cause |
 | --- | --- |

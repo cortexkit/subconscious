@@ -2468,18 +2468,19 @@ async function withDrainPeer(
   }
 }
 
-for (const [name, answer, expected] of [
-  ["true once the restart is scheduled", { op: "module.restart_self", state: "scheduled" }, true],
-  ["true for a state from a newer service", { op: "module.restart_self", state: "later" }, true],
-  ["the service's code when it refuses", { code: "restart_self_refused", message: "no" }, "restart_self_refused"],
+for (const [name, reason, answer, expected] of [
+  ["true once the restart is scheduled", "declaration_changed", { op: "module.restart_self", state: "scheduled" }, true],
+  ["true for a scheduled permission restart", "os_permission_granted", { op: "module.restart_self", state: "scheduled" }, true],
+  ["true for a state from a newer service", "declaration_changed", { op: "module.restart_self", state: "later" }, true],
+  ["the service's code when it refuses", "declaration_changed", { code: "restart_self_refused", message: "no" }, "restart_self_refused"],
 ] as const) {
   test(`restartSelf returns ${name}`, async () => {
     await withDrainPeer(() => undefined, async (provider, socket, reader) => {
       const deadline = Date.now() + 1_000;
-      const asked = provider.restartSelf("declaration_changed").catch((error: SubcProviderError) => error.code);
+      const asked = provider.restartSelf(reason).catch((error: SubcProviderError) => error.code);
       const request = await readFrame(reader, deadline);
       expect(request.header.channel).toBe(0);
-      expect(parseJson(request.body)).toEqual({ op: "module.restart_self", reason: "declaration_changed" });
+      expect(parseJson(request.body)).toEqual({ op: "module.restart_self", reason });
       await writeFrame(socket, buildFrame(
         "code" in answer ? FrameType.Error : FrameType.Response, CONTROL_FLAGS, 0, 0, request.header.corr, encodeJson(answer),
       ), deadline);

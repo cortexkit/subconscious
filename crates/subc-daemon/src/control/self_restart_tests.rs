@@ -13,6 +13,9 @@ use crate::{
 use cortexkit_test_support::ScratchDir;
 use serde_json::{json, Value};
 use subc_control::{ModuleProtocol, TerminalDisposition};
+use subc_protocol::session::{
+    RESTART_SELF_DECLARATION_CHANGED, RESTART_SELF_OS_PERMISSION_GRANTED,
+};
 
 const ID: &str = "asks-itself";
 const MINUTE: Duration = Duration::from_secs(60);
@@ -319,6 +322,56 @@ async fn the_ten_minutes_count_across_the_restart() {
 }
 
 #[tokio::test]
+async fn permission_restarts_have_three_places_in_their_own_rolling_window() {
+    let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    fixture.ask(RESTART_SELF_DECLARATION_CHANGED).await;
+    fixture.restarted(2).await;
+
+    for generation in 3..=5 {
+        fixture.ask(RESTART_SELF_OS_PERMISSION_GRANTED).await;
+        fixture.restarted(generation).await;
+        until("the request's end", || !fixture.waiting()).await;
+        if generation < 5 {
+            pass(2 * MINUTE).await;
+        }
+    }
+
+    fixture.ask(RESTART_SELF_OS_PERMISSION_GRANTED).await;
+    pass(5 * MINUTE).await;
+    fixture.still(5).await;
+    assert!(
+        fixture.waiting(),
+        "the fourth request was scheduled, not refused"
+    );
+    pass(MINUTE).await;
+    fixture.restarted(6).await;
+    until("the request's end", || !fixture.waiting()).await;
+}
+
+#[tokio::test]
+async fn a_shared_restart_waits_for_both_limits_and_records_the_latest_reason() {
+    let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
+    fixture.ask(RESTART_SELF_DECLARATION_CHANGED).await;
+    fixture.restarted(2).await;
+
+    fixture.ask(RESTART_SELF_DECLARATION_CHANGED).await;
+    fixture.ask(RESTART_SELF_OS_PERMISSION_GRANTED).await;
+    pass(9 * MINUTE).await;
+    fixture.still(2).await;
+    assert!(fixture.waiting());
+    pass(MINUTE).await;
+    fixture.restarted(3).await;
+    until("the requests' end", || !fixture.waiting()).await;
+    let detail = fixture.last_exit().disposition_detail.unwrap();
+    assert!(
+        detail.contains(r#"the module asked for this restart: "os_permission_granted""#),
+        "{detail}"
+    );
+    assert!(!detail.contains("declaration_changed"), "{detail}");
+    fixture.still(3).await;
+}
+
+#[tokio::test]
 async fn an_operators_restart_fulfils_a_waiting_request() {
     let mut fixture = Fixture::new(ModuleOverlap::Exclusive).await;
     fixture.ask("declaration_changed").await;
@@ -405,7 +458,9 @@ async fn a_failed_swap_keeps_the_old_process_and_counts_for_the_ten_minutes() {
     until("the request's end", || !fixture.waiting()).await;
     fixture.still(1).await;
     assert_eq!(fixture.module.status().unwrap().pid, pid);
-    let due = fixture.module.self_restart().due().unwrap();
+    fixture.ask("declaration_changed").await;
+    let slot = fixture.module.self_restart();
+    let due = slot.due(&slot.current().unwrap()).unwrap();
     assert!(due > Instant::now() + 9 * MINUTE);
 }
 

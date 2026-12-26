@@ -1095,17 +1095,27 @@ if handle.restart_self(RESTART_SELF_DECLARATION_CHANGED).await? {
 }
 ```
 
-TypeScript: `await provider.restartSelf("declaration_changed")`. The daemon
-decides when, at most once in ten minutes for each module, and restarts it as a
-person's `ck module restart` would. A module with `overlap: "safe"` is swapped
-instead, so its callers see no gap. Don't exit yourself after asking: an exit
-that the daemon didn't ask for counts as a crash. A `false` means that the
-daemon is too old for this. The module then goes on, and its new settings show
-after its next start.
+TypeScript: `await provider.restartSelf("declaration_changed")`.
 
-Ask only when a declaration changed. To get rid of a fault, such as a leak or a
-broken state, exit instead: the daemon counts that and tells the person when it
-happens too often. A restart you ask for would hide it.
+Use `RESTART_SELF_OS_PERMISSION_GRANTED` in Rust or `"os_permission_granted"`
+in TypeScript when a person granted a permission that only a new process can
+use. On macOS, this can happen with Accessibility, Screen Recording, or Input
+Monitoring. Remember across the restart which permission you asked for. Don't
+ask again for the same permission unless its state has changed since that
+request. If the OS still denies the permission after the restart, tell the
+person.
+
+The daemon decides when and restarts the module as a person's `ck module restart`
+would. A module with `overlap: "safe"` is swapped instead, so its callers see no
+gap. Permission requests allow up to three restarts in ten minutes per module,
+apart from the one allowed for declaration changes and other reasons. An older
+daemon that supports the operation accepts the permission reason but allows only
+one restart in ten minutes for all reasons. A `false` from the client helper
+means the daemon doesn't support the operation at all.
+
+Don't exit after asking: an exit that the daemon didn't ask for counts as a
+crash. To get rid of a fault, such as a leak or a broken state, exit instead. The
+daemon counts it and tells the person when it happens too often.
 
 An in-place upgrade of the daemon restarts a module whose request still waits.
 The rules and refusals of the operation are in

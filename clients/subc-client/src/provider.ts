@@ -1146,23 +1146,25 @@ export class SubcProvider {
   }
 
   /**
-   * Ask the daemon for one planned restart of this module, because what it
-   * declared at its start no longer fits: a person installed an add-on, and the
-   * module now has settings for it. The reason for that is
-   * `declaration_changed`; others are free text of at most 64 bytes. The
-   * restart's record keeps it as the module's own words.
+   * Ask the daemon for one planned restart of this module. Use
+   * `declaration_changed` for new settings, or `os_permission_granted` when
+   * only a new process can use a permission a person granted. Reasons are open
+   * strings of at most 64 bytes. The restart's record keeps the latest reason.
    *
    * `true` means that the restart is scheduled. The module goes on working and
    * must not exit by itself: the daemon drains and restarts it when nothing
-   * stands in the way, at most once in ten minutes. A later request waits, and
-   * several become one. `false` means that the daemon is too old to do this.
-   * Nothing was sent then, and the module goes on as before. A refusal throws
+   * stands in the way. Permission requests allow three restarts in ten minutes,
+   * apart from the one allowed for other reasons. Several waiting requests
+   * become one restart that counts toward each limit they use. Older daemons
+   * that support the operation accept the permission reason but apply the old
+   * limit of one restart in ten minutes for all reasons. `false` means that the
+   * daemon doesn't support the operation. Nothing was sent. A refusal throws
    * with the daemon's code, such as `restart_self_refused`.
    *
    * Don't use this to get rid of a fault. Exit instead, so that the daemon
    * counts it.
    */
-  async restartSelf(reason: "declaration_changed" | (string & {})): Promise<boolean> {
+  async restartSelf(reason: "declaration_changed" | "os_permission_granted" | (string & {})): Promise<boolean> {
     this.checkControlSendAllowed();
     const op = "module.restart_self";
     if (!this.advertisesControlOp(op)) return false;

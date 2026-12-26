@@ -96,7 +96,7 @@ use subc_transport::{
 use tokio::{
     io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{broadcast, mpsc, watch, Mutex, Notify},
     task::JoinHandle,
     time,
 };
@@ -351,15 +351,18 @@ struct InputWaiter {
     /// The forward request's corr on the route, which the module sees too and
     /// may name in a reverse request's `in_reply_to`.
     corr: u64,
-    tx: mpsc::Sender<InputAsk>,
     /// Whether the call's request declared elicitation on a protocol version
     /// with `inputRequests` answers. Calls that did not are still listed, so
     /// a question without `in_reply_to` is never guessed onto the one eligible
     /// call when another call on the route may be the one asking.
     eligible: bool,
-    /// Set while a question for this call is outstanding: a call carries at
-    /// most one at a time.
-    asked: bool,
+    /// The question for this call that is outstanding: a call carries at most
+    /// one at a time. Empty again once it is answered or withdrawn.
+    asked: Option<PendingKey>,
+    /// That question, until the call takes it to the host.
+    ask: Option<InputAsk>,
+    /// Wakes the call when one of the two above has changed.
+    changed: Arc<Notify>,
 }
 
 #[derive(Debug)]
@@ -487,32 +490,19 @@ impl RelaySession {
         route: RouteHandle,
         corr: u64,
         eligible: bool,
-    ) -> (u64, mpsc::Receiver<InputAsk>) {
+    ) -> (u64, Arc<Notify>) {
         let id = self.next_input_waiter.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel(1);
+        let changed = Arc::new(Notify::new());
         self.lock_input_waiters().push(InputWaiter {
             id,
             route,
             corr,
-            tx,
             eligible,
-            asked: false,
+            asked: None,
+            ask: None,
+            changed: Arc::clone(&changed),
         });
-        (id, rx)
-    }
-
-    fn remove_input_waiter(&self, id: u64) {
-        self.lock_input_waiters().retain(|waiter| waiter.id != id);
-    }
-
-    fn clear_input_asked(&self, id: u64) {
-        if let Some(waiter) = self
-            .lock_input_waiters()
-            .iter_mut()
-            .find(|waiter| waiter.id == id)
-        {
-            waiter.asked = false;
-        }
+        (id, changed)
     }
 
     /// Hands a module question to the tools/call it belongs to. A reverse
@@ -573,16 +563,15 @@ impl RelaySession {
                 None,
             ));
         }
-        if waiter.asked {
+        if waiter.asked.is_some() {
             return Err(ErrorData::internal_error(
                 "the tool call already has a question waiting for the MCP host",
                 None,
             ));
         }
-        waiter.tx.try_send(ask).map_err(|_| {
-            ErrorData::internal_error("the tool call can no longer carry a question", None)
-        })?;
-        waiter.asked = true;
+        waiter.asked = Some(ask.pending_key);
+        waiter.ask = Some(ask);
+        waiter.changed.notify_one();
         Ok(())
     }
 

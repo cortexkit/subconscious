@@ -17,9 +17,11 @@
 use super::{conversation_routes::RouteUse, *};
 use tokio::sync::oneshot;
 
-/// Key under which a module's question appears in `inputRequests`. A held
-/// call carries one question at a time, so a fixed key is enough.
-pub(super) const MRTR_INPUT_KEY: &str = "elicitation";
+/// Key under which a call's first question appears in `inputRequests`. The
+/// later ones have their number behind it: a call carries one question at a
+/// time, but an answer can arrive after its question was withdrawn or expired,
+/// and must not be taken for the answer to the next one.
+const MRTR_INPUT_KEY: &str = "elicitation";
 
 /// The answer a module gets when the host never comes back with one before
 /// the relay TTL runs out: the same answer a person declining gives.
@@ -35,9 +37,12 @@ pub(super) struct InputWaiterGuard {
     session: Arc<RelaySession>,
     relay: Arc<ReverseRelay>,
     id: u64,
-    rx: mpsc::Receiver<InputAsk>,
-    /// The module question that went to the host and has not been answered.
-    outstanding: Option<PendingKey>,
+    changed: Arc<Notify>,
+    /// The module question that went to the host and has not been answered,
+    /// and its key in `inputRequests`.
+    outstanding: Option<(PendingKey, String)>,
+    /// How many questions of this call went to the host.
+    put_to_host: u64,
 }
 
 impl std::fmt::Debug for InputWaiterGuard {
@@ -57,40 +62,75 @@ impl InputWaiterGuard {
         corr: u64,
         eligible: bool,
     ) -> Self {
-        let (id, rx) = session.register_input_waiter(route, corr, eligible);
+        let (id, changed) = session.register_input_waiter(route, corr, eligible);
         Self {
             session,
             relay,
             id,
-            rx,
+            changed,
             outstanding: None,
+            put_to_host: 0,
         }
     }
 }
 
 impl Drop for InputWaiterGuard {
     fn drop(&mut self) {
-        self.session.remove_input_waiter(self.id);
-        self.rx.close();
-        let mut stranded = Vec::new();
-        while let Ok(ask) = self.rx.try_recv() {
-            stranded.push(ask.pending_key);
-        }
-        stranded.extend(self.outstanding.take());
-        if stranded.is_empty() {
+        let Some(stranded) = self.session.remove_input_waiter(self.id) else {
             return;
-        }
+        };
         let relay = Arc::clone(&self.relay);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                for key in stranded {
-                    relay
-                        .settle_with_error(key, ErrorData::internal_error(CALL_ENDED, None))
-                        .await;
-                }
+                relay
+                    .settle_with_error(stranded, ErrorData::internal_error(CALL_ENDED, None))
+                    .await;
             });
         }
     }
+}
+
+impl RelaySession {
+    /// Takes a call off the list. Returns its question if one is outstanding.
+    fn remove_input_waiter(&self, id: u64) -> Option<PendingKey> {
+        let mut waiters = self.lock_input_waiters();
+        let index = waiters.iter().position(|waiter| waiter.id == id)?;
+        waiters.remove(index).asked
+    }
+
+    /// Opens the call that carries the question `key` to a further one, after
+    /// `key` was answered, expired or withdrawn. If the call hasn't taken it to
+    /// the host yet, it never does.
+    pub(super) fn close_input_ask(&self, key: PendingKey) {
+        if let Some(waiter) = self
+            .lock_input_waiters()
+            .iter_mut()
+            .find(|waiter| waiter.asked == Some(key))
+        {
+            waiter.asked = None;
+            waiter.ask = None;
+            waiter.changed.notify_one();
+        }
+    }
+
+    /// What has changed for the call `id`, whose question `outstanding` is with
+    /// the host.
+    fn input_change(&self, id: u64, outstanding: Option<PendingKey>) -> Option<InputChange> {
+        let mut waiters = self.lock_input_waiters();
+        let waiter = waiters.iter_mut().find(|waiter| waiter.id == id)?;
+        if outstanding.is_some() && waiter.asked != outstanding {
+            return Some(InputChange::Withdrawn);
+        }
+        let ask = waiter.ask.take()?;
+        Some(InputChange::Asked(Box::new(ask)))
+    }
+}
+
+/// What a module did about the questions of a held call.
+pub(super) enum InputChange {
+    Asked(Box<InputAsk>),
+    /// It took back the question that is with the host.
+    Withdrawn,
 }
 
 /// The question side of a held call: present only for a call from a host on
@@ -99,31 +139,56 @@ impl Drop for InputWaiterGuard {
 pub(super) struct HeldInput(Option<InputWaiterGuard>);
 
 impl HeldInput {
-    /// The next module question for this call. Never resolves for a call
-    /// that cannot carry questions, so waiting on it alongside the module's
-    /// frames changes nothing for older hosts.
-    pub(super) async fn next(&mut self) -> InputAsk {
-        if let Some(guard) = &mut self.0 {
-            if let Some(ask) = guard.rx.recv().await {
+    /// The next module question for this call, or the withdrawal of the one
+    /// that is with the host. Never resolves for a call that cannot carry
+    /// questions, so waiting on it alongside the module's frames changes
+    /// nothing for older hosts.
+    pub(super) async fn next(&mut self) -> InputChange {
+        let Some(guard) = &mut self.0 else {
+            return std::future::pending().await;
+        };
+        loop {
+            let outstanding = guard.outstanding.as_ref().map(|(key, _)| *key);
+            if let Some(change) = guard.session.input_change(guard.id, outstanding) {
+                if matches!(change, InputChange::Withdrawn) {
+                    guard.outstanding = None;
+                }
+                return change;
+            }
+            guard.changed.notified().await;
+        }
+    }
+
+    /// `next` for a call none of whose questions is with the host.
+    async fn next_ask(&mut self) -> Box<InputAsk> {
+        loop {
+            if let InputChange::Asked(ask) = self.next().await {
                 return ask;
             }
         }
-        std::future::pending().await
+    }
+
+    /// Whether `responses` answers the question that is with the host.
+    pub(super) fn is_answered_by(&self, responses: &InputResponses) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|guard| guard.outstanding.as_ref())
+            .is_some_and(|(_, name)| responses.contains_key(name))
     }
 
     /// Gives the module the host's answer to its outstanding question, or an
     /// Error frame when the host's follow-up carried none. The call is open
     /// to a further question before the answer goes out, because the module
     /// may ask again as soon as it has it.
-    pub(super) async fn deliver_answer(&mut self, answer: Option<&serde_json::Value>) {
+    pub(super) async fn deliver_answer(&mut self, responses: Option<&InputResponses>) {
         let Some(guard) = &mut self.0 else {
             return;
         };
-        let Some(key) = guard.outstanding.take() else {
+        let Some((key, name)) = guard.outstanding.take() else {
             return;
         };
-        guard.session.clear_input_asked(guard.id);
-        match answer {
+        guard.session.close_input_ask(key);
+        match responses.and_then(|responses| responses.get(&name)) {
             Some(answer) => guard.relay.settle_with_answer(key, answer).await,
             None => {
                 guard
@@ -131,9 +196,7 @@ impl HeldInput {
                     .settle_with_error(
                         key,
                         ErrorData::invalid_params(
-                            format!(
-                            "the MCP host's follow-up carried no inputResponses.{MRTR_INPUT_KEY}"
-                        ),
+                            format!("the MCP host's follow-up carried no inputResponses.{name}"),
                             None,
                         ),
                     )
@@ -142,17 +205,23 @@ impl HeldInput {
         }
     }
 
-    /// Records that `key`'s question went to the host. Returns the deadline
-    /// for the host's answer: the reverse-request relay's TTL from when the
-    /// module asked.
-    pub(super) fn mark_outstanding(&mut self, ask: &InputAsk) -> time::Instant {
-        match &mut self.0 {
-            Some(guard) => {
-                guard.outstanding = Some(ask.pending_key);
-                ask.asked_at + guard.relay.ttl
+    /// Records that `ask` goes to the host. Returns it as `inputRequests`, and
+    /// the deadline for the host's answer: the reverse-request relay's TTL from
+    /// when the module asked.
+    pub(super) fn put_to_host(&mut self, ask: InputAsk) -> (InputRequests, time::Instant) {
+        let mut name = MRTR_INPUT_KEY.to_owned();
+        let mut ttl = DEFAULT_REVERSE_RELAY_TTL;
+        if let Some(guard) = &mut self.0 {
+            guard.put_to_host += 1;
+            if guard.put_to_host > 1 {
+                name = format!("{MRTR_INPUT_KEY}-{}", guard.put_to_host);
             }
-            None => ask.asked_at + DEFAULT_REVERSE_RELAY_TTL,
+            guard.outstanding = Some((ask.pending_key, name.clone()));
+            ttl = guard.relay.ttl;
         }
+        let mut requests = InputRequests::new();
+        requests.insert(name, ask.request);
+        (requests, ask.asked_at + ttl)
     }
 
     /// The host never answered the outstanding question within the relay
@@ -162,10 +231,10 @@ impl HeldInput {
         let Some(guard) = &mut self.0 else {
             return;
         };
-        let Some(key) = guard.outstanding.take() else {
+        let Some((key, _)) = guard.outstanding.take() else {
             return;
         };
-        guard.session.clear_input_asked(guard.id);
+        guard.session.close_input_ask(key);
         guard
             .relay
             .settle_with_answer(key, &unanswered_elicitation())
@@ -266,7 +335,7 @@ pub(super) async fn next_held_event(
     tokio::select! {
         _ = cancelled => HeldCallEvent::Cancelled,
         frame = held.frames.next() => HeldCallEvent::Frame(frame),
-        ask = held.input.next() => HeldCallEvent::Input(Box::new(ask)),
+        ask = held.input.next_ask() => HeldCallEvent::Input(ask),
         _ = promote => HeldCallEvent::Promote,
     }
 }
@@ -311,7 +380,7 @@ impl HeldCalls {
         ask: InputAsk,
         subc: SubcClient,
     ) -> InputRequiredResult {
-        let deadline = held.input.mark_outstanding(&ask);
+        let (requests, deadline) = held.input.put_to_host(ask);
         let (resume, resumed) = oneshot::channel();
         let token = {
             let mut inner = self.lock();
@@ -330,8 +399,6 @@ impl HeldCalls {
             token.clone(),
             subc,
         ));
-        let mut requests = InputRequests::new();
-        requests.insert(MRTR_INPUT_KEY.to_owned(), ask.request);
         InputRequiredResult::new(Some(requests), Some(token))
     }
 
@@ -367,8 +434,7 @@ impl HeldCalls {
             || ErrorData::internal_error("the tool call ended while it waited for input", None);
         parked.resume.send(reply).map_err(|_| ended())?;
         let mut held = replied.await.map_err(|_| ended())?;
-        let answer = input_responses.and_then(|responses| responses.get(MRTR_INPUT_KEY));
-        held.input.deliver_answer(answer).await;
+        held.input.deliver_answer(input_responses).await;
         Ok(held)
     }
 

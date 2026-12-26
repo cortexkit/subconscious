@@ -240,6 +240,9 @@ impl ReverseRelay {
         let key = (handle.channel, handle.epoch, corr);
         let question = self.remove_pending_for_current_task(key).await;
         if let Some(entry) = question {
+            if let Some(session) = self.route_session(handle).await {
+                session.close_input_ask(key);
+            }
             self.withdraw_question(key, entry, "the module withdrew its question");
         }
     }

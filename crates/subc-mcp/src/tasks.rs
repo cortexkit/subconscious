@@ -27,7 +27,7 @@
 //! the session ends, every task's module call is cancelled, as an in-flight
 //! tools/call's is when its host goes away.
 
-use super::held_call::{HeldCall, MRTR_INPUT_KEY};
+use super::held_call::{HeldCall, InputChange};
 use super::*;
 use rmcp::model::{CreateTaskResult, DetailedTask, GetTaskResult, Task, TaskPayload};
 use rmcp::task_manager::current_timestamp;
@@ -246,9 +246,7 @@ impl Tasks {
             }
             let (state, input_deadline) = match ask {
                 Some(ask) => {
-                    let deadline = held.input.mark_outstanding(&ask);
-                    let mut requests = InputRequests::new();
-                    requests.insert(MRTR_INPUT_KEY.to_owned(), ask.request);
+                    let (requests, deadline) = held.input.put_to_host(ask);
                     (TaskState::InputRequired(requests), Some(deadline))
                 }
                 None => (TaskState::Working, None),
@@ -317,9 +315,10 @@ impl Tasks {
             .entries
             .get(task_id)
             .ok_or_else(|| self.missing(&inner, task_id))?;
-        if !matches!(entry.state, TaskState::InputRequired(_))
-            || !responses.contains_key(MRTR_INPUT_KEY)
-        {
+        let TaskState::InputRequired(requests) = &entry.state else {
+            return Ok(());
+        };
+        if !requests.keys().any(|name| responses.contains_key(name)) {
             return Ok(());
         }
         entry.answers.try_send(responses).map_err(|_| {
@@ -453,12 +452,10 @@ async fn drive_task(
                 return;
             }
             Some(responses) = answered.recv() => {
-                if input_deadline.is_some() {
-                    if let Some(answer) = responses.get(MRTR_INPUT_KEY) {
-                        held.input.deliver_answer(Some(answer)).await;
-                        input_deadline = None;
-                        tasks.set_state(&task_id, TaskState::Working);
-                    }
+                if held.input.is_answered_by(&responses) {
+                    held.input.deliver_answer(Some(&responses)).await;
+                    input_deadline = None;
+                    tasks.set_state(&task_id, TaskState::Working);
                 }
             }
             frame = held.frames.next() => {
@@ -475,11 +472,19 @@ async fn drive_task(
                 tasks.set_state(&task_id, state);
                 return;
             }
-            ask = held.input.next() => {
-                input_deadline = Some(held.input.mark_outstanding(&ask));
-                let mut requests = InputRequests::new();
-                requests.insert(MRTR_INPUT_KEY.to_owned(), ask.request);
-                tasks.set_state(&task_id, TaskState::InputRequired(requests));
+            change = held.input.next() => {
+                let state = match change {
+                    InputChange::Asked(ask) => {
+                        let (requests, deadline) = held.input.put_to_host(*ask);
+                        input_deadline = Some(deadline);
+                        TaskState::InputRequired(requests)
+                    }
+                    InputChange::Withdrawn => {
+                        input_deadline = None;
+                        TaskState::Working
+                    }
+                };
+                tasks.set_state(&task_id, state);
             }
             _ = unanswered => {
                 held.input.decline_outstanding().await;

@@ -626,6 +626,12 @@ impl ScriptedProvider {
         self.send_frame(data_request(route, corr, &body)).await;
     }
 
+    async fn withdraw_reverse_request(&self, route: WireRoute, corr: u64) {
+        let mut cancel = data_request(route, corr, b"");
+        cancel.header.ty = FrameType::Cancel;
+        self.send_frame(cancel).await;
+    }
+
     async fn send_route_response(&self, request: &Frame, body: Value) {
         self.send_route_answer(request, FrameType::Response, body)
             .await;

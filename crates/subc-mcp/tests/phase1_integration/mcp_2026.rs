@@ -927,6 +927,79 @@ async fn mcp_2026_module_question_goes_through_input_required_and_back() {
     harness.shutdown().await;
 }
 
+fn input_keys(task: &GetTaskResult) -> Vec<String> {
+    match &task.task.payload {
+        TaskPayload::InputRequired { input_requests } => input_requests.keys().cloned().collect(),
+        other => panic!("expected the module's question, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn mcp_2026_a_withdrawn_question_makes_room_for_the_next_one_of_its_task() {
+    let mut harness = start_2026_tasks(
+        "mcp-2026-task-withdrawal",
+        &[("SUBC_MCP_TASK_PROMOTION_DELAY_MS", "600000")],
+    )
+    .await;
+    let tool_name = harness.provider.exposed_tool_name();
+    let route = harness.provider.wait_bound().await;
+    let call = spawn_call_once(&harness, CallToolRequestParams::new(tool_name));
+    let forward = harness.provider.wait_route_request().await;
+    let question = form_elicitation_body("withdrawn", Some(forward.header.corr));
+    harness
+        .provider
+        .send_reverse_request(route, 971, question.clone())
+        .await;
+    let task_id = expect_task(call).await.task.task_id;
+    let withdrawn =
+        input_keys(&poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await);
+
+    harness.provider.withdraw_reverse_request(route, 971).await;
+    harness.provider.wait_reverse_error(971).await;
+    poll_task_until(&harness, &task_id, TaskStatus::Working).await;
+
+    // One that is withdrawn at once never gets to the host.
+    harness
+        .provider
+        .send_reverse_request(route, 972, question.clone())
+        .await;
+    harness.provider.withdraw_reverse_request(route, 972).await;
+    harness.provider.wait_reverse_error(972).await;
+    harness
+        .provider
+        .send_reverse_request(route, 973, question)
+        .await;
+    let asked = loop {
+        let task = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
+        // 972 may have been there for a moment.
+        sleep(Duration::from_millis(50)).await;
+        let again = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
+        if input_keys(&task) == input_keys(&again) {
+            break input_keys(&again);
+        }
+    };
+    assert_eq!(asked.len(), 1);
+    assert_ne!(asked, withdrawn);
+
+    let peer = harness.client.as_ref().unwrap().peer().clone();
+    for (key, approved) in [(&withdrawn[0], false), (&asked[0], true)] {
+        let answer = json!({ "action": "accept", "content": { "approved": approved } });
+        let responses = InputResponses::from([(key.clone(), answer)]);
+        peer.update_task(UpdateTaskParams::new(task_id.clone(), responses))
+            .await
+            .expect("tasks/update should be acknowledged");
+    }
+    let answer = harness.provider.wait_reverse_response(973).await;
+    assert_eq!(answer.pointer("/content/approved"), Some(&json!(true)));
+
+    harness
+        .provider
+        .send_route_response(&forward, text_result("done"))
+        .await;
+    poll_task_until(&harness, &task_id, TaskStatus::Completed).await;
+    harness.shutdown().await;
+}
+
 #[tokio::test]
 async fn mcp_2026_finished_task_is_reported_expired_after_its_ttl() {
     let mut harness = start_2026_tasks(

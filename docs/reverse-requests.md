@@ -133,6 +133,10 @@ repeated call. The module sees no difference.
   action.
 - One question per call at a time; a second while the first is outstanding
   is answered with an Error frame.
+- A question that the module withdraws (rule 9) makes room for its next one.
+  If the host has it already, it can't be taken back there; the host's answer
+  then goes nowhere. Each question of a call has its own key in
+  `inputRequests`, so a late answer is never taken for another question's.
 - A host that never comes back within the relay TTL
   (`SUBC_MCP_REVERSE_RELAY_TTL_MS`, 10 minutes by default) is treated as a
   decline: the module receives `{"action": "decline"}`.

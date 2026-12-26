@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.36"
+version = "0.5.37"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.31"
+version = "0.1.32"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-bus-testkit"
-version = "0.16.6"
+version = "0.16.7"
 dependencies = [
  "async-nats",
  "async-trait",

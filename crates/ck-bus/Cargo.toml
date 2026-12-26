@@ -66,7 +66,7 @@ cortexkit-windows-program-info = "0.1"
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.5"
 cortexkit-bus-nats = "0.5.11"
-cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.6" }
+cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.7" }
 syn = { version = "2", features = ["full", "visit"] }
 cortexkit-test-support = "0.1.3"
 tempfile = "3"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.32
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.1.31
 
 - After a power cut, health says "The message server checks its messages after an

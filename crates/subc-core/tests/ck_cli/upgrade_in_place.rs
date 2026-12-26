@@ -96,12 +96,19 @@ impl Service {
         self.json(index, &["--json", "daemon"])
     }
 
+    /// The checksum of the program that runs. A service that has just started
+    /// answers before it has read its own program, so this waits for the answer.
     fn running(&self, index: &SignedIndex) -> String {
-        let described = self.describe(index);
-        described["counters"]["daemon_identity"]["executable_sha256"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        let mut digest = String::new();
+        until("the service knows its own program", || {
+            let described = self.describe(index);
+            digest = described["counters"]["daemon_identity"]["executable_sha256"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            !digest.is_empty()
+        });
+        digest
     }
 
     fn until_runs(&self, index: &SignedIndex, program: &[u8]) {

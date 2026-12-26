@@ -14,37 +14,41 @@ struct Windows {
 }
 
 impl Windows {
-    /// The stand-in for winget notes its arguments and then does `winget`.
+    /// The stand-in for winget notes its arguments and then does `winget`. After it has
+    /// copied `works` to `%answer%`, the module misses nothing any more.
     fn new(name: &str, winget: &str) -> Self {
         let computer = Self {
             fixture: SetupFixture::installed(name),
             index: serve_signed_index(|base| setup_index(base, None)),
         };
         let folder = computer.folder();
-        let write = |name: &str, text: &str| {
-            let text = format!("@echo off\r\n{}\r\n", text.replace('\n', "\r\n"));
-            fs::write(folder.join(name), text).unwrap();
-        };
-        write(
-            "winget.cmd",
-            &format!("echo %*>>\"%~dp0arguments\"\n{winget}"),
+        // A batch file can't stand in for the module: its doctor's arguments come in
+        // quotes, and cmd.exe takes the outer ones away.
+        common::copy_executable(
+            Path::new(env!("CARGO_BIN_EXE_doctor-module-fixture")),
+            &folder.join("aft.exe"),
         );
-        let answer = |finding: &str| {
-            format!(r#"echo {{"schema":"ck.doctor-check/v1","findings":[{finding}]}}"#)
+        let answers = computer.fixture.data_home.join("doctor-fixture");
+        fs::create_dir_all(&answers).unwrap();
+        let answer = |findings: Value| {
+            json!({"schema": "ck.doctor-check/v1", "findings": findings}).to_string()
         };
-        let finding = r#"{"id":"sandbox.no_shell","severity":"error","summary":"No shell","evidence":[],"fix":{"class":"none","needs_stop":false},"setup_step":{"id":"aft.powershell"}}"#;
-        write(
-            "aft.cmd",
-            &format!(
-                "if exist \"%~dp0works\" goto works\n{}\nexit /b 0\n:works\n{}",
-                answer(finding),
-                answer("")
-            ),
+        let finding = json!({
+            "id": "sandbox.no_shell", "severity": "error", "summary": "No shell",
+            "evidence": [], "fix": {"class": "none", "needs_stop": false},
+            "setup_step": {"id": "aft.powershell"},
+        });
+        fs::write(answers.join("aft.answer"), answer(json!([finding]))).unwrap();
+        fs::write(folder.join("works"), answer(json!([]))).unwrap();
+        let script = format!(
+            "@echo off\necho %*>>\"%~dp0arguments\"\nset answer={}\n{winget}\n",
+            answers.join("aft.answer").display()
         );
+        fs::write(folder.join("winget.cmd"), script.replace('\n', "\r\n")).unwrap();
         let config = computer.fixture.config_home.join("cortexkit/subc.jsonc");
         let mut settings: Value =
             serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
-        settings["modules"]["aft"]["program"] = json!(folder.join("aft.cmd"));
+        settings["modules"]["aft"]["program"] = json!(folder.join("aft.exe"));
         fs::write(&config, settings.to_string()).unwrap();
         computer
     }
@@ -66,6 +70,7 @@ impl Windows {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut parts = Vec::new();
+        let mut log = PathBuf::new();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let line = line.unwrap();
             let event: Value = serde_json::from_str(&line).unwrap();
@@ -79,11 +84,14 @@ impl Windows {
                     let member = |name: &str| event[name].as_str().unwrap().to_owned();
                     parts.push((member("state"), member("text")));
                 }
+                "start" => log = event["log_path"].as_str().unwrap().into(),
                 "plan" => assert_eq!(event["parts"][0]["name"], "PowerShell 7"),
                 "prompt" | "prompt_end" | "error" => panic!("{line}"),
                 _ => {}
             }
         }
+        // Shown only when the test fails.
+        println!("{}", fs::read_to_string(&log).unwrap());
         assert_eq!(child.wait().unwrap().code(), Some(0));
         parts
     }
@@ -91,7 +99,10 @@ impl Windows {
 
 #[test]
 fn winget_gets_exactly_these_arguments() {
-    let computer = Windows::new("powershell-done", "echo.>\"%~dp0works\"\nexit /b 0");
+    let computer = Windows::new(
+        "powershell-done",
+        "copy /y \"%~dp0works\" \"%answer%\" >nul\nexit /b 0",
+    );
     let parts = computer.stream("60");
     assert_eq!(parts[0].0, "working");
     assert_eq!(

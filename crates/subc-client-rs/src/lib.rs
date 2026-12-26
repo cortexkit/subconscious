@@ -199,6 +199,11 @@ use tokio_util::{
 };
 
 const AUTH_DEADLINE: Duration = Duration::from_secs(2);
+/// For a module's own connection at its start. The service has just started the
+/// module and is there, but a slow computer that starts many modules at once can
+/// need more than two seconds to answer. A module that gives up counts as crashed,
+/// and after a few times the service stops starting it.
+const START_AUTH_DEADLINE: Duration = Duration::from_secs(20);
 const CATALOG_UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The service ends a question after at most 290 seconds. Waiting a little longer
 /// leaves time for the answer that nobody answered.
@@ -4234,7 +4239,7 @@ async fn connect_to_subc(
     } else {
         None
     } {
-        authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
+        authenticate_client(&mut stream, &conn, START_AUTH_DEADLINE)
             .await
             .map_err(|source| SubcModuleError::Auth {
                 path: connection_file_path.to_path_buf(),
@@ -4267,7 +4272,7 @@ async fn connect_to_subc(
     // the very next line reports as a typed Auth error. Swallowing it here would
     // hide nothing that stays hidden.
     let _ = stream.set_nodelay(true);
-    authenticate_client(&mut stream, &conn, AUTH_DEADLINE)
+    authenticate_client(&mut stream, &conn, START_AUTH_DEADLINE)
         .await
         .map_err(|source| SubcModuleError::Auth {
             path: connection_file_path.to_path_buf(),

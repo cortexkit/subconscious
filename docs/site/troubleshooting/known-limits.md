@@ -165,6 +165,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
+**An import from the Magic Context plugin that stops before the history came.** This happens to chats that began in OpenCode 1 and got new summaries in OpenCode 2. The import then says "Couldn't bring its Magic Context history." Your old chat stays as it was, and the memories and notes are here already. Leave the new Fonso as it is: after the next update of Context and Memory Manager and of Agent Coordination, *Try again* goes on where the import stopped.
+
 **A chat from OpenCode that wasn't started in the project's own folder.** CortexKit can only bring in a chat that was started in the main folder of its project. If you started it in a subfolder or in a separate Git worktree, leave it out for now: it can't start yet, and the import says "Couldn't start it." The same goes for a chat whose folder was renamed or moved since. That one works if you put the folder back under its old name first.
 
 **Chats that you began in OpenCode 1 after you had opened OpenCode 2 once.** They can't be brought in yet.

@@ -207,7 +207,8 @@ impl ReverseRelay {
     }
 
     /// Finds out whether the service still sends anything, after a request got
-    /// no answer in time or an open call heard nothing for long, and ends the connection if it doesn't.
+    /// no answer in time or an open call heard nothing for long. Ends the
+    /// connection if it doesn't.
     pub(super) fn probe(&self) {
         // The next request without an answer tries again, and so does
         // `watch_calls`.

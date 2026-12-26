@@ -1688,7 +1688,11 @@ impl SystemUpgradeBackend {
 
     fn publish_index_once(&mut self) -> Result<(), String> {
         if !self.index_published {
-            super::index_publication::publish(&mut self.inventory, self.assets.signed_index())?;
+            super::index_publication::publish_kept(
+                &mut self.inventory,
+                self.assets.signed_index(),
+                self.approval.kept_list.as_deref(),
+            )?;
             self.index_published = true;
         }
         Ok(())

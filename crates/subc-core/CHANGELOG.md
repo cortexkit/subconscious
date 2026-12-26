@@ -10,6 +10,7 @@
 - When an update goes back to the old version, a database that the backup didn't find is moved to the update's folder and kept. It was deleted, although the old version could have made it after the backup.
 - An old version of a part never starts on data that a newer one may have changed: not in the full-screen `ck`, not with `CK_UPGRADE_ROLLBACK=accept`, and not after `ck upgrade` was cut off. If the update has a copy of the data, that goes back first. If it has none, the new version stays, `ck` doesn't ask about going back, and it says why.
 - `ck upgrade` no longer waits forever for a new program that hangs at its first start. After 30 seconds the part goes back to its old version.
+- With settings protection on, an update keeps one copy of its release list instead of two.
 
 ## 0.25.44
 

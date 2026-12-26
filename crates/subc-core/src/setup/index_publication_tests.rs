@@ -12,7 +12,7 @@ fn key() -> SigningKey {
     SigningKey::from_bytes(&[0x42; 32])
 }
 
-fn isolated(test: &str, run: impl FnOnce()) {
+pub(in crate::setup) fn isolated(test: &str, run: impl FnOnce()) {
     if std::env::var_os(CHILD).is_some() {
         run();
         return;
@@ -38,7 +38,7 @@ fn isolated(test: &str, run: impl FnOnce()) {
     );
 }
 
-fn signed(time: u64, binaries: &[(&str, &[u8])]) -> SignedIndex {
+pub(in crate::setup) fn signed(time: u64, binaries: &[(&str, &[u8])]) -> SignedIndex {
     let assets: Map<_, _> = binaries
         .iter()
         .map(|(name, bytes)| {

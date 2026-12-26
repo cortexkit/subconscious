@@ -947,6 +947,8 @@ async fn setup_stream_full_install_answers_search_and_safety() {
     let model = "qwen3-embedding-0.6b";
     let devices = json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]});
     let mut daemon = ScriptedDaemon::start_sessions("setup-stream-install", vec![
+        // Whether the vault is open, before the step with the recovery key.
+        vec![health_ok("claustrum")],
         vec![
             setup_hub_call("callosum", "callosum.devices_read", json!({}), Ok(devices)),
             setup_hub_call("callosum", "callosum.hub_set", json!({"self":true,"only_if_lone":true}),
@@ -1204,8 +1206,9 @@ esac
     };
     let mut daemon = ScriptedDaemon::start_sessions(
         "setup-stream-secret",
-        // One before setup changes anything, then one per restart of the vault.
-        (0..=attempts + 1)
+        // One before setup changes anything and one before the step with the
+        // recovery key, then one per restart of the vault.
+        (0..=attempts + 2)
             .map(|_| vec![health_ok("claustrum")])
             .collect(),
     )

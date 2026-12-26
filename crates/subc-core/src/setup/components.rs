@@ -1108,7 +1108,7 @@ pub(super) fn digest_only_binary(binary: &str) -> bool {
 }
 
 pub(super) fn is_new_component_module(component: Component, binary: &str) -> bool {
-    component.plain_name().is_some() && module_program(component) == Some(binary)
+    component.is_installed_by_module_program() && module_program(component) == Some(binary)
 }
 
 fn extra_required_assets(component: Component, target: AlphaTarget) -> &'static [&'static str] {
@@ -4201,7 +4201,7 @@ mod tests {
             .0;
         for component in Component::ALL
             .into_iter()
-            .filter(|component| component.plain_name().is_some())
+            .filter(|component| component.is_installed_by_module_program())
         {
             let id = component.label();
             let row = format!("{{ id: \"{id}\", repository: \"cortexkit/{id}\",");

@@ -550,7 +550,7 @@ pub(super) fn ownership_outcomes(
                         .copied(),
                 )
                 .collect::<Vec<_>>();
-            let is_new = component.plain_name().is_some();
+            let by_program = component.is_installed_by_module_program();
             let any_owned = binaries
                 .iter()
                 .any(|binary| owned_program(&owned, binary).is_some());
@@ -562,12 +562,12 @@ pub(super) fn ownership_outcomes(
                     inventory,
                 ));
             }
-            if is_new && !any_owned {
+            if by_program && !any_owned {
                 left_alone.extend(paths.into_iter().map(|(_, path)| path));
             } else {
                 unowned.extend(paths.into_iter().map(|(_, path)| path));
             }
-            if is_new && owned_module_program(&owned, component).is_some() {
+            if by_program && owned_module_program(&owned, component).is_some() {
                 for binary in binaries
                     .iter()
                     .filter(|binary| !components::is_optional_companion(component, binary))
@@ -657,15 +657,15 @@ fn owned_module_program(owned: &[PathBuf], component: Component) -> Option<&Path
     owned_program(owned, components::module_program(component)?).filter(|path| path.is_file())
 }
 
-// The catalog, routing, browser and other selectable modules with plain names
-// count as installed when their owned module program is present. For the
-// remaining components, keep checking their whole program set.
+// Some components count as installed when their owned module program is present.
+// For the remaining ones, keep checking their whole program set.
 fn upgrade_components(inventory: &Inventory, owned: &[PathBuf]) -> Vec<Component> {
     installed_components(inventory)
         .into_iter()
-        .filter(|component| component.plain_name().is_none())
+        .filter(|component| !component.is_installed_by_module_program())
         .chain(Component::ALL.into_iter().filter(|&component| {
-            component.plain_name().is_some() && owned_module_program(owned, component).is_some()
+            component.is_installed_by_module_program()
+                && owned_module_program(owned, component).is_some()
         }))
         .collect()
 }

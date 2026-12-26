@@ -668,7 +668,14 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             ChangeAction::Snapshot { index, .. } => Some(index),
             _ => None,
         })
-        .expect("format change captured a store snapshot");
+        .unwrap_or_else(|| {
+            panic!(
+                "no copy of the store: {:#?}\n{}\n{}",
+                metadata.changes,
+                text(&upgrade.stdout),
+                text(&upgrade.stderr)
+            )
+        });
     let saved = directory
         .join("saved")
         .join(index.to_string())

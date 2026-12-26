@@ -1165,12 +1165,21 @@ impl OperatorConfirms {
             prompt_timeout: config.operator_timeout,
         });
         #[cfg(feature = "test-support")]
-        let provider = test_provider::select(
-            provider,
-            config.operator_script.as_deref(),
-            config.operator_events.as_deref(),
-            std::env::current_exe().ok().as_deref(),
-        );
+        let provider = {
+            let selected = test_provider::select(
+                Arc::clone(&provider),
+                config.operator_script.as_deref(),
+                config.operator_events.as_deref(),
+                std::env::current_exe().ok().as_deref(),
+            );
+            // A script answers also on a computer that couldn't ask a person.
+            if !Arc::ptr_eq(&provider, &selected) {
+                self.lock().readiness = Arc::new(crate::operator_prompt::Reader::reading(
+                    subc_control::operator_prompt::OperatorPrompt::ready,
+                ));
+            }
+            selected
+        };
         self.configure(
             provider,
             OperatorLimits {

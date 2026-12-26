@@ -726,7 +726,7 @@ impl DataHomePaths {
     fn new(caller: Option<&Path>, service: Option<&Path>, home: Option<&Path>) -> Self {
         let mut installed = Vec::new();
         let file = |home: &Path| run_dir(home).join(CONNECTION_FILE_NAME);
-        let usual = home.map(|home| home.join(".local/share"));
+        let usual = home.map(|home| home.join(".local").join("share"));
         for data_home in service.into_iter().chain(usual.as_deref()) {
             push_unique(&mut installed, file(data_home));
         }

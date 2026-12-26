@@ -37,7 +37,7 @@ function harness() {
     close() {}, bufferedBytes: () => 0, localPort: () => null,
   };
   Object.assign(internals, {
-    sock: socket, opts: { timeoutArbitrationGraceMs: 0 }, nextCorr: 1n,
+    sock: socket, opts: { now: Date.now, timeoutArbitrationGraceMs: 0 }, nextCorr: 1n,
     pending: new Map(), lateResponses: new Map(), routes: new Map(), liveRoutes: new Map(),
     routeModules: new Map(), routeEndReasons: new Map(), legacyChannelReasons: new Map(),
     connectionToken: newConnectionToken(), closedErr: null, generation: 1,

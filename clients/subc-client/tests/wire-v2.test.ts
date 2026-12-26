@@ -68,6 +68,7 @@ function clientHarness(channel = 7, epoch = 1): {
     opts: {
       targetKind: "management_surface",
       reconnectBackoff: { baseMs: 1, capMs: 1, maxAttempts: 1 },
+      now: Date.now,
       sleep: async () => undefined,
       timeoutArbitrationGraceMs: 0,
     },

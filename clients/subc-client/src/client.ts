@@ -1876,6 +1876,8 @@ export class SubcClient {
   ): Promise<Frame> {
     if (handle) this.assertLiveHandle(handle);
     if (this.closedErr) return Promise.reject(this.closedErr);
+    const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const deadline = this.opts.now() + ms;
     let corr: bigint;
     try {
       corr = this.allocateCorr();
@@ -1885,17 +1887,21 @@ export class SubcClient {
     const key = pendingKey(handle, corr);
     const channel = handle?.channel ?? 0;
     const epoch = handle?.epoch ?? 0;
-    const frame = buildFrame(
+    const encoded = encodeFrame(buildFrame(
       FrameType.Request,
       buildFlags(binary, priority, false, admission) | (subscription ? SUBSCRIPTION_FLAG : 0),
       channel,
       epoch,
       corr,
       body,
-    );
+    ));
+    // Copying a large body into its frame spends the request's time too.
+    const remaining = deadline - this.opts.now();
+    if (remaining < MIN_REQUEST_BUDGET_MS) {
+      return Promise.reject(new SubcError(this.timeoutMessage(channel, corr, ms), REQUEST_DEADLINE_MARKER));
+    }
 
     return new Promise<Frame>((resolve, reject) => {
-      const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
       const pending: Pending = {
         handle,
         resolve,
@@ -1907,11 +1913,11 @@ export class SubcClient {
         slot,
         subscription,
       };
-      if (!subscription) this.armRequestTimeout(key, pending, channel, corr, ms, sleepGraceMs);
+      if (!subscription) this.armRequestTimeout(key, pending, channel, corr, ms, remaining, sleepGraceMs);
       this.pending.set(key, pending);
       registered?.(key, pending, corr);
       if (slot && handle) { slot.inFlight = true; this.slots.set(key, { handle, slot }); }
-      const write = writeTrackedBorrowed(this.sock, encodeFrame(frame), Date.now() + ms);
+      const write = writeTrackedBorrowed(this.sock, encoded, Date.now() + remaining);
       if (slot && !write.queued) { this.slots.delete(key); slot.inFlight = false; slot.release(); }
       write.completed.catch((error) => {
         // Preserve the socket's public error shape. Slot ownership above uses
@@ -1930,9 +1936,10 @@ export class SubcClient {
     });
   }
 
-  private armRequestTimeout(key: string, pending: Pending, channel: number, corr: bigint, ms: number, sleepGraceMs: number): void {
+  /** The timer runs for `remaining`. The error names `ms`, the time that the caller gave. */
+  private armRequestTimeout(key: string, pending: Pending, channel: number, corr: bigint, ms: number, remaining: number, sleepGraceMs: number): void {
     pending.sleepGrace = { wallStartMs: Date.now(), awakeStartMs: performance.now(), ms: sleepGraceMs, used: false };
-    pending.timer = setTimeout(() => this.arbitrateTimeout(key, pending, channel, corr, ms), ms);
+    pending.timer = setTimeout(() => this.arbitrateTimeout(key, pending, channel, corr, ms), remaining);
   }
 
   /**
@@ -2041,6 +2048,8 @@ export class SubcClient {
       );
     }
 
+    const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const deadline = this.opts.now() + ms;
     let corr: bigint;
     try {
       corr = this.allocateCorr();
@@ -2048,14 +2057,20 @@ export class SubcClient {
       return Promise.reject(this.notSentCallError("request correlation allocator was exhausted", error));
     }
     const key = pendingKey(handle, corr);
-    const frame = buildFrame(
+    const encoded = encodeFrame(buildFrame(
       FrameType.Request,
       buildFlags(binary, priority, false, admission),
       handle.channel,
       handle.epoch,
       corr,
       body,
-    );
+    ));
+    // Copying a large body into its frame spends the call's time too.
+    const remaining = deadline - this.opts.now();
+    if (remaining < MIN_REQUEST_BUDGET_MS) {
+      return Promise.reject(this.notSentCallError("the call deadline passed before the request was sent",
+        new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER)));
+    }
     let handedToSocket = false;
 
     const classifyFailure = (error: Error): SubcCallError => {
@@ -2072,7 +2087,6 @@ export class SubcClient {
     };
 
     return new Promise<Frame>((resolve, reject) => {
-      const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
       const pending: Pending = {
         handle,
         resolve,
@@ -2082,10 +2096,10 @@ export class SubcClient {
         classifyFailure,
         slot,
       };
-      this.armRequestTimeout(key, pending, handle.channel, corr, ms, sleepGraceMs);
+      this.armRequestTimeout(key, pending, handle.channel, corr, ms, remaining, sleepGraceMs);
       this.pending.set(key, pending);
       if (slot) { slot.inFlight = true; this.slots.set(key, { handle, slot }); }
-      const write = writeTrackedBorrowed(this.sock, encodeFrame(frame), Date.now() + ms);
+      const write = writeTrackedBorrowed(this.sock, encoded, Date.now() + remaining);
       handedToSocket = write.queued;
       if (slot && !write.queued) { this.slots.delete(key); slot.inFlight = false; slot.release(); }
       write.completed.catch((error) => {

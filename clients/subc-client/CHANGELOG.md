@@ -31,6 +31,9 @@
   a call runs into its time limit.
 - A call whose time runs out while its content is being prepared is no longer
   sent. It ends with kind `not_sent` and can be repeated.
+- The same now holds for the last step before sending, which takes time when a
+  body is large. This also applies to `request`. Before, the call got that time
+  back and could still be carried out after its `timeoutMs`.
 - A cancelled request is answered at once, even while its route is still being set
   up or 64 other requests are running, and nothing of it stays in memory.
 - Routes that CortexKit has given up in the meantime no longer hold up new ones in

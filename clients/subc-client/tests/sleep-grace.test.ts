@@ -70,7 +70,7 @@ async function harness(options: Partial<ConnectOptions> = {}, negotiated = true)
     },
     async start(managed: boolean, options: RequestOptions = {}) {
       const promise = managed
-        ? internals.managedRequest(handle, {}, { timeoutMs: TIMEOUT_MS, ...options }) as Promise<unknown>
+        ? internals.managedRequest(handle, bytes({}), { timeoutMs: TIMEOUT_MS, ...options }) as Promise<unknown>
         : client.request(handle, {}, { timeoutMs: TIMEOUT_MS, ...options });
       let settled = false;
       const result = promise.then(

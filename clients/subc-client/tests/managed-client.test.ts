@@ -2238,6 +2238,42 @@ describe("tool provider calls", () => {
       }
     });
 
+    for (const managed of [true, false]) {
+      const what = managed ? "a managed call" : "a request";
+      test(`on ${route}, ${what} whose frame takes the rest of its time to copy isn't sent`, async () => {
+        const { connFile } = tempConnectionFile();
+        const stats = newStats();
+        const daemon = await startFakeDaemon({ stats, requestWindow });
+        writeConnectionFile(connFile, daemon.port);
+        const clock = { now: 0 };
+        const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: () => clock.now });
+        const body = encodeJson({ n: 1 });
+        const realSet = Uint8Array.prototype.set;
+        let copies = 0;
+        const copy = spyOn(Uint8Array.prototype, "set").mockImplementation(function (this: Uint8Array, source, offset) {
+          if (source === body) {
+            copies += 1;
+            clock.now += 1_000;
+          }
+          realSet.call(this, source, offset);
+        });
+        try {
+          const opts = { binary: true, timeoutMs: 1_000 };
+          const failure = await rejectionOf(managed
+            ? client.callBinary("m", body, opts)
+            : client.request(await client.routeOpen({ kind: "management_surface", module_id: "m" }, IDENTITY), body, opts));
+          expect(failure).toMatchObject(managed ? { kind: "not_sent", code: "request_deadline" } : { code: "request_deadline" });
+          expect(copies).toBe(1);
+          // This one follows on the same socket, and on a route with a window it needs the only slot.
+          await client.call("m", "mutate", { n: 2 });
+          expect(stats.dataBodies).toEqual([{ method: "mutate", params: { n: 2 } }]);
+        } finally {
+          copy.mockRestore();
+          client.close();
+        }
+      });
+    }
+
     test(`on ${route}, a resend uses the bytes of the first send`, async () => {
       const { connFile } = tempConnectionFile();
       const stats = newStats();

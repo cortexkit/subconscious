@@ -205,7 +205,9 @@ The last three are the activity feed's counterparts of `supervisor.spawn_subscri
   come back in `seq` order.
 - **Query pages.** The continuation `cursor` is the `seq` of the last entry returned,
   and the next page returns only entries with a lower `seq`. An append between pages
-  therefore never shifts or repeats a page.
+  therefore never shifts or repeats a page. If two incarnations gave out the same `seq`
+  (see "Storage"), a page never ends between those entries, and then holds a few more
+  than `limit`.
 - **`head`.** Every query reply carries `head`, a subscribe cursor
   `{daemon_incarnation, seq}` naming the current incarnation and the highest `seq` at
   the moment the scan pinned its files. The scan pins its files under the writer lock,
@@ -314,10 +316,13 @@ entry, the module counts as never started.
 
 A query reads the files newest first and stops when the page is full. It leaves out
 files that lie wholly at or above the cursor, and keeps no more than the page in
-memory. A filter with few matches still reads every file below the cursor. If the
+memory. The writer waits while a query opens its files, so it opens only those that can
+have a part in the reply. A filter with few matches still reads every file below the
+cursor. If the
 `seq` values don't rise throughout the history, a query reads and sorts all of it, so
 that the reply is still exact. That can happen after an older daemon version ran for a
 while: it can't read the last entries of a newer one and gives out their numbers again.
+The daemon logs a warning when it starts with such a history.
 
 ### Failure handling
 

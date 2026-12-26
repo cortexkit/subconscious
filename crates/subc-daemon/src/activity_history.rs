@@ -9,12 +9,15 @@ use std::ops::ControlFlow;
 pub(super) struct Sequence {
     /// Lowest and highest. `None` if the file holds no readable entry.
     range: Option<(u64, u64)>,
+    /// How many readable entries the file holds.
+    entries: u64,
     /// A later line doesn't have a higher `seq` than every line before it.
     disordered: bool,
 }
 
 impl Sequence {
     fn add(&mut self, seq: u64) {
+        self.entries += 1;
         self.range = Some(match self.range {
             None => (seq, seq),
             Some((low, high)) => {
@@ -143,6 +146,16 @@ impl History {
             .max()
     }
 
+    /// Whether the numbers rise throughout the files that are known.
+    pub(super) fn in_order(&self) -> bool {
+        in_order(
+            self.files
+                .iter()
+                .flatten()
+                .map(|known| Some(known.sequence)),
+        )
+    }
+
     /// The build in the module's last start entry, if that entry is still kept.
     /// Call `refresh` first.
     pub(super) fn last_build(&self, module: &str) -> Option<&serde_json::Value> {
@@ -170,44 +183,75 @@ impl History {
     }
 }
 
+/// One file as a query finds it.
+pub(super) struct KeptFile {
+    pub(super) generation: u8,
+    pub(super) len: u64,
+    /// `None` if the file isn't known at this length.
+    pub(super) sequence: Option<Sequence>,
+}
+
+/// The files that a query has to read, out of all `files`, the active one first.
+/// If the entries aren't known to be in order, that is every file.
+pub(super) fn needed(mut files: Vec<KeptFile>, request: &ActivityQueryRequest) -> Vec<KeptFile> {
+    if !in_order(files.iter().map(|file| file.sequence)) {
+        return files;
+    }
+    // Without a filter every entry below the cursor counts, so the files that
+    // fill the page are known before one of them is read.
+    let every_entry = request.agent.is_none()
+        && request.project.is_none()
+        && request.module.is_none()
+        && request.kind.is_none()
+        && request.since_ms.is_none()
+        && request.until_ms.is_none();
+    let mut found = 0;
+    files.retain(|file| {
+        let Some(sequence) = file.sequence else {
+            return false;
+        };
+        let Some((lowest, highest)) = sequence.range else {
+            return false;
+        };
+        if found >= u64::from(request.limit)
+            || request.cursor.is_some_and(|cursor| lowest >= cursor)
+        {
+            return false;
+        }
+        if every_entry && request.cursor.is_none_or(|cursor| highest < cursor) {
+            found += sequence.entries;
+        }
+        true
+    });
+    files
+}
+
 /// One file of a query. The writer may append to it or remove it meanwhile, so
 /// it stays open and is read only up to the length it had.
 pub(super) struct PinnedFile {
     pub(super) file: File,
-    pub(super) len: u64,
-    pub(super) sequence: Option<Sequence>,
+    pub(super) kept: KeptFile,
 }
 
-/// The newest `limit` entries that match, newest first. `files` starts with the
-/// active file.
+/// The newest `limit` entries that match, newest first, out of the files that
+/// `needed` left. `files` starts with the active file.
 pub(super) fn newest_matching(
     files: Vec<PinnedFile>,
     request: &ActivityQueryRequest,
     read_errors: &AtomicU64,
 ) -> io::Result<Vec<ActivityEntry>> {
     let limit = request.limit as usize;
-    if !in_order(&files) {
+    if !in_order(files.iter().map(|pinned| pinned.kept.sequence)) {
         return newest_of_all(files, request, read_errors);
     }
     let mut entries = Vec::new();
-    for PinnedFile {
-        file,
-        len,
-        sequence,
-    } in files
-    {
+    for PinnedFile { file, kept } in files {
         let missing = limit - entries.len();
         if missing == 0 {
             break;
         }
-        let Some((lowest, _)) = sequence.and_then(|sequence| sequence.range) else {
-            continue;
-        };
-        if request.cursor.is_some_and(|cursor| lowest >= cursor) {
-            continue;
-        }
         let mut page = VecDeque::new();
-        for_each_entry(file, len, read_errors, |entry| {
+        for_each_entry(file, kept.len, read_errors, |entry| {
             if request.cursor.is_some_and(|cursor| entry.seq >= cursor) {
                 return ControlFlow::Break(());
             }
@@ -228,10 +272,10 @@ pub(super) fn newest_matching(
 /// all files. That fails if an older service version couldn't read the last
 /// entries of a newer one and gave their numbers out again, or if somebody
 /// changed a file.
-fn in_order(files: &[PinnedFile]) -> bool {
+fn in_order(files: impl IntoIterator<Item = Option<Sequence>>) -> bool {
     let mut lowest_so_far = None;
-    files.iter().all(|file| {
-        let Some(sequence) = file.sequence.filter(|sequence| !sequence.disordered) else {
+    files.into_iter().all(|sequence| {
+        let Some(sequence) = sequence.filter(|sequence| !sequence.disordered) else {
             return false;
         };
         let Some((low, high)) = sequence.range else {
@@ -243,14 +287,17 @@ fn in_order(files: &[PinnedFile]) -> bool {
     })
 }
 
+/// The same out of files in any order, where two services may have given out one
+/// number. The next page starts below the last number of this one, so entries
+/// with that number stay together: the page then holds a few more than `limit`.
 fn newest_of_all(
     files: Vec<PinnedFile>,
     request: &ActivityQueryRequest,
     read_errors: &AtomicU64,
 ) -> io::Result<Vec<ActivityEntry>> {
     let mut entries = Vec::new();
-    for PinnedFile { file, len, .. } in files {
-        for_each_entry(file, len, read_errors, |entry| {
+    for PinnedFile { file, kept } in files {
+        for_each_entry(file, kept.len, read_errors, |entry| {
             if matches(request, &entry) {
                 entries.push(entry);
             }
@@ -258,7 +305,11 @@ fn newest_of_all(
         })?;
     }
     entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.seq));
-    entries.truncate(request.limit as usize);
+    let mut end = entries.len().min(request.limit as usize);
+    while end > 0 && end < entries.len() && entries[end].seq == entries[end - 1].seq {
+        end += 1;
+    }
+    entries.truncate(end);
     Ok(entries)
 }
 

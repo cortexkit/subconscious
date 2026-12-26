@@ -94,7 +94,7 @@ fn filters() -> Vec<ActivityQueryRequest> {
 }
 
 /// What a query has to answer: every entry of every file, filtered, sorted by
-/// `seq` and cut to the limit.
+/// `seq` and cut to the limit, but not between two entries with one number.
 fn expected(path: &Path, request: &ActivityQueryRequest) -> Vec<ActivityEntry> {
     let mut entries: Vec<ActivityEntry> = (0..=ActivityConfig::default().retention().keep)
         .filter_map(|generation| std::fs::read_to_string(generation_path(path, generation)).ok())
@@ -123,7 +123,15 @@ fn expected(path: &Path, request: &ActivityQueryRequest) -> Vec<ActivityEntry> {
         })
         .collect();
     entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.seq));
-    entries.truncate(request.limit as usize);
+    if let Some(last) = (request.limit as usize)
+        .checked_sub(1)
+        .and_then(|last| entries.get(last))
+        .map(|entry| entry.seq)
+    {
+        entries.retain(|entry| entry.seq >= last);
+    } else if request.limit == 0 {
+        entries.clear();
+    }
     entries
 }
 
@@ -328,6 +336,82 @@ async fn activity_page_reads_only_the_files_it_needs() {
     assert_eq!(page(Some(21), 3).await, (vec![20, 19, 18], 1));
     assert_eq!(page(Some(3), 100).await, (vec![2, 1], 1));
     assert_eq!(page(Some(1), 100).await, (vec![], 0));
+}
+
+/// The writer can't append while a query opens its files, so it opens only those
+/// that can have a part in the reply.
+#[tokio::test]
+async fn activity_query_opens_only_the_files_it_needs() {
+    let scratch = ScratchDir::new("activity-opened-files");
+    let path = scratch.path().join("activity.jsonl");
+    for generation in 0..5_u8 {
+        let first = 41 - 10 * u64::from(generation);
+        write_file(&path, generation, (first..first + 10).map(Some));
+    }
+    let ledger = ActivityLedger::open(path.clone(), "opened".into());
+    let opened = |request: &ActivityQueryRequest| -> Vec<u8> {
+        let guard = ledger.shared.lock().unwrap();
+        let read = guard.as_ref().unwrap().capture_read(request).unwrap();
+        read.files.iter().map(|file| file.kept.generation).collect()
+    };
+    let page = |cursor, limit| ActivityQueryRequest {
+        cursor,
+        ..query(limit)
+    };
+    assert_eq!(opened(&page(None, 0)), [0_u8; 0]);
+    assert_eq!(opened(&page(None, 1)), [0]);
+    assert_eq!(opened(&page(None, 10)), [0]);
+    assert_eq!(opened(&page(None, 11)), [0, 1]);
+    // How many entries of the file with the cursor lie below it isn't known.
+    assert_eq!(opened(&page(Some(35), 3)), [1, 2]);
+    assert_eq!(opened(&page(Some(21), 3)), [3]);
+    // A filter may match nothing in the newer files.
+    let filtered = ActivityQueryRequest {
+        module: Some("mail".into()),
+        ..page(Some(21), 3)
+    };
+    assert_eq!(opened(&filtered), [3, 4]);
+
+    // A file that changed behind the writer may hold any number.
+    write_file(&path, 4, [Some(99)]);
+    assert_eq!(opened(&page(None, 1)), [0, 1, 2, 3, 4]);
+}
+
+/// The next page starts below the last number of this one. A page that ended
+/// between two entries with one number would leave the second one out for good.
+#[tokio::test]
+async fn activity_page_never_ends_between_two_entries_with_one_number() {
+    let scratch = ScratchDir::new("activity-tied-page");
+    let path = scratch.path().join("activity.jsonl");
+    // An older service couldn't read number 10 and gave it out again.
+    let mut again = entry(10);
+    again.daemon_incarnation = "older version".into();
+    write_file(&path, 0, (9..=265).map(Some));
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text += &(serde_json::to_string(&again).unwrap() + "\n");
+    std::fs::write(&path, text).unwrap();
+
+    let ledger = ActivityLedger::open(path, "tied".into());
+    let first = ledger.query(query(256)).await.unwrap();
+    let tied: std::collections::BTreeSet<_> = first
+        .entries
+        .iter()
+        .filter(|entry| entry.seq == 10)
+        .map(|entry| entry.daemon_incarnation.as_str())
+        .collect();
+    assert_eq!(
+        tied,
+        std::collections::BTreeSet::from(["before", "older version"])
+    );
+    assert_eq!((first.entries.len(), first.cursor), (257, Some(10)));
+    let second = ledger
+        .query(ActivityQueryRequest {
+            cursor: first.cursor,
+            ..query(256)
+        })
+        .await
+        .unwrap();
+    assert_eq!(second.entries, [entry(9)]);
 }
 
 #[tokio::test]

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
+- Reading the activity history holds up new entries for less time, because a query opens only the files that it needs instead of all of them.
+
 ## 0.75.3
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. The first plan for a project named every setting of the module, with no old value, and Alfonso refused it because the person had changed only one. It now names what the change really changes.

@@ -427,7 +427,7 @@ async fn activity_query_capture_pins_head_and_lengths_without_holding_writer() {
         .unwrap()
         .as_ref()
         .unwrap()
-        .capture_read()
+        .capture_read(&query_request())
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), record(&ledger))
         .await
@@ -474,7 +474,7 @@ async fn activity_query_capture_retains_open_generations_after_pruning() {
         .unwrap()
         .as_ref()
         .unwrap()
-        .capture_read()
+        .capture_read(&query_request())
         .unwrap();
     ledger
         .configure(ActivityConfig {

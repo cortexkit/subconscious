@@ -273,7 +273,7 @@ impl ActivityLedger {
         tokio::task::spawn_blocking(move || {
             let pinned = {
                 let guard = shared.lock()?;
-                guard.as_ref().unwrap().capture_read()?
+                guard.as_ref().unwrap().capture_read(&request)?
             };
             pinned.read(request, &errors)
         })
@@ -404,6 +404,13 @@ impl Writer {
             let sink = open_sink(&path, config)?;
             let mut history = history::History::default();
             history.refresh(&path, config.retention().keep, read_errors)?;
+            if !history.in_order() {
+                tracing::warn!(
+                    path = %path.display(),
+                    "the numbers in the activity history don't rise throughout; \
+                     some may have been given out twice while an older version ran"
+                );
+            }
             let next_seq = history
                 .highest_seq()
                 .unwrap_or_default()
@@ -579,21 +586,28 @@ impl Writer {
         Ok(())
     }
 
-    fn capture_read(&self) -> Result<ActivityRead, &'static str> {
+    /// Pin what the query has to read. The writer waits meanwhile, so files that
+    /// can't have a part in the reply are not opened.
+    fn capture_read(&self, request: &ActivityQueryRequest) -> Result<ActivityRead, &'static str> {
         if self.sink.is_none() {
             return Err(ACTIVITY_UNAVAILABLE);
         }
-        let mut files = Vec::new();
+        let mut kept = Vec::new();
         for generation in 0..=self.config.retention().keep {
-            match File::open(generation_path(&self.path, generation)) {
-                Ok(file) => {
-                    let len = file.metadata().map_err(|_| ACTIVITY_UNAVAILABLE)?.len();
-                    files.push(history::PinnedFile {
-                        file,
-                        len,
-                        sequence: self.history.sequence(generation, len),
-                    });
-                }
+            match std::fs::metadata(generation_path(&self.path, generation)) {
+                Ok(metadata) => kept.push(history::KeptFile {
+                    generation,
+                    len: metadata.len(),
+                    sequence: self.history.sequence(generation, metadata.len()),
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(ACTIVITY_UNAVAILABLE),
+            }
+        }
+        let mut files = Vec::new();
+        for kept in history::needed(kept, request) {
+            match File::open(generation_path(&self.path, kept.generation)) {
+                Ok(file) => files.push(history::PinnedFile { file, kept }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Err(ACTIVITY_UNAVAILABLE),
             }

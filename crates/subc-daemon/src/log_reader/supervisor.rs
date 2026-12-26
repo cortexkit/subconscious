@@ -382,13 +382,17 @@ pub(crate) fn read(
         );
         match result {
             Ok(cursor) => {
+                if let (Some(state), Some(times)) = (state, times) {
+                    // A last line that is left to the follower isn't in these
+                    // times, and a page without following shows it.
+                    if cursor.offset == state.length {
+                        times::remember(&source.path, state, times);
+                    }
+                }
                 if followed {
                     cursors.insert(source.path.clone(), cursor.clone());
                 }
                 marks.insert(index, cursor.into_mark());
-                if let (Some(state), Some(times)) = (state, times) {
-                    times::remember(&source.path, state, times);
-                }
             }
             // A rollover can remove a listed file before it is opened.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),

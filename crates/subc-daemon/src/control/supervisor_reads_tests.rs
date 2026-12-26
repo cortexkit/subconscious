@@ -500,6 +500,46 @@ mod live {
         module.stop().await.unwrap();
     }
 
+    /// A subscription leaves an unfinished last line to its next poll. A page
+    /// that somebody asks for afterwards still begins with that line.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_reads_live_logs_newest_line_after_a_subscription() {
+        let Some(root) = child_root("supervisor_reads_live_logs_newest_line_after_a_subscription")
+        else {
+            return;
+        };
+        let rig = Rig::start(&root).await;
+        let module = rig.launch(MODULE, "sleep 60 & wait", true);
+        let active = write_logs(&module);
+        let other = active.with_file_name(format!("{MODULE}.2026-11-01.log"));
+        for (path, text) in [
+            (
+                active,
+                "2026-11-02T00:00:00Z WARN reed-reader oldest\n\
+                 2026-11-02T00:00:09Z WARN reed-reader newest",
+            ),
+            (
+                other,
+                "2026-11-02T00:00:01Z WARN reed-reader between\n\
+                 2026-11-02T00:00:02Z WARN reed-reader between\n",
+            ),
+        ] {
+            fs::write(&path, text).unwrap();
+            // Only of a file that is at rest are the times remembered.
+            let at_rest = std::time::SystemTime::now() - Duration::from_secs(60);
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(at_rest))
+                .unwrap();
+        }
+        let mut client = rig.connect().await;
+        let subscribe = json!({"op":"supervisor.logs_subscribe","module_id":MODULE,"limit":1});
+        call(&mut client, body_frame(1, subscribe), FrameType::StreamData).await;
+        let page = json!({"op":"supervisor.logs","module_id":MODULE,"limit":1});
+        let page = decoded(&call(&mut client, body_frame(2, page), FrameType::Response).await);
+        assert_eq!(page["lines"][0]["text"], "newest", "{page}");
+        module.stop().await.unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     mod vectors {
         include!("supervisor_reads_vectors.rs");

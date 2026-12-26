@@ -43,7 +43,7 @@ pub struct LogFollower {
 #[derive(Clone, Debug)]
 pub struct LogCursor {
     /// Bytes of the file already read.
-    offset: u64,
+    pub(super) offset: u64,
     mark: FileMark,
     /// The file's first bytes when the cursor was taken.
     prefix: Vec<u8>,

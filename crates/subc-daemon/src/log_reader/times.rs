@@ -34,7 +34,7 @@ impl FileTimes {
 /// Every write to a log file adds to it, and shows in these.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FileState {
-    length: u64,
+    pub(super) length: u64,
     created: Option<SystemTime>,
     modified: SystemTime,
 }

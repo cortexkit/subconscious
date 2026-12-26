@@ -135,7 +135,7 @@ impl ReverseRelay {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{test_support::connect, *};
     use rmcp::{
         model::{ClientConfig, ElicitRequestParams, ElicitResult},
         service::{MaybeSendFuture, NotificationContext as HostContext},
@@ -143,20 +143,6 @@ mod tests {
     };
     use std::sync::atomic::AtomicUsize;
     use tokio::io::DuplexStream;
-
-    fn connect() -> (SubcClient, DuplexStream) {
-        let (gateway, service) = tokio_io::duplex(1 << 16);
-        let (read_half, write_half) = tokio_io::split(gateway);
-        let (events, _) = broadcast::channel(SUBC_EVENT_BUFFER);
-        let (connection, _reader) = SubcConnection::start_on(
-            read_half,
-            write_half,
-            DaemonLink::default(),
-            events.clone(),
-            None,
-        );
-        (SubcClient::with_connection(connection, events), service)
-    }
 
     async fn call(subc: &SubcClient, route: RouteHandle) -> (u64, mpsc::Receiver<SubcReply>) {
         let corr = subc.next_corr().unwrap();

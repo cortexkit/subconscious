@@ -12,10 +12,13 @@ mod meta_tools;
 mod open_questions;
 mod outage_output;
 mod prompts;
+mod provider_routes;
 mod result_size;
 mod session_scope;
 mod settings;
 mod tasks;
+#[cfg(test)]
+mod test_support;
 mod tool_search;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
@@ -26,6 +29,7 @@ use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
     TOOLS_SEARCH_NAME,
 };
+use provider_routes::{open_provider_routes, provider_open_slots};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -1533,6 +1537,8 @@ struct SubcConnection {
     connection_token: u64,
     writer_shutdown: watch::Sender<bool>,
     link: DaemonLink,
+    /// How many more provider routes may be opened at the moment.
+    provider_opens: Arc<tokio::sync::Semaphore>,
 }
 
 impl SubcConnection {
@@ -1589,6 +1595,7 @@ impl SubcConnection {
                 connection_token,
                 writer_shutdown,
                 link,
+                provider_opens: provider_open_slots(),
             }),
             reader,
         )
@@ -2444,39 +2451,34 @@ async fn attach_session(
     // down. The provider is removed from `desired` so the tool surface and the
     // route map stay consistent (a desired provider without a route is a
     // construction error downstream).
-    let mut refused = Vec::new();
-    for provider in &desired.providers {
-        match open_provider_route(
-            subc,
-            &provider.module_id,
-            &identity,
-            relay_session.consumer_capabilities(),
-            Arc::clone(&relay_session),
-            None,
-        )
-        .await
-        {
+    let module_ids = desired
+        .providers
+        .iter()
+        .map(|provider| provider.module_id.clone())
+        .collect();
+    let capabilities = relay_session.consumer_capabilities();
+    for (module_id, opened) in open_provider_routes(
+        subc,
+        module_ids,
+        &identity,
+        capabilities,
+        &relay_session,
+        None,
+    )
+    .await?
+    {
+        match opened {
             Ok(route) => {
-                routes.insert(provider.module_id.clone(), route);
-            }
-            Err(error) if error.is::<RouteOpenRefused>() => {
-                tracing::error!(
-                    "skipping provider '{}' for this session: {error}",
-                    provider.module_id
-                );
-                refused.push(provider.module_id.clone());
+                routes.insert(module_id, route);
             }
             Err(error) => {
-                subc.relay().unregister_session_routes(&relay_session).await;
-                let opened_routes = routes.values().copied().collect::<Vec<_>>();
-                let _ = send_route_goodbyes(subc, opened_routes).await;
-                return Err(error);
+                tracing::error!("skipping provider '{module_id}' for this session: {error}");
             }
         }
     }
     desired
         .providers
-        .retain(|provider| !refused.contains(&provider.module_id));
+        .retain(|provider| routes.contains_key(&provider.module_id));
 
     let opened_routes = routes.values().copied().collect::<Vec<_>>();
     let inner = match session_inner_from_desired(
@@ -3143,58 +3145,49 @@ async fn reconcile_session_reporting_refusals(
         .filter_map(|(module_id, handle)| (!desired_modules.contains(module_id)).then_some(*handle))
         .collect::<Vec<_>>();
 
-    let mut routes = HashMap::new();
+    let mut routes = existing_routes;
+    routes.retain(|module_id, _| desired_modules.contains(module_id));
+    let missing = desired
+        .providers
+        .iter()
+        .map(|provider| provider.module_id.clone())
+        .filter(|module_id| !routes.contains_key(module_id))
+        .collect();
+    let capabilities = state
+        .catalog_version()
+        .and_then(|_| relay_session.consumer_capabilities());
+    let scope = session_scope::provider_scope(relay_session.scope.get());
     let mut opened_routes = Vec::new();
     // Same refusal scoping as attach_session: a per-target refusal drops that
     // provider from this reconcile pass rather than failing the whole refresh.
-    let mut refused = Vec::new();
     let mut refusals = HashMap::new();
     let mut desired = desired;
-    for provider in &desired.providers {
-        if let Some(route) = existing_routes.get(&provider.module_id) {
-            routes.insert(provider.module_id.clone(), *route);
-            continue;
-        }
-        let route = match open_provider_route(
-            subc,
-            &provider.module_id,
-            &state.identity,
-            if state.catalog_version().is_none() {
-                None
-            } else {
-                relay_session.consumer_capabilities()
-            },
-            Arc::clone(relay_session),
-            session_scope::provider_scope(relay_session.scope.get()),
-        )
-        .await
-        {
-            Ok(route) => route,
-            Err(error) if error.is::<RouteOpenRefused>() => {
-                tracing::error!(target: "catalog",
-                    "skipping provider '{}' on policy refresh: {error}",
-                    provider.module_id
-                );
-                if let Some(refusal) = error.downcast_ref::<RouteOpenRefused>() {
-                    refusals.insert(provider.module_id.clone(), refusal.outage_refusal());
-                }
-                refused.push(provider.module_id.clone());
-                continue;
+    for (module_id, opened) in open_provider_routes(
+        subc,
+        missing,
+        &state.identity,
+        capabilities,
+        relay_session,
+        scope,
+    )
+    .await?
+    {
+        match opened {
+            Ok(route) => {
+                opened_routes.push(route);
+                routes.insert(module_id, route);
             }
             Err(error) => {
-                for route in &opened_routes {
-                    subc.relay().drop_route(*route).await;
-                }
-                let _ = send_route_goodbyes(subc, opened_routes).await;
-                return Err(error);
+                tracing::error!(target: "catalog",
+                    "skipping provider '{module_id}' on policy refresh: {error}"
+                );
+                refusals.insert(module_id, error.outage_refusal());
             }
-        };
-        opened_routes.push(route);
-        routes.insert(provider.module_id.clone(), route);
+        }
     }
     desired
         .providers
-        .retain(|provider| !refused.contains(&provider.module_id));
+        .retain(|provider| routes.contains_key(&provider.module_id));
 
     let inner = match session_inner_from_desired(
         subc,

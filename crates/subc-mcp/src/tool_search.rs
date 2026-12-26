@@ -101,8 +101,8 @@ mod tests {
         assert_eq!(found(" READ_note ", None), [4, 5, 2]);
         assert_eq!(found("READ_note", Some(2)), [4, 5]);
         assert_eq!(found("note reads", None), [0, 1]);
-        assert_eq!(found("read", Some(0)), []);
+        assert!(found("read", Some(0)).is_empty());
         assert_eq!(found("  ", None), [4, 5, 0, 3, 2, 1]);
-        assert_eq!(found("absent", None), []);
+        assert!(found("absent", None).is_empty());
     }
 }

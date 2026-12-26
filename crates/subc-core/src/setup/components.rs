@@ -2179,8 +2179,8 @@ pub(super) enum ProbeSubject {
 
 #[cfg(test)]
 thread_local! {
-    /// A shorter time for a placed program, so that a test with one that hangs
-    /// doesn't take the whole of it.
+    /// Replaces the time limit for the probe of a placed program, so that a test
+    /// with a program that hangs ends soon.
     pub(super) static PLACED_BOUND: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
 }
 

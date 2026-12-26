@@ -1665,7 +1665,7 @@ impl SystemUpgradeBackend {
     }
 
     /// Write down what brings the old version of a module back, before the new
-    /// one runs for the first time: a command that finds this one cut off can't
+    /// one runs for the first time: a command that finds the update cut off can't
     /// tell any more what became of the data.
     fn note_way_back(&mut self, target: UpgradeTarget) -> Result<(), String> {
         use super::upgrade_backup::DataChange;
@@ -3081,7 +3081,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             "{} keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.",
             Component::module_display_name(module).unwrap_or(module)
         );
-        // A run that nobody watches says it in the line of the part.
+        // An unattended run reports it with the result of this part.
         if !self.rollback.unattended {
             super::messages::notice(sentence.clone());
         }

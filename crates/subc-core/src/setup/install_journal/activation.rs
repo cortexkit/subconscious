@@ -464,7 +464,8 @@ pub(in crate::setup) fn undo(
                 && control.same_process(module, None).is_ok_and(|ended| ended);
             if is_off {
                 // The update has stopped it, and no start is queued. Another
-                // stop would end the hosts that a module keeps over a restart.
+                // stop would end the programs that a module keeps running over a
+                // restart, such as the terminals it hosts.
                 return Ok(());
             }
             // A requested start can still be queued while it has no PID.

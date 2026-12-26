@@ -113,7 +113,7 @@ fn notes(database: &Path) -> Vec<String> {
 pub(in crate::setup) enum Keeps {
     Backup,
     NoBackup,
-    /// The terminal app doesn't even write down that there was an update.
+    /// Not even a record of the update is written, as in the full-screen `ck`.
     Nothing,
 }
 

@@ -1462,6 +1462,9 @@ where
                 result = project_work.worker.join_next(), if !project_work.worker.is_empty() => {
                     finish_route_open_task(result.expect("non-empty project worker task set"))?;
                 }
+                result = project_work.edit_notes.join_next(), if !project_work.edit_notes.is_empty() => {
+                    finish_route_open_task(result.expect("non-empty edit note task set"))?;
+                }
                 result = &mut read, if can_read => {
                     break match result.map_err(ConnectionError::FrameIo)? {
                         Some(frame) => frame,

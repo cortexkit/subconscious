@@ -897,6 +897,21 @@ struct WatchedFiles {
     daemon_approved: bool,
 }
 
+/// What became of a note about who changed a settings file.
+pub(crate) enum EditNoteAnswer {
+    /// Whether it is kept. It isn't for a file that nobody watches, and when it
+    /// says that nothing changed.
+    Recorded(bool),
+    /// Only the list of workspaces tells whether the file is watched.
+    AsksForWorkspaces(WorkspaceEditNote),
+}
+
+pub(crate) struct WorkspaceEditNote {
+    note: subc_protocol::session::ConfigEditNote,
+    /// The modules whose files are watched.
+    modules: BTreeSet<String>,
+}
+
 impl RuntimeOwner {
     fn watched_files(&self, state: &OwnerState) -> Result<Option<WatchedFiles>> {
         let (store_state, body) = state.store.loaded_admission_state();
@@ -973,14 +988,14 @@ impl RuntimeOwner {
             .collect())
     }
 
-    /// Keep a note about who changed a settings file. False for a file that
-    /// isn't watched and for a note that changes nothing.
+    /// Keep a note about who changed a settings file, if the service's own state
+    /// tells whether the file is watched. Nothing here waits for another module.
     pub(crate) async fn record_edit_note(
         self: &std::sync::Arc<Self>,
         note: subc_protocol::session::ConfigEditNote,
-    ) -> Result<bool> {
+    ) -> Result<EditNoteAnswer> {
         if note.before == note.after {
-            return Ok(false);
+            return Ok(EditNoteAnswer::Recorded(false));
         }
         let path = PathBuf::from(&note.path);
         let watched = self
@@ -990,31 +1005,48 @@ impl RuntimeOwner {
             })
             .await?;
         let Some(watched) = watched else {
-            return Ok(false);
+            return Ok(EditNoteAnswer::Recorded(false));
         };
         let known = watched.users.contains_key(&path)
             || path == super::super::daemon_settings::path(&self.capturer)
             // Its changes get no card, but a plan that somebody asks for has them.
             || path == self.capturer.daemon_path;
+        if known {
+            self.edit_notes().record(note);
+            return Ok(EditNoteAnswer::Recorded(true));
+        }
         // Asking for the project list can take a while, so only a path that can
         // be a workspace's file is worth it.
-        let in_a_workspace = || {
-            watched
-                .modules
-                .iter()
-                .any(|module| path.ends_with(layer_path(Path::new(""), module)))
-        };
-        if !known
-            && !(in_a_workspace()
-                && self
-                    .watched_workspace_files(&watched.modules)
-                    .await
-                    .is_ok_and(|files| files.values().any(|files| files.contains_key(&path))))
-        {
-            return Ok(false);
+        let in_a_workspace = watched
+            .modules
+            .iter()
+            .any(|module| path.ends_with(layer_path(Path::new(""), module)));
+        Ok(if in_a_workspace {
+            EditNoteAnswer::AsksForWorkspaces(WorkspaceEditNote {
+                note,
+                modules: watched.modules,
+            })
+        } else {
+            EditNoteAnswer::Recorded(false)
+        })
+    }
+
+    /// Keep a note about a workspace's file. False if the file isn't watched.
+    /// This waits for the module that knows the workspaces.
+    pub(crate) async fn record_workspace_edit_note(&self, asked: WorkspaceEditNote) -> bool {
+        let WorkspaceEditNote { note, modules } = asked;
+        let watched = self
+            .watched_workspace_files(&modules)
+            .await
+            .is_ok_and(|files| {
+                files
+                    .values()
+                    .any(|files| files.contains_key(Path::new(&note.path)))
+            });
+        if watched {
+            self.edit_notes().record(note);
         }
-        self.edit_notes().record(note);
-        Ok(true)
+        watched
     }
 
     pub(in crate::config_gate) fn edit_notes(

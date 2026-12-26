@@ -179,9 +179,9 @@ mod config_gate;
 mod operator_review;
 mod permission_setup;
 pub(crate) use config_gate::is_config_plan_op;
-#[cfg(all(test, unix))]
-pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
 pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};
+#[cfg(all(test, unix))]
+pub(crate) use config_gate::project_work::{MAX_QUEUED_PROJECT_WORK, MAX_WAITING_EDIT_NOTES};
 #[path = "operator_apps/connection.rs"]
 mod peer_identity;
 use caller_attestation::scope_acts_for_another;
@@ -1433,7 +1433,7 @@ impl ControlHandler {
                     .is_some_and(|probe| probe.op == subc_protocol::session::CONFIG_EDIT_NOTE_OP)
                 {
                     // Rare, so it takes no room on the stack of all other operations.
-                    return Box::pin(self.handle_config_edit_note(ctx, frame)).await;
+                    return Box::pin(self.handle_config_edit_note(ctx, frame, project_work)).await;
                 }
                 if op
                     .as_ref()

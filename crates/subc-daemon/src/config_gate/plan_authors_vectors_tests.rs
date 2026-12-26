@@ -1,6 +1,7 @@
 //! Who changed the files of a real plan, and the samples of it.
 
 use super::*;
+use crate::config_gate::runtime::EditNoteAnswer;
 use subc_protocol::session::{ConfigEditBy, ConfigEditNote, ConfigEditNoteReply};
 
 const FIRST: &str = "agent_11111111111111111111111111111111";
@@ -72,7 +73,13 @@ impl Computer {
     }
 
     async fn record(&self, note: ConfigEditNote) -> bool {
-        self.rig.owner.record_edit_note(note).await.unwrap()
+        let owner = &self.rig.owner;
+        match owner.record_edit_note(note).await.unwrap() {
+            EditNoteAnswer::Recorded(recorded) => recorded,
+            EditNoteAnswer::AsksForWorkspaces(asked) => {
+                owner.record_workspace_edit_note(asked).await
+            }
+        }
     }
 
     /// The plan of all changed files, as `config.plan` makes it.
@@ -297,7 +304,10 @@ async fn edit_notes_are_kept_only_for_files_that_are_watched() {
     let off = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
     let path = PathBuf::from(&off.rig.declaration.user_file);
     assert!(
-        !off.owner.record_edit_note(step(&path)).await.unwrap(),
+        matches!(
+            off.owner.record_edit_note(step(&path)).await.unwrap(),
+            EditNoteAnswer::Recorded(false)
+        ),
         "nothing waits for an approval while protection is off"
     );
 }

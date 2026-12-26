@@ -13,6 +13,10 @@ use crate::forwarding::CutoverTask;
 // a slow registry. One additional item can be executing on the worker.
 pub(crate) const MAX_QUEUED_PROJECT_WORK: usize = 8;
 
+/// How many notes about settings files of workspaces a connection may have
+/// waiting for the list of workspaces.
+pub(crate) const MAX_WAITING_EDIT_NOTES: usize = 16;
+
 type Job = Pin<Box<dyn Future<Output = Result<Vec<Frame>, RouterError>> + Send>>;
 type TrackedJob = (
     CutoverTask<Arc<ForwardingTable>>,
@@ -25,6 +29,11 @@ pub(crate) struct ModuleProjectWork {
     sender: Option<mpsc::Sender<TrackedJob>>,
     registration: Option<Arc<ProjectWorkRegistration>>,
     pub(crate) worker: JoinSet<Result<(), RouterError>>,
+    /// Notes about who changed a workspace's settings file. They don't wait in
+    /// `worker`'s line, because there a module asks for its settings, and those
+    /// matter more than a name. That line also ends when another process takes the
+    /// module's place, and the old one can still have notes to send.
+    pub(crate) edit_notes: JoinSet<Result<(), RouterError>>,
 }
 
 pub(crate) struct ProjectWorkRegistration {
@@ -76,6 +85,32 @@ impl ModuleProjectWork {
         }
         self.sender = None;
         self.worker.shutdown().await;
+        self.edit_notes.shutdown().await;
+    }
+
+    /// Answer a note once `recorded` says whether it is kept. False if too many
+    /// wait already.
+    pub(super) fn answer_edit_note(
+        &mut self,
+        control: &ControlHandler,
+        ctx: &RouteCtx,
+        frame: Frame,
+        recorded: impl Future<Output = bool> + Send + 'static,
+    ) -> bool {
+        if self.edit_notes.len() >= MAX_WAITING_EDIT_NOTES {
+            return false;
+        }
+        let cutover = CutoverTask::new(Arc::clone(&control.forwarding), |table| {
+            &table.upgrade_refusals.tasks
+        });
+        let work = ctx.egress.detached_control_work(frame.header.corr);
+        let egress = ctx.egress.clone();
+        self.edit_notes.spawn(async move {
+            let _running = (cutover, work);
+            let reply = super::edit_note::edit_note_reply(&frame, recorded.await)?;
+            egress.send(reply).await
+        });
+        true
     }
 
     #[cfg(all(test, unix))]

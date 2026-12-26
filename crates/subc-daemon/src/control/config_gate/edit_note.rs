@@ -1,6 +1,7 @@
 //! `config.edit_note`: Code Tools says who changed a settings file.
 
 use super::*;
+use crate::config_gate::runtime::EditNoteAnswer;
 use subc_protocol::session::{ConfigEditNote, ConfigEditNoteReply};
 
 /// The module that runs the agents' file tools and commands. No other one can
@@ -8,30 +9,55 @@ use subc_protocol::session::{ConfigEditNote, ConfigEditNoteReply};
 /// agent that never made it.
 const NOTES_MODULE: &str = "aft";
 
+pub(super) fn edit_note_reply(frame: &Frame, recorded: bool) -> Result<Frame, RouterError> {
+    control_response_body_frame(
+        frame,
+        &ConfigEditNoteReply::new(recorded),
+        "ConfigEditNoteReply",
+    )
+}
+
 impl ControlHandler {
     pub(in crate::control) async fn handle_config_edit_note(
         &self,
         ctx: &RouteCtx,
         frame: Frame,
+        project_work: Option<&mut ModuleProjectWork>,
     ) -> Result<Vec<Frame>, RouterError> {
-        Ok(vec![match self
+        let recorded = match self
             .record_config_edit_note(ctx.connection_id, &frame)
             .await
         {
-            Ok(recorded) => control_response_body_frame(
-                &frame,
-                &ConfigEditNoteReply::new(recorded),
-                "ConfigEditNoteReply",
-            )?,
-            Err(error) => config_error_frame(&frame, error)?,
-        }])
+            Ok(EditNoteAnswer::Recorded(recorded)) => recorded,
+            Ok(EditNoteAnswer::AsksForWorkspaces(asked)) => {
+                let Some(runtime) = self.config_runtime.clone() else {
+                    return Ok(vec![edit_note_reply(&frame, false)?]);
+                };
+                let recorded = async move { runtime.record_workspace_edit_note(asked).await };
+                match project_work {
+                    // The module's other frames don't wait for the list of
+                    // workspaces, which can take ten seconds.
+                    Some(work) => {
+                        if work.answer_edit_note(self, ctx, frame.clone(), recorded) {
+                            return Ok(Vec::new());
+                        }
+                        let error =
+                            GateError::new("config_busy", "too many notes wait to be recorded");
+                        return Ok(vec![config_error_frame(&frame, error)?]);
+                    }
+                    None => recorded.await,
+                }
+            }
+            Err(error) => return Ok(vec![config_error_frame(&frame, error)?]),
+        };
+        Ok(vec![edit_note_reply(&frame, recorded)?])
     }
 
     async fn record_config_edit_note(
         &self,
         connection: ConnectionId,
         frame: &Frame,
-    ) -> std::result::Result<bool, GateError> {
+    ) -> std::result::Result<EditNoteAnswer, GateError> {
         if !self.sends_edit_notes(connection) {
             return Err(GateError::new(
                 "caller_forbidden",
@@ -44,7 +70,7 @@ impl ControlHandler {
         match self.config_runtime.clone() {
             Some(runtime) => runtime.record_edit_note(note).await,
             // Without approved settings, no file is watched.
-            None => Ok(false),
+            None => Ok(EditNoteAnswer::Recorded(false)),
         }
     }
 

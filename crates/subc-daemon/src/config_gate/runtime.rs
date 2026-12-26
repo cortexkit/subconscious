@@ -1292,6 +1292,7 @@ mod runtime_capture;
 #[path = "runtime_fleet.rs"]
 mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
+pub(crate) use pending_settings::EditNoteAnswer;
 #[cfg(test)]
 pub(crate) use project_carry::ProjectCarryTest;
 pub(crate) use project_carry::{

@@ -1616,7 +1616,11 @@ one in core 0.25.43, doesn't know it yet, and its plans name nobody. The reply i
 doesn't watch and for a note that changes nothing. It watches the files that can get
 [the card](#one-card-for-changed-settings-files) and `subc.jsonc`, and none while
 settings approval is off. Notes may come late and in any
-order. The service keeps the last 64 for each file, in memory only.
+order. For a workspace's file, the service first asks for the list of workspaces, which can
+take ten seconds. The connection's other requests don't wait for that. If 16 such notes of
+a connection wait already, the next one gets `config_busy` and isn't kept.
+
+The service keeps the last 64 notes for each file, in memory only.
 
 **From notes to names.** For a changed file the service starts at the approved bytes
 and follows the notes from `before` to `after`. If they lead to what lies there now,

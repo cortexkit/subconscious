@@ -25,6 +25,10 @@ const PREFIX: &str = "upgrade-undo-";
 pub(super) const CHANGED: &str =
     "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";
 
+/// Pairings and permissions are in the databases too, so an older copy brings
+/// back what the person has taken away since.
+const CHANGES_UNDONE: &str = "Changes you made since the update are undone, too. If you unpaired a device or took a permission away, do it again.";
+
 /// What an undo came to, ready to print.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UndoAnswer {
@@ -177,6 +181,10 @@ struct SavedStore {
     snapshot_time: u64,
     #[serde(skip)]
     module: Option<String>,
+    /// Its older copy comes back. Otherwise it was missing in the backup, and
+    /// can be missing now as well.
+    #[serde(skip)]
+    goes_back: bool,
 }
 
 pub(super) struct UndoCandidate {
@@ -259,6 +267,10 @@ impl UndoCandidate {
                 // the one in the older copy may no longer work.
                 text.push_str("\nSign-ins renewed since then may need to be done again.");
             }
+            if stores.iter().any(|store| store.goes_back) {
+                text.push('\n');
+                text.push_str(CHANGES_UNDONE);
+            }
         }
         text
     }
@@ -285,12 +297,14 @@ impl UndoCandidate {
                         path: entry.step.target.clone(),
                         snapshot_time,
                         module: entry.step.module.clone(),
+                        goes_back: true,
                     }),
                     Some(_) => None,
                     None => Some(SavedStore {
                         path: entry.step.target.clone(),
                         snapshot_time: self.snapshot.began_ms,
                         module: entry.step.module.clone(),
+                        goes_back: true,
                     }),
                 }
             })
@@ -306,6 +320,7 @@ impl UndoCandidate {
                             captured_ms,
                             ..
                         } if change.state == ChangeState::Done => Some(SavedStore {
+                            goes_back: data_folder.join(relative).exists(),
                             path: data_folder.join(relative),
                             snapshot_time: *captured_ms,
                             module: Some(module.clone()),
@@ -765,6 +780,10 @@ impl UndoReport {
                     text.push_str("\nStores rolled back:");
                 }
                 append_stores(&mut text, &item.stores);
+                if item.stores.iter().any(|store| store.goes_back) {
+                    text.push('\n');
+                    text.push_str(CHANGES_UNDONE);
+                }
                 if let Some(message) = &self.message {
                     text.push('\n');
                     text.push_str(message);

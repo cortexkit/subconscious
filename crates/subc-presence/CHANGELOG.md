@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14
+
+- Windows: the CortexKit service could end by itself at the second or a later "Verify it's you". It asked Windows each time anew whether Windows Hello is set up, and Windows could take the library for that out of the program between two questions.
+
 ## 0.2.13
 
 - Windows: a question without a window of its own opens in the middle of the screen that is in use, and stays in front of other windows. It opened in the upper left corner, and the next click elsewhere could cover it for good, because it isn't in the taskbar.

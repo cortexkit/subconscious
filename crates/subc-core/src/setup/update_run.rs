@@ -497,6 +497,20 @@ impl UpdateRun {
         }
     }
 
+    /// Direct installer details from this synchronous work to the update log.
+    pub(super) fn with_log<T>(run: Option<&Self>, work: impl FnOnce() -> T) -> T {
+        if let Some(run) = run {
+            super::messages::with_update_log(run, work)
+        } else {
+            work()
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_installer_output<T>(run: Option<&Self>, json: bool, work: impl FnOnce() -> T) -> T {
+        Self::with_log(run, || super::with_upgrade_output(json, work))
+    }
+
     /// Writes down every "Verify it's you" of this run.
     pub fn prompt_watcher(&self) -> PromptWatcher {
         let run = self.clone();

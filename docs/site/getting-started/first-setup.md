@@ -17,7 +17,7 @@ ck setup --dry-run
 
 The plan lists each part and the size of the download. Add `--verbose` to see every step, such as downloading and checking each program, placing it, and registering and starting the CortexKit service. Setup leaves out a module that isn't available for your system. Only the plan with `--verbose` names it and says why.
 
-If your terminal goes online through a proxy, set in `HTTPS_PROXY` or a similar variable, setup uses it and saves it for the modules, too. It doesn't save a proxy that needs a name and password, and says so.
+If your terminal goes online through a proxy, set in `HTTPS_PROXY` or a similar variable, setup uses it and saves it for the modules, too. Without one, setup saves the fixed proxy from the network settings of macOS or Windows. It doesn't save a proxy that needs a name and password, and says so.
 
 ## What ck setup asks
 

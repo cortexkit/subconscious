@@ -1,6 +1,7 @@
-//! Setup saves the proxy that its terminal has in a variable. The service isn't
-//! started from this terminal, so without the setting `proxy` its modules wouldn't
-//! know of the proxy and couldn't go online.
+//! Setup saves the proxy that its terminal has in a variable, or else the fixed one in
+//! the network settings of macOS or Windows. The service isn't started from this
+//! terminal, and not every module reads the system's settings. So without the setting
+//! `proxy`, its modules wouldn't know of the proxy and couldn't go online.
 
 use std::{fs, io, path::Path};
 
@@ -12,38 +13,55 @@ use crate::setup::{
     install_journal::bootstrap::FileRecovery,
     owner_control::protection::{Approval, WAITS},
     presentation,
-    proxy::{OfTerminal, SIGN_IN_ISNT_SAVED},
+    proxy::{Found, ToSave, SIGN_IN_ISNT_SAVED},
 };
+
+/// Said where a script would choose the proxy, for the terminal and for the app.
+const SCRIPT: &str = "This computer uses a script to choose its proxy, and CortexKit can't use that yet. If its parts can't go online, ask your network's administrator for the proxy's address.";
+const SCRIPT_IN_TERMINAL: &str = "Then set HTTPS_PROXY to it and run ck setup again.";
+const SCRIPT_IN_APP: &str = "Then enter it in Alfonso: Settings, CortexKit service.";
 
 /// A setting that this run is about to write.
 pub(super) struct NewProxy {
     file: ConfigChange,
     pub(super) address: String,
+    owner: &'static str,
 }
 
 /// Unit tests share their process with the proxy of the computer that runs them, so
 /// they never look for one.
-fn of_terminal() -> Option<OfTerminal> {
+fn found() -> Found {
     if cfg!(test) {
-        None
+        Found::Nothing
     } else {
-        crate::setup::proxy::of_terminal()
+        crate::setup::proxy::to_save()
     }
 }
 
 /// `None` if there is nothing to save. An existing proxy setting is the person's.
-fn plan(path: &Path, proxy: &OfTerminal) -> Result<Option<NewProxy>, String> {
-    if ProxySetting::in_file(path)
-        .map_err(|error| error.to_string())?
-        .is_some()
-    {
+fn plan(path: &Path, found: impl FnOnce() -> Found) -> Result<Option<NewProxy>, String> {
+    let setting = ProxySetting::in_file(path);
+    if matches!(setting, Ok(Some(_))) {
         return Ok(None);
     }
+    let proxy: ToSave = match found() {
+        Found::Proxy(proxy) => proxy,
+        Found::Nothing => return Ok(None),
+        Found::Script => {
+            let notice = |rest| presentation::SetupEvent::Notice {
+                line: format!("{SCRIPT} {rest}"),
+            };
+            presentation::emit_with_stream(notice(SCRIPT_IN_TERMINAL), notice(SCRIPT_IN_APP));
+            return Ok(None);
+        }
+    };
+    // A broken file is only in the way of a proxy that could be saved.
+    setting.map_err(|error| error.to_string())?;
     if proxy.has_sign_in {
         presentation::important(SIGN_IN_ISNT_SAVED);
         return Ok(None);
     }
-    let address = proxy.address.to_string();
+    let address = proxy.address;
     if let Err(problem) = proxy_setting::check_address(&address) {
         presentation::log(format!("The proxy {address} isn't saved: it {problem}."));
         return Ok(None);
@@ -61,6 +79,7 @@ fn plan(path: &Path, proxy: &OfTerminal) -> Result<Option<NewProxy>, String> {
             after,
         },
         address,
+        owner: proxy.owner,
     }))
 }
 
@@ -82,10 +101,10 @@ fn with_proxy(text: &str, address: &str, direct: &[String]) -> Result<String, St
         match proxy_setting::check_direct(entry) {
             Ok(()) if entries.len() < proxy_setting::DIRECT_LIMIT => entries.push(entry.clone()),
             Ok(()) => presentation::log(format!(
-                "{entry} from NO_PROXY isn't saved: the setting is full."
+                "The exception {entry} for the proxy isn't saved: the setting is full."
             )),
             Err(problem) => presentation::log(format!(
-                "{entry:?} from NO_PROXY isn't saved: it {problem}."
+                "The exception {entry:?} for the proxy isn't saved: it {problem}."
             )),
         }
     }
@@ -108,8 +127,8 @@ impl NewProxy {
     /// `running` parts keep what they have until they start again.
     pub(super) fn announce(&self, running: bool) {
         let line = format!(
-            "CortexKit's parts use the proxy {}, as this terminal does.",
-            self.address
+            "CortexKit's parts use the proxy {}, as {} does.",
+            self.address, self.owner
         );
         if !running {
             presentation::important(line);
@@ -130,7 +149,7 @@ impl SetupBackend {
     /// Call once in a run, because it can say why the proxy isn't saved.
     pub(super) fn plan_proxy_setting(&self) -> Option<NewProxy> {
         let path = self.paths.config_path.with_file_name("daemon.jsonc");
-        plan(&path, &of_terminal()?).unwrap_or_else(|error| {
+        plan(&path, found).unwrap_or_else(|error| {
             // The service and `ck doctor` name the mistake in the file.
             presentation::log(format!(
                 "The proxy isn't saved, because {} can't be used: {error}",
@@ -295,6 +314,7 @@ mod tests {
                     before: text,
                 },
                 address: ADDRESS.into(),
+                owner: "this terminal",
             };
             let notices = Arc::new(Mutex::new(Vec::new()));
             let seen = Arc::clone(&notices);

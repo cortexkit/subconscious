@@ -270,7 +270,9 @@ their defaults match Balanced. No level touches `question_details` or `proxy`.
   `ck` reads the same file, also while the daemon doesn't run and before a waiting
   change is approved. For `ck`, a variable of its terminal comes first, then this
   setting, then the network settings of macOS or Windows. `ck setup` writes the
-  setting when its terminal has a proxy in a variable and the file names none.
+  setting when the file names none and its terminal has a proxy in a variable, or else
+  when the network settings of macOS or Windows have a fixed HTTP proxy for HTTPS. It
+  runs no script that chooses a proxy, and says so.
 
 Approving a project folder or installing from the catalog through `ck` still
 requires the computer's check at every level. So does `ck app trust`; device

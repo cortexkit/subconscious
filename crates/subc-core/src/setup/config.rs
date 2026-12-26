@@ -1342,7 +1342,7 @@ mod tests {
             let theirs = "{\"version\": 1, \"note\": \"theirs\"}\n";
             fs::write(&config, theirs).unwrap();
 
-            let mut inventory = Inventory::load_locked(
+            let mut inventory = super::super::inventory::Inventory::load_locked(
                 root.join("manifest.json"),
                 "test",
                 "test",

@@ -26,8 +26,8 @@ pub use subc_control::config::{
 use tokio::{sync::Semaphore, time::Instant};
 
 use super::{
-    is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority, RoutePermit,
-    SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
+    check_request_body, is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority,
+    RoutePermit, SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
     OPERATOR_RESPONSE_BUDGET,
 };
 

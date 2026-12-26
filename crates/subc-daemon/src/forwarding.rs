@@ -2943,10 +2943,11 @@ impl ForwardingTable {
 
     pub fn has_route_channel(&self, route_channel: u16) -> Result<bool, ForwardingError> {
         let inner = self.read_inner()?;
-        Ok(inner
+        let found = inner
             .client_to_module
             .keys()
-            .any(|key| key.channel == route_channel))
+            .any(|key| key.channel == route_channel);
+        Ok(found)
     }
 
     /// Whether daemon-wide shutdown has begun draining all providers.

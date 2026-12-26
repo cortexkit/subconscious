@@ -395,7 +395,7 @@ impl OwnerGuard<'_> {
 
 pub(super) struct OwnerView<'a> {
     store: &'a ConfigStore,
-    declarations: &'a HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
+    declarations: &'a HashMap<ConnectionId, (String, std::sync::Arc<ConfigDeclareRequest>)>,
 }
 
 fn allocate_attempt(

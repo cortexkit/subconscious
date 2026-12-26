@@ -8,6 +8,9 @@
 //! window shows that the connection works. Silence ends the connection the way
 //! a read error does.
 //!
+//! A tool call may take as long as it likes and has no such time. While one is
+//! open, the Ping goes out whenever the service has sent nothing for a while.
+//!
 //! A service that still sends but reads nothing any more ends its connection
 //! too: a write to it takes too long, or too much waits to be written.
 
@@ -23,6 +26,10 @@ use tokio::io::BufWriter;
 /// sent through [`ReverseRelay::queue_frame`] is small, apart from the answers
 /// of a host, so a connection that works stays far below this.
 const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long the service may send nothing before it gets a Ping, while a tool
+/// call is open.
+const QUIET_LIMIT: Duration = Duration::from_secs(30);
 
 /// Longest time that the service may take to accept one frame. It reads the
 /// frames one after another and answers some requests in between, so it can be
@@ -55,6 +62,8 @@ pub(super) struct Liveness {
     slow_requests: StdMutex<usize>,
     /// Set during a probe, so that a connection has one at a time.
     probing: AtomicBool,
+    /// Set while [`ReverseRelay::watch_calls`] runs.
+    watching: AtomicBool,
 }
 
 impl Liveness {
@@ -171,10 +180,37 @@ impl ReverseRelay {
         }
     }
 
+    /// Probes the service whenever it sends nothing for `QUIET_LIMIT`, until no
+    /// call is open on a route any more. The caller has registered one and holds
+    /// the lock of `calls`, under which this also finds that there are none.
+    fn watch_calls(&self) {
+        if self.liveness.watching.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let relay = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let frames = relay.liveness.frames.load(Ordering::Acquire);
+                time::sleep(QUIET_LIMIT).await;
+                {
+                    let calls = relay.calls.lock().await;
+                    if !calls.keys().any(|(channel, ..)| *channel != 0) {
+                        relay.liveness.watching.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+                if relay.liveness.frames.load(Ordering::Acquire) == frames {
+                    relay.probe();
+                }
+            }
+        });
+    }
+
     /// Finds out whether the service still sends anything, after a request got
-    /// no answer in time, and ends the connection if it doesn't.
+    /// no answer in time or an open call heard nothing for long, and ends the connection if it doesn't.
     pub(super) fn probe(&self) {
-        // The next request without an answer tries again.
+        // The next request without an answer tries again, and so does
+        // `watch_calls`.
         if *self.liveness.slow_requests() > 0 || self.liveness.probing.swap(true, Ordering::AcqRel)
         {
             return;
@@ -275,6 +311,9 @@ impl SubcConnection {
                     "duplicate pending subc request for handle ({}, {}) corr {}",
                     key.0, key.1, key.2
                 )));
+            }
+            if key.0 != 0 {
+                self.relay.watch_calls();
             }
         }
         if is_slow {
@@ -546,6 +585,44 @@ mod tests {
         after_the_window().await;
         assert_eq!(received_types(&mut received), [FrameType::Goodbye]);
         assert!(connection.pending.lock().await.is_empty());
+    }
+
+    /// No other request is there to notice the silence.
+    #[tokio::test(start_paused = true)]
+    async fn a_single_call_on_a_dead_connection_comes_to_an_end() {
+        let (subc, stream) = test_support::connect();
+        let (_answers, _received) = play(stream, false);
+        let route = install(&subc, 7).await;
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        let mut call = subc.request_route_frames(route, call).await.unwrap();
+
+        let settled = time::timeout(Duration::from_secs(60 * 60), call.recv()).await;
+        let settled = settled.expect("the call ends").unwrap();
+        assert!(settled.gateway_outcome_unknown);
+        assert!(subc.connection().is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_may_take_hours_while_the_service_answers_pings() {
+        let (subc, stream) = test_support::connect();
+        let (answers, mut received) = play(stream, true);
+        let route = install(&subc, 7).await;
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        let corr = call.header.corr;
+        let mut call = subc.request_route_frames(route, call).await.unwrap();
+        time::sleep(Duration::from_secs(2 * 60 * 60)).await;
+        assert!(call.try_recv().is_err());
+        assert!(!subc.connection().is_closed());
+        assert!(received_types(&mut received).contains(&FrameType::Ping));
+
+        let answer = build_frame(FrameType::Response, data_flags(), 7, 1, corr, Vec::new());
+        answers.send(answer.unwrap()).unwrap();
+        let answer = call.recv().await.unwrap();
+        assert_eq!(answer.header.ty, FrameType::Response);
+        time::sleep(QUIET_LIMIT).await;
+        received_types(&mut received);
+        time::sleep(Duration::from_secs(60 * 60)).await;
+        assert!(received_types(&mut received).is_empty(), "nothing is open");
     }
 
     /// The service handles a control request in its reading loop, and reaches

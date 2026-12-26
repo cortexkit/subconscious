@@ -129,18 +129,18 @@ fn an_installation_that_is_not_standard_says_why() {
         vec![
             never_on(),
             stamp(json!({"standard": false, "not_standard": [
-                row("First."), row("Second."), row("Third."), row("First.")]})),
+                row("First."), row("Second."), row("Third."), row("Fourth."), row("First.")]})),
             discard(),
         ],
         |connection| turn_on_at(connection, None),
     );
     assert_eq!(
         outcome.line().unwrap(),
-        "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. First. Second."
+        "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. First. Second. There are 2 more."
     );
     assert_eq!(
         outcome.state(),
-        Some((false, Some("First. Second.".into())))
+        Some((false, Some("First. Second. There are 2 more.".into())))
     );
 }
 

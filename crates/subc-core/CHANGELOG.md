@@ -7,6 +7,7 @@
 - `ck config plan` at a terminal says in words what would change, the old and the new value, and how to approve it. A plan with programs or `subc.jsonc` in it, and one that is piped or saved, is the complete reply as before.
 - Setup and updates never overwrite a change of `subc.jsonc` that somebody saves in the same moment. They checked for one only in most places.
 - `ck hub join` says so when a Fonso archived on this computer has to be restored first (Fonsos and Projects 0.1.183). After the join, its archive couldn't be restored.
+- When Settings protection needs your look first, `ck config protect on`, `ck setup` and `ck doctor` say how many reasons there are beside the first two.
 
 ## 0.25.42
 

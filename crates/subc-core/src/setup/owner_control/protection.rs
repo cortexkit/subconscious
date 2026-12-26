@@ -675,6 +675,24 @@ pub fn where_to_turn_on(reasons: &[String]) -> &'static str {
     }
 }
 
+/// The first two reasons, and how many more there are. All of them stand in
+/// Alfonso and in the machine-readable answers.
+#[doc(hidden)]
+pub fn first_two<S: AsRef<str>>(reasons: &[S]) -> String {
+    let mut text = reasons
+        .iter()
+        .take(2)
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(" ");
+    match reasons.len() {
+        0..=2 => {}
+        3 => text.push_str(" There is 1 more."),
+        all => text += &format!(" There are {} more.", all - 2),
+    }
+    text
+}
+
 impl TurnOn {
     /// Every outcome with all of its reasons, for the log of a setup or an
     /// update.
@@ -707,15 +725,12 @@ impl TurnOn {
         match self {
             Self::TurnedOn => Some("Settings protection is on: when a program or a Fonso changes CortexKit's settings, the change waits for your approval.".into()),
             Self::NotStandard(reasons) => {
-                let mut line = format!(
-                    "Settings protection is off. {}",
-                    where_to_turn_on(reasons)
+                let line = format!(
+                    "Settings protection is off. {} {}",
+                    where_to_turn_on(reasons),
+                    first_two(reasons)
                 );
-                for reason in reasons.iter().take(2) {
-                    line.push(' ');
-                    line.push_str(reason);
-                }
-                Some(line)
+                Some(line.trim_end().into())
             }
             Self::NobodyToAsk(what_helps) => Some(format!(
                 "Settings protection is off for now. {what_helps}"
@@ -738,7 +753,7 @@ impl TurnOn {
                 false,
                 Some(match reasons.as_slice() {
                     [] => "Something here isn't as CortexKit sets it up.".into(),
-                    reasons => reasons[..reasons.len().min(2)].join(" "),
+                    reasons => first_two(reasons),
                 }),
             )),
             // What helps names commands, and the parts of the run say it already.

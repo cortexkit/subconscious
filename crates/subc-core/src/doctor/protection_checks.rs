@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::setup::settings_protection::{where_to_turn_on, Standing};
+use crate::setup::settings_protection::{first_two, where_to_turn_on, Standing};
 
 use super::report::{Finding, Layer, Severity};
 
@@ -45,11 +45,10 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
             Vec::new(),
         ),
         Standing::NotStandard(reasons) => {
-            let why = reasons
-                .iter()
-                .take(2)
-                .map(|reason| format!(" {reason}"))
-                .collect::<String>();
+            let why = match reasons.as_slice() {
+                [] => String::new(),
+                reasons => format!(" {}", first_two(reasons)),
+            };
             (
                 OFF,
                 Severity::Info,

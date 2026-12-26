@@ -88,6 +88,10 @@ async fn stamped_delivery_fallback_uses_confirmed_membership_and_never_acknowled
 async fn a_projects_answer_counts_by_when_it_arrived() {
     let rig = CaptureRig::new();
     two_projects(&rig).await;
+    rig.owner
+        .delivery_promoted(INCUMBENT, "a", tokio::time::Instant::now())
+        .unwrap()
+        .unwrap();
     let views = ["A", "B"].map(|project| {
         served(&rig.owner, INCUMBENT, Some(project))
             .pending

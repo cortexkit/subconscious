@@ -746,6 +746,41 @@ final class FedRendezvousClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testCallsInAnyOrderAllReturnAndTheClientConnectsAgain() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let priorities: [[TaskPriority]] = [[.medium, .medium, .medium], [.low, .medium, .high]]
+        for number in 0..<(27 * priorities.count) {
+            let calls = [number / 9 % 3, number / 3 % 3, number % 3].map { ClientCall.allCases[$0] }
+            let name = "\(calls), priorities \(number / 27)"
+            let begun = expectation(description: "\(name) have begun")
+            let finished = XCTestExpectation(description: "\(name) have returned")
+            begun.expectedFulfillmentCount = calls.count
+            finished.expectedFulfillmentCount = calls.count
+            await client.startAll(Array(zip(calls, priorities[number / 27])), begun: begun, finished: finished)
+            await fulfillment(of: [begun], timeout: 10)
+
+            // No server answers here, so this has to end a connect that is still running.
+            let disconnecting = expectation(description: "the last disconnect has begun")
+            let disconnected = XCTestExpectation(description: "the last disconnect has returned")
+            await client.startDisconnect(begun: disconnecting, finished: disconnected)
+            await fulfillment(of: [disconnecting], timeout: 10)
+            guard await XCTWaiter.fulfillment(of: [finished, disconnected], timeout: 10) == .completed else {
+                return XCTFail("\(name): the client waits for itself")
+            }
+            let state = await client.state
+            XCTAssertEqual(state, .disconnected, name)
+        }
+
+        let peers = await registry.count
+        let server = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowA(candidateCount: 1)]), peerIndex: peers
+        )
+        try await assertFollowsDeltas(client, on: server)
+        await client.disconnect()
+    }
+
     func testARefusedConnectClosesItsSocketAndSaysSo() async throws {
         let (identity, _) = try makeIdentity()
         let (client, registry) = makeClient(identity: identity, pin: try signingPin())
@@ -1215,6 +1250,10 @@ private actor SocketGate {
     }
 }
 
+private enum ClientCall: CaseIterable {
+    case connect, refresh, disconnect
+}
+
 /// The calls run on the client's actor from `begun` to their first wait, so once
 /// `begun` is fulfilled, any answer from the client means that the call is in it.
 private extension FedRendezvousClient {
@@ -1223,6 +1262,23 @@ private extension FedRendezvousClient {
             defer { finished.fulfill() }
             begun?.fulfill()
             if refreshing { try await refresh() } else { try await connect() }
+        }
+    }
+
+    /// Every call is put into the actor's queue before the one ahead of it runs. So
+    /// it comes before the first turn of the task that the earlier call starts, and
+    /// with a higher priority its own task comes first, too.
+    func startAll(_ calls: [(ClientCall, TaskPriority)], begun: XCTestExpectation, finished: XCTestExpectation) {
+        guard let (call, priority) = calls.first else { return }
+        Task(priority: priority) {
+            startAll(Array(calls.dropFirst()), begun: begun, finished: finished)
+            begun.fulfill()
+            switch call {
+            case .connect: try? await connect()
+            case .refresh: try? await refresh()
+            case .disconnect: await disconnect()
+            }
+            finished.fulfill()
         }
     }
 

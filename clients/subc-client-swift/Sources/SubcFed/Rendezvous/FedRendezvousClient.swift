@@ -138,7 +138,9 @@ public actor FedRendezvousClient {
     /// time, because two would read from and close each other's socket.
     private var attempt: Attempt?
     /// The latest teardown. The next one, and so the next attempt, starts only
-    /// after it, or its late cleanup would hit the new session.
+    /// after it, or its late cleanup would hit the new session. A teardown waits
+    /// only for the teardown and the attempt that were there when it was queued,
+    /// so no two can wait for each other.
     private var lastTeardown: Task<Void, Never>?
 
     private(set) public var state: FedRendezvousState = .disconnected
@@ -291,11 +293,16 @@ public actor FedRendezvousClient {
     }
 
     /// Ends the running attempt, if any, and makes a new one.
+    ///
+    /// The teardown goes into the queue here and not in the new task, because
+    /// other calls can run before that task's first turn. A `disconnect()` among
+    /// them waits for the task, so the task must not wait for anything behind it.
     private func startAttempt() -> Attempt {
         let previous = attempt?.task
         previous?.cancel()
+        let ended = queueTeardown(ending: previous)
         let started = Attempt(task: Task {
-            await teardown(ending: previous)
+            await ended.value
             try Task.checkCancellation()
             try await establishSession()
             try requireActiveAccount()
@@ -334,7 +341,7 @@ public actor FedRendezvousClient {
         let running = attempt?.task
         attempt = nil
         running?.cancel()
-        await teardown(ending: running)
+        await queueTeardown(ending: running).value
     }
 
     /// Keepalive cadence for the control WS. This is a LONG-LIVED reused
@@ -404,14 +411,14 @@ public actor FedRendezvousClient {
         state = .ready
     }
 
-    private func teardown(ending attempt: Task<Void, Error>? = nil) async {
+    private func queueTeardown(ending attempt: Task<Void, Error>?) -> Task<Void, Never> {
         let previous = lastTeardown
         let task = Task {
             await previous?.value
             await endSession(awaiting: attempt)
         }
         lastTeardown = task
-        await task.value
+        return task
     }
 
     private func endSession(awaiting attempt: Task<Void, Error>?) async {

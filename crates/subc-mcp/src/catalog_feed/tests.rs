@@ -20,6 +20,8 @@ struct ServiceState {
     refuses_watch: bool,
     /// How many `route.open` requests get no answer.
     unanswered_opens: usize,
+    /// Whether it leaves everything unread from the next frame on.
+    reads_nothing: bool,
     lists: Vec<time::Instant>,
     watches: usize,
     opens: usize,
@@ -114,6 +116,9 @@ impl FakeService {
         let task = tokio::spawn(async move {
             let read = async {
                 while let Ok(Some(frame)) = read_frame(&mut read_half).await {
+                    if state.state().reads_nothing {
+                        std::future::pending::<()>().await;
+                    }
                     state.answer(frame, &tx);
                 }
             };
@@ -868,6 +873,45 @@ async fn an_answer_to_a_withdrawn_question_never_counts_for_the_next_one() {
     }
     let answers = [FrameType::Error, FrameType::Response];
     assert_eq!(service.state().answers, answers);
+}
+
+/// The service has stopped reading, and nothing that waits for an answer is
+/// there to find that out.
+#[tokio::test(start_paused = true)]
+async fn a_task_hears_of_a_cancel_and_an_answer_while_the_service_takes_nothing() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open_2026(&subc, "launch", true).await;
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let CallToolResponse::Task(started) = session.call_that_asks("mc_note").await else {
+            panic!("a call with a question becomes a task");
+        };
+        tasks.push(started.task.task_id);
+    }
+    service.state().reads_nothing = true;
+    let route = test_support::install(&subc, 999).await;
+    let _calls = test_support::fill_the_queue(&subc, route).await;
+
+    let peer = session.client.peer();
+    let cancel = CancelTaskParams::new(tasks[0].clone());
+    peer.cancel_task(cancel).await.unwrap();
+    let accept = serde_json::json!({ "action": "accept", "content": {} });
+    let answers = InputResponses::from([("elicitation".to_owned(), accept)]);
+    let answer = UpdateTaskParams::new(tasks[1].clone(), answers);
+    peer.update_task(answer).await.unwrap();
+    settle().await;
+    for (task, status) in tasks
+        .into_iter()
+        .zip([TaskStatus::Cancelled, TaskStatus::Working])
+    {
+        let task = peer.get_task(GetTaskParams::new(task)).await.unwrap();
+        assert_eq!(task.task.status(), status);
+    }
+
+    let silence = SUBC_RESPONSE_TIMEOUT + subc_client_rs::DEFAULT_LIVENESS_PROBE_WINDOW;
+    time::sleep(silence).await;
+    assert!(subc.connection().is_closed());
 }
 
 /// The gateway reads the question and the end of the call in one go. Which of

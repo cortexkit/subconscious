@@ -22,6 +22,8 @@
 - An answer or a cancel that an app sends only after it has reconnected no longer reaches a call of the new connection. Before, the first question and the first task of every connection had the same names, so an approval could count for another action.
 - When a module takes a question back and then asks another one, an answer to the first never counts for the second. That could happen if the module used the same number for both.
 - A tool call whose result is already there no longer comes back with a question that its module asked just before. The result could get lost when nobody answered that question.
+- Cancelling a task, or answering its question, takes effect at once even while the service takes nothing from the gateway. Before, the task could go on showing as running for good.
+- A service that takes nothing any more can't make the gateway use more and more memory: the gateway ends such a connection and opens a new one. The calls on it end with an error that says that they may have run.
 
 ## 0.2.59
 

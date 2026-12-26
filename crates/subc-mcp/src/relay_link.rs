@@ -7,11 +7,40 @@
 //! time, the service is sent a Ping, and any frame it sends within a short
 //! window shows that the connection works. Silence ends the connection the way
 //! a read error does.
+//!
+//! A service that still sends but reads nothing any more ends its connection
+//! too: a write to it takes too long, or too much waits to be written.
 
 use super::*;
-use std::sync::{Mutex as StdMutex, MutexGuard};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex as StdMutex, MutexGuard},
+};
 use subc_client_rs::consumer::DEFAULT_LIVENESS_PROBE_WINDOW;
 use tokio::io::BufWriter;
+
+/// Most bytes of frames that wait for room in the writer's queue. Everything
+/// sent through [`ReverseRelay::queue_frame`] is small, apart from the answers
+/// of a host, so a connection that works stays far below this.
+const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
+
+/// Longest time that the service may take to accept one frame. It reads the
+/// frames one after another and answers some requests in between, so it can be
+/// slow, but not for so long.
+const WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Frames that found no room in the writer's queue, in the order in which they
+/// go out. They have one sender, which runs as long as there are any.
+#[derive(Default)]
+pub(super) struct WaitingFrames {
+    frames: VecDeque<SubcFrame>,
+    bytes: usize,
+}
+
+/// What `frame` takes while it waits.
+fn waiting_bytes(frame: &SubcFrame) -> usize {
+    std::mem::size_of::<SubcFrame>() + frame.body.len()
+}
 
 /// What a connection's probe has to know of its reader and its requests.
 #[derive(Default)]
@@ -75,29 +104,71 @@ impl Drop for SlowRequest {
 }
 
 impl ReverseRelay {
-    /// Queues a frame without waiting for room: if there is none, a task of its
-    /// own waits. A frame that finds no room in time is a sign of a dead
-    /// connection, like a request that finds none.
+    fn waiting(&self) -> MutexGuard<'_, WaitingFrames> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Queues a frame without waiting for room: if there is none, the frame
+    /// waits behind the others that found none, and the caller goes on. When
+    /// too much waits already, the connection ends: modules can go on asking
+    /// questions while the service takes no answers, and those must not fill
+    /// the memory.
     pub(super) fn queue_frame(&self, frame: SubcFrame) {
-        let frame = match self.tx.try_send(frame) {
-            Ok(()) => return,
-            Err(mpsc::error::TrySendError::Full(frame)) => frame,
-            Err(error @ mpsc::error::TrySendError::Closed(_)) => {
-                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
+        let mut waiting = self.waiting();
+        let is_first = waiting.frames.is_empty();
+        let frame = if is_first {
+            match self.tx.try_send(frame) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(frame)) => frame,
+                Err(error @ mpsc::error::TrySendError::Closed(_)) => {
+                    tracing::error!(target: "relay", "failed to send relay frame: {error}");
+                    return;
+                }
+            }
+        } else {
+            frame
+        };
+        if waiting.bytes >= MAX_WAITING_BYTES {
+            tracing::warn!(
+                "ending the subc connection: {} frames wait to be written",
+                waiting.frames.len()
+            );
+            let _ = self.shutdown.send(true);
+            return;
+        }
+        waiting.bytes += waiting_bytes(&frame);
+        waiting.frames.push_back(frame);
+        if is_first {
+            tokio::spawn(self.clone().send_waiting());
+        }
+    }
+
+    /// Sends the waiting frames until there are none. When there is no room for
+    /// a long time, that is a sign of a dead connection, like a request that
+    /// finds none.
+    async fn send_waiting(self) {
+        loop {
+            let mut room = std::pin::pin!(self.tx.reserve());
+            let place = loop {
+                match time::timeout(SUBC_RESPONSE_TIMEOUT, &mut room).await {
+                    Ok(place) => break place,
+                    Err(_elapsed) => self.probe(),
+                }
+            };
+            let mut waiting = self.waiting();
+            // Without a place the connection is over, and with it its frames.
+            let (Ok(place), Some(frame)) = (place, waiting.frames.pop_front()) else {
+                *waiting = WaitingFrames::default();
+                return;
+            };
+            waiting.bytes -= waiting_bytes(&frame);
+            place.send(frame);
+            if waiting.frames.is_empty() {
                 return;
             }
-        };
-        let relay = self.clone();
-        tokio::spawn(async move {
-            let mut sending = std::pin::pin!(relay.tx.send(frame));
-            // Sending also ends, with an error, when the connection does.
-            while time::timeout(SUBC_RESPONSE_TIMEOUT, &mut sending)
-                .await
-                .is_err()
-            {
-                relay.probe();
-            }
-        });
+        }
     }
 
     /// Finds out whether the service still sends anything, after a request got
@@ -264,8 +335,8 @@ pub(super) async fn await_terminal(
     }
 }
 
-/// Writes the queued frames until `shutdown` is sent or a write fails. The
-/// reader ends when this does.
+/// Writes the queued frames until `shutdown` is sent, or a write fails or takes
+/// too long. The reader ends when this does.
 pub(super) async fn subc_writer_loop<W>(
     write_half: W,
     rx: mpsc::Receiver<SubcFrame>,
@@ -287,21 +358,32 @@ where
 {
     let mut writer = BufWriter::new(write_half);
     while let Some(frame) = rx.recv().await {
-        if let Err(error) = write_frame(&mut writer, &frame).await {
-            tracing::error!("subc write failed: {error}");
-            return;
-        }
-        while let Ok(frame) = rx.try_recv() {
-            if let Err(error) = write_frame(&mut writer, &frame).await {
-                tracing::error!("subc write failed: {error}");
+        let mut next = Some(frame);
+        while let Some(frame) = next {
+            if !is_written(write_frame(&mut writer, &frame)).await {
                 return;
             }
+            next = rx.try_recv().ok();
         }
-        if let Err(error) = writer.flush().await {
-            tracing::error!("subc flush failed: {error}");
+        if !is_written(writer.flush()).await {
             return;
         }
     }
+}
+
+/// Whether `write` succeeded in time. A service that takes nothing any more may
+/// still send, and then only this ends the wait of everything behind the write.
+async fn is_written<E: std::fmt::Display>(
+    write: impl Future<Output = std::result::Result<(), E>>,
+) -> bool {
+    match time::timeout(WRITE_LIMIT, write).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(error)) => tracing::error!("subc write failed: {error}"),
+        Err(_elapsed) => {
+            tracing::error!("subc write failed: the service took nothing for {WRITE_LIMIT:?}");
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -311,6 +393,7 @@ mod tests {
         sync::atomic::AtomicUsize,
         task::{Context, Poll},
     };
+    use test_support::{fill_the_queue, install, tool_call};
     use tokio::io::{DuplexStream, ReadBuf};
 
     /// Counts the reads that got something.
@@ -377,42 +460,6 @@ mod tests {
     async fn open(subc: &SubcClient, session: &Arc<RelaySession>) -> Result<RouteHandle> {
         let identity = BindIdentity::new(DEFAULT_HARNESS.to_owned(), "session".to_owned());
         open_provider_route(subc, "aft", &identity, None, Arc::clone(session), None).await
-    }
-
-    fn tool_call(subc: &SubcClient, route: RouteHandle, body: Vec<u8>) -> SubcFrame {
-        let corr = subc.next_corr().unwrap();
-        subc.build_route_frame(FrameType::Request, data_flags(), route, corr, body)
-            .unwrap()
-    }
-
-    /// An open route to a module, as `route.open` leaves it.
-    async fn install(subc: &SubcClient, channel: u16) -> RouteHandle {
-        let route = subc.route_handle(channel, 1);
-        let session = Arc::new(RelaySession::new("session".to_owned()));
-        subc.relay().install_route(route, session).await.unwrap();
-        route
-    }
-
-    /// Sends calls until the socket and the queue take no more. The service
-    /// must not be reading.
-    async fn fill_the_queue(
-        subc: &SubcClient,
-        route: RouteHandle,
-    ) -> Vec<mpsc::Receiver<SubcReply>> {
-        let connection = subc.connection();
-        let mut accepted = Vec::new();
-        loop {
-            while connection.tx.capacity() > 0 {
-                assert!(accepted.len() < 1000, "the queue never fills up");
-                let call = tool_call(subc, route, vec![b' '; 4096]);
-                accepted.push(subc.request_route_frames(route, call).await.unwrap());
-            }
-            // The writer takes what still fits in the socket.
-            time::sleep(Duration::from_millis(1)).await;
-            if connection.tx.capacity() == 0 {
-                return accepted;
-            }
-        }
     }
 
     async fn after_the_window() {
@@ -683,6 +730,50 @@ mod tests {
         let call = tool_call(&subc, route, b"{}".to_vec());
         assert!(subc.request_route_frames(route, call).await.is_err());
         after_the_window().await;
+        assert!(connection.is_closed());
+        for mut replies in accepted {
+            assert!(replies.recv().await.unwrap().gateway_outcome_unknown);
+        }
+    }
+
+    /// The service reads nothing but goes on sending questions. Each of them
+    /// shows that it is still there, so only the amount of answers that wait can
+    /// end the connection.
+    #[tokio::test(start_paused = true)]
+    async fn answers_that_the_service_never_takes_do_not_pile_up() {
+        let (subc, mut service) = test_support::connect();
+        let connection = subc.connection();
+        install(&subc, 7).await;
+        let started = time::Instant::now();
+        // The refusal names the method.
+        let question = serde_json::json!({ "method": "x".repeat(1 << 16) });
+        let question = serde_json::to_vec(&question).unwrap();
+        let mut asked = 0;
+        while !connection.is_closed() {
+            asked += 1;
+            assert!(asked < 1000, "all the refusals are kept");
+            let body = question.clone();
+            let frame = build_frame(FrameType::Request, data_flags(), 7, 1, asked, body);
+            if write_frame(&mut service, &frame.unwrap()).await.is_err() {
+                break;
+            }
+        }
+        time::sleep(Duration::from_millis(1)).await;
+        assert!(connection.is_closed());
+        assert!(started.elapsed() < SUBC_RESPONSE_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_service_that_sends_but_takes_nothing_does_not_keep_calls_waiting() {
+        let (subc, mut service) = test_support::connect();
+        let connection = subc.connection();
+        let route = install(&subc, 7).await;
+        let accepted = fill_the_queue(&subc, route).await;
+        for _ in 0..2 * WRITE_LIMIT.as_secs() {
+            let pong = build_frame(FrameType::Pong, control_flags(), 0, 0, 0, Vec::new());
+            let _ = write_frame(&mut service, &pong.unwrap()).await;
+            time::sleep(Duration::from_secs(1)).await;
+        }
         assert!(connection.is_closed());
         for mut replies in accepted {
             assert!(replies.recv().await.unwrap().gateway_outcome_unknown);

@@ -62,19 +62,11 @@ impl ReverseRelay {
         }) else {
             return;
         };
-        // Wait for writer capacity without blocking pending-request inspection.
-        // Ownership removal and enqueue are atomic with respect to teardown:
-        // fail_session either owns the request or sees its terminal frame queued.
-        let permit = match self.tx.reserve().await {
-            Ok(permit) => permit,
-            Err(error) => {
-                tracing::error!(target: "relay", "failed to reserve reverse relay frame: {error}");
-                return;
-            }
-        };
+        // The removal and the queueing are one step for the end of a session:
+        // `fail_session` either owns the question or finds its answer queued.
         let mut pending = self.pending.lock().await;
         if question.take_from(&mut pending).is_some() {
-            permit.send(frame);
+            self.queue_frame(frame);
         }
     }
 

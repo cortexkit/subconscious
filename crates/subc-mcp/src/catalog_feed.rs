@@ -394,7 +394,7 @@ impl Drop for CatalogWatch {
             connection.pending.lock().await.remove(&(0, 0, corr));
             match build_frame(FrameType::Cancel, control_flags(), 0, 0, corr, Vec::new()) {
                 Ok(frame) => {
-                    let _ = connection.tx.send(frame).await;
+                    connection.relay.queue_frame(frame);
                 }
                 Err(error) => {
                     tracing::error!(target: "catalog", "failed to cancel catalog.watch: {error}");

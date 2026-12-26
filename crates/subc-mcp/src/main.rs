@@ -32,7 +32,7 @@ use meta_tools::{
 };
 use open_questions::CALL_ENDED;
 use provider_routes::{open_provider_routes, provider_open_slots, ProviderSlot, RouteOpening};
-use relay_link::{await_terminal, subc_writer_loop, Liveness};
+use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -766,6 +766,7 @@ struct ReverseRelay {
     ttl: Duration,
     max_pending_per_session: usize,
     liveness: Arc<Liveness>,
+    waiting: Arc<std::sync::Mutex<WaitingFrames>>,
     /// Ends the connection: the writer stops, and with it the reader, which
     /// settles everything outstanding.
     shutdown: watch::Sender<bool>,
@@ -785,6 +786,7 @@ impl ReverseRelay {
             ttl: reverse_relay_ttl_from_env(),
             max_pending_per_session: REVERSE_RELAY_PENDING_PER_SESSION,
             liveness: Arc::default(),
+            waiting: Arc::default(),
             shutdown: watch::Sender::new(false),
         }
     }
@@ -1071,12 +1073,11 @@ impl ReverseRelay {
             if let Some(cancel) = entry.cancel.take() {
                 cancel.cancel(message).await;
             }
-            self.send_reverse_error(
+            self.refuse(
                 self.route_handle(key.0, key.1),
                 key.2,
-                ErrorData::internal_error(message.to_owned(), None),
-            )
-            .await;
+                ErrorData::internal_error(message, None),
+            );
         }
     }
 
@@ -1113,14 +1114,6 @@ impl ReverseRelay {
         }
     }
 
-    async fn send_reverse_error(&self, handle: RouteHandle, reverse_corr: u64, error: ErrorData) {
-        if let Some(frame) = self.build_reverse_error(handle, reverse_corr, error) {
-            if let Err(error) = self.tx.send(frame).await {
-                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
-            }
-        }
-    }
-
     fn build_reverse_error(
         &self,
         handle: RouteHandle,
@@ -1137,7 +1130,7 @@ impl ReverseRelay {
         self.build_reverse_frame(FrameType::Error, handle, reverse_corr, body)
     }
 
-    /// `send_reverse_error` for the connection's reader, which must not wait.
+    /// Answers a question with `error`.
     fn refuse(&self, handle: RouteHandle, reverse_corr: u64, error: ErrorData) {
         if let Some(frame) = self.build_reverse_error(handle, reverse_corr, error) {
             self.queue_frame(frame);
@@ -1774,16 +1767,18 @@ impl SubcClient {
         build_frame(ty, flags, handle.channel, handle.epoch, corr, body)
     }
 
-    async fn send_route_frame(&self, handle: RouteHandle, frame: SubcFrame) -> Result<()> {
+    /// Sends a frame that gets no answer on `handle`'s route, without waiting
+    /// for the service to take it.
+    fn send_route_frame(&self, handle: RouteHandle, frame: SubcFrame) -> Result<()> {
         let connection = self.connection_for_route(handle)?;
         if frame.header.channel != handle.channel || frame.header.epoch != handle.epoch {
             return Err(other_error("route frame does not match its route handle"));
         }
-        connection
-            .tx
-            .send(frame)
-            .await
-            .map_err(|err| other_error(format!("subc writer is closed: {err}")))
+        if connection.tx.is_closed() {
+            return Err(other_error("subc writer is closed"));
+        }
+        connection.relay.queue_frame(frame);
+        Ok(())
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<SubcEvent> {
@@ -5053,7 +5048,7 @@ async fn send_module_cancel(subc: &SubcClient, route: RouteHandle, corr: u64) ->
         .end_call(key, "enclosing route request was cancelled")
         .await;
     let frame = subc.build_route_frame(FrameType::Cancel, data_flags(), route, corr, Vec::new())?;
-    subc.send_route_frame(route, frame).await
+    subc.send_route_frame(route, frame)
 }
 
 /// Reads the module's last frame for a tool call: its result, a refusal
@@ -5507,7 +5502,7 @@ fn mcp_internal_error(error: impl std::fmt::Display) -> ErrorData {
 
 async fn send_route_goodbye(subc: &SubcClient, route: RouteHandle) -> Result<()> {
     let frame = subc.build_route_frame(FrameType::Goodbye, data_flags(), route, 0, Vec::new())?;
-    subc.send_route_frame(route, frame).await
+    subc.send_route_frame(route, frame)
 }
 
 async fn send_route_goodbyes(subc: &SubcClient, routes: Vec<RouteHandle>) -> Result<()> {
@@ -6216,90 +6211,72 @@ mod tests {
     use super::*;
     use subc_transport::{ConnectionInfo, Endpoint, SCHEMA_VERSION};
 
-    #[tokio::test]
-    async fn health_metrics_complete_while_reverse_settlement_waits_for_writer_capacity() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let relay = ReverseRelay::new(tx, 1);
+    /// A question that is open in `relay`, whose writer has no room.
+    async fn question_behind_a_full_queue(relay: &ReverseRelay, session_id: &str) -> Question {
         let key = (7, 1, 905);
-        let entry = PendingRelayEntry::new("host".to_owned());
+        let entry = PendingRelayEntry::new(session_id.to_owned());
         let question = Question { key, id: entry.id };
         relay.pending.lock().await.insert(key, entry);
-        relay
-            .tx
-            .send(build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new()).unwrap())
-            .await
-            .unwrap();
-        let answer = relay.settle_host_answer(
-            question,
-            Err(ServiceError::McpError(ErrorData::internal_error(
-                "host disconnected",
-                None,
-            ))),
-        );
-        tokio::pin!(answer);
-        std::future::poll_fn(|cx| {
-            assert!(answer.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        // A blocked writer must not hide pending work from the health probe.
-        let metrics = time::timeout(Duration::from_millis(100), relay.health_metrics())
-            .await
-            .expect(
-                "health metrics must complete while reverse settlement waits for writer capacity",
-            );
-        assert_eq!(metrics["pending_reverse_requests"], 1);
-        rx.recv().await.unwrap();
-        answer.await;
-        assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::Error);
-        assert_eq!(relay.health_metrics().await["pending_reverse_requests"], 0);
+        let earlier = build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new());
+        relay.tx.try_send(earlier.unwrap()).unwrap();
+        question
+    }
+
+    fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(result) => Some(result),
+            std::task::Poll::Pending => None,
+        }
     }
 
     #[tokio::test]
-    async fn session_failure_waits_for_in_flight_reverse_error_enqueue() {
+    async fn neither_an_answer_nor_the_health_probe_waits_for_writer_capacity() {
         let (tx, mut rx) = mpsc::channel(1);
         let relay = ReverseRelay::new(tx, 1);
-        let session = RelaySession::new("closing-host".to_owned());
-        let key = (7, 1, 905);
-        let entry = PendingRelayEntry::new(session.id().to_owned());
-        let question = Question { key, id: entry.id };
-        relay.pending.lock().await.insert(key, entry);
-        // Saturate the writer queue so settlement waits for a permit without
-        // claiming the request. Teardown must then settle it before returning.
-        relay
-            .tx
-            .send(build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new()).unwrap())
-            .await
-            .unwrap();
-        let answer = relay.settle_host_answer(
-            question,
-            Err(ServiceError::McpError(ErrorData::internal_error(
-                "host disconnected",
-                None,
-            ))),
-        );
-        tokio::pin!(answer);
-        std::future::poll_fn(|cx| {
-            assert!(answer.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        let teardown = relay.fail_session(&session, "host disconnected");
-        tokio::pin!(teardown);
-        std::future::poll_fn(|cx| {
-            assert!(teardown.as_mut().poll(cx).is_pending(), "session teardown must wait for the claimed reverse ERROR to be queued before closing routes");
-            std::task::Poll::Ready(())
-        }).await;
-        rx.recv().await.unwrap();
-        answer.await;
-        teardown.await;
-        let error = rx.recv().await.unwrap();
-        assert_eq!(error.header.ty, FrameType::Error);
-        assert_eq!(error.header.corr, 905);
-        assert!(
-            rx.try_recv().is_err(),
-            "reverse request must settle exactly once"
-        );
+        let question = question_behind_a_full_queue(&relay, "host").await;
+        let metrics = poll_once(relay.health_metrics()).unwrap();
+        assert_eq!(metrics["pending_reverse_requests"], 1);
+
+        let answer = relay.settle_host_answer(question, Err(ServiceError::TransportClosed));
+        poll_once(answer).expect("the answer waits in the relay, not with its caller");
+        let metrics = poll_once(relay.health_metrics()).unwrap();
+        assert_eq!(metrics["pending_reverse_requests"], 0);
+        assert_eq!(rx.recv().await.unwrap().header.corr, 0);
+        let answer = rx.recv().await.unwrap();
+        assert_eq!((answer.header.ty, answer.header.corr), (FrameType::Error, 905));
+    }
+
+    /// The end of a session answers its open questions before it closes its
+    /// routes, each of them once, also when the queue is full.
+    #[tokio::test]
+    async fn a_session_that_ends_has_its_questions_answered_once_and_before_its_goodbye() {
+        for answered_by_host in [false, true] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let relay = ReverseRelay::new(tx, 1);
+            let session = RelaySession::new("closing-host".to_owned());
+            let question = question_behind_a_full_queue(&relay, session.id()).await;
+            if answered_by_host {
+                let answer = relay.settle_host_answer(question, Err(ServiceError::TransportClosed));
+                poll_once(answer).unwrap();
+            }
+            poll_once(relay.fail_session(&session, "host disconnected"))
+                .expect("a full queue does not hold up the end of a session");
+            let route = relay.route_handle(7, 1);
+            relay.send_reverse_frame(FrameType::Goodbye, route, 0, Vec::new());
+
+            let mut sent = Vec::new();
+            for _ in 0..3 {
+                let header = rx.recv().await.unwrap().header;
+                sent.push((header.ty, header.corr));
+            }
+            assert_eq!(
+                sent[1..],
+                [(FrameType::Error, 905), (FrameType::Goodbye, 0)]
+            );
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     /// The reverse-request reply leg is a REBUILD, not a byte forward: the
@@ -7800,17 +7777,15 @@ mod tests {
     async fn reverse_reply_from_another_connection_token_emits_no_frame() {
         let (tx, mut rx) = mpsc::channel(1);
         let relay = ReverseRelay::new(tx, 2);
-        relay
-            .send_reverse_error(
-                RouteHandle {
-                    channel: 4,
-                    epoch: 1,
-                    connection_token: 1,
-                },
-                8,
-                ErrorData::internal_error("stale", None),
-            )
-            .await;
+        relay.refuse(
+            RouteHandle {
+                channel: 4,
+                epoch: 1,
+                connection_token: 1,
+            },
+            8,
+            ErrorData::internal_error("stale", None),
+        );
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)

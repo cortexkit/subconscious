@@ -72,14 +72,14 @@ impl RuntimeOwner {
     }
 
     /// Forget what only a running service knows about who changed a file.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn forget_memory_of_edits_for_test(&self) {
         self.edit_notes().clear();
         *self.project_changes.lock().unwrap() = None;
     }
 
     /// Two scans within one poll interval count as one.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn forget_project_scans_for_test(&self) {
         self.reset_settings_project_poll().await;
     }

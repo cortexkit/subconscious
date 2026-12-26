@@ -229,15 +229,15 @@ impl Rig {
         assert!(frame.is_none(), "{why}: {frame:?}");
     }
 
-    fn revision(&self) -> u64 {
+    fn base_revision(&self) -> u64 {
         self.fixture.owner.polled_status().unwrap().base_revision
     }
 
     async fn say_yes(&self, correlation: u64, card: &ConsentRequest) {
-        let before = self.revision();
+        let before = self.base_revision();
         reply(&self.fixture, correlation, card, ConsentDecision::Approved);
         wait_for("the yes must count", Duration::from_secs(60), || {
-            self.revision() > before
+            self.base_revision() > before
         })
         .await;
     }
@@ -336,9 +336,6 @@ async fn config_project_card_comes_for_a_fonsos_change_and_not_for_a_commit() {
         (&file, subc_config::Layer::Project)
     );
     rig.nothing_comes("one card").await;
-
-    // Another branch has the same settings as the commit before.
-    std::fs::write(&file, TWO).unwrap();
     rig.stop().await;
 }
 
@@ -398,7 +395,7 @@ async fn config_project_card_no_writes_nothing_and_is_never_asked_again() {
     rig.fonso_writes(&file, TWO).await;
     let written = std::fs::metadata(&file).unwrap();
     let (correlation, card) = rig.card(60).await;
-    let before = rig.revision();
+    let before = rig.base_revision();
     rig.say_no(correlation, &card).await;
 
     use std::os::unix::fs::MetadataExt;
@@ -409,7 +406,7 @@ async fn config_project_card_no_writes_nothing_and_is_never_asked_again() {
         (now.ino(), now.ctime_nsec()),
         (written.ino(), written.ctime_nsec())
     );
-    assert_eq!(rig.revision(), before);
+    assert_eq!(rig.base_revision(), before);
     let gone = rig.fixture.owner.plan_get(&card.plan_digest).unwrap_err();
     assert_eq!(gone.code, "unknown_plan", "no plan waits for another try");
     let waits = [("a".to_owned(), "P".to_owned())];

@@ -1152,7 +1152,8 @@ impl RuntimeOwner {
     }
 
     /// Forget the notes about files that aren't watched any more, for example
-    /// because their workspace or project is gone. The arguments must name all that are.
+    /// because their workspace or project is gone. The arguments must name every
+    /// file that is still watched.
     fn forget_edit_notes_of_others(
         &self,
         users: &BTreeMap<PathBuf, String>,

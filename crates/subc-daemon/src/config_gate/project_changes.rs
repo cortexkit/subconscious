@@ -23,7 +23,7 @@ const FILE_NAME: &str = "project-settings-cards.json";
 const ROWS_LIMIT: usize = 256;
 /// A row stays small. More authors of one file are rare.
 const AUTHORS_IN_A_ROW: usize = 8;
-/// More than that many rows can take.
+/// In bytes, and more than so many rows take. A larger file isn't ours.
 const FILE_LIMIT: u64 = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

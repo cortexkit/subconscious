@@ -127,6 +127,19 @@ pub(super) async fn run(
         return place_waiting::run(options, connection, output).await;
     }
     if let Action::Open(app) = action {
+        // On macOS the system opens the app, and the service recognises it by its
+        // signature. The service refuses `app.open` there, which a program that
+        // asked for JSON can handle, but a person only wants the app.
+        if cfg!(target_os = "macos") && app == ALFONSO && !output.enabled {
+            let service = tokio::runtime::Handle::current();
+            let connection = connection.map(Path::to_owned);
+            tokio::task::spawn_blocking(move || after_setup::open_app(service, connection))
+                .await
+                .map_err(|error| CkError::Message(format!("opening Alfonso stopped: {error}")))?
+                .map_err(CkError::Message)?;
+            println!("Alfonso is open.");
+            return Ok(());
+        }
         let reply = async {
             let mut client = connected.await?;
             request_open(&mut client, &app, OPEN_TIMEOUT).await

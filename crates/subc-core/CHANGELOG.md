@@ -4,6 +4,7 @@
 
 - `ck config protect on` no longer turns Settings protection on where CortexKit can't ask whether it's you and no phone is paired, for example on a Linux server before `ck setup operator-prompt`. Nobody could have approved a change there, or turned protection off again. It now says what is missing. `ck config protect off` says the same if it was turned on like that before.
 - When CortexKit doesn't answer, `ck` says what helps: right after the computer started, to try again in a moment; if it isn't running, `ck stack start`. Before, it gave a command that is meant for the service itself.
+- `ck app open alfonso-desktop` opens Alfonso on a Mac, too. It said "this platform never launches apps through the service".
 - `ck stack status --quick --json` also has the modules as `ck module list --json` shows them (`menu`), so a program such as the CortexKit menu needs one command instead of two.
 - Setup works from a terminal that sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another folder. It passes them on to the CortexKit service, which looked in the usual folders until now, and `ck` finds this installation also where the variables aren't set. A service that is already installed keeps its folders.
 - `ck setup --dry-run --verbose` shows the lines that setup would add to the entries of installed modules from an earlier version. Setup wrote them without naming them before.

@@ -18,6 +18,7 @@
 - `ck upgrade --undo` says before you confirm it, and at its end, that changes you made since the update are undone, too. A device that you unpaired is paired again, and a permission that you took away counts again.
 - An old version of a part never starts on data that a newer one may have changed: not in the full-screen `ck`, not with `CK_UPGRADE_ROLLBACK=accept`, and not after `ck upgrade` was cut off. If the update has a copy of the data, that goes back first. If it has none, the new version stays, `ck` doesn't ask about going back, and it says why.
 - `ck upgrade` no longer waits forever for a new program that hangs at its first start. After 30 seconds the part goes back to its old version.
+- `ck upgrade --undo` refuses before it changes anything if a part has data that would stay as it is and that the old version may not be able to read. It names the part.
 - With settings protection on, an update keeps one copy of its release list instead of two.
 - An older folder that somebody left commented out in the service's file on macOS no longer counts. The backup before an update could look for the data there, and the update could move the service to that folder. When the file has two folders for the same variable and it isn't certain which one the service uses, `ck` says so and changes nothing.
 - `ck module logs -f` shows the first lines after a restart also when the new log file begins like the old one and is already as long. When the log was rotated more than once between two looks, it shows the files in between, too.

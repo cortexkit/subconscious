@@ -223,6 +223,9 @@ Rules:
   floored key, leaves the key out, or declares neither stores nor formats, and when a
   floor file is not that shape. The refusal names the module, the key, the
   floor and the number the restored release reads.
+  A floor file goes back as a whole with a database in its folder. Undo also
+  refuses if that would lower or remove the floor of data that it doesn't put
+  back, such as a named format, which has no copy.
   Floors are read without following symbolic links or reparse points; keep
   the file next to the data it covers.
 - **Digests are verified at ingest.** The ingester downloads every listed

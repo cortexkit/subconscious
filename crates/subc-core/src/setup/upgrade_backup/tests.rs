@@ -1236,3 +1236,114 @@ fn a_planned_backup_holds_the_data_of_the_service_not_of_the_terminal() {
         .unwrap();
     assert_eq!(value, "of the service", "{case}");
 }
+
+/// One floor file covers a database, which goes back, and a named format, which
+/// has no copy. It goes back as a whole.
+#[test]
+fn upgrade_undo_never_lowers_the_floor_of_data_that_it_leaves_as_it_is() {
+    use crate::{
+        setup::{Component, UpgradeTarget},
+        window::RevertOutcome,
+    };
+
+    for grants_change in [true, false] {
+        let root = ScratchDir::new("upgrade-undo-shared-floor");
+        let bin = root.join("bin");
+        subc_os::create_private_directory_exclusive(&bin).unwrap();
+        let module = "synapse";
+        let data_home = root.join("data");
+        let folder = data_home.join("cortexkit").join(module);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        subc_os::create_private_directory_exclusive(&folder).unwrap();
+        let config = root.join("subc.jsonc");
+        fs::write(
+            &config,
+            json!({"version":1,"storage":{"backend":"sqlite","data_home":data_home}}).to_string(),
+        )
+        .unwrap();
+        let store = folder.join("state.sqlite");
+        write_owned_fixture_file(&store, b"");
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch("CREATE TABLE records (value TEXT);")
+            .unwrap();
+        let floor = folder.join("format-floor.json");
+        let floors = |store: u32, grants: u32| {
+            json!({"floors":{"state.sqlite":store,"grants":grants}}).to_string()
+        };
+        write_owned_fixture_file(&floor, floors(1, 1).as_bytes());
+
+        let destination = bin.join(format!("ck-synapse{}", std::env::consts::EXE_SUFFIX));
+        write_owned_fixture_file(&destination, b"prior executable");
+        let found = ManagedUpgradeTarget {
+            target: UpgradeTarget {
+                component: Component::Synapse,
+                binary: "ck-synapse",
+                module_id: Some(module),
+            },
+            destination: destination.clone(),
+            installed_version: "1.0.0".into(),
+            installed_archive_sha256: None,
+            registration_channel_missing: false,
+            waiting_archive_sha256: None,
+        };
+        let mut inventory = inventory(&root);
+        let row = json!({"stores":{"state.sqlite":1},"formats":{"grants":1}});
+        inventory.record(
+            "managed-binary",
+            &destination,
+            row.as_object().unwrap().clone(),
+        );
+        inventory.save().unwrap();
+        let next: ReleaseIndex = serde_json::from_value(json!({
+            "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+            "components": {"synapse": {
+                "release": "v2.0.0", "stores": {"state.sqlite": 2}, "formats": {"grants": 2},
+            }}
+        }))
+        .unwrap();
+        let mut plan = record_fixture(&root);
+        plan.files.clear();
+        plan.plan_binary(&found, super::super::components::host_alpha_target())
+            .unwrap();
+        plan.plan_module_stores(&next, &inventory, &found, Some(&found), &config, module)
+            .unwrap();
+        plan.apply(None, true, || {
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&destination, b"next executable", 0o755)
+                .unwrap();
+            upgrade_recording::record(|recording| recording.stores_in_use(module)).unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+        drop(inventory);
+        #[cfg(windows)]
+        replace_with_owned_fixture_file(&destination);
+        let raised = floors(2, if grants_change { 2 } else { 1 });
+        fs::write(&floor, &raised).unwrap();
+        let after_update = fs::read(&store).unwrap();
+
+        let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+        let said = result.human();
+        if grants_change {
+            assert_eq!(result.outcome, RevertOutcome::RefusedBeforeChange, "{said}");
+            for part in [
+                Component::module_name(None, module),
+                "this update can't be undone",
+                "grants floor 2 would become 1",
+            ] {
+                assert!(said.contains(part), "{said}");
+            }
+            assert_eq!(fs::read(&destination).unwrap(), b"next executable");
+            assert_eq!(fs::read_to_string(&floor).unwrap(), raised);
+            assert_eq!(fs::read(&store).unwrap(), after_update);
+        } else {
+            assert_eq!(result.outcome, RevertOutcome::Reverted, "{said}");
+            assert_eq!(fs::read(&destination).unwrap(), b"prior executable");
+            assert_eq!(fs::read_to_string(&floor).unwrap(), floors(1, 1));
+        }
+    }
+}

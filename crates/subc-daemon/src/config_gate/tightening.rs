@@ -73,7 +73,7 @@ impl PendingPlan {
             || self.view.unstamped
             || !self.view.refusals.is_empty()
             || !changes.launch_manifests.is_empty()
-            || !changes.policy_changes.is_empty()
+            || self.decided_rows().next().is_some()
             || !changes.apply_plan["replaces_invalid_layer"].is_null()
             || self.changed.is_empty()
             || self.changed.iter().any(|key| {

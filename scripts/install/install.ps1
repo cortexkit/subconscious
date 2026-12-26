@@ -249,6 +249,8 @@ try {
     if ([string]::IsNullOrWhiteSpace($archiveUrl) -or $expectedDigest -notmatch '^[a-f0-9]{64}$' -or [string]::IsNullOrWhiteSpace($releaseVersion)) {
         Refuse 'release-incomplete' "ck asset for windows-$arch is missing from $IndexUrl"
     }
+    # On a slow connection this takes minutes, and an empty window looks stuck.
+    Write-Host "Downloading CortexKit $releaseVersion..."
     try {
         Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
     }

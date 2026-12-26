@@ -97,7 +97,7 @@ impl PendingPlan {
         show_path: bool,
     ) -> Option<(&str, Vec<String>)> {
         let changes = &self.view.plan.changeset;
-        if changes.policy_changes.is_empty() && changes.launch_manifests.is_empty() {
+        if self.decided_rows().next().is_none() && changes.launch_manifests.is_empty() {
             let mut fields = changes
                 .fields
                 .iter()
@@ -153,7 +153,8 @@ impl PendingPlan {
 
     fn service_file_lines(&self, caller: &CallerIdentity) -> Option<Vec<String>> {
         let changes = &self.view.plan.changeset;
-        let [row] = changes.policy_changes.as_slice() else {
+        let mut rows = self.decided_rows();
+        let (Some(row), None) = (rows.next(), rows.next()) else {
             return None;
         };
         // A changed entry of a module is in the plan a second time, beside the

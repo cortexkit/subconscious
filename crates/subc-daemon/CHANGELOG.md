@@ -2,6 +2,7 @@
 
 ## 0.77.0
 
+- After an update, a changed settings file can be approved with "Verify it's you" or on the card, as before the update. The next plan also notes which newer programs have checked the settings, and because of these rows the service said that it can't ask about the change.
 - The system question for a changed setting names the setting and part as the approval card does, when CortexKit has checked the part. For other programs, or when the title does not fit, it keeps the setting's path. It says when the new value counts and shows its source only when the source alone changes.
 - `config.plan_level_all` saves matching defaults when a person chooses a safety level, so a change to a module's defaults doesn't change that choice. `server.describe` advertises `config-level-all/v1`.
 - The agent policy root and its `policy_root.get`, `policy_root.set`, `policy_root.rotate` and `policy_root.recover` operations are removed. The service no longer advertises or serves them: a module that sends one gets `unsupported_control_frame` and a client gets `unknown_control_op`, as for any other unknown operation. Permissions come from shared permission records now, and nobody has to do anything for the removal.

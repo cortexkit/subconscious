@@ -21,6 +21,9 @@ use crate::{
 use stack::host::{self, ProcessReading};
 
 const QUERY: Duration = Duration::from_secs(2);
+/// For what an update asks once, before it changes anything. A slow computer that
+/// has just woken up needed more than three seconds, and the update gave up.
+const FIRST_ANSWER: Duration = Duration::from_secs(20);
 
 pub(super) trait Host {
     /// Whether settings protection is on. `None` when no service answers; an
@@ -78,7 +81,7 @@ impl SystemHost<'_> {
 }
 
 pub(in crate::window) const PROTECTION_TIMEOUT: &str =
-    "service did not answer config.status within 2 s";
+    "service did not answer config.status within 20 s";
 
 impl Host for SystemHost<'_> {
     fn stamped(&mut self) -> Result<Option<bool>, String> {
@@ -87,7 +90,7 @@ impl Host for SystemHost<'_> {
                 return Ok(None);
             };
             let local = tokio::time::timeout(
-                QUERY,
+                FIRST_ANSWER,
                 SubcConsumer::connect_local(&found.path, ConsumerOptions::default()),
             )
             .await
@@ -100,7 +103,7 @@ impl Host for SystemHost<'_> {
                     // TCP can prove reachability, but cannot query the settings.
                     if matches!(
                         tokio::time::timeout(
-                            QUERY,
+                            FIRST_ANSWER,
                             SubcConsumer::connect(&found.path, ConsumerOptions::default()),
                         )
                         .await,
@@ -113,7 +116,8 @@ impl Host for SystemHost<'_> {
             };
             // The owner connection opened, so the daemon is live: a late answer
             // can't be read as "offline", which would skip this check.
-            let Ok(status) = tokio::time::timeout(QUERY, client.config_status()).await else {
+            let Ok(status) = tokio::time::timeout(FIRST_ANSWER, client.config_status()).await
+            else {
                 return Err(PROTECTION_TIMEOUT.to_owned());
             };
             let status = status.map_err(|error| error.to_string())?;

@@ -303,7 +303,7 @@ impl PendingPlan {
                 .settings_users
                 .as_ref()
                 .is_some_and(|users| users.is_empty())
-            && changes.policy_changes.is_empty()
+            && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && changes
                 .fields
@@ -317,7 +317,7 @@ impl PendingPlan {
         self.kind == PlanKind::Change
             && !self.view.unstamped
             && self.edits.is_some()
-            && changes.policy_changes.is_empty()
+            && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && changes.apply_plan["review"].is_null()
             && self.changed.iter().all(|key| {
@@ -434,7 +434,7 @@ impl PendingPlan {
         }
         let changes = &self.view.plan.changeset;
         if proxy.is_none()
-            && changes.policy_changes.is_empty()
+            && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && self.user_layer_only()
             && self.writes_only_unchanged_level_values()
@@ -447,7 +447,7 @@ impl PendingPlan {
             .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field));
         let field = fields.next();
         if proxy.is_none() && (field.is_none() || fields.next().is_some())
-            || !changes.policy_changes.is_empty()
+            || self.decided_rows().next().is_some()
             || !changes.launch_manifests.is_empty()
             || self.changed.len() != 1
             || self

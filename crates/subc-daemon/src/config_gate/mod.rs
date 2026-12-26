@@ -409,7 +409,21 @@ struct PendingPlan {
     changed_files: plan_authors::ChangedFiles,
 }
 
+/// The row that says which of a module's programs has checked the settings.
+const REVIEWED_PROGRAM: &str = "reviewed_program";
+
 impl PendingPlan {
+    /// The rows of policy that a person decides about.
+    ///
+    /// After an update, the next plan has a row for each module whose newer program has
+    /// checked the settings. That program was approved, or is a CortexKit release, before it
+    /// ran, and a new one would have its launch in the plan. So these rows only keep the
+    /// record up to date, and a question about the rest of the plan needn't name them.
+    fn decided_rows(&self) -> impl Iterator<Item = &serde_json::Value> {
+        let rows = &self.view.plan.changeset.policy_changes;
+        rows.iter().filter(|row| row["path"] != REVIEWED_PROGRAM)
+    }
+
     /// Whether a person would find nothing in the plan. A file that was saved
     /// again with the same content is a changed input and has a row, but it's no
     /// change. After a restart, macOS can also give the same disk another number,
@@ -429,7 +443,7 @@ impl PendingPlan {
         self.changed.iter().all(same_settings)
             && changes.fields.is_empty()
             && changes.affected_projects.is_empty()
-            && changes.policy_changes.iter().all(|row| {
+            && self.decided_rows().all(|row| {
                 row["old"] == row["new"]
                     && (row["kind"] == "layer_file"
                         || same_service_file && row["path"] == "subc.jsonc")
@@ -861,7 +875,7 @@ impl ConfigGate {
                     }
                     changeset.policy_changes.push(serde_json::json!({
                         "module_id": module,
-                        "path": "reviewed_program",
+                        "path": REVIEWED_PROGRAM,
                         "old": previous,
                         "new": program,
                         "reason": "approved configuration re-reviewed by the module's newly approved program",

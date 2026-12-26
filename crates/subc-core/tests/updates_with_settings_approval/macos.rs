@@ -112,7 +112,7 @@ pub(super) fn write_service(root: &Path, data: &Path) {
     fs::write(
         definition,
         format!(
-            "<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string><key>ProgramArguments</key><array><string>{}</string><string>--config-store-root</string><string>{}</string></array><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{}</string><key>XDG_CONFIG_HOME</key><string>{}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>35</integer></dict></plist>",
+            "<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string><key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array><key>ProgramArguments</key><array><string>{}</string><string>--config-store-root</string><string>{}</string></array><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{}</string><key>XDG_CONFIG_HOME</key><string>{}</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>35</integer></dict></plist>",
             program.display(),
             data.join("config-store").display(),
             root.join("data").display(),

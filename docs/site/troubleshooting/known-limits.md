@@ -1,0 +1,126 @@
+---
+title: Known limits
+description: What this version of CortexKit can't do yet, and what to do instead.
+---
+
+This page lists what the current version can't do yet or gets wrong, and what helps meanwhile. Most of it goes away with an update.
+
+## Privacy and safety
+
+**Claude Code that your company manages.** If your company manages Claude Code on your computer through a Windows policy or a macOS profile, don't use Claude Code in CortexKit yet. Such a policy can send your chats to the company's own address instead of the account that you chose.
+
+**Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+
+**Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
+
+Then remove the computer from your account. Alfonso can't do this yet. Use a terminal on another computer of your account:
+
+1. Only if it was your main computer: `ck hub move <this computer's name>`.
+2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
+3. `ck account human-token --output sign-in.txt`, and sign in once more. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. The file is good for one removal, within 15 minutes.
+4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. Type the code that it shows, and confirm that it's you. Then delete `sign-in.txt`.
+
+Its Fonsos come over with `ck agents take <name>`.
+
+**Deleting chats of a harness that is switched off.** Before you delete chats of OpenCode, Pi, Claude Code or Antigravity, leave that program switched on in Alfonso's settings. A chat that you delete while it's off stays on this computer and in the backup until you switch it on again.
+
+## Money
+
+**A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
+
+**A limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it stops a call only after its first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
+
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want it, write `"accounts": { "paid_credits": false }` into `~/.config/cortexkit/striatum.jsonc` (on Windows `%APPDATA%\cortexkit\striatum.jsonc`). Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+
+**Videos and long transcripts.** If CortexKit restarts or updates while one is being made, or your computer sleeps for a longer time, the job can fail. The provider may finish it and charge for it all the same, and the charge can be missing in CortexKit. Look at the provider's page before you order it again.
+
+## Updates
+
+**`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again or unlock the vault, then run `ck doctor` once more. Undo only if a problem is left.
+
+**Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. The Fonso hears that the command was cut off. If it doesn't run the command again by itself, ask it to.
+
+**Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
+
+## Networks
+
+**Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
+
+**A proxy set only in your system's settings.** On macOS and Windows, `ck setup`, `ck upgrade` and `ck doctor` use it, but a part of CortexKit may not. On Linux, `ck` doesn't read it. If a part can't connect, save the proxy in CortexKit's settings: see [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
+
+**A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
+
+**A proxy that changes.** Setup saves the proxy that it finds, and the saved one counts before your network settings. If your company changes its proxy, change it in CortexKit's settings, too, and restart CortexKit with `ck stack restart`. See [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
+
+**macOS asks whether "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. Their names in this question begin with `ck-`. The next version shows their readable names.
+
+## Vault, keys and sign-ins
+
+**Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
+
+**Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
+
+**Moving your home folder on a Linux server.** The vault's key opens only while CortexKit's folder keeps its path. In another place, the right password is "not the password". Before you move your home folder, make a recovery key, or mount the new disk at the old path. If you've moved it already, put the folder back under its old path. Your vault is still there.
+
+**After you start again with an empty vault on Linux.** If this computer was signed in to your account before, `ck account login` stops with "The Credential Vault didn't sign for this computer". Move its old sign-in aside, then run setup again:
+
+```sh
+mv ~/.local/state/cortexkit/account ~/.local/state/cortexkit/account.before
+ck setup
+```
+
+If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove the computer's old entry with `ck account devices list` and `ck account devices remove`.
+
+## More than one computer
+
+**Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run these on that computer: `ck account devices list`, then `ck account devices remove` with the ID of its own key, then `ck account login --pair`. Without the first two, the last one says that this machine is already enrolled, and changes nothing. Then pair the computer with your other computers again.
+
+**Adding a computer whose clock is wrong.** If it ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run the command again.
+
+**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
+
+**The first minutes after sleep.** With more than one computer, messages between them can take up to six minutes to arrive after one of them wakes from sleep. The next version needs only a few seconds.
+
+**Automations of a Fonso that moves to another computer.** The automations that it wrote itself stay switched off there, and nothing tells you so. Ask it there: "Please set up your automations again on this computer." Its reminders go on by themselves.
+
+**Fonsos that run on Pi, and Windows.** You can't bring such a Fonso to a Windows computer yet. CortexKit refuses the move, and nothing is lost.
+
+**Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
+
+## Chats, harnesses and models
+
+**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
+
+**Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
+
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
+
+**A chat from OpenCode whose folder has moved.** If the folder of a chat was renamed or moved since, put it back under its old name before you bring in the chat, or leave that chat out for now. In another folder it can't start yet, and the import says "Couldn't start it."
+
+**Chats that you began in OpenCode 1 after you had opened OpenCode 2 once.** They can't be brought in yet.
+
+**Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
+
+**Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
+
+## Backup and restore
+
+**Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
+
+**Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
+
+## Fonsos that use your apps
+
+**After you allow a permission on a Mac.** Browser and Computer Use can use a new permission only after a restart. The Fonso tells you so. Run `ck module restart cerebellum`.
+
+**Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
+
+**Typing into apps on Windows.** On a slow or very busy computer, text that a Fonso types into an app can come out wrong. The Fonso notices and says so. Check the text before you use it. And while Task Manager is open, a Fonso can read and press in other apps, but not type into them. Close Task Manager first.
+
+## Installing and the terminal
+
+**Another place for your data or settings folder.** If only your shell sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, `ck` and the CortexKit service look in different folders, and setup doesn't finish. On Linux, set the variable for your whole session, for example in a file in `~/.config/environment.d/`, and log in again before you install. On macOS, install and use `ck` without these variables.
+
+**Typing hidden text in a terminal on Windows.** Backspace doesn't work while `ck auth` asks for something it doesn't show: a key, a password or your recovery words. `ck setup` asks for the recovery words the same way when you add a second computer. Paste the text instead of typing it. If you mistype, press Ctrl+C and run the command again. Alfonso isn't affected.
+
+**Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

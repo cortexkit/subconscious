@@ -137,6 +137,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **A chat that waits for a sign-in can stay that way after you signed in again.** This happens only when a provider refuses your sign-in in the middle of a reply. The chat goes on saying "Waiting for you to sign in" and takes no new messages. Nothing is lost. If you have a second account or key for the same model, restarting CortexKit lets the chat go on with that one. Otherwise it goes on after an update.
 
+**A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.
+
 **A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends, or you say something on a call, while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command, or say it once more.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
@@ -171,7 +173,7 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
 
-**`ck doctor` tells you to restore a part from Backup and Restore.** That isn't possible in this version. Leave the part's folder as it is and send us a report with `ck doctor --issue`. For Approvals you can help yourself: run `ck module stop cingulate`, move `store.db`, `store.db-wal` and `store.db-shm` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), then run `ck module start cingulate`. Approvals then starts with an empty database. The permissions that you've given stay; open requests and the history are gone.
+**`ck doctor` tells you to restore a part from Backup and Restore.** That isn't possible in this version. Leave the part's folder as it is and send us a report with `ck doctor --issue`. For Approvals you can help yourself: run `ck module stop cingulate`, move `store.db`, `store.db-wal` and `store.db-shm` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), then run `ck module start cingulate`. Approvals then starts with an empty database. The permissions that you've given stay; open requests and the history are gone. The same steps work for AI Model Routing, with `striatum` in place of `cingulate`: your settings and sign-ins stay, the record of past work is gone, and running chats can move to another account once.
 
 **Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
 

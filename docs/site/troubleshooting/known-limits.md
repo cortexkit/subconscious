@@ -197,6 +197,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
 
+**A reminder or watch that you removed can come back without asking you.** That happens if its Fonso sets it up again with other words or another interval. So tell the Fonso, too, that you don't want it any more. Automations that a Fonso wrote itself come back only with your approval.
+
 ## Backup and restore
 
 **Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.

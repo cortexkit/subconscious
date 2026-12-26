@@ -558,6 +558,93 @@ mod unix {
     }
 }
 
+/// Only the folders of the installed service count. In another one, setup would
+/// write settings that the service never reads, or begin a second installation.
+#[cfg(unix)]
+#[test]
+fn setup_stops_when_the_terminal_names_other_folders_than_the_service_uses() {
+    // An earlier version of setup didn't name the folders in the definition.
+    for named in [false, true] {
+        let fixture = SetupFixture::installed("ck-setup-other-folders");
+        let usual = fixture.config_home.clone();
+        let other = fixture.home.join("other");
+        let definition = runtime_definition(&fixture.home);
+        let mut used = usual.clone();
+        if named {
+            used = fixture.home.join("dotfiles");
+            fs::create_dir_all(&used).unwrap();
+            fs::rename(usual.join("cortexkit"), used.join("cortexkit")).unwrap();
+            let folder = used.display();
+            let (next, lines) = if cfg!(target_os = "macos") {
+                (
+                    "<key>RunAtLoad</key>",
+                    format!("<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array><key>EnvironmentVariables</key><dict><key>XDG_CONFIG_HOME</key><string>{folder}</string></dict>"),
+                )
+            } else {
+                (
+                    "Restart=on-failure\n",
+                    format!("Environment=\"XDG_CONFIG_HOME={folder}\"\n"),
+                )
+            };
+            let text = fs::read_to_string(&definition).unwrap();
+            assert!(text.contains(next), "{text}");
+            fs::write(&definition, text.replace(next, &format!("{lines}{next}"))).unwrap();
+        }
+        let files = [
+            used.join("cortexkit/subc.jsonc"),
+            fixture.data_home.join("cortexkit/installer-manifest.json"),
+            definition,
+        ];
+        let read = || files.each_ref().map(|path| fs::read(path).unwrap());
+        let before = read();
+
+        let archive = fixture_archive(
+            fixture._root.path(),
+            "ck-mc",
+            "ck-mc ck-mc-alpha.22464bf2",
+            0,
+        );
+        let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
+        let command = |args: &[&str]| {
+            let mut command = fixture.command(&index, args);
+            command.env("XDG_STATE_HOME", fixture._root.path().join("state"));
+            command
+        };
+        let mut terminals = vec![("XDG_CONFIG_HOME", &other)];
+        terminals.push(if named {
+            ("XDG_CONFIG_HOME", &usual)
+        } else {
+            ("XDG_DATA_HOME", &other)
+        });
+        for (variable, folder) in terminals {
+            for args in [&["setup", "mc", "--dry-run"][..], &["setup", "mc"]] {
+                let output = command(args).env(variable, folder).output().unwrap();
+                let shown = shown(&output);
+                assert!(!output.status.success(), "{args:?}: {shown}");
+                let said = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    said.contains(&format!("Remove {variable} from this terminal")),
+                    "{args:?}: {shown}"
+                );
+                assert_eq!(read(), before, "{args:?}");
+                assert!(!other.exists(), "{args:?}");
+                assert!(!usual.join("cortexkit/subc.jsonc").exists() || !named);
+            }
+        }
+
+        // Without the variable, setup finds the settings of the service.
+        let output = command(&["setup", "mc", "--dry-run", "--verbose"])
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let place = if named { "~/dotfiles" } else { "~/.config" };
+        let line = format!("would configure magic-context in {place}/cortexkit/subc.jsonc");
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains(&line), "{stdout}");
+    }
+}
+
 /// The service itself is replaced and restarted here, by a service manager that
 /// only swaps the connection to another scripted service.
 #[cfg(target_os = "linux")]

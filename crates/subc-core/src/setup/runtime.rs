@@ -492,7 +492,8 @@ fn desired_definition_for_user(
     render_definition(platform, paths, &ServiceHomes::default(), windows_user)
 }
 
-/// The definition that setup writes: the service gets the folders of this setup.
+/// The definition that setup writes: a new service gets the folders of this
+/// setup, and an installed one keeps its own.
 pub(crate) fn desired_definition_checked(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
@@ -511,49 +512,143 @@ pub(in crate::setup) fn updated_definition(
     paths: &RuntimePaths,
 ) -> Result<String, String> {
     match fs::read_to_string(&paths.definition) {
-        Ok(current) => definition_with(platform, paths, &ServiceHomes::in_definition(&current)),
+        Ok(current) => {
+            let homes = homes_in(&paths.definition, &current)?;
+            definition_with(platform, paths, &homes)
+        }
         Err(_) => desired_definition_checked(platform, paths),
     }
 }
 
-/// The data folder and the settings folder that setup uses, where they aren't
-/// the usual ones. The service manager doesn't read the shell's start files, so
-/// the service learns them only from its definition. On Windows, setup itself
-/// doesn't follow these variables.
+/// The folders that a definition names. A new definition must not lose one, so
+/// it's an error when one can't be read.
+fn homes_in(definition: &Path, text: &str) -> Result<ServiceHomes, String> {
+    ServiceHomes::read_definition(text).map_err(|name| {
+        format!(
+            "{name} in {} can't be read, so this file stays as it is. Correct that line, then try again.",
+            definition.display()
+        )
+    })
+}
+
+/// The data folder and the settings folder of a service whose environment and
+/// definition name none.
+pub(super) fn usual_homes() -> Result<(PathBuf, PathBuf), String> {
+    let home = super::user_home()?;
+    if !cfg!(windows) {
+        return Ok((home.join(".local").join("share"), home.join(".config")));
+    }
+    let folder = |name: &str, usual: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join("AppData").join(usual), PathBuf::from)
+    };
+    Ok((
+        folder("LOCALAPPDATA", "Local"),
+        folder("APPDATA", "Roaming"),
+    ))
+}
+
+/// The folder that this process's environment names in a variable.
+fn folder_here(name: &str) -> Result<Option<PathBuf>, String> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            std::path::absolute(value).map_err(|error| format!("could not resolve {name}: {error}"))
+        })
+        .transpose()
+}
+
+fn has_settings(config_home: &Path) -> bool {
+    config_home.join("cortexkit").join("subc.jsonc").is_file()
+}
+
+/// The data folder and the settings folder for the definition that setup
+/// writes, where they aren't the usual ones. The service manager doesn't read
+/// the shell's start files, so the service learns them only from its
+/// definition. A Windows task has no place for them.
 ///
-/// An installed service that has worked with a usual folder keeps it: moved to
-/// another one, it would start without its data.
+/// An installed service keeps the folders that its definition names, and a
+/// usual folder that it has worked with: moved to another one, it would start
+/// without its data.
 fn homes_of_setup(platform: RuntimePlatform, definition: &Path) -> Result<ServiceHomes, String> {
     if platform == RuntimePlatform::Windows {
         return Ok(ServiceHomes::default());
     }
-    let home = super::user_home()?;
-    let folder = |name: &str, usual: &Path| -> Result<Option<PathBuf>, String> {
-        let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) else {
-            return Ok(None);
+    let (usual_data, usual_config) = usual_homes()?;
+    let here = ServiceHomes {
+        data: folder_here(DATA_HOME)?.filter(|folder| *folder != usual_data),
+        config: folder_here(CONFIG_HOME)?.filter(|folder| *folder != usual_config),
+    };
+    let Ok(current) = fs::read_to_string(definition) else {
+        return Ok(here);
+    };
+    let service = homes_in(definition, &current)?;
+    let data_stays = has_module_data(&usual_data.join("cortexkit"));
+    let config_stays = has_settings(&usual_config);
+    Ok(ServiceHomes {
+        data: service.data.or(here.data.filter(|_| !data_stays)),
+        config: service.config.or(here.config.filter(|_| !config_stays)),
+    })
+}
+
+/// Refuses when a variable of this process names another folder than the
+/// installed service uses. Setup and the programs that it starts would read and
+/// write files there that the service never sees.
+pub(super) fn refuse_other_folders(definition: &Path) -> Result<(), String> {
+    let Ok(current) = fs::read_to_string(definition) else {
+        return Ok(());
+    };
+    // Whether this file is setup's own is checked later, with the installation.
+    let service = ServiceHomes::in_definition(&current);
+    let (usual_data, usual_config) = usual_homes()?;
+    let mut others = Vec::new();
+
+    // On Windows, an installation is always below LOCALAPPDATA.
+    if let Some(here) = folder_here(DATA_HOME)?.filter(|_| !cfg!(windows)) {
+        let used = service.data.unwrap_or(usual_data);
+        let installed_in = |data: &Path| {
+            data.join("cortexkit")
+                .join("installer-manifest.json")
+                .exists()
         };
-        let folder = std::path::absolute(value)
-            .map_err(|error| format!("could not resolve {name}: {error}"))?;
-        Ok((folder != usual).then_some(folder))
-    };
-    let (usual_data, usual_config) = (home.join(".local").join("share"), home.join(".config"));
-    let mut homes = ServiceHomes {
-        data: folder(DATA_HOME, &usual_data)?,
-        config: folder(CONFIG_HOME, &usual_config)?,
-    };
-    if homes == ServiceHomes::default() {
-        return Ok(homes);
-    }
-    if let Ok(current) = fs::read_to_string(definition) {
-        let service = ServiceHomes::in_definition(&current);
-        if service.data.is_none() && has_module_data(&usual_data.join("cortexkit")) {
-            homes.data = None;
-        }
-        if service.config.is_none() && usual_config.join("cortexkit").join("subc.jsonc").is_file() {
-            homes.config = None;
+        // An installation can be in this folder although its service keeps its
+        // data in the usual one: earlier versions of setup didn't tell the
+        // service about the variable.
+        if here != used && !installed_in(&here) && installed_in(&used) {
+            others.push((DATA_HOME, here, used));
         }
     }
-    Ok(homes)
+    if let Some(here) = folder_here(CONFIG_HOME)? {
+        let used = match service.config {
+            Some(named) => Some(named),
+            // The user manager found the unit in this folder, so it has the
+            // variable, too, and passes it on to the service.
+            None if definition.starts_with(here.join("systemd")) => None,
+            None => Some(usual_config).filter(|usual| has_settings(usual)),
+        };
+        if let Some(used) = used.filter(|used| *used != here) {
+            others.push((CONFIG_HOME, here, used));
+        }
+    }
+    if others.is_empty() {
+        return Ok(());
+    }
+    let differences: String = others
+        .iter()
+        .map(|(name, here, used)| {
+            format!(
+                "The installed CortexKit service uses {}, but {name} is set to {}. ",
+                used.display(),
+                here.display()
+            )
+        })
+        .collect();
+    let names: Vec<_> = others.iter().map(|(name, ..)| *name).collect();
+    Err(format!(
+        "{differences}Nothing was changed. Remove {} from this terminal, then try again.",
+        names.join(" and ")
+    ))
 }
 
 fn has_module_data(folder: &Path) -> bool {
@@ -1061,12 +1156,12 @@ pub fn definition_state<R: CommandRunner>(
     let Ok(parsed) = canonical(platform, &current) else {
         return Ok(refusal("unrecognized or user-edited contents"));
     };
-    let desired = desired_definition_checked(platform, paths)?;
     if !definition_trusted(platform, paths, entry, &current) {
         return Ok(refusal(
             "user-edited contents differ from setup's recorded definition",
         ));
     }
+    let desired = desired_definition_checked(platform, paths)?;
     #[cfg(feature = "test-support")]
     let query_task = std::env::var_os("CK_TEST_SETUP_CONTROL_OK").is_none();
     #[cfg(not(feature = "test-support"))]
@@ -3574,10 +3669,16 @@ mod tests {
         let root = fixture_dir("folders-of-service");
         for platform in [RuntimePlatform::Macos, RuntimePlatform::Linux] {
             let paths = runtime_paths(platform, &root.join("bin"), root.path());
-            let current = definition_with(platform, &paths, &homes(Some(data), None)).unwrap();
+            let folders = homes(Some(data), Some("/etc/ada"));
+            let current = definition_with(platform, &paths, &folders).unwrap();
             fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
             fs::write(&paths.definition, &current).unwrap();
             assert_eq!(updated_definition(platform, &paths).unwrap(), current);
+            assert_eq!(
+                desired_definition_checked(platform, &paths).unwrap(),
+                current,
+                "setup keeps them, too"
+            );
         }
     }
 
@@ -4388,6 +4489,54 @@ mod reconciliation_tests {
                 s,
                 SetupOperation::UpdateRuntimeDefinition { .. } | SetupOperation::RegisterRuntime
             )));
+        }
+    }
+
+    /// Spaces that setup didn't write don't make the file somebody else's, so
+    /// they must not take the folders from the service either.
+    #[cfg(unix)]
+    #[test]
+    fn a_formatted_definition_keeps_the_folders_of_its_service() {
+        for platform in [RuntimePlatform::Macos, RuntimePlatform::Linux] {
+            let (_root, paths, mut inventory, mut manager) = fixture(platform, false, false);
+            let homes = ServiceHomes {
+                data: Some("/srv/A & B = C".into()),
+                config: Some("/etc/ada".into()),
+            };
+            let written = definition_with(platform, &paths, &homes).unwrap();
+            inventory.record(
+                "runtime-definition",
+                &paths.definition,
+                Map::from_iter([(
+                    "definition_semantics".into(),
+                    Value::String(canonical(platform, &written).unwrap()),
+                )]),
+            );
+            let formatted = if platform == RuntimePlatform::Linux {
+                written.replace("Environment=", "Environment = ")
+            } else {
+                written.replace("><", ">\n  <")
+            };
+            assert_ne!(formatted, written);
+            fs::write(&paths.definition, &formatted).unwrap();
+
+            let state = definition_state(platform, &paths, LIVE, &mut manager, &inventory).unwrap();
+            assert_eq!(state, RuntimeState::Correct, "{platform:?}");
+            assert_eq!(updated_definition(platform, &paths).unwrap(), written);
+        }
+
+        // A folder that can't be read must not disappear from the definition.
+        let platform = RuntimePlatform::Linux;
+        let (_root, paths, _inventory, _manager) = fixture(platform, false, false);
+        let mut unit = fs::read_to_string(&paths.definition).unwrap();
+        unit.push_str("[Service]\nEnvironment=XDG_DATA_HOME=/srv/a\n");
+        fs::write(&paths.definition, &unit).unwrap();
+        for new in [
+            updated_definition(platform, &paths),
+            desired_definition_checked(platform, &paths),
+        ] {
+            let error = new.unwrap_err();
+            assert!(error.contains("XDG_DATA_HOME"), "{error}");
         }
     }
 

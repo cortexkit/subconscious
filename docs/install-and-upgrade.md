@@ -121,8 +121,14 @@ than the usual one, setup writes the value into the service's definition
 (`EnvironmentVariables` in the launchd agent, `Environment=` in the unit),
 because launchd and systemd don't read the shell's start files. `ck` and the
 desktop app read it there where their own environment doesn't have it. An update
-keeps the folders that the definition has. Setup doesn't move an installed
-service that already has data or settings in the usual folder.
+keeps the folders that the definition has, and so does setup. Setup doesn't move an
+installed service that already has data or settings in the usual folder.
+
+The folders of an installed service win over the variables of a terminal. When
+`XDG_CONFIG_HOME` or `XDG_DATA_HOME` names another folder than the service uses,
+setup stops before it changes anything and says which variable to remove. The
+backup before an update holds the data in the service's folder, too, unless the
+settings name one in `storage.data_home`.
 
 After reloading the manager, setup
 checks that `systemctl --user show -p FragmentPath cortexkit-subc.service`

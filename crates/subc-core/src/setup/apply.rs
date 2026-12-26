@@ -408,6 +408,7 @@ impl SetupBackend {
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home)?;
+        runtime::refuse_other_folders(&runtime_paths.definition)?;
         let manifest = data_dir.join("installer-manifest.json");
         let platform_label = PlatformObservation::current().to_string();
         let checking_installed = if let (Some(component), PlatformObservation::Supported(target)) =

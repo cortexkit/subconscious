@@ -50,9 +50,12 @@ fn unit_path<R: CommandRunner + ?Sized>(
     if let Some(of_manager) = manager_config_home(user_home, runner) {
         return unit_directory(user_home, of_manager.as_deref()).join(UNIT_NAME);
     }
-    // The unit that setup wrote for a shell with this folder says so.
+    // The unit that setup wrote for a shell with this folder says so. And a unit
+    // in the usual place, with none here, is the one that is installed: the
+    // shell names another folder than it did then.
     let is_usual = fs::read_to_string(&usual).is_ok_and(|unit| {
-        ServiceHomes::in_definition(&unit).config.as_deref() == config_home.map(Path::new)
+        !here.is_file()
+            || ServiceHomes::in_definition(&unit).config.as_deref() == config_home.map(Path::new)
     });
     if is_usual {
         usual
@@ -249,5 +252,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(place(None), usual);
+        fs::write(&usual, "[Service]\nExecStart=/x/ck-subc\n").unwrap();
+        assert_eq!(place(None), usual, "no unit is in the shell's folder");
     }
 }

@@ -135,32 +135,88 @@ fn folder(definition: &str, name: &'static str) -> Result<Option<PathBuf>, &'sta
     } else {
         systemd_value(definition, name)
     };
-    if let Some(folder) = value.map(PathBuf::from).filter(|path| path.is_absolute()) {
-        return Ok(Some(folder));
+    match value?.map(PathBuf::from) {
+        Some(folder) if !folder.is_absolute() => Err(name),
+        folder => Ok(folder),
     }
-    let is_comment = |line: &str| line.trim_start().starts_with(['#', ';']);
-    if definition
-        .lines()
-        .any(|line| line.contains(name) && !is_comment(line))
-    {
-        return Err(name);
-    }
-    Ok(None)
 }
 
-fn launchd_value(definition: &str, name: &str) -> Option<String> {
-    let (_, rest) = definition.split_once(&format!("<key>{name}</key>"))?;
-    let (value, _) = rest
-        .trim_start()
-        .strip_prefix("<string>")?
-        .split_once("</string>")?;
-    // Character references by number and CDATA sections aren't translated below.
-    if value.contains("&#") || value.contains('<') {
+fn launchd_value(definition: &str, name: &'static str) -> Result<Option<String>, &'static str> {
+    let definition = without_xml_comments(definition);
+    match launchd_text(&definition, name).and_then(xml_text) {
+        Some(value) => Ok(Some(value)),
+        None if definition.contains(name) => Err(name),
+        None => Ok(None),
+    }
+}
+
+fn without_xml_comments(xml: &str) -> String {
+    let mut kept = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        let Some((_, after)) = comment.split_once("-->") else {
+            break;
+        };
+        kept.push_str(before);
+        rest = after;
+    }
+    // A comment without an end stays, so that the file counts as unreadable.
+    kept + rest
+}
+
+/// The text of the variable `name` in the environment that launchd gives the
+/// service. `None` when it isn't there, or not in a way that is certain: launchd
+/// takes a variable from no other place, and which of two values it takes isn't
+/// documented.
+fn launchd_text<'a>(definition: &'a str, name: &str) -> Option<&'a str> {
+    // The open elements, each with the last key in it.
+    let mut open: Vec<(&str, &str)> = Vec::new();
+    let mut has_environment = false;
+    let mut found = None;
+    for part in definition.split('<').skip(1) {
+        if part.starts_with("!--") || part.starts_with("![CDATA[") {
+            return None;
+        }
+        // The XML declaration and the document type.
+        if part.starts_with(['?', '!']) {
+            continue;
+        }
+        let (tag, text) = part.split_once('>')?;
+        if let Some(closed) = tag.strip_prefix('/') {
+            if open.pop()?.0 != closed.trim_end() {
+                return None;
+            }
+            continue;
+        }
+        let element = tag.trim_end_matches('/').split_whitespace().next()?;
+        match open.as_mut_slice() {
+            [.., (_, key)] if element == "key" => *key = text,
+            [("plist", _), ("dict", "EnvironmentVariables")]
+                if std::mem::replace(&mut has_environment, true) =>
+            {
+                return None;
+            }
+            [("plist", _), ("dict", "EnvironmentVariables"), ("dict", key)]
+                if *key == name && (element != "string" || found.replace(text).is_some()) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        if !tag.ends_with('/') {
+            open.push((element, ""));
+        }
+    }
+    found
+}
+
+fn xml_text(text: &str) -> Option<String> {
+    // Character references by number aren't translated below.
+    if text.contains("&#") {
         return None;
     }
     Some(
-        value
-            .replace("&lt;", "<")
+        text.replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&apos;", "'")
@@ -169,16 +225,53 @@ fn launchd_value(definition: &str, name: &str) -> Option<String> {
     )
 }
 
-fn systemd_value(definition: &str, name: &str) -> Option<String> {
-    let start = format!("\"{name}=");
-    let quoted = definition.lines().find_map(|line| {
-        // systemd ignores spaces around the first equals sign.
-        let (key, value) = line.split_once('=')?;
-        if key.trim() != "Environment" {
-            return None;
+/// The value that systemd gives the service: the last one counts, and an empty
+/// `Environment=` takes back all before it.
+fn systemd_value(definition: &str, name: &'static str) -> Result<Option<String>, &'static str> {
+    let mut value = Ok(None);
+    let mut is_mentioned = false;
+    let mut is_service = false;
+    let mut goes_on = false;
+    for line in definition.lines().map(str::trim_start) {
+        // Also in the middle of a setting that has more than one line.
+        if line.starts_with(['#', ';']) {
+            continue;
         }
-        value.trim().strip_prefix(&start)?.strip_suffix('"')
-    })?;
+        let continues = std::mem::replace(&mut goes_on, line.ends_with('\\'));
+        if continues {
+            if line.contains(name) {
+                value = Err(name);
+            }
+        } else if line.starts_with('[') {
+            is_service = line.trim_end() == "[Service]";
+        } else {
+            // systemd ignores spaces around the first equals sign.
+            match line.split_once('=') {
+                Some((key, set)) if is_service && key.trim_end() == "Environment" => {
+                    if set.trim().is_empty() {
+                        value = Ok(None);
+                    } else if set.contains(name) {
+                        value = systemd_text(set.trim(), name).map(Some).ok_or(name);
+                    }
+                }
+                _ => is_mentioned |= line.contains(name),
+            }
+        }
+    }
+    match value {
+        Ok(None) if is_mentioned => Err(name),
+        value => value,
+    }
+}
+
+/// The value in `"name=value"`, as `ck setup` writes it. Other ways to write it,
+/// and more than one variable in a line, aren't read.
+fn systemd_text(set: &str, name: &str) -> Option<String> {
+    let quoted = set
+        .strip_prefix('"')?
+        .strip_prefix(name)?
+        .strip_prefix('=')?
+        .strip_suffix('"')?;
     let mut value = String::with_capacity(quoted.len());
     let mut characters = quoted.chars();
     while let Some(character) = characters.next() {
@@ -187,7 +280,10 @@ fn systemd_value(definition: &str, name: &str) -> Option<String> {
                 'n' => '\n',
                 'r' => '\r',
                 't' => '\t',
-                other => other,
+                's' => ' ',
+                other @ ('\\' | '"' | '\'') => other,
+                // Character codes, and what systemd refuses.
+                _ => return None,
             },
             // systemd replaces a single percent sign and the letter after it.
             '%' => characters.next().filter(|next| *next == '%')?,
@@ -275,6 +371,81 @@ mod tests {
                 ServiceHomes::default(),
                 "{unreadable}"
             );
+        }
+    }
+
+    /// The definition in a launchd or systemd file counts as its service manager
+    /// reads it, whatever a person left in the file besides.
+    #[test]
+    fn only_what_the_service_manager_reads_counts() {
+        let launchd = |entries: &str, more: &str| {
+            format!("<?xml version=\"1.0\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>EnvironmentVariables</key><dict>{entries}</dict>{more}<key>RunAtLoad</key><true/></dict></plist>\n")
+        };
+        let old = "<key>XDG_DATA_HOME</key><string>/old</string>";
+        let current = "<key>XDG_DATA_HOME</key>\n<string>/current</string>";
+        let named = |data: Option<&str>| {
+            Ok(ServiceHomes {
+                data: data.and_then(some),
+                config: None,
+            })
+        };
+        for (definition, data) in [
+            (launchd(&format!("<!-- {old} -->{current}"), ""), Some("/current")),
+            (launchd(&format!("<!--\n{old}\n-->\n{current}<!-- {old} -->"), ""), Some("/current")),
+            (launchd(&format!("<!-- {old} -->"), ""), None),
+            (launchd(&format!("<!-- <![CDATA[ -->{current}"), ""), Some("/current")),
+            // Another dictionary isn't the environment of the service.
+            (
+                launchd(current, &format!("<key>Extra</key><dict>{old}</dict>")),
+                Some("/current"),
+            ),
+            (
+                format!("<plist><dict><key>Extra</key><dict><key>EnvironmentVariables</key><dict>{old}</dict></dict><key>EnvironmentVariables</key><dict>{current}</dict></dict></plist>"),
+                Some("/current"),
+            ),
+            (
+                "[Service]\n#Environment=\"XDG_DATA_HOME=/old\"\nEnvironment=\"XDG_DATA_HOME=/current\"\n ; Environment=\"XDG_DATA_HOME=/old\"\n".into(),
+                Some("/current"),
+            ),
+            (
+                "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment=\"XDG_DATA_HOME=/current\"\n".into(),
+                Some("/current"),
+            ),
+            (
+                "[Service]\nEnvironment=XDG_DATA_HOME=/old\nEnvironment=\nEnvironment=\"XDG_DATA_HOME=/current\"\n".into(),
+                Some("/current"),
+            ),
+            (
+                "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment=\n".into(),
+                None,
+            ),
+            (
+                "[Unit]\nEnvironment=\"XDG_DATA_HOME=/old\"\n[Service]\nEnvironment=\"XDG_DATA_HOME=/current\"\n[Install]\nEnvironment=\"XDG_DATA_HOME=/old\"\n".into(),
+                Some("/current"),
+            ),
+            (
+                "[Service]\nEnvironment=\"XDG_DATA_HOME=/a\\sb\\'c\"\n".into(),
+                Some("/a b'c"),
+            ),
+        ] {
+            assert_eq!(ServiceHomes::read_definition(&definition), named(data), "{definition}");
+        }
+        for unclear in [
+            // Two values: neither is certain.
+            launchd(&format!("{old}{current}"), ""),
+            launchd(old, &format!("<key>EnvironmentVariables</key><dict>{current}</dict>")),
+            launchd(&format!("{current}<!-- "), ""),
+            launchd("<key>XDG_DATA_HOME</key><string><![CDATA[/a]]></string>", ""),
+            launchd("<key>XDG_DATA_HOME</key><integer>1</integer>", ""),
+            launchd("", current),
+            // The last value counts, also when it's the one that can't be read.
+            "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment=XDG_DATA_HOME=/current\n".into(),
+            "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment=\"A=b\" \"XDG_DATA_HOME=/current\"\n".into(),
+            "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment='XDG_DATA_HOME=/current'\n".into(),
+            "[Service]\nEnvironment=\"XDG_DATA_HOME=/old\"\nEnvironment=A=b \\\n# more\n\"XDG_DATA_HOME=/current\"\n".into(),
+            "[Service]\nEnvironment=\"XDG_DATA_HOME=/\\x41\"\n".into(),
+        ] {
+            assert_eq!(ServiceHomes::read_definition(&unclear), Err(DATA_HOME), "{unclear}");
         }
     }
 

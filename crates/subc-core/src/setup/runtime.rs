@@ -4525,6 +4525,48 @@ mod reconciliation_tests {
             assert_eq!(updated_definition(platform, &paths).unwrap(), written);
         }
 
+        // A folder that somebody commented out doesn't come back.
+        for platform in [RuntimePlatform::Macos, RuntimePlatform::Linux] {
+            let (_root, paths, mut inventory, mut manager) = fixture(platform, false, false);
+            let folder = |data: &str| ServiceHomes {
+                data: Some(data.into()),
+                config: Some(format!("{data}/config").into()),
+            };
+            let written = definition_with(platform, &paths, &folder("/srv/current")).unwrap();
+            inventory.record(
+                "runtime-definition",
+                &paths.definition,
+                Map::from_iter([(
+                    "definition_semantics".into(),
+                    Value::String(canonical(platform, &written).unwrap()),
+                )]),
+            );
+            let old = definition_environment(platform, &folder("/srv/old"));
+            let commented = if platform == RuntimePlatform::Linux {
+                let old = old.replace("Environment=", "# Environment=");
+                written.replacen("Environment=", &format!("{old}Environment="), 1)
+            } else {
+                let start = "<key>EnvironmentVariables</key><dict>";
+                let old = old
+                    .strip_prefix(start)
+                    .unwrap()
+                    .strip_suffix("</dict>")
+                    .unwrap();
+                written.replace(start, &format!("{start}<!-- {old} -->"))
+            };
+            assert!(commented.contains("/srv/old/config"));
+            fs::write(&paths.definition, &commented).unwrap();
+
+            let state = definition_state(platform, &paths, LIVE, &mut manager, &inventory).unwrap();
+            assert_eq!(state, RuntimeState::Correct, "{platform:?}");
+            for new in [
+                updated_definition(platform, &paths),
+                desired_definition_checked(platform, &paths),
+            ] {
+                assert_eq!(new.unwrap(), written);
+            }
+        }
+
         // A folder that can't be read must not disappear from the definition.
         let platform = RuntimePlatform::Linux;
         let (_root, paths, _inventory, _manager) = fixture(platform, false, false);

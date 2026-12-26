@@ -6,6 +6,7 @@
 - Add `ServiceHomes`: the data folder and the settings folder that the definition of the installed service names, for a program whose environment doesn't have them.
 - `ServiceHomes` finds the folders in a systemd unit with spaces around the equals sign of `Environment`.
 - Add `ServiceHomes::read_definition`, which tells a folder that can't be read from one that isn't named, and `ServiceHomes::installed_definition`, the text of the installed definition.
+- `ServiceHomes` reads a service definition as launchd and systemd do. It took a folder from a line that somebody had commented out, and in a systemd unit from the first of two `Environment=` lines for the same variable, although the last one counts. Where it isn't certain which folder the service uses, `read_definition` gives an error.
 
 ## 0.20.2
 

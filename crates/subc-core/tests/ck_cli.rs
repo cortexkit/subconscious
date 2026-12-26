@@ -4006,7 +4006,11 @@ fn setup_without_a_terminal_or_with_yes_does_not_ask_for_a_hub_choice() {
 async fn setup_noninteractive_fresh_install_becomes_its_own_hub() {
     let fixture = SetupFixture::fresh("ck-setup-auto-hub");
     let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
-    let mut daemon = ScriptedDaemon::start("ck-setup-auto-hub", new_hub_steps()).await;
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "ck-setup-auto-hub",
+        vec![vec![vault_is_open()], new_hub_steps()],
+    )
+    .await;
     let output = fixture
         .command(&index, &[])
         .args(["setup", "--yes"])
@@ -4030,6 +4034,7 @@ async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-linked-hub",
         vec![
+            vec![vault_is_open()],
             vec![vault_is_open()],
             vec![setup_recovery_devices_read(no_hub_roster())],
             vec![
@@ -4069,7 +4074,12 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
     ));
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-no-connected-devices",
-        vec![vec![vault_is_open()], vec![recovery_read], vec![hub_read]],
+        vec![
+            vec![vault_is_open()],
+            vec![vault_is_open()],
+            vec![recovery_read],
+            vec![hub_read],
+        ],
     )
     .await;
     let output = fixture
@@ -4125,6 +4135,7 @@ async fn a_computer_that_joins_others_gets_no_hub_from_a_later_setup() {
         let mut daemon = ScriptedDaemon::start_sessions(
             "ck-setup-joins-others",
             vec![
+                vec![vault_is_open()],
                 vec![vault_is_open()],
                 vec![setup_recovery_devices_read(no_hub_roster())],
                 steps,
@@ -4227,6 +4238,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
         "ck-setup-hub-declined",
         vec![
             vec![vault_is_open()],
+            vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]}),
             )],
@@ -4267,7 +4279,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
 }
 
 /// Setup and upgrade ask an installed vault whether it is locked before they do
-/// anything else.
+/// anything else, and setup again before the step with the recovery key.
 fn vault_is_open() -> ScriptedControlStep {
     let response = serde_json::from_value(json!({
         "op": "supervisor.health_probe", "module_id": "claustrum", "status": "ok",
@@ -4394,6 +4406,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-registry-key-missing",
         vec![
+            vec![vault_is_open()],
             vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]}),

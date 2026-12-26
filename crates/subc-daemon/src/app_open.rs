@@ -700,7 +700,7 @@ impl AppOpenRefusal {
 
     /// The app at `program` ended because a package is missing. Opening it once
     /// more changes nothing, so the message leads to the name of the package.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(target_os = "linux")]
     fn package_missing(program: &Path) -> Self {
         Self {
             code: subc_control::APP_ENDED_AT_START,

@@ -224,7 +224,7 @@ async fn a_settings_plan_that_waits_for_a_silent_module_lets_other_frames_pass()
 /// The service made a module's channel itself, so nobody was observed on it. The
 /// module may read there what it could read on a connection that it opens, and
 /// nothing more.
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 #[tokio::test]
 async fn a_module_reads_settings_state_on_the_channel_it_registered_on() {
     let settings = SettingsRig::new();

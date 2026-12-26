@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.75.8
+## 0.76.0
 
 - When Alfonso can't start on Linux because a package is missing, `ck app open` says so and how to learn which one. It said to open Alfonso once more.
 - When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.

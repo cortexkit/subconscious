@@ -3,7 +3,7 @@ title: Known limits
 description: What this version of CortexKit can't do yet, and what to do instead.
 ---
 
-This page lists what the current version can't do yet or gets wrong, and what helps meanwhile. Most of it goes away with an update.
+This page lists what the current version can't do yet or gets wrong, and what helps meanwhile. Most of it goes away with an update. Type the commands in a terminal, on the computer that the entry is about.
 
 ## Privacy and safety
 
@@ -13,14 +13,14 @@ This page lists what the current version can't do yet or gets wrong, and what he
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
-Then remove the computer from your account. Alfonso can't do this yet. Use a terminal on another computer of your account:
+Then remove the lost computer from your account. Alfonso can't do this yet. Do all of these steps in a terminal on one of your other computers:
 
-1. Only if it was your main computer: `ck hub move <this computer's name>`.
+1. Only if the lost one was your main computer: `ck hub move <name of the computer that you're using now>`.
 2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
-3. `ck account human-token --output sign-in.txt`, and sign in once more. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. The file is good for one removal, within 15 minutes.
-4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. Type the code that it shows, and confirm that it's you. Then delete `sign-in.txt`.
+3. `ck account human-token --output sign-in.txt` asks you to sign in to your CortexKit account once more, and writes a proof of it into that file. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. Use the file for the next step within 15 minutes. For another lost computer, make a new one.
+4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. It shows a code. Type it in where the command asks for it, and confirm that it's you. Then delete `sign-in.txt`.
 
-Its Fonsos come over with `ck agents take <name>`.
+To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's name>` on the computer where it should live now.
 
 **Deleting chats of a harness that is switched off.** Before you delete chats of OpenCode, Pi, Claude Code or Antigravity, leave that program switched on in Alfonso's settings. A chat that you delete while it's off stays on this computer and in the backup until you switch it on again.
 
@@ -28,17 +28,17 @@ Its Fonsos come over with `ck agents take <name>`.
 
 **A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
 
-**A limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it stops a call only after its first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
+**A spending limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it ends a voice call only after the call's first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want it, write `"accounts": { "paid_credits": false }` into `~/.config/cortexkit/striatum.jsonc` (on Windows `%APPDATA%\cortexkit\striatum.jsonc`). Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Videos and long transcripts.** If CortexKit restarts or updates while one is being made, or your computer sleeps for a longer time, the job can fail. The provider may finish it and charge for it all the same, and the charge can be missing in CortexKit. Look at the provider's page before you order it again.
 
 ## Updates
 
-**`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again or unlock the vault, then run `ck doctor` once more. Undo only if a problem is left.
+**`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again in Alfonso or with `ck auth login`, or unlock the vault with `ck auth unlock`, then run `ck doctor` once more. Undo only if a problem is left.
 
-**Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. The Fonso hears that the command was cut off. If it doesn't run the command again by itself, ask it to.
+**Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
@@ -69,13 +69,13 @@ mv ~/.local/state/cortexkit/account ~/.local/state/cortexkit/account.before
 ck setup
 ```
 
-If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove the computer's old entry with `ck account devices list` and `ck account devices remove`.
+If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove this computer's old entry: `ck account devices list` shows its key ID, and `ck account devices remove <key ID>` takes it out.
 
 ## More than one computer
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run these on that computer: `ck account devices list`, then `ck account devices remove` with the ID of its own key, then `ck account login --pair`. Without the first two, the last one says that this machine is already enrolled, and changes nothing. Then pair the computer with your other computers again.
 
-**Adding a computer whose clock is wrong.** If it ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run the command again.
+**Adding a computer whose clock is wrong.** If `ck account login --pair` ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run `ck account login --pair` again.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
 

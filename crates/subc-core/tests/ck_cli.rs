@@ -10839,7 +10839,7 @@ async fn quota_shows_unavailable_no_plan_rows_on_request() {
         let output = ck_with_subc(&server.connection_file_path, ["quota", arg]);
         assert_exit(&output, 0);
         let stdout = text(&output.stdout);
-        assert!(stdout.contains("Copilot — 1 account"), "stdout:\n{stdout}");
+        assert!(stdout.contains("Copilot — 1 key"), "stdout:\n{stdout}");
         assert!(stdout.contains(reason), "stdout:\n{stdout}");
     }
 
@@ -10869,7 +10869,7 @@ async fn quota_credit_dates_follow_local_days() {
     assert_exit(&output, 0);
     assert_eq!(
         text(&output.stdout),
-        "Claude Console — 1 account\n  ● account\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
+        "Claude Console — 1 key\n  ● Claude Console\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
     );
 
     module.stop().await.unwrap();

@@ -3,6 +3,7 @@
 ## 0.25.45
 
 - On a Mac, Alfonso can really set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages now. The repair in 0.25.44 was only half of it.
+- Setup goes on after the recovery key when a login in the Credential Vault has to be renewed. It stopped there, with most parts not installed.
 
 ## 0.25.44
 

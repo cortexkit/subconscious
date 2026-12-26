@@ -1049,6 +1049,16 @@ older `ck` without the stream.
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
+An applying Setup run can end with one `summary_note` of kind `newer_parts_available`.
+It means the online release list named a newer version of one or more parts
+just installed for this computer. Show its text; Setup does not install the new
+versions. An unavailable list is not an error and adds no row. This is additive
+within `ck.setup.event/v1`.
+
+When Setup turns Settings protection on after the safety-level question, the
+`safety_level` summary note uses the protected level's explanation, not the
+one shown before protection was on.
+
 The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `speech_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the

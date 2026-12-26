@@ -125,6 +125,7 @@ pub struct ReleaseArtifactSource {
     /// Looked for only after the index couldn't be downloaded.
     obstacle: Option<Obstacle>,
     expected_bootstrap_archive: Option<String>,
+    bootstrap_test_source: Option<bool>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
     verbose: bool,
@@ -145,6 +146,7 @@ impl ReleaseArtifactSource {
             index: None,
             obstacle: None,
             expected_bootstrap_archive: None,
+            bootstrap_test_source: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
@@ -164,15 +166,42 @@ impl ReleaseArtifactSource {
             index: Some(Ok(index)),
             obstacle: None,
             expected_bootstrap_archive: None,
+            bootstrap_test_source: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
         }
     }
 
-    pub(super) fn with_bootstrap_expectation(mut self, archive: &str) -> Self {
+    pub(super) fn with_bootstrap_expectation(mut self, archive: &str, test_source: bool) -> Self {
         self.expected_bootstrap_archive = Some(archive.to_owned());
+        self.bootstrap_test_source = Some(test_source);
         self
+    }
+
+    /// Read the same online source again without replacing the index which
+    /// authorized this install, or emitting any download diagnostics.
+    pub(super) fn release_recheck(&self) -> Option<impl FnOnce() -> Option<SignedIndex>> {
+        let url = self.index_url.clone();
+        let bootstrap = self.bootstrap_test_source;
+        let online = url.parse::<ureq::http::Uri>().ok().is_some_and(|uri| {
+            matches!(uri.scheme_str(), Some("https" | "http")) && uri.host().is_some()
+        });
+        if !online && bootstrap.is_none() {
+            return None;
+        }
+        Some(move || {
+            let deadline = super::TARGET_CHECK_BUDGET;
+            if let Some(test_source) = bootstrap {
+                super::bootstrap_index::Source::select(test_source, deadline, |name| {
+                    std::env::var_os(name)
+                })
+                .and_then(|source| source.fetch_index())
+                .ok()
+            } else {
+                release_index::fetch_index(&url, deadline).ok()
+            }
+        })
     }
 
     pub(super) fn expected_bootstrap_archive(&self) -> Option<&str> {
@@ -1157,7 +1186,7 @@ pub(super) fn is_optional_companion(component: Component, binary: &str) -> bool 
         })
 }
 
-fn component_release_binaries_for_target(
+pub(super) fn component_release_binaries_for_target(
     component: Component,
     target: AlphaTarget,
     index: &ReleaseIndex,

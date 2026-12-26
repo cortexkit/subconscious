@@ -13,6 +13,7 @@ as the small downloader.
 | Recording | What happens |
 |---|---|
 | `full-install.jsonl` | Confirm a fresh install, choose the first computer, and choose search and voice models before either download starts. The voice model downloads in the background while setup goes on to the safety level. |
+| `newer-parts-available.jsonl` | Two parts get a newer release during the install. Setup puts neither newer version in place and shows one `newer_parts_available` summary note. |
 | `safety-timeout.jsonl` | Choose a safety level during a fresh install, but leave the approval question unanswered. The summary says so, and Setup can ask for a level next time. `ck safety set --json` reports `safety_level_reason: "timeout"` for the same refusal. |
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
 | `first-install-app-alfonso.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |

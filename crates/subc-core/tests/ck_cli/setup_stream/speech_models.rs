@@ -192,15 +192,15 @@ pub(super) fn check_outcome(pick: Pick, lines: &[Value]) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_speech_models_applies_the_other_model_without_asking_when_unprotected() {
-    full_install(Pick::OtherUnprotected, false).await;
+    full_install(Pick::OtherUnprotected, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_speech_models_refused_approval_still_downloads_and_finishes() {
-    full_install(Pick::OtherRefused, false).await;
+    full_install(Pick::OtherRefused, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_speech_models_restores_the_default_if_it_was_overridden() {
-    full_install(Pick::RestoreDefault, false).await;
+    full_install(Pick::RestoreDefault, false, false).await;
 }

@@ -8,6 +8,7 @@
 - At a terminal, `ck config apply` and `revert` explain the result, and `stamp`, `unstamp` and `rollback` say what their plan would do and how to approve it. Piped output and `--json` are unchanged.
 - At a terminal, `ck upgrade --undo` says when it stops CortexKit, puts files back, starts CortexKit and waits for its parts to be healthy. Piped output and `--json` are unchanged.
 - When a file left by an update is still in use, the update saves the detail in its log instead of warning you about a file it will try to remove again.
+- After installing parts from the release list, Setup says if newer versions came out while it ran. It does not install those versions. Its closing summary also describes the chosen safety level with Settings protection as it stands at the end.
 
 ## 0.25.49
 

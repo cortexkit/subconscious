@@ -839,6 +839,14 @@ mod unix {
             if !self.pending_adoptions.is_empty() || self.unresolved_dispositions() {
                 return Err(UpgradeBusy::Upgrade);
             }
+            // A stop for an update goes on without the lock.
+            if self
+                .list()
+                .iter()
+                .any(|module| module.update_stop_underway().is_some())
+            {
+                return Err(UpgradeBusy::ModuleLifecycle);
+            }
             let background = self
                 .upgrade_state
                 .0

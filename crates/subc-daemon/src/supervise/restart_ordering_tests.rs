@@ -1206,7 +1206,7 @@ mod accepting_drain {
                 rig.registry.clone(),
                 rig.forwarding.clone(),
             )
-            .with_supervisor(handle)
+            .with_supervisor(handle.clone())
             .with_supervisor_rescan(supervisor, &config_path, None),
         );
         let ask = |request: serde_json::Value| {
@@ -1237,6 +1237,8 @@ mod accepting_drain {
             body(&next(&mut rig.module_rx).await)["op"],
             "module.draining"
         );
+        let upgrade = handle.check_upgrade().map_err(|busy| format!("{busy:?}"));
+        assert_eq!(upgrade, Err("ModuleLifecycle".to_owned()));
 
         assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
         // This one changes nothing about the module that stops.

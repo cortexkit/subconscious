@@ -35,11 +35,6 @@ fn glyph(status: Status) -> String {
     )
 }
 
-/// A module's own words about something that went wrong, cut to one line.
-pub(super) fn warning(detail: &str) -> String {
-    format!("{} {}", glyphs::text("⚠"), truncate_cell(detail))
-}
-
 fn accepting_drain_label(module: &Value, state: &str) -> Option<&'static str> {
     (state == "draining" && module.get("accepting_drain").and_then(Value::as_bool) == Some(true))
         .then_some("draining (accepting)")

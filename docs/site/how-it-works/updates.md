@@ -36,7 +36,7 @@ For a switched-off module, the upgrade checks the program on disk instead of res
 
 On macOS and Linux, a new version of the service normally takes over without a restart, so your chats go on. On older Linux systems, the modules start again (see [Known limits](../troubleshooting/known-limits.md#updates)). On Windows, the service restarts, and your chats wait until it's back.
 
-A restart lets work in progress finish first. The service has 30 seconds to finish its work; each module then has up to 180 seconds to report healthy again. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
+On macOS and Linux, a restart lets work in progress finish first. The service has 30 seconds to finish its work; on Windows, a restart of the service ends the tool calls that are running. Each module then has up to 180 seconds to report healthy again. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
 
 If the upgrade is interrupted, for example because the computer shut down, the next `ck setup` or `ck upgrade` finishes it or puts the previous version back. `ck upgrade` then goes on with the update. On Windows, if `ck` itself is missing after an interrupted upgrade, run the install command again (see [Install on Windows](../getting-started/install-windows.md)); it restores the previous version, and you can then run `ck upgrade` again.
 

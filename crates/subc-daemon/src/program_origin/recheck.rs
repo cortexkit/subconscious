@@ -287,6 +287,7 @@ impl OriginRechecks {
         let poll = matches!(trigger, Trigger::Poll);
         let timer = matches!(trigger, Trigger::Timer);
         if poll {
+            kept_lists::forget_unused(std::time::Instant::now());
             if let Some(root) = root {
                 let (sequence, target) = unstamped::read_current_target(root);
                 self.observe_current(target.into(), sequence);

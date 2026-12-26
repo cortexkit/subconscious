@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `kept::read_unverified_generation`, which reads a kept list and its signature without checking them, for a program that has checked the same bytes before.
+
 ## 0.3.3
 
 - Released versions of Alfonso are accepted from 0.2.1 on, the first public one. 0.2.0 was the number of the test builds.

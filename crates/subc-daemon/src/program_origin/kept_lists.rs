@@ -3,12 +3,16 @@
 //! start (`config_gate/release_rule.rs`) and which spawns run a release
 //! ([`KeptLists::release`]).
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use cortexkit_release_index::{
     current_target,
-    kept::{self, ReadError},
-    ReleaseIndex,
+    kept::{self, KeptPair, ReadError},
+    release_index_pubkey, verify_and_parse, ReleaseIndex,
 };
 use semver::Version;
 
@@ -22,6 +26,60 @@ use crate::spawn_authority::CapturedProgram;
 /// stops counting.
 const CLOCK_TOLERANCE_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// How long a checked list stays in memory after its last use. That covers the
+/// start of all modules; later starts are rare.
+const KEEP_CHECKED: Duration = Duration::from_secs(60);
+
+/// A list whose signature was checked.
+struct Checked {
+    /// The key it was checked with, and the digest of its two files.
+    key: [u8; 32],
+    digest: [u8; 32],
+    list: Arc<ReleaseIndex>,
+    used: Instant,
+}
+
+/// When all modules start, each start reads the same lists. To check and parse
+/// a list takes much longer than to read it, so that is done once for the same
+/// bytes. The files are read each time: a list that changed or is gone counts
+/// at once, and nothing about dates or withdrawn versions is remembered here.
+static CHECKED: Mutex<Vec<Checked>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+static SIGNATURE_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The list in `pair`, or `None` when its signature or content is wrong.
+fn checked(digest: [u8; 32], pair: &KeptPair) -> Option<Arc<ReleaseIndex>> {
+    let key = release_index_pubkey();
+    // Held during the check, so that starts at the same time share it.
+    let mut checked = CHECKED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(known) = checked
+        .iter_mut()
+        .find(|known| known.digest == digest && known.key == key)
+    {
+        known.used = Instant::now();
+        return Some(known.list.clone());
+    }
+    #[cfg(test)]
+    SIGNATURE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let list = Arc::new(verify_and_parse(&pair.bytes, &pair.signature).ok()?);
+    checked.push(Checked {
+        key,
+        digest,
+        list: list.clone(),
+        used: Instant::now(),
+    });
+    Some(list)
+}
+
+/// Free the memory of the lists that no start has used for a while.
+pub(crate) fn forget_unused(now: Instant) {
+    CHECKED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|checked| now.saturating_duration_since(checked.used) < KEEP_CHECKED);
+}
+
 /// The signed lists on this computer. A list whose signature or content is
 /// wrong isn't here.
 #[derive(Default)]
@@ -29,7 +87,7 @@ pub(crate) struct KeptLists {
     /// Newest first, by the time in the signed content. The name of a folder
     /// or the `current` pointer can be changed without our key; that time
     /// can't.
-    lists: Vec<ReleaseIndex>,
+    lists: Vec<Arc<ReleaseIndex>>,
     /// The folder and the digest of the newest list.
     newest: Option<(std::path::PathBuf, [u8; 32])>,
     /// The folder that has the lists, and beside them the installed programs.
@@ -98,21 +156,22 @@ impl KeptLists {
             .iter()
             .filter_map(|name| {
                 before_evidence_read(&root.join(name), "a kept release index pair read");
-                kept::read_generation(root, name)
+                let pair = kept::read_unverified_generation(root, name)
                     .map_err(&mut note_failure)
-                    .ok()
+                    .ok()?;
+                let digest = kept::pair_digest(&pair.bytes, pair.signature.as_bytes());
+                Some((name, digest, checked(digest, &pair)?))
             })
             .collect();
-        pairs.sort_by_key(|pair| std::cmp::Reverse(pair.index.generated_at_ms));
-        let newest = pairs.first().map(|pair| {
-            let digest = kept::pair_digest(&pair.bytes, pair.signature.as_bytes());
-            (pair.generation.clone(), digest)
-        });
+        pairs.sort_by_key(|(_, _, list)| std::cmp::Reverse(list.generated_at_ms));
+        let newest = pairs
+            .first()
+            .map(|(name, digest, _)| ((*name).clone(), *digest));
         Self {
             newest,
             unread,
             data: root.parent().map(Path::to_owned),
-            ..Self::of(pairs.into_iter().map(|pair| pair.index).collect())
+            ..Self::of(pairs.into_iter().map(|(_, _, list)| list).collect())
         }
     }
 
@@ -120,14 +179,14 @@ impl KeptLists {
     /// a question about what may start, because `list` lies in no folder yet.
     pub(crate) fn with(self, list: ReleaseIndex) -> Self {
         let mut lists = self.lists;
-        lists.push(list);
+        lists.push(Arc::new(list));
         Self {
             data: self.data,
             ..Self::of(lists)
         }
     }
 
-    fn of(mut lists: Vec<ReleaseIndex>) -> Self {
+    fn of(mut lists: Vec<Arc<ReleaseIndex>>) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
@@ -175,6 +234,7 @@ impl KeptLists {
             .iter()
             .enumerate()
             .take(self.ahead + 1)
+            .map(|(position, index)| (position, &**index))
             .filter(|(_, index)| index.generated_at_ms >= seen_ms)
             .collect();
         (!current.is_empty()).then_some(CurrentLists(current))
@@ -306,3 +366,6 @@ pub(crate) fn look_up(rule: ReleaseRule, root: &Path, program: &CapturedProgram)
         _ => ReleaseLookup::NoMatch,
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests;

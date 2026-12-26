@@ -19,6 +19,40 @@ pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Durati
 
 use crate::config_store::ConfigStore;
 
+/// A marked spawn lends its module's labels only to the same captured files.
+pub(super) fn marked_question_program(
+    current: &GateSnapshot,
+    module: &str,
+    record: &crate::spawn_authority::SpawnAuthorityRecord,
+    admitted: Option<&Digest>,
+) -> bool {
+    if record.module_id() != module || !record.capture().is_some_and(|capture| capture.first_party)
+    {
+        return false;
+    }
+    let programs = current.programs(module);
+    if programs.is_empty() {
+        return false;
+    }
+    if let Some(admitted) = admitted {
+        return &super::program::approved_base(current, module) == admitted;
+    }
+    // A release marked before Settings protection was turned on has only its
+    // executable proof, not an approved set of other files.
+    programs.len() == 1
+        && record.proven_release().is_some_and(|released| {
+            programs.values().next().is_some_and(|input| {
+                input
+                    .program_member("path")
+                    .is_some_and(|path| released.resolved == std::path::Path::new(path))
+                    && input
+                        .program_member("raw")
+                        .and_then(|raw| raw.strip_prefix("sha256:"))
+                        == Some(released.hex_digest().as_str())
+            })
+        })
+}
+
 /// Observed facts from the active registration, its approved declaration/entry,
 /// and the supervisor's current spawn. A claimed module id alone proves none of
 /// these. The owner re-reads every fact when a consent reply arrives.
@@ -390,6 +424,7 @@ impl PendingPlan {
         proxy: Option<&ProxyChange>,
         caller: &CallerIdentity,
         details: bool,
+        titled_module: Option<&str>,
     ) -> Option<Question> {
         if self.kind == PlanKind::Unstamp {
             return gate_question(TURN_OFF, None, &[], caller, details);
@@ -439,21 +474,7 @@ impl PendingPlan {
         if field.project_id.is_some() || !field.reasons.is_empty() {
             return None;
         }
-        let description = format!(
-            "Set {} {} {}",
-            field.module_id,
-            field.path,
-            setting_list::field_change(field)?
-        );
-        // The values are what the person decides about, so they are shown even
-        // if one is a checksum.
-        gate_question(
-            &description,
-            None,
-            &[&field.module_id, &field.path],
-            caller,
-            details,
-        )
+        setting_list::field_question(&self.view, field, caller, details, titled_module)
     }
 }
 
@@ -531,7 +552,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
     ) -> Result<ApprovalChallenge> {
-        self.begin_apply_approval(digest, store, current, facts, false)?
+        self.begin_apply_approval(digest, store, current, facts, false, None)?
             .into_interactive()
     }
 
@@ -542,6 +563,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
         wire_apply: bool,
+        titled_module: Option<&str>,
     ) -> Result<ApplyChallenge> {
         let plan = self
             .plans
@@ -684,14 +706,14 @@ impl ConfigGate {
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
             .then(|| {
-                plan.small_question(proxy.as_ref(), &facts.caller, details)
+                plan.small_question(proxy.as_ref(), &facts.caller, details, titled_module)
                     .or_else(|| {
                         // Where nobody can be asked, the phone still can be.
                         (setting_list::SHOWS_A_LIST
                             && facts.os_prompt_available
                             && plan.only_settings()
                             && !plan.recovery)
-                            .then(|| plan.list_question(&facts.caller, details))
+                            .then(|| plan.list_question(&facts.caller, details, titled_module))
                             .flatten()
                     })
             })

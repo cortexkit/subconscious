@@ -18,6 +18,7 @@ use crate::stderr_tail::split_capture_stamp;
 
 mod follow;
 pub(crate) mod supervisor;
+mod times;
 pub use follow::{read_bounded_log_slice_observed, LogCursor, LogFollower};
 
 #[derive(Debug)]

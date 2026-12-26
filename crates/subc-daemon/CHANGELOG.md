@@ -8,6 +8,7 @@
 - When a module has a setting that comes from your other computers, a change of its settings file on this computer is checked against the projects again. Settings didn't say that a project's value no longer fits.
 - With Settings protection on, a project's settings file without any setting no longer shows as waiting for an approval in Settings.
 - Older lines of a module's log load without a repeated line when the log file was rotated between two pages.
+- A page of a module's log no longer reads every old log file again. The service remembers from when to when the lines of each file are, and skips the files that can't have a line of the page.
 
 ## 0.75.3
 

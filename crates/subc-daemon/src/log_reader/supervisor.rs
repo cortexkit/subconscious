@@ -14,8 +14,10 @@ use subc_protocol::MAX_DELIVERED_FRAME_LEN;
 
 use super::{
     app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
-    follow::FileMark, rotation_generation, stream_log_source, LogDirs, LogEntry, LogError,
-    LogFilterCounts, LogFollower, LogSink, LogSource,
+    follow::FileMark,
+    rotation_generation, stream_log_source,
+    times::{self, FileState, FileTimes, LineTime},
+    LogDirs, LogEntry, LogError, LogFilterCounts, LogFollower, LogSink, LogSource,
 };
 
 const MAX_LINE_BYTES: usize = 4 * 1024;
@@ -116,6 +118,12 @@ struct Position {
     generation: Reverse<u32>,
     file: String,
     offset: u64,
+}
+
+impl Position {
+    fn time(&self) -> LineTime {
+        (self.undated, self.timestamp)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -221,6 +229,8 @@ struct PageSink<'a> {
     index: usize,
     source: &'a LogSource,
     newest: &'a mut BinaryHeap<Reverse<Kept>>,
+    /// Of all lines of the source, also of those the query leaves out.
+    times: &'a mut Option<FileTimes>,
 }
 
 impl LogSink for PageSink<'_> {
@@ -233,6 +243,7 @@ impl LogSink for PageSink<'_> {
             file: file_name(self.source),
             offset: entry.offset,
         };
+        FileTimes::include(self.times, position.time());
         if self.before.is_some_and(|before| position >= *before) {
             return;
         }
@@ -255,6 +266,12 @@ impl LogSink for PageSink<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Log files that a page on this thread read.
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn read(
     module_id: &str,
     dirs: LogDirs,
@@ -273,10 +290,41 @@ pub(crate) fn read(
         .before
         .as_ref()
         .map(|cursor| cursor.position_in(&sources));
-    for (index, source) in sources.iter().enumerate() {
-        if source.daemon {
+    let mut files: Vec<_> = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, source)| !source.daemon)
+        .map(|(index, source)| {
+            let state = FileState::settled(&source.path);
+            let times = state
+                .as_ref()
+                .and_then(|state| times::known(&source.path, state));
+            (index, source, state, times)
+        })
+        .collect();
+    // The files with the newest lines fill the page, and then the older ones
+    // needn't be read.
+    files.sort_by_key(|(.., times)| Reverse(times.map_or((true, None), |times| times.newest)));
+    for (index, source, state, known) in files {
+        // The follower has to know where the active files end.
+        let followed = follow && rotation_generation(&source.path) == 0;
+        let too_new = |times: FileTimes| {
+            before
+                .as_ref()
+                .is_some_and(|before| times.oldest > before.time())
+        };
+        let too_old = |times: FileTimes| {
+            newest.len() > query.limit
+                && newest
+                    .peek()
+                    .is_some_and(|oldest: &Reverse<Kept>| times.newest < oldest.0.position.time())
+        };
+        if !followed && known.is_some_and(|times| too_new(times) || too_old(times)) {
             continue;
         }
+        #[cfg(test)]
+        SCANS.with(|scans| scans.set(scans.get() + 1));
+        let mut times = None;
         let result = stream_log_source(
             module_id,
             source,
@@ -288,15 +336,19 @@ pub(crate) fn read(
                 index,
                 source,
                 newest: &mut newest,
+                times: &mut times,
             },
             &mut source_order,
         );
         match result {
             Ok(cursor) => {
-                if follow && rotation_generation(&source.path) == 0 {
+                if followed {
                     cursors.insert(source.path.clone(), cursor.clone());
                 }
                 marks.insert(index, cursor.into_mark());
+                if let (Some(state), Some(times)) = (state, times) {
+                    times::remember(&source.path, state, times);
+                }
             }
             // A rollover can remove a listed file before it is opened.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -496,6 +548,78 @@ mod supervisor_reads_tests {
             fs::remove_file(&rotated).unwrap();
             assert_eq!(next(before.as_deref()), (vec![], None), "its file is gone");
         }
+    }
+
+    /// Pages read only the files that can have a line of them, and are the same
+    /// pages. The lines of each file are out of order here, and one has lines
+    /// without a time.
+    #[test]
+    fn supervisor_reads_skip_files_without_a_line_of_the_page() {
+        let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-skips");
+        let dirs = dirs(scratch.path());
+        let old = SystemTime::now() - std::time::Duration::from_secs(60);
+        let write = |day: u32, text: &str| {
+            let path = dirs.module_logs.join(format!("example.2026-11-0{day}.log"));
+            fs::write(&path, text).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        };
+        let line = |day: u32, second: u32| {
+            format!("2026-11-0{day}T00:00:0{second}Z WARN example {day}-{second}\n")
+        };
+        for day in 1..=3 {
+            // The newest file also has a line of the first day.
+            let backdated = if day == 3 { line(1, 5) } else { String::new() };
+            write(day, &format!("{}{}{backdated}", line(day, 2), line(day, 1)));
+        }
+        let options = SupervisorLogOptions {
+            limit: Some(2),
+            ..Default::default()
+        };
+        let pages = || {
+            let (mut before, mut pages, mut scans) = (None::<String>, Vec::new(), Vec::new());
+            loop {
+                let query = LogQuery::new("example", options.clone(), before.as_deref()).unwrap();
+                SCANS.with(|scans| scans.set(0));
+                let (page, _) = read("example", dirs.clone(), &query, false).unwrap();
+                scans.push(SCANS.with(std::cell::Cell::get));
+                pages.push(
+                    page.lines
+                        .into_iter()
+                        .map(|line| line.text)
+                        .collect::<Vec<_>>(),
+                );
+                before = page.before;
+                if before.is_none() {
+                    return (pages, scans);
+                }
+            }
+        };
+        let texts = |lines: Vec<&str>| lines.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let expected = [
+            vec!["3-1", "3-2"],
+            vec!["2-1", "2-2"],
+            vec!["1-2", "1-5"],
+            vec!["1-1"],
+        ];
+        // Nothing is known about the files at the first page. Each page also
+        // looks for one line more than it shows.
+        assert_eq!(
+            pages(),
+            (expected.clone().map(texts).to_vec(), vec![3, 2, 3, 1])
+        );
+        assert_eq!(pages(), (expected.map(texts).to_vec(), vec![2, 2, 3, 1]));
+
+        // A line without a time counts as newer than all others.
+        write(2, &format!("undated\n{}", line(2, 1)));
+        let changed = [
+            vec!["3-2", "undated"],
+            vec!["2-1", "3-1"],
+            vec!["1-2", "1-5"],
+            vec!["1-1"],
+        ];
+        assert_eq!(pages().0, changed.map(texts));
     }
 
     #[test]

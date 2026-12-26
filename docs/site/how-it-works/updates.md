@@ -34,7 +34,7 @@ If that last check fails, the update stops and says what is updated and what isn
 
 For a switched-off module, the upgrade checks the program on disk instead of restarting it. A temporary stop ends if the upgrade restarts the service. A module with `"enabled": false` in `subc.jsonc` stays off.
 
-On macOS and Linux, a new version of the service normally takes over without a restart, so your chats go on. On older Linux systems, the modules start again (see [Known limits](../troubleshooting/index.md#known-limits)). On Windows, the service restarts, and your chats wait until it's back.
+On macOS and Linux, a new version of the service normally takes over without a restart, so your chats go on. On older Linux systems, the modules start again (see [Known limits](../troubleshooting/known-limits.md#updates)). On Windows, the service restarts, and your chats wait until it's back.
 
 A restart lets work in progress finish first. The service has 30 seconds to finish its work; each module then has up to 180 seconds to report healthy again. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
 

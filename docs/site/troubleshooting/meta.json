@@ -2,6 +2,7 @@
   "title": "Troubleshooting",
   "pages": [
     "index",
+    "known-limits",
     "doctor-findings",
     "inspected-connections",
     "send-a-report",

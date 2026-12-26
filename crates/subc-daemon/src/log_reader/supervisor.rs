@@ -26,6 +26,8 @@ const MAX_CURSOR_BYTES: usize = 4096;
 const CURSOR_VERSION: &str = "2";
 // Leave space for the frame header, both reply envelopes and an opaque cursor.
 const PAGE_BODY_BYTES: usize = MAX_DELIVERED_FRAME_LEN - 8192;
+/// How often a page is read while the log is rotated each time.
+const MOST_READS: usize = 3;
 
 /// Why there is no page.
 #[derive(Debug)]
@@ -190,32 +192,36 @@ impl Cursor {
     /// The position among the files as they are named now. A rotation since the
     /// last page renamed the file of the position, and with its old name the
     /// lines that were already returned would count as older.
-    fn position_in(&self, sources: &[LogSource]) -> Result<Position, PageError> {
+    fn position_in(&self, files: &[LogFile]) -> Result<Position, PageError> {
         let mut position = self.position.clone();
         let Reverse(generation) = position.generation;
         let name = name_before_rotation(&position.file, generation);
-        let mut files = sources.iter().filter(|source| {
+        let mut files = files.iter().filter(|LogFile { source, mark, .. }| {
             let now = rotation_generation(&source.path);
             // A rotation changes nothing in a file's name but this number, and
             // only upwards. Any other file isn't the one, also where the file
             // system gave it the number of a deleted file.
-            !source.daemon
+            mark.as_ref() == Some(&self.mark)
                 && source.lane == position.lane
                 && now >= generation
                 && name_before_rotation(&file_name(source), now) == name
-                && self.mark.is_of(&source.path, position.offset)
         });
         let file = files.next();
         if files.next().is_some() {
             return Err(PageError::StaleCursor);
         }
         match file {
-            Some(source) => {
+            // A log file only ever grows. Somebody cut this one short, and
+            // nothing says anymore which of its lines were already returned.
+            Some(file) if file.length <= position.offset => {
+                return Err(PageError::StaleCursor);
+            }
+            Some(LogFile { source, .. }) => {
                 position.generation = Reverse(rotation_generation(&source.path));
                 position.file = file_name(source);
             }
-            // The oldest files go first, so whatever is left in this lane with
-            // the same time is newer.
+            // The oldest files are deleted first, so whatever is left in this
+            // lane with the same time is newer.
             None => {
                 position.generation = Reverse(u32::MAX);
                 position.file.clear();
@@ -224,6 +230,41 @@ impl Cursor {
         }
         Ok(position)
     }
+}
+
+/// A file of the module's own output, and which one it was when the files were
+/// listed: a rotation gives its name to another one.
+struct LogFile {
+    source: LogSource,
+    /// `None` when it couldn't be opened.
+    mark: Option<FileMark>,
+    length: u64,
+}
+
+fn list_files(module_id: &str, dirs: &LogDirs) -> Result<Vec<LogFile>, LogError> {
+    let sources = discover_log_sources_in(dirs, module_id, true)?;
+    #[cfg(test)]
+    meanwhile("listed");
+    let mut files: Vec<_> = sources
+        .into_iter()
+        .filter(|source| !source.daemon)
+        .map(|source| {
+            let (mark, length) = FileMark::at(&source.path).ok().unzip();
+            LogFile {
+                source,
+                mark,
+                length: length.unwrap_or(0),
+            }
+        })
+        .collect();
+    files.sort_by(|left, right| left.source.path.cmp(&right.source.path));
+    Ok(files)
+}
+
+fn same_files(left: &[LogFile], right: &[LogFile]) -> bool {
+    left.iter()
+        .map(|file| (&file.source.path, &file.mark))
+        .eq(right.iter().map(|file| (&file.source.path, &file.mark)))
 }
 
 fn file_name(source: &LogSource) -> String {
@@ -236,7 +277,7 @@ fn file_name(source: &LogSource) -> String {
 }
 
 struct Kept {
-    /// Which of the sources the line is from.
+    /// Which of the files the line is from.
     source: usize,
     position: Position,
     line: SupervisorLogLine,
@@ -309,6 +350,20 @@ impl LogSink for PageSink<'_> {
 thread_local! {
     /// Log files that a page on this thread read.
     static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// What the test on this thread does while a page is read.
+    static MEANWHILE: Meanwhile = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+type Meanwhile = std::cell::RefCell<Option<Box<dyn FnMut(&str)>>>;
+
+/// `step` is `listed` or the name of the file that is opened next for its lines.
+#[cfg(test)]
+fn meanwhile(step: &str) {
+    MEANWHILE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(step);
+        }
+    });
 }
 
 pub(crate) fn read(
@@ -317,7 +372,36 @@ pub(crate) fn read(
     query: &LogQuery,
     follow: bool,
 ) -> Result<(SupervisorLogPage, LogFollower), PageError> {
-    let sources = discover_log_sources_in(&dirs, module_id, true)?;
+    let mut files = list_files(module_id, &dirs)?;
+    let mut reads = 0;
+    loop {
+        let page = read_files(module_id, dirs.clone(), &files, query, follow)?;
+        reads += 1;
+        // The files are opened one after the other by their names. After a
+        // rotation in between, one could be read under two names, or under none.
+        let now = list_files(module_id, &dirs)?;
+        if same_files(&files, &now) {
+            return Ok(page);
+        }
+        if reads == MOST_READS {
+            // The newest lines are there all the same, but older ones have to
+            // follow exactly on the page before.
+            return match query.before {
+                Some(_) => Err(PageError::StaleCursor),
+                None => Ok(page),
+            };
+        }
+        files = now;
+    }
+}
+
+fn read_files(
+    module_id: &str,
+    dirs: LogDirs,
+    files: &[LogFile],
+    query: &LogQuery,
+    follow: bool,
+) -> Result<(SupervisorLogPage, LogFollower), PageError> {
     let mut options = app_log_options(query.limit);
     options.follow = follow;
     let mut counts = LogFilterCounts::default();
@@ -328,13 +412,12 @@ pub(crate) fn read(
     let before = query
         .before
         .as_ref()
-        .map(|cursor| cursor.position_in(&sources))
+        .map(|cursor| cursor.position_in(files))
         .transpose()?;
-    let mut files: Vec<_> = sources
+    let mut files: Vec<_> = files
         .iter()
         .enumerate()
-        .filter(|(_, source)| !source.daemon)
-        .map(|(index, source)| {
+        .map(|(index, LogFile { source, .. })| {
             let state = FileState::settled(&source.path);
             let times = state
                 .as_ref()
@@ -363,7 +446,10 @@ pub(crate) fn read(
             continue;
         }
         #[cfg(test)]
-        SCANS.with(|scans| scans.set(scans.get() + 1));
+        {
+            SCANS.with(|scans| scans.set(scans.get() + 1));
+            meanwhile(&file_name(source));
+        }
         let mut times = None;
         let result = stream_log_source(
             module_id,
@@ -599,6 +685,104 @@ mod supervisor_reads_tests {
             fs::remove_file(&rotated).unwrap();
             assert_eq!(next(before.as_deref()), (vec![], None), "its file is gone");
         }
+    }
+
+    /// A rotation while a page is read gives other files the names that the page
+    /// goes by. It must neither repeat a line nor leave one out.
+    #[test]
+    fn supervisor_reads_page_through_a_log_that_is_rotated_meanwhile() {
+        let options = SupervisorLogOptions {
+            limit: Some(1),
+            ..Default::default()
+        };
+        for (older, rotated_at, at_most) in [
+            (false, "listed", 1),
+            (false, "example.stderr.log", 1),
+            (true, "listed", 1),
+            (true, "example.stderr.log.1", 1),
+            (true, "example.stderr.log", 1),
+            // The log never keeps still for as long as a page takes.
+            (true, "listed", usize::MAX),
+        ] {
+            let case = format!("{older} {rotated_at} {at_most}");
+            let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-rolls");
+            let dirs = dirs(scratch.path());
+            let capture = dirs.run_logs.as_ref().unwrap().join("example.stderr.log");
+            if older {
+                fs::write(capture.with_extension("log.1"), "zero\n").unwrap();
+            }
+            fs::write(&capture, "one\ntwo\nthree\n").unwrap();
+            let page = |before: Option<&str>| {
+                let query = LogQuery::new("example", options.clone(), before).unwrap();
+                let (page, _) = read("example", dirs.clone(), &query, false)?;
+                let texts: Vec<_> = page.lines.into_iter().map(|line| line.text).collect();
+                Ok::<_, PageError>((texts, page.before))
+            };
+            let (lines, before) = page(None).unwrap();
+            assert_eq!(lines, ["three"]);
+
+            let rotations = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (count, active) = (rotations.clone(), capture.clone());
+            MEANWHILE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |step| {
+                    if step != rotated_at || count.get() >= at_most {
+                        return;
+                    }
+                    let name = |generation: usize| match generation {
+                        0 => active.clone(),
+                        _ => active.with_extension(format!("log.{generation}")),
+                    };
+                    for generation in (0..=count.get() + 1).rev() {
+                        if name(generation).exists() {
+                            fs::rename(name(generation), name(generation + 1)).unwrap();
+                        }
+                    }
+                    fs::write(name(0), "four\n").unwrap();
+                    count.set(count.get() + 1);
+                }));
+            });
+            let during = page(before.as_deref());
+            MEANWHILE.with(|hook| *hook.borrow_mut() = None);
+            assert!(rotations.get() > 0, "{case}");
+            if at_most > 1 {
+                assert!(matches!(during, Err(PageError::StaleCursor)), "{during:?}");
+                continue;
+            }
+            let (mut shown, mut before) = during.expect(&case);
+            while before.is_some() {
+                let (lines, next) = page(before.as_deref()).unwrap();
+                shown.extend(lines);
+                before = next;
+            }
+            let expected = ["two", "one", "zero"];
+            assert_eq!(shown, expected[..2 + usize::from(older)], "{case}");
+        }
+    }
+
+    /// Without the line at which the page before ended, nothing says which of
+    /// the lines without a time were already shown.
+    #[test]
+    fn supervisor_reads_refuse_a_page_when_its_file_was_cut_short() {
+        let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-cut");
+        let dirs = dirs(scratch.path());
+        let log = dirs.module_logs.join("example.log");
+        fs::write(&log, "one\ntwo\nthree\n").unwrap();
+        let options = SupervisorLogOptions {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let newest = LogQuery::new("example", options.clone(), None).unwrap();
+        let before = read("example", dirs.clone(), &newest, false)
+            .unwrap()
+            .0
+            .before;
+        let file = fs::File::options().write(true).open(&log).unwrap();
+        file.set_len("one\ntwo\n".len() as u64).unwrap();
+        let older = LogQuery::new("example", options, before.as_deref()).unwrap();
+        assert!(matches!(
+            read("example", dirs, &older, false),
+            Err(PageError::StaleCursor)
+        ));
     }
 
     /// Pages read only the files that can have a line of them, and are the same

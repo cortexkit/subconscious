@@ -30,6 +30,7 @@
 - An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). A change that nobody told about is marked with `others`, so it's never put on an agent. The names are for display: what a person approves is as before. The service keeps the last 64 notes for each file in memory and knows no name after a restart.
 - Following a module's log no longer keeps the memory of the longest line that ever came by, for as long as somebody follows.
 - Following a module's log shows the first lines after a restart also when the new log file begins like the old one and is already as long. On some file systems they were left out. When the log was rotated more than once between two looks, the files in between are shown, too, and an unfinished line is no longer joined with text of another file.
+- A page of a module's log neither repeats lines nor leaves some out when the log is rotated while the page is read. The service reads the page again, and when the log doesn't keep still, or somebody cut the log file short, an older page answers `log_cursor_stale`.
 
 ## 0.75.3
 

@@ -108,15 +108,11 @@ impl FileMark {
         })
     }
 
-    /// Whether `path` is this file and still has the byte at `offset`: a log
-    /// file only ever grows.
-    pub(super) fn is_of(&self, path: &Path, offset: u64) -> bool {
-        fs::File::open(path)
-            .and_then(|file| {
-                let metadata = file.metadata()?;
-                Ok(metadata.len() > offset && FileMark::of(&file, &metadata)? == *self)
-            })
-            .unwrap_or(false)
+    /// The file that has this name now, and its length.
+    pub(super) fn at(path: &Path) -> io::Result<(FileMark, u64)> {
+        let file = fs::File::open(path)?;
+        let metadata = file.metadata()?;
+        Ok((FileMark::of(&file, &metadata)?, metadata.len()))
     }
 }
 

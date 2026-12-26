@@ -811,8 +811,10 @@ with `report:null`, and the truncated file is left in place.
 
 Use the installed `ck` executable for the doctor streams. On Windows, try
 `%LOCALAPPDATA%\cortexkit\cmd\ck.exe`. On macOS and Linux, try
-`$XDG_DATA_HOME/cortexkit/cmd/ck` if the app has a nonempty `XDG_DATA_HOME`, or
-`~/.local/share/cortexkit/cmd/ck` otherwise. Fall back to `bin/ck` (`bin/ck.exe`
+`$XDG_DATA_HOME/cortexkit/cmd/ck` if the app has a nonempty `XDG_DATA_HOME`.
+Without one, take the data folder that the definition of the installed service
+names (`ServiceHomes::installed` in the `subc-transport` crate), or
+`~/.local/share/cortexkit/cmd/ck` if it names none. Fall back to `bin/ck` (`bin/ck.exe`
 on Windows) in that same data root for older installs. Do not search `PATH`.
 On Windows, an app starts `ck` without a console window.
 

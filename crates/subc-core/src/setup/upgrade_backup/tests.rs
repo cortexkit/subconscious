@@ -1039,3 +1039,25 @@ fn upgrade_backup_labels_the_primary_binary_for_store_floor_checks() {
         Some(crate::window::journal::Role::Binary)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_backup_takes_the_data_that_the_service_uses_not_the_terminals() {
+    let root = cortexkit_test_support::ScratchDir::new("backup-data-home");
+    let (here, usual) = (root.join("here"), root.join("usual"));
+    let chosen = |of_service: Option<&Path>| {
+        super::data_home_with(
+            "claustrum",
+            of_service.map(Path::to_path_buf),
+            here.clone(),
+            usual.clone(),
+        )
+    };
+    assert_eq!(chosen(None).unwrap(), here, "without data, as before");
+    std::fs::create_dir_all(usual.join("cortexkit/claustrum")).unwrap();
+    assert_eq!(chosen(None).unwrap(), usual);
+    assert_eq!(chosen(Some(&here)).unwrap(), here);
+    std::fs::create_dir_all(here.join("cortexkit/claustrum")).unwrap();
+    assert!(chosen(None).unwrap_err().contains("two folders"));
+    assert_eq!(chosen(Some(&usual)).unwrap(), usual);
+}

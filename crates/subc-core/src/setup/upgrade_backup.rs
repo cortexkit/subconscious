@@ -585,9 +585,7 @@ impl UpgradeBackupPlan {
             Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home }) => {
                 data_home.join("cortexkit").join(module)
             }
-            None => subc_daemon::daemon_config::default_data_home()
-                .join("cortexkit")
-                .join(module),
+            None => service_data_home(module)?.join("cortexkit").join(module),
         };
         self.native_stores.insert(
             module.into(),
@@ -618,6 +616,47 @@ impl UpgradeBackupPlan {
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));
         Ok(())
+    }
+}
+
+/// The folder in which the service keeps the data of `module`. The terminal can
+/// name another one than the service uses, and a backup must hold the data that
+/// the new version is about to change.
+fn service_data_home(module: &str) -> Result<PathBuf, String> {
+    let here = subc_daemon::daemon_config::default_data_home();
+    if cfg!(windows) {
+        return Ok(here);
+    }
+    let home = super::user_home()?;
+    let usual = home.join(".local").join("share");
+    if here == usual {
+        return Ok(here);
+    }
+    let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let service = subc_transport::ServiceHomes::installed(&home, config_home.as_deref());
+    data_home_with(module, service.data, here, usual)
+}
+
+fn data_home_with(
+    module: &str,
+    of_service: Option<PathBuf>,
+    here: PathBuf,
+    usual: PathBuf,
+) -> Result<PathBuf, String> {
+    if let Some(of_service) = of_service {
+        return Ok(of_service);
+    }
+    // The service manager can have the terminal's variable, too, so a service
+    // without a named folder may use either.
+    let has_data = |data_home: &Path| data_home.join("cortexkit").join(module).exists();
+    match (has_data(&here), has_data(&usual)) {
+        (true, true) => Err(format!(
+            "The data of {module} is in two folders below {} and {}, and nothing says which one the service uses. Move the old one away, then try again.",
+            here.display(),
+            usual.display()
+        )),
+        (false, true) => Ok(usual),
+        _ => Ok(here),
     }
 }
 

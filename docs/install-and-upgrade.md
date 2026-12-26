@@ -113,7 +113,18 @@ with the account's own SID. CortexKit never changes another account's task.
 
 On Linux the unit file goes where the user manager looks for it:
 `$XDG_CONFIG_HOME/systemd/user/` when `XDG_CONFIG_HOME` is set to an absolute
-path, otherwise `~/.config/systemd/user/`. After reloading the manager, setup
+path, otherwise `~/.config/systemd/user/`. Where the manager lists its own
+environment for this account, its `XDG_CONFIG_HOME` counts, not the shell's.
+
+When setup's shell sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another place
+than the usual one, setup writes the value into the service's definition
+(`EnvironmentVariables` in the launchd agent, `Environment=` in the unit),
+because launchd and systemd don't read the shell's start files. `ck` and the
+desktop app read it there where their own environment doesn't have it. An update
+keeps the folders that the definition has. Setup doesn't move an installed
+service that already has data or settings in the usual folder.
+
+After reloading the manager, setup
 checks that `systemctl --user show -p FragmentPath cortexkit-subc.service`
 names that file, and refuses with both paths if the manager loads the unit from
 anywhere else (for example when the manager's `XDG_CONFIG_HOME` differs from

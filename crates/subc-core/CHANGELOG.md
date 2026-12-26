@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `ck stack status --quick --json` also has the modules as `ck module list --json` shows them (`menu`), so a program such as the CortexKit menu needs one command instead of two.
+- Setup works from a terminal that sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another folder. It passes them on to the CortexKit service, which looked in the usual folders until now, and `ck` finds this installation also where the variables aren't set. A service that is already installed keeps its folders.
+- The backup before an update takes the data that the service uses, also where the terminal's `XDG_DATA_HOME` names another folder. It found nothing there, and the update went on without a copy.
 
 ## 0.25.43
 

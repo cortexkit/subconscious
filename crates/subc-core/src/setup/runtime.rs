@@ -9,6 +9,10 @@ use std::{
 #[cfg(test)]
 use serde_json::Map;
 use serde_json::Value;
+use subc_transport::{
+    service_homes::{CONFIG_HOME, DATA_HOME},
+    ServiceHomes,
+};
 
 mod lifecycle;
 mod windows_task;
@@ -358,7 +362,8 @@ pub fn session_runtime_paths(
     let mut paths = runtime_paths(platform, binary_home, user_home);
     match platform {
         RuntimePlatform::Linux => {
-            paths.definition = super::systemd_unit::session_unit_path(user_home);
+            paths.definition =
+                super::systemd_unit::session_unit_path(user_home, &mut SystemCommandRunner);
         }
         RuntimePlatform::Windows => {
             let root = binary_home.parent().unwrap_or(binary_home);
@@ -478,11 +483,94 @@ fn desired_definition(platform: RuntimePlatform, paths: &RuntimePaths) -> String
     desired_definition_for_user(platform, paths, &windows_user)
 }
 
-// Setup resolves the Windows account first so a missing account is a setup
-// error with a message rather than a panic.
+#[cfg(test)]
+fn desired_definition_for_user(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    windows_user: &str,
+) -> String {
+    render_definition(platform, paths, &ServiceHomes::default(), windows_user)
+}
+
+/// The definition that setup writes: the service gets the folders of this setup.
 pub(crate) fn desired_definition_checked(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
+) -> Result<String, String> {
+    definition_with(
+        platform,
+        paths,
+        &homes_of_setup(platform, &paths.definition)?,
+    )
+}
+
+/// The definition that an update writes. The service keeps the folders it has,
+/// also where the terminal names others: its data lies there.
+pub(in crate::setup) fn updated_definition(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+) -> Result<String, String> {
+    match fs::read_to_string(&paths.definition) {
+        Ok(current) => definition_with(platform, paths, &ServiceHomes::in_definition(&current)),
+        Err(_) => desired_definition_checked(platform, paths),
+    }
+}
+
+/// The data folder and the settings folder that setup uses, where they aren't
+/// the usual ones. The service manager doesn't read the shell's start files, so
+/// the service learns them only from its definition. On Windows, setup itself
+/// doesn't follow these variables.
+///
+/// An installed service that has worked with a usual folder keeps it: moved to
+/// another one, it would start without its data.
+fn homes_of_setup(platform: RuntimePlatform, definition: &Path) -> Result<ServiceHomes, String> {
+    if platform == RuntimePlatform::Windows {
+        return Ok(ServiceHomes::default());
+    }
+    let home = super::user_home()?;
+    let folder = |name: &str, usual: &Path| -> Result<Option<PathBuf>, String> {
+        let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) else {
+            return Ok(None);
+        };
+        let folder = std::path::absolute(value)
+            .map_err(|error| format!("could not resolve {name}: {error}"))?;
+        Ok((folder != usual).then_some(folder))
+    };
+    let (usual_data, usual_config) = (home.join(".local").join("share"), home.join(".config"));
+    let mut homes = ServiceHomes {
+        data: folder(DATA_HOME, &usual_data)?,
+        config: folder(CONFIG_HOME, &usual_config)?,
+    };
+    if homes == ServiceHomes::default() {
+        return Ok(homes);
+    }
+    if let Ok(current) = fs::read_to_string(definition) {
+        let service = ServiceHomes::in_definition(&current);
+        if service.data.is_none() && has_module_data(&usual_data.join("cortexkit")) {
+            homes.data = None;
+        }
+        if service.config.is_none() && usual_config.join("cortexkit").join("subc.jsonc").is_file() {
+            homes.config = None;
+        }
+    }
+    Ok(homes)
+}
+
+fn has_module_data(folder: &Path) -> bool {
+    // The service makes its run directory at every start, also before it has a module.
+    fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().is_dir() && entry.file_name() != "run")
+    })
+}
+
+// Setup resolves the Windows account first so a missing account is a setup
+// error with a message rather than a panic.
+fn definition_with(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    homes: &ServiceHomes,
 ) -> Result<String, String> {
     let mut paths = paths.clone();
     paths.config_store_root = std::path::absolute(&paths.config_store_root)
@@ -492,12 +580,13 @@ pub(crate) fn desired_definition_checked(
     } else {
         String::new()
     };
-    Ok(desired_definition_for_user(platform, &paths, &windows_user))
+    Ok(render_definition(platform, &paths, homes, &windows_user))
 }
 
-fn desired_definition_for_user(
+fn render_definition(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
+    homes: &ServiceHomes,
     windows_user: &str,
 ) -> String {
     let raw_daemon = paths.daemon.to_string_lossy();
@@ -513,6 +602,7 @@ fn desired_definition_for_user(
     };
     let windows_user = xml_text(windows_user);
     let task_name = xml_text(platform.identifier());
+    let environment = definition_environment(platform, homes);
     match platform {
         // NO AbandonProcessGroup, deliberately. launchd's default kills what is
         // left in the job's process group when the daemon exits. Supervised
@@ -527,7 +617,7 @@ fn desired_definition_for_user(
         // without delaying recovery for long. ExitTimeOut is the stop timeout,
         // see DAEMON_STOP_TIMEOUT_SECS.
         RuntimePlatform::Macos => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string>{MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS}<key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string>{MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS}<key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array>{environment}<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
         ),
         // KillMode=mixed: stopping the unit sends SIGTERM to the daemon only,
         // and SIGKILLs the rest of the cgroup after the daemon has exited.
@@ -540,7 +630,7 @@ fn desired_definition_for_user(
         // could not. TimeoutStopSec is the stop timeout, see
         // DAEMON_STOP_TIMEOUT_SECS.
         RuntimePlatform::Linux => format!(
-            "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart={daemon} --config-store-root {store}\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec={DAEMON_STOP_TIMEOUT_SECS}\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart={daemon} --config-store-root {store}\n{environment}Restart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec={DAEMON_STOP_TIMEOUT_SECS}\n\n[Install]\nWantedBy=default.target\n"
         ),
         // The Task Scheduler schema namespace is not decoration: `schtasks
         // /Create /XML` refuses a Task element without it ("contains an
@@ -554,6 +644,37 @@ fn desired_definition_for_user(
         RuntimePlatform::Windows => format!(
             "<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo><URI>{task_name}</URI></RegistrationInfo><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{windows_user}</UserId></LogonTrigger></Triggers><Principals><Principal id=\"Author\"><UserId>{windows_user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure></Settings><Actions Context=\"Author\"><Exec><Command>{daemon}</Command><Arguments>--config-store-root {store}</Arguments></Exec></Actions></Task>\n"
         ),
+    }
+}
+
+/// The part of a definition that names folders for the service, empty where it
+/// uses the usual ones. `ServiceHomes::in_definition` reads it back.
+fn definition_environment(platform: RuntimePlatform, homes: &ServiceHomes) -> String {
+    let set: Vec<_> = [(DATA_HOME, &homes.data), (CONFIG_HOME, &homes.config)]
+        .into_iter()
+        .filter_map(|(name, folder)| Some((name, folder.as_ref()?.to_string_lossy())))
+        .collect();
+    match platform {
+        RuntimePlatform::Macos if !set.is_empty() => {
+            let entries: String = set
+                .iter()
+                .map(|(name, folder)| {
+                    format!("<key>{name}</key><string>{}</string>", xml_text(folder))
+                })
+                .collect();
+            format!("<key>EnvironmentVariables</key><dict>{entries}</dict>")
+        }
+        // A dollar sign has no special meaning here, unlike in ExecStart.
+        RuntimePlatform::Linux => set
+            .iter()
+            .map(|(name, folder)| {
+                format!(
+                    "Environment={}\n",
+                    systemd_quoted(&format!("{name}={folder}"))
+                )
+            })
+            .collect(),
+        RuntimePlatform::Macos | RuntimePlatform::Windows => String::new(),
     }
 }
 
@@ -591,14 +712,17 @@ fn xml_text(value: &str) -> String {
 /// ExecStart is parsed by systemd, not a shell: quotes keep spaces in one
 /// argument and doubled percent/dollar signs prevent manager expansion.
 fn systemd_argument(value: &str) -> String {
+    systemd_quoted(&value.replace('$', "$$"))
+}
+
+fn systemd_quoted(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
         .replace('\t', "\\t")
-        .replace('%', "%%")
-        .replace('$', "$$");
+        .replace('%', "%%");
     format!("\"{escaped}\"")
 }
 
@@ -1034,7 +1158,8 @@ pub(super) fn definition_trusted(
         Some(recorded) => recorded
             .as_str()
             .is_some_and(|text| same_semantics(platform, text, &parsed)),
-        None => desired_definition_checked(platform, paths).is_ok_and(|desired| {
+        // None of the earlier templates named folders.
+        None => definition_with(platform, paths, &ServiceHomes::default()).is_ok_and(|desired| {
             legacy_definitions(platform, paths, &desired)
                 .iter()
                 .any(|old| canonical(platform, old).ok().as_ref() == Some(&parsed))
@@ -3363,6 +3488,95 @@ mod tests {
                 xml.contains("/Users/R&amp;D/&lt;user&gt;&quot;&apos;/ck-subc"),
                 "{xml}"
             );
+        }
+    }
+
+    /// Setup in a shell with other folders, and the service that starts without
+    /// that shell, must use the same ones.
+    #[cfg(unix)]
+    #[test]
+    fn a_definition_gives_the_service_the_folders_that_setup_used() {
+        const TEST: &str =
+            "setup::runtime::tests::a_definition_gives_the_service_the_folders_that_setup_used";
+        const CHILD: &str = "CK_TEST_FOLDERS_OF_SETUP";
+        let data = "/srv/A & B/100% \"$mine\"";
+        let homes = |data: Option<&str>, config: Option<&str>| ServiceHomes {
+            data: data.map(PathBuf::from),
+            config: config.map(PathBuf::from),
+        };
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let root = fixture_dir("folders-of-setup");
+            for platform in [RuntimePlatform::Macos, RuntimePlatform::Linux] {
+                let paths = runtime_paths(platform, &root.join("bin"), root.path());
+                let plain = desired_definition(platform, &paths);
+                let setup = desired_definition_checked(platform, &paths).unwrap();
+                canonical(platform, &setup).unwrap();
+                if expected == "other" {
+                    assert_eq!(
+                        ServiceHomes::in_definition(&setup),
+                        homes(Some(data), Some("/etc/ada"))
+                    );
+                    assert_ne!(setup, plain);
+                } else {
+                    assert_eq!(setup, plain, "the usual folders need no line");
+                }
+
+                // Without a definition, an update writes what setup would.
+                assert_eq!(updated_definition(platform, &paths).unwrap(), setup);
+                // It never moves a service that runs with the usual folders.
+                fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+                fs::write(&paths.definition, &plain).unwrap();
+                assert_eq!(updated_definition(platform, &paths).unwrap(), plain);
+
+                // Neither does setup, once the service has data and settings there.
+                assert_eq!(desired_definition_checked(platform, &paths).unwrap(), setup);
+                let home = super::super::user_home().unwrap();
+                let run = home.join(".local/share/cortexkit/run");
+                let vault = home.join(".local/share/cortexkit/claustrum");
+                let settings = home.join(".config/cortexkit/subc.jsonc");
+                fs::create_dir_all(&run).unwrap();
+                fs::create_dir_all(settings.parent().unwrap()).unwrap();
+                assert_eq!(desired_definition_checked(platform, &paths).unwrap(), setup);
+                fs::create_dir(&vault).unwrap();
+                fs::write(&settings, "{}").unwrap();
+                assert_eq!(desired_definition_checked(platform, &paths).unwrap(), plain);
+                fs::remove_dir(&vault).unwrap();
+                fs::remove_file(&settings).unwrap();
+            }
+            return;
+        }
+        let home = fixture_dir("home-of-setup");
+        let usual_data = format!("{}/.local/share/", home.path().display());
+        let usual_config = format!("{}/.config", home.path().display());
+        for (expected, data_home, config_home) in [
+            ("usual", "", ""),
+            ("usual", usual_data.as_str(), usual_config.as_str()),
+            ("other", data, "/etc/ada"),
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, expected)
+                .env("HOME", home.path())
+                .env(DATA_HOME, data_home)
+                .env(CONFIG_HOME, config_home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        // From another terminal, an update keeps the folders that the service has.
+        let root = fixture_dir("folders-of-service");
+        for platform in [RuntimePlatform::Macos, RuntimePlatform::Linux] {
+            let paths = runtime_paths(platform, &root.join("bin"), root.path());
+            let current = definition_with(platform, &paths, &homes(Some(data), None)).unwrap();
+            fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+            fs::write(&paths.definition, &current).unwrap();
+            assert_eq!(updated_definition(platform, &paths).unwrap(), current);
         }
     }
 

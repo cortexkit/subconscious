@@ -196,8 +196,8 @@ const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\
 
 pub(crate) fn main() {
     setup::proxy::answer_if_asked();
-    // Only a process with one thread may change its variables, so this comes before
-    // the runtime.
+    // Before the runtime: only a process with one thread may change its variables.
+    subc_transport::ServiceHomes::take_over();
     setup::proxy::take_over_setting();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

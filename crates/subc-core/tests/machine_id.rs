@@ -305,3 +305,82 @@ fn ck_machine_adopt_refuses_a_running_daemon_and_force_never_changes_what_it_ser
     assert_eq!(shown_json["file"]["machine_id"], ADOPTED);
     assert_eq!(shown_json["daemon"]["machine_id"], original.as_str());
 }
+
+/// Without a runtime directory, the service publishes its connection below its
+/// data home. `ck` finds it with the same variables, and without them through
+/// the definition that setup wrote. Otherwise it would take the service for
+/// stopped and replace the id of a running one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn ck_finds_a_service_with_another_data_home_and_does_not_adopt_over_it() {
+    let home = Home::new("machine-id-other-data-home");
+    let connection = home
+        .root
+        .join("data/cortexkit/run")
+        .join(subc_transport::CONNECTION_FILE_NAME);
+    let mut command = cortexkit_test_support::dev_command(common::ckdev_subc());
+    home.isolate(&mut command)
+        .env("SUBC_CGROUP_PLACEMENT", "disabled")
+        .env_remove("XDG_RUNTIME_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _daemon = Daemon {
+        child: command.spawn().unwrap(),
+    };
+    let ck = |with_variables: bool, args: &[&str]| {
+        let mut command = common::ck_under_test_command();
+        common::kit::isolate_client(&mut command, &home.root.join("client"));
+        home.isolate(&mut command).env_remove("XDG_RUNTIME_DIR");
+        if !with_variables {
+            command
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("XDG_CONFIG_HOME");
+        }
+        command.args(args).output().unwrap()
+    };
+    let deadline = Instant::now() + START_TIMEOUT;
+    while !(connection.exists() && ck(true, &["daemon", "--json"]).status.success()) {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let stored = home.stored();
+
+    let data = home.root.join("data");
+    let config = home.root.join("config");
+    let (definition, text_of_definition) = if cfg!(target_os = "macos") {
+        (
+            "Library/LaunchAgents/cortexkit.subc.plist",
+            format!(
+                "<plist><dict><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{}</string><key>XDG_CONFIG_HOME</key><string>{}</string></dict></dict></plist>",
+                data.display(),
+                config.display()
+            ),
+        )
+    } else {
+        (
+            ".config/systemd/user/cortexkit-subc.service",
+            format!(
+                "[Service]\nEnvironment=\"XDG_DATA_HOME={}\"\nEnvironment=\"XDG_CONFIG_HOME={}\"\n",
+                data.display(),
+                config.display()
+            ),
+        )
+    };
+    let mut probe = common::ck_under_test_command();
+    let definition =
+        common::kit::isolate_client(&mut probe, &home.root.join("client")).join(definition);
+    fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    fs::write(definition, text_of_definition).unwrap();
+
+    for with_variables in [true, false] {
+        let refused = ck(with_variables, &["machine", "adopt", ADOPTED]);
+        assert!(!refused.status.success());
+        assert!(
+            text(&refused.stderr).contains("the service is running"),
+            "{}",
+            text(&refused.stderr)
+        );
+        assert_eq!(home.stored(), stored, "a refused adopt writes nothing");
+    }
+}

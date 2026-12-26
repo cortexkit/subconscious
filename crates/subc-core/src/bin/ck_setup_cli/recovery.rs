@@ -30,6 +30,14 @@ const CONFLICT: &str =
     "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
 const NEEDS_TERMINAL: &str = "Run the recovery key command in a terminal.";
 const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
+const CHOOSE_PASSWORD: &str = "Choose a password with at least 12 characters for this file and type it twice. Without the password, nobody can open the file.";
+const FILE_LATER: &str = "No recovery key was made. Make one later in Alfonso under Sign-ins & keys, or with \"ck auth recovery-key create --to <file>\".";
+/// `ck auth` ends with this code when the two passwords differ or are too short.
+const PASSWORD_REFUSED: i32 = 25;
+const PASSWORD_TRIES: usize = 3;
+/// The codes with which it refuses the file or the password, before it makes a key.
+const FILE_REFUSED: std::ops::RangeInclusive<i32> = 22..=PASSWORD_REFUSED;
+const FILE_NAME: &str = "CortexKit recovery key.ckrecovery";
 const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
 
 #[derive(Debug, Deserialize)]
@@ -244,11 +252,15 @@ fn works_again(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Summary {
     Created,
+    /// The new key is in a file that a password protects.
+    Saved,
     Imported,
     Kept,
     NotNow,
     NotSetUp,
-    Pending { kept: bool },
+    Pending {
+        kept: bool,
+    },
     Conflict,
 }
 
@@ -256,6 +268,7 @@ impl Summary {
     fn line(self) -> &'static str {
         match self {
             Self::Created => "Recovery key: created",
+            Self::Saved => "Recovery key: saved in a protected file",
             Self::Imported => "Recovery key: imported",
             Self::Kept => "Recovery key: kept already",
             Self::NotNow => "Recovery key: not now",
@@ -268,7 +281,7 @@ impl Summary {
     /// Whether this computer ends up with a recovery key.
     fn has_key(self) -> bool {
         match self {
-            Self::Created | Self::Imported | Self::Kept => true,
+            Self::Created | Self::Saved | Self::Imported | Self::Kept => true,
             Self::Pending { kept } => kept,
             Self::NotNow | Self::NotSetUp | Self::Conflict => false,
         }
@@ -276,7 +289,9 @@ impl Summary {
 
     fn stream_note(self) -> SetupEvent {
         let (kind, line) = match self {
-            Self::Created | Self::Imported | Self::Kept => ("text", self.line().into()),
+            Self::Created | Self::Saved | Self::Imported | Self::Kept => {
+                ("text", self.line().into())
+            }
             Self::NotNow | Self::NotSetUp => (
                 "recovery_key",
                 format!("Recovery key: not set up yet. {MAKE_RECOVERY_KEY}"),
@@ -337,7 +352,7 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
         } else {
             "The vault is locked with a key kept on this computer. If that key is lost, your recovery key is the only way to open your vault again."
         },
-        "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
+        "Your recovery key is 24 words that you write on paper, or a file with a password that you choose. Keep it somewhere safe. Anyone who has the words, or the file and its password, can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
         &later,
     ];
     if password {
@@ -346,7 +361,11 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
     Question::paragraphs(
         "Your recovery key",
         &text,
-        &["Show my recovery key", "Skip for now"],
+        &[
+            "Show my recovery key",
+            "Save a protected file",
+            "Skip for now",
+        ],
     )
 }
 
@@ -362,23 +381,33 @@ fn import_question() -> Question {
     )
 }
 
+/// How the person keeps a new recovery key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewKey {
+    Words,
+    File,
+}
+
 fn offer_create<T, E>(
     password: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
-    create: impl FnOnce() -> Result<T, E>,
+    create: impl FnOnce(NewKey) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if ask(vault_intro())? == Some(0)
-        && ask(recovery_question(cfg!(target_os = "macos"), password))? == Some(0)
-    {
-        create().map(Some)
-    } else {
-        Ok(None)
+    if ask(vault_intro())? != Some(0) {
+        return Ok(None);
+    }
+    match ask(recovery_question(cfg!(target_os = "macos"), password))? {
+        Some(0) => create(NewKey::Words).map(Some),
+        Some(1) => create(NewKey::File).map(Some),
+        _ => Ok(None),
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action<'a> {
     Create,
+    /// Make a key and save it in this new file. The vault asks for the password.
+    CreateFile(&'a Path),
     Import(&'a str, Option<PathBuf>),
 }
 
@@ -497,6 +526,33 @@ fn run_action<R: Runner>(restart: &mut Restart<'_, R>, action: Action<'_>) -> (S
                 report(restart.runner, Runner::acknowledge) == Exit::Interrupted,
             )
         }
+        Action::CreateFile(path) => {
+            let args = [
+                key_cmd,
+                OsStr::new("create"),
+                OsStr::new("--to"),
+                path.as_os_str(),
+            ];
+            runner.notice(CHOOSE_PASSWORD);
+            let mut tries = 1;
+            loop {
+                let exit = report(runner, |r| r.command(&args));
+                match exit {
+                    // Asking again here is quicker than stopping the vault once more.
+                    Exit::Refused(PASSWORD_REFUSED) if tries < PASSWORD_TRIES => tries += 1,
+                    Exit::Success => return (Summary::Saved, false),
+                    Exit::Refused(11) => return (Summary::Kept, false),
+                    Exit::Interrupted => return (Summary::NotSetUp, true),
+                    // After another failure the key may be there, and the vault says so.
+                    Exit::Refused(code) => {
+                        if FILE_REFUSED.contains(&code) {
+                            runner.notice(FILE_LATER);
+                        }
+                        return (Summary::NotSetUp, false);
+                    }
+                }
+            }
+        }
         Action::Import(id, file) => {
             let mut args = vec![
                 key_cmd,
@@ -537,6 +593,10 @@ fn refusal_message(code: i32) -> Option<&'static str> {
     match code {
         10 => Some(NEEDS_TERMINAL),
         11 => Some("This computer already keeps a recovery key."),
+        22 => Some("There is a file with this name already. It wasn't changed."),
+        23 => Some("The file can't be in the vault's own folder."),
+        24 => Some("The file can't be saved in this place."),
+        PASSWORD_REFUSED => Some("The two passwords weren't the same, or they had fewer than 12 characters."),
         15 => Some("That recovery key does not match the key your other computer keeps. Nothing was imported."),
         26 => Some(PENDING),
         _ => None,
@@ -830,11 +890,12 @@ impl<'a> Offer<'a> {
             let summary = offer_create(
                 self.vault_has_password(),
                 |question| Self::ask_on_terminal(session, question),
-                || {
+                |kind| {
                     // The person has read a page meanwhile, and another computer may have
                     // told of its key. A second key would be worse than none.
                     let status = self.status();
                     match decide(status.as_ref(), true, membership) {
+                        Decision::Create if kind == NewKey::File => self.save_file(),
                         Decision::Create => self.run_on_terminal(None, false),
                         Decision::Import(_) => {
                             self.important(IMPORT_LATER);
@@ -861,8 +922,7 @@ impl<'a> Offer<'a> {
         id: Option<&str>,
         use_import_file: bool,
     ) -> Result<Summary, String> {
-        let mut attempt = None;
-        let terminal = self.session.with_terminal(|| -> io::Result<()> {
+        self.run_action_on_terminal(|act| {
             let file = if use_import_file {
                 let path = read_import_path(&mut io::stdin().lock(), &mut io::stdout().lock())?;
                 let Some(path) = path else { return Ok(()) };
@@ -870,17 +930,54 @@ impl<'a> Offer<'a> {
             } else {
                 None
             };
-            let action = match id {
+            act(match id {
                 Some(id) => Action::Import(id, file),
                 None => Action::Create,
-            };
-            let mut runner = TerminalRunner {
-                offer: self,
-                interrupt: listen_for_interrupt()?,
-                was_interrupted: false,
-            };
-            attempt = Some(execute(&mut runner, action));
+            })
+        })
+    }
+
+    fn save_file(&mut self) -> Result<Summary, String> {
+        let mut saved = None;
+        let summary = self.run_action_on_terminal(|act| {
+            let home = std::env::home_dir();
+            let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
+            let path = read_new_path(home.as_deref(), &mut input, &mut output)?;
+            // The vault's program and the page after it use the terminal, too.
+            drop((input, output));
+            let Some(path) = path else { return Ok(()) };
+            act(Action::CreateFile(&path))?;
+            saved = Some(path);
             Ok(())
+        })?;
+        match (summary, saved) {
+            (Summary::Saved, Some(path)) => self.session.important(&format!(
+                "Your recovery key is in {}. Keep a copy of this file somewhere else, too, for example on a USB stick.",
+                path.display()
+            )),
+            (Summary::NotNow, _) => self.session.important(LATER),
+            _ => {}
+        }
+        Ok(summary)
+    }
+
+    /// Gives the terminal to `choose`, which asks what is still open and then
+    /// names the action. Without one, the person said not now.
+    fn run_action_on_terminal(
+        &mut self,
+        choose: impl FnOnce(&mut dyn FnMut(Action<'_>) -> io::Result<()>) -> io::Result<()>,
+    ) -> Result<Summary, String> {
+        let mut attempt = None;
+        let terminal = self.session.with_terminal(|| {
+            choose(&mut |action| {
+                let mut runner = TerminalRunner {
+                    offer: self,
+                    interrupt: listen_for_interrupt()?,
+                    was_interrupted: false,
+                };
+                attempt = Some(execute(&mut runner, action));
+                Ok(())
+            })
         });
         let terminal = terminal.and_then(|result| result);
         let Some(attempt) = attempt else {
@@ -1126,6 +1223,61 @@ fn read_import_path(
     }))
 }
 
+/// Asks where the new recovery file goes. A file or folder that is there already is
+/// never replaced, so the question comes again. `None` when the input ends.
+fn read_new_path(
+    home: Option<&Path>,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<PathBuf>> {
+    // A server often has no folder for documents.
+    let folder = home.map(|home| {
+        let documents = home.join("Documents");
+        if documents.is_dir() {
+            documents
+        } else {
+            home.to_owned()
+        }
+    });
+    let usual = folder.map(|folder| folder.join(FILE_NAME));
+    loop {
+        match &usual {
+            Some(usual) => write!(output, "Save the protected file as [{}]: ", usual.display())?,
+            None => write!(output, "Save the protected file as: ")?,
+        }
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let answer = answer.trim();
+        let path = match (answer.strip_prefix("~/"), home) {
+            _ if answer.is_empty() => match &usual {
+                Some(usual) => usual.clone(),
+                None => continue,
+            },
+            (Some(relative), Some(home)) => home.join(relative),
+            // The last page names the file, and there a relative path says nothing.
+            _ => std::path::absolute(answer)?,
+        };
+        if path.symlink_metadata().is_ok() {
+            writeln!(
+                output,
+                "{} is there already. Choose another name.",
+                path.display()
+            )?;
+        } else if !path.parent().is_some_and(Path::is_dir) {
+            writeln!(
+                output,
+                "The folder for {} isn't there. Choose another place.",
+                path.display()
+            )?;
+        } else {
+            return Ok(Some(path));
+        }
+    }
+}
+
 #[cfg(unix)]
 type Interrupt = tokio::signal::unix::Signal;
 #[cfg(windows)]
@@ -1278,7 +1430,7 @@ impl Runner for TerminalRunner<'_, '_> {
         if self.interrupted() {
             return Ok(Exit::Interrupted);
         }
-        let creates_words = args.get(1) == Some(&OsStr::new("create"));
+        let creates_words = args.get(1) == Some(&OsStr::new("create")) && args.len() == 2;
         let status = self
             .offer
             .ck()

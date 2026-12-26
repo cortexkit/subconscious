@@ -296,7 +296,7 @@ fn without_word_from_the_other_computer_no_command_is_named_that_cannot_work() {
     assert!(!WAITING.contains("ID"));
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
     SetRunning(bool),
     Health,
@@ -369,6 +369,8 @@ impl Runner for Fake {
     }
 }
 
+const NEW_FILE: &str = "/home/ada/my key.ckrecovery";
+
 fn command(args: &[&str]) -> Call {
     Call::Command(args.iter().map(OsString::from).collect())
 }
@@ -386,7 +388,12 @@ fn answer_first_computer(input: &str, runner: &mut Fake) -> (Option<Attempt>, Ve
             transcript.push(String::from_utf8(out).unwrap());
             Ok::<_, io::Error>(choice)
         },
-        || Ok(execute(runner, Action::Create)),
+        |kind| {
+            Ok(match kind {
+                NewKey::Words => execute(runner, Action::Create),
+                NewKey::File => execute(runner, Action::CreateFile(Path::new(NEW_FILE))),
+            })
+        },
     )
     .unwrap();
     (result, transcript)
@@ -415,10 +422,103 @@ fn show_clears_the_screen_before_create_then_restarts_and_acknowledges_without_e
     assert_eq!(result.restart_error, None);
 }
 
+/// The vault makes the key, saves the file and asks for the password twice. No words
+/// appear, so the screen stays and nobody has to write anything down.
+#[test]
+fn a_protected_file_is_made_by_the_vault_and_shows_no_words() {
+    let create = || command(&["recovery-key", "create", "--to", NEW_FILE]);
+    let run = |exits: Vec<Exit>| {
+        let mut runner = Fake {
+            exits: exits.into_iter().map(Ok).collect(),
+            ..Fake::default()
+        };
+        let result = answer_first_computer("1\n2\n", &mut runner).0.unwrap();
+        assert_eq!(runner.calls[0], Call::SetRunning(false));
+        assert_eq!(runner.calls[1], Call::Notice(CHOOSE_PASSWORD.into()));
+        assert!(runner
+            .calls
+            .ends_with(&[Call::SetRunning(true), Call::Health]));
+        let end = runner.calls.len() - 2;
+        (result.summary, runner.calls[2..end].to_vec())
+    };
+    assert_eq!(run(vec![Exit::Success]), (Summary::Saved, vec![create()]));
+
+    // A mistyped password is asked for again, but not forever.
+    let mistyped = || Exit::Refused(PASSWORD_REFUSED);
+    let said = || Call::Notice(refusal_message(PASSWORD_REFUSED).unwrap().into());
+    assert_eq!(
+        run(vec![mistyped(), Exit::Success]),
+        (Summary::Saved, vec![create(), said(), create()])
+    );
+    let later = || Call::Notice(FILE_LATER.into());
+    assert_eq!(
+        run(vec![mistyped(), mistyped(), mistyped()]),
+        (
+            Summary::NotSetUp,
+            vec![
+                create(),
+                said(),
+                create(),
+                said(),
+                create(),
+                said(),
+                later()
+            ]
+        )
+    );
+
+    // Somebody else was quicker with a file of this name. Theirs stays.
+    let exists = Call::Notice(refusal_message(22).unwrap().into());
+    assert_eq!(
+        run(vec![Exit::Refused(22)]),
+        (Summary::NotSetUp, vec![create(), exists, later()])
+    );
+    // Whether there is a key now, only the vault knows.
+    assert_eq!(
+        run(vec![Exit::Refused(1)]),
+        (Summary::NotSetUp, vec![create()])
+    );
+}
+
+#[test]
+fn the_place_for_the_protected_file_is_always_a_new_one() {
+    let home = cortexkit_test_support::ScratchDir::new("recovery-file-place");
+    let ask = |answers: &str| {
+        let mut output = Vec::new();
+        let path = read_new_path(Some(home.path()), &mut answers.as_bytes(), &mut output).unwrap();
+        (path, String::from_utf8(output).unwrap())
+    };
+    let usual = home.path().join(FILE_NAME);
+    let (path, said) = ask("\n");
+    assert_eq!(path.as_ref(), Some(&usual));
+    assert_eq!(
+        said,
+        format!("Save the protected file as [{}]: ", usual.display())
+    );
+
+    std::fs::write(&usual, "mine").unwrap();
+    let (path, said) = ask("\n~/missing/key\n~/new key\n");
+    assert_eq!(path, Some(home.path().join("new key")));
+    assert!(
+        said.contains("is there already. Choose another name."),
+        "{said}"
+    );
+    assert!(
+        said.contains("isn't there. Choose another place."),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&usual).unwrap(), "mine");
+
+    let documents = home.path().join("Documents");
+    std::fs::create_dir(&documents).unwrap();
+    assert_eq!(ask("\n").0, Some(documents.join(FILE_NAME)));
+    assert_eq!(ask("").0, None, "the input ended without an answer");
+}
+
 #[test]
 fn skip_or_dismiss_never_runs_create() {
     let mut runner = Fake::default();
-    for answers in ["1\n2\n", "1\n", "1\n3\n2\n"] {
+    for answers in ["1\n3\n", "1\n", "1\n4\n3\n"] {
         assert!(answer_first_computer(answers, &mut runner).0.is_none());
     }
     let (attempt, transcript) = answer_first_computer("", &mut runner);
@@ -433,7 +533,7 @@ fn skip_or_dismiss_never_runs_create() {
 
 #[test]
 fn first_computer_plain_transcripts_match_golden() {
-    let (_, transcript) = answer_first_computer("1\n2\n", &mut Fake::default());
+    let (_, transcript) = answer_first_computer("1\n3\n", &mut Fake::default());
     assert_eq!(transcript.len(), 2);
     let recovery = if cfg!(target_os = "macos") {
         "recovery-key-plain"
@@ -526,7 +626,7 @@ fn only_a_vault_with_a_password_warns_beside_the_choice_to_skip() {
     for passkeys in [false, true] {
         let with = recovery_question(passkeys, true);
         assert_eq!(with.body.last().unwrap(), WARNING);
-        assert_eq!(with.choices[1], "Skip for now");
+        assert_eq!(with.choices[2], "Skip for now");
         let without = recovery_question(passkeys, false);
         assert!(!without.body.contains(&WARNING.to_owned()), "{without:?}");
     }
@@ -535,9 +635,9 @@ fn only_a_vault_with_a_password_warns_beside_the_choice_to_skip() {
         true,
         |question| {
             transcript.push(question.body.join("\n"));
-            Ok::<_, io::Error>(Some(transcript.len() - 1))
+            Ok::<_, io::Error>(Some(2 * (transcript.len() - 1)))
         },
-        || Ok(()),
+        |_| Ok(()),
     );
     assert_eq!(asked.unwrap(), None, "the second page was left with a skip");
     assert!(!transcript[0].contains(WARNING), "{transcript:?}");
@@ -557,6 +657,7 @@ fn only_a_vault_with_a_password_warns_beside_the_choice_to_skip() {
     assert_eq!(line, format!("Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer. {WARNING}"));
     let without: Vec<_> = [
         Summary::Created,
+        Summary::Saved,
         Summary::Imported,
         Summary::Kept,
         Summary::NotNow,
@@ -762,6 +863,7 @@ fn summary_is_one_plain_line_per_outcome() {
     assert_eq!(
         [
             Summary::Created,
+            Summary::Saved,
             Summary::Imported,
             Summary::Kept,
             Summary::NotNow,
@@ -772,7 +874,7 @@ fn summary_is_one_plain_line_per_outcome() {
         ]
         .map(Summary::line)
         .join("\n"),
-        "Recovery key: created\nRecovery key: imported\nRecovery key: kept already\nRecovery key: not now\nRecovery key: not set up\nRecovery key: kept already\nRecovery key: not set up\nRecovery key: not set up",
+        "Recovery key: created\nRecovery key: saved in a protected file\nRecovery key: imported\nRecovery key: kept already\nRecovery key: not now\nRecovery key: not set up\nRecovery key: kept already\nRecovery key: not set up\nRecovery key: not set up",
     );
 }
 
@@ -785,6 +887,11 @@ fn stream_summary_is_one_actionable_recovery_note() {
         "Your computers keep different recovery keys. Open Sign-ins & keys in Alfonso to see which.";
     for (summary, kind, text) in [
         (Summary::Created, "text", "Recovery key: created"),
+        (
+            Summary::Saved,
+            "text",
+            "Recovery key: saved in a protected file",
+        ),
         (Summary::Imported, "text", "Recovery key: imported"),
         (Summary::Kept, "text", "Recovery key: kept already"),
         (Summary::NotNow, "recovery_key", NOT_SET_UP),

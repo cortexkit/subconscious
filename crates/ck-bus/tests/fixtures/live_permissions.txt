@@ -23,6 +23,7 @@ allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_expired.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_extended.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_instance_rescheduled.v1
+allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_owner_cards.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_owner_notice.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.flow_version_changed.v1
 allow delivery-authority subscribe ck.box_goldenfixture.live.basal.late_result_ready.v1.prefrontal
@@ -170,6 +171,7 @@ allow cerebellum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow cerebellum publish $KV.CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS.>
 allow cerebellum publish ck.box_goldenfixture.live.cerebellum.>
+allow cerebellum subscribe ck.box_goldenfixture.event.cingulate.card_settled.v1.cerebellum
 allow cerebellum subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.cerebellum
 allow cerebellum subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
 allow cerebellum subscribe ck.box_goldenfixture.live.thalamus-harness.turn_started.v1
@@ -236,6 +238,8 @@ allow colliculus subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.fusiform.catalog_trust.v1
 allow colliculus subscribe ck.box_goldenfixture.live.magic-context.memory_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.prefrontal.board_changed.v1
+allow colliculus subscribe ck.box_goldenfixture.live.synapse.download_state.v1
+allow colliculus subscribe ck.box_goldenfixture.live.synapse.models_changed.v1
 allow colliculus subscribe ck.box_goldenfixture.live.thalamus-harness.turn_ended.v1
 allow entorhinal publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_entorhinal_revokes.>
 allow entorhinal publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES

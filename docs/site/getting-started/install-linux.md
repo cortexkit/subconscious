@@ -184,3 +184,5 @@ ck setup --uninstall
 ```
 
 Uninstall removes the programs it placed, the Alfonso app that setup installed, the `PATH` block, and the systemd service. It keeps your settings and every module's data, and lists what it kept. If your vault has a password, a later `ck setup` asks for it and opens the vault again. To remove those too, delete `~/.config/cortexkit/`, `~/.local/share/cortexkit/` and `~/.local/state/cortexkit/` yourself. That deletes your chats and your vault, too, with every key and sign-in in it.
+
+If you go on using our plugins in OpenCode or Pi, don't delete those folders: the plugins keep their settings and data in the same place, in `aft.jsonc`, `magic-context.jsonc` and the folders `aft` and `magic-context`.

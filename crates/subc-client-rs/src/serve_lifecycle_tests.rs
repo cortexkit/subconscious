@@ -1084,3 +1084,76 @@ async fn configured_writer_drain_budget_is_honored_and_writer_is_aborted() {
         Duration::from_secs(2)
     );
 }
+
+struct CountedReads {
+    stream: DuplexStream,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AsyncRead for CountedReads {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+        }
+        result
+    }
+}
+
+impl AsyncWrite for CountedReads {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
+async fn frames_right_behind_the_hello_ack_take_one_read_and_are_all_served() {
+    let (module, mut daemon) = tokio::io::duplex(64 * 1024);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let registration = tokio::spawn(register_connection(
+        CountedReads {
+            stream: module,
+            reads: Arc::clone(&reads),
+        },
+        ModuleManifest::builder("test", "0.1.0").build(),
+        Echo,
+        ServeOptions::default(),
+    ));
+    assert_eq!(receive(&mut daemon).await.header.ty, FrameType::Hello);
+    let mut burst = Vec::new();
+    let body = serde_json::to_vec(&ack()).unwrap();
+    let hello_ack =
+        Frame::build(FrameType::HelloAck, control_flags(), 0, 0, HELLO_CORR, body).unwrap();
+    write_frame(&mut burst, &hello_ack).await.unwrap();
+    for corr in 100..120 {
+        let ping = Frame::build(FrameType::Ping, control_flags(), 0, 0, corr, Vec::new()).unwrap();
+        write_frame(&mut burst, &ping).await.unwrap();
+    }
+    daemon.write_all(&burst).await.unwrap();
+
+    let (_handle, serve) = registration.await.unwrap().unwrap().unwrap();
+    let serve = tokio::spawn(serve);
+    for corr in 100..120 {
+        let pong = receive(&mut daemon).await;
+        assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, corr));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let goodbye = Frame::build(FrameType::Goodbye, control_flags(), 0, 0, 0, Vec::new()).unwrap();
+    write_frame(&mut daemon, &goodbye).await.unwrap();
+    serve.await.unwrap().unwrap();
+}

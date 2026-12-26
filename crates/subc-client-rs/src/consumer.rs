@@ -42,7 +42,7 @@ use crate::{
 use subc_transport::ConnectionFileError;
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame, FrameIoError};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufWriter},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     net::TcpStream,
     sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
@@ -6477,7 +6477,10 @@ fn join_error_message(error: tokio::task::JoinError) -> String {
     "reverse-request handler panicked".to_string()
 }
 
-async fn reader_loop<R: AsyncRead + Unpin>(shared: Arc<Shared>, mut reader: R, generation: u64) {
+async fn reader_loop<R: AsyncRead + Unpin>(shared: Arc<Shared>, reader: R, generation: u64) {
+    // The only reader from here to the end of the connection, so what it reads
+    // ahead of the current frame is never lost.
+    let mut reader = BufReader::new(reader);
     loop {
         match read_frame(&mut reader).await {
             Ok(Some(frame)) => {
@@ -7246,6 +7249,7 @@ mod tests {
 
     mod busy_refusals_tests;
     mod not_sent_tests;
+    mod reader_buffer_tests;
     mod route_close_tests;
     mod route_deadline_tests;
     mod target_pin_tests;

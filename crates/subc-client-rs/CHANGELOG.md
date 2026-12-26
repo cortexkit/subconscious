@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
+- Many small messages cost less processor time: a connection reads those that arrive together at once, not each in two or three parts.
 
 ## 0.52.32
 

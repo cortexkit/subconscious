@@ -2634,23 +2634,133 @@ describe("route callbacks run beside the frame reader", () => {
     }, options).finally(release);
   });
 
-  test("closed waits for an onRouteGone that is still running", async () => {
+  test("closed waits for an onRouteGone that is still running, and the reader doesn't", async () => {
     let finished = false;
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
     await withDrainPeer(() => undefined, async (provider, socket, reader) => {
       const deadline = Date.now() + 2_000;
       await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
       expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
-      await writeAll(socket, Buffer.concat([
-        encodeFrame(routeGoodbye(8, 1)),
-        encodeFrame(buildFrame(FrameType.Goodbye, CONTROL_FLAGS, 0, 0, 0n, new Uint8Array(0))),
-      ]), deadline);
+      await writeFrame(socket, routeGoodbye(8, 1), deadline);
+      await expectDrainPong(socket, reader);
+      await writeFrame(socket, buildFrame(FrameType.Goodbye, CONTROL_FLAGS, 0, 0, 0n, new Uint8Array(0)), deadline);
+      expect(await settlesWithin(provider.closed, 50)).toBe(false);
+      finish();
       await provider.closed;
       expect(finished).toBe(true);
     }, {
       onRouteGone: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await held;
         finished = true;
       },
-    });
+    }).finally(finish);
+  });
+
+  test("binds that the service gave up before their turn never reach the module", async () => {
+    const started: string[] = [];
+    const gone: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      for (let channel = 1; channel <= 16; channel++) {
+        await writeFrame(socket, bindRequest(channel, 1, BigInt(1_000 + channel)), deadline);
+      }
+      await waitForCondition(() => started.length === 16, "every onBind slot to be taken");
+      // Channel 1 waits behind its own onBind, the others for a slot.
+      for (let epoch = 2; epoch <= 4; epoch++) {
+        for (const channel of [1, 17, 18, 19, 20]) {
+          await writeFrame(socket, bindRequest(channel, epoch, BigInt(epoch * 10_000 + channel)), deadline);
+          await writeFrame(socket, routeGoodbye(channel, epoch), deadline);
+        }
+      }
+      await expectDrainPong(socket, reader);
+      await writeFrame(socket, bindRequest(17, 5, 50_017n), deadline);
+      release();
+      const answers: Frame[] = [];
+      while (answers.length < 17) answers.push(await readFrame(reader, deadline));
+      expect(answers.every((answer) => answer.header.ty === FrameType.Response)).toBe(true);
+      expect(answers.map((answer) => Number(answer.header.corr)).sort((a, b) => a - b))
+        .toEqual([...Array.from({ length: 16 }, (_, n) => 1_001 + n), 50_017]);
+      // An answer to one of the others would arrive before this Pong.
+      await expectDrainPong(socket, reader);
+      expect(started.slice(16)).toEqual(["17.5"]);
+      expect(gone).toEqual([]);
+    }, {
+      onBind: async ({ handle }) => { started.push(`${handle.channel}.${handle.epoch}`); await held; return true; },
+      onRouteGone: (handle) => { gone.push(`${handle.channel}.${handle.epoch}`); },
+    }).finally(release);
+  });
+
+  test("a bind that is given up still ends the older route on its channel", async () => {
+    const { events, options, release } = recorder("onBound 8.1");
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      // The older route's own GOODBYE is missing, which the wire allows.
+      await writeFrame(socket, bindRequest(8, 2, 21n), deadline);
+      await writeFrame(socket, routeGoodbye(8, 2), deadline);
+      await expectDrainPong(socket, reader);
+      release();
+      await waitForCondition(() => events.length === 3, "the older route to end");
+      await expectDrainPong(socket, reader);
+      expect(events).toEqual(["onBind 8.1", "onBound 8.1", "onRouteGone 8.1"]);
+    }, options).finally(release);
+  });
+
+  /** How many requests the provider still holds. */
+  function heldRequests(provider: SubcProvider): number {
+    return (provider as unknown as { inflight: Map<string, AbortController> }).inflight.size;
+  }
+
+  test("a cancelled request doesn't wait for onBound, and a closed route keeps no requests", async () => {
+    const { options, release } = recorder("onBound 8.1");
+    let handled = 0;
+    await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      for (const corr of [21n, 22n, 23n]) {
+        await writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 8, 1, corr, encodeJson({})), deadline);
+      }
+      await writeFrame(socket, buildFrame(FrameType.Cancel, CONTROL_FLAGS, 8, 1, 22n, new Uint8Array(0)), deadline);
+      const answer = await readFrame(reader, deadline);
+      expect(answer.header).toMatchObject({ ty: FrameType.Error, channel: 8, epoch: 1, corr: 22n });
+      expect(parseJson(answer.body)).toEqual({ code: "cancelled", message: "request cancelled" });
+      await waitForCondition(() => heldRequests(provider) === 2, "the cancelled request to be dropped");
+
+      await writeFrame(socket, routeGoodbye(8, 1), deadline);
+      await expectDrainPong(socket, reader);
+      expect(heldRequests(provider)).toBe(0);
+      expect(handled).toBe(0);
+    }, { ...options, handler: (_handle, body) => { handled += 1; return body; } }).finally(release);
+  });
+
+  test("a cancelled request doesn't wait for a slot and takes none", async () => {
+    let entered = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      const send = (corr: bigint): Promise<void> =>
+        writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 8, 1, corr, encodeJson({})), deadline);
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      for (let n = 0n; n < 66n; n++) await send(100n + n);
+      await waitForCondition(() => entered === 64, "all request slots to be taken");
+      await writeFrame(socket, buildFrame(FrameType.Cancel, CONTROL_FLAGS, 8, 1, 164n, new Uint8Array(0)), deadline);
+      expect((await readFrame(reader, deadline)).header).toMatchObject({ ty: FrameType.Error, corr: 164n });
+      release();
+      const answered: bigint[] = [];
+      while (answered.length < 65) {
+        const answer = await readFrame(reader, deadline);
+        expect(answer.header.ty).toBe(FrameType.Response);
+        answered.push(answer.header.corr);
+      }
+      expect(answered).not.toContain(164n);
+      expect(entered).toBe(65);
+    }, { handler: async (_handle, body) => { entered += 1; await held; return body; } }).finally(release);
   });
 });

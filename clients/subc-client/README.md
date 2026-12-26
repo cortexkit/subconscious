@@ -298,12 +298,18 @@ of them can wait for a request on the same provider, such as a settings read:
   in `onBound` what they need. Start work that lasts as long as the route without
   returning its promise.
 - When a route ends, its requests are aborted at once. `onRouteGone` follows when
+- A route that the daemon gives up before its `onBind` has started never reaches
+  the module.
   the route's earlier callbacks have finished. At the end of the connection, the
   SDK waits up to two seconds for `onRouteGone` calls that are still running.
 
 The provider runs at most 64 requests at a time; more wait for a free slot.
 `health` doesn't wait for one, so a busy module still answers its health check.
 Keep `health` quick: the daemon restarts a module that doesn't answer in time.
+- After a reconnect or a live upgrade, the new connection doesn't wait for the old
+  one's callbacks. They can overlap with new ones, also for the same channel
+  number, so keep a route's state under its handle. `onRouteGone` of an old route
+  still comes after its `onBind` and `onBound`.
 
 Declare a capability only when the module does what it promises. Some of them
 make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and

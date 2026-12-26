@@ -226,6 +226,46 @@ unixTest("resumes after missing socket, stale auth and legacy refusal, with scop
   }
 });
 
+unixTest("a bind that still runs when the upgrade starts finishes before its onRouteGone", async () => {
+  const peer = await UpgradePeer.start();
+  const started = deferred<void>();
+  const finishBind = deferred<void>();
+  const gone = deferred<void>();
+  const events: string[] = [];
+  let provider: SubcProvider | undefined;
+  try {
+    const old = await connect(peer, {
+      async onBind() {
+        started.resolve();
+        await finishBind.promise;
+        events.push("bind finished");
+        return true;
+      },
+      onRouteGone() { events.push("gone"); gone.resolve(); },
+    });
+    provider = old.provider;
+    await peer.write(old.socket, bind(20n));
+    await started.promise;
+    await peer.write(old.socket, notice(), frame(FrameType.Goodbye));
+    const resumed = await peer.nextUnix();
+    await readHello(resumed);
+    await peer.write(resumed, peer.ack(1n), frame(FrameType.Ping, 90n));
+    // The new connection doesn't wait for the old bind.
+    expect((await peer.read(resumed)).header).toMatchObject({ ty: FrameType.Pong, corr: 90n });
+    expect(events).toEqual([]);
+    finishBind.resolve();
+    await gone.promise;
+    expect(events).toEqual(["bind finished", "gone"]);
+    // The old bind's answer doesn't go to the new connection.
+    await peer.write(resumed, frame(FrameType.Ping, 91n));
+    expect((await peer.read(resumed)).header).toMatchObject({ ty: FrameType.Pong, corr: 91n });
+  } finally {
+    finishBind.resolve();
+    await provider?.close();
+    await peer.stop();
+  }
+});
+
 for (const code of ["resume_refused", "unknown_future_refusal", "duplicate_module_id"]) {
   unixTest(`resume treats ${code} as terminal without retry or hook`, async () => {
     const peer = await UpgradePeer.start();

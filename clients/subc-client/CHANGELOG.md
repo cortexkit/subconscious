@@ -6,6 +6,12 @@
   a call runs into its time limit.
 - A call whose time runs out while its content is being prepared is no longer
   sent. It ends with kind `not_sent` and can be repeated.
+- A cancelled request is answered at once, even while its route is still being set
+  up or 64 other requests are running, and nothing of it stays in memory.
+- Routes that CortexKit has given up in the meantime no longer hold up new ones in
+  a busy module. Their `onBind` isn't called any more.
+- `onRouteGone` waits until the route's `onBind` has finished, now also when
+  CortexKit is updated in the middle of it.
 
 ## 0.31.0
 

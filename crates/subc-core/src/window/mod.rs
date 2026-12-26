@@ -2,6 +2,7 @@
 
 mod commands;
 pub mod journal;
+pub(crate) mod permissions;
 mod revert;
 pub(crate) mod sweep;
 mod undo;

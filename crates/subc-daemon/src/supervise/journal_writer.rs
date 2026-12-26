@@ -9,10 +9,8 @@ use std::{
 };
 
 use tokio::sync::mpsc;
-#[cfg(unix)]
 use tokio::sync::oneshot;
 
-#[cfg(unix)]
 use super::DaemonMarker;
 use super::{JournalEntry, RETENTION};
 use crate::line_file::LineFile;
@@ -22,9 +20,7 @@ const STALL_BUDGET: Duration = Duration::from_secs(5);
 
 enum Job {
     Append(JournalEntry),
-    #[cfg(unix)]
     Marker(DaemonMarker),
-    #[cfg(unix)]
     Flush(oneshot::Sender<()>),
 }
 
@@ -46,7 +42,6 @@ impl Failures {
 pub(super) struct JournalWriter {
     send: mpsc::Sender<Job>,
     // Ordinary records cannot fill the slot reserved for the shutdown marker.
-    #[cfg(unix)]
     marker: Mutex<Option<mpsc::OwnedPermit<Job>>>,
     progress: Arc<Mutex<Progress>>,
     failures: Arc<Failures>,
@@ -54,8 +49,7 @@ pub(super) struct JournalWriter {
 
 impl JournalWriter {
     pub(super) fn open(path: PathBuf, file_gate: Arc<Mutex<()>>) -> Self {
-        let (send, mut receive) = mpsc::channel(CAPACITY + usize::from(cfg!(unix)));
-        #[cfg(unix)]
+        let (send, mut receive) = mpsc::channel(CAPACITY + 1);
         let marker = Mutex::new(Some(send.clone().try_reserve_owned().expect("empty queue")));
         let progress = Arc::new(Mutex::new(Progress {
             pending: 1,
@@ -82,11 +76,9 @@ impl JournalWriter {
                             let line = serde_json::to_vec(&entry);
                             (entry.module_id, line)
                         }
-                        #[cfg(unix)]
                         Job::Marker(marker) => {
                             ("daemon_shutdown".into(), serde_json::to_vec(&marker))
                         }
-                        #[cfg(unix)]
                         Job::Flush(ack) => {
                             let _ = ack.send(());
                             continue;
@@ -110,7 +102,6 @@ impl JournalWriter {
         }
         Self {
             send,
-            #[cfg(unix)]
             marker,
             progress,
             failures,
@@ -135,7 +126,6 @@ impl JournalWriter {
             .sequence
     }
 
-    #[cfg(unix)]
     pub(super) fn stamp_shutdown(&self, marker: DaemonMarker) {
         if let Some(permit) = self.marker.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let mut progress = self.progress.lock().unwrap_or_else(|p| p.into_inner());
@@ -169,7 +159,6 @@ impl JournalWriter {
 
     /// Wait for one FIFO checkpoint, not for the thread to exit. Exits
     /// observed during teardown can still be queued after a checkpoint.
-    #[cfg(unix)]
     pub(super) async fn flush(&self, budget: Duration) -> bool {
         let (ack, result) = oneshot::channel();
         tokio::time::timeout(budget, async {

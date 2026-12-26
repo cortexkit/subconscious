@@ -908,7 +908,7 @@ happens on macOS when an update replaced the module's app meanwhile
 
 ### Daemon shutdown
 
-On macOS and Linux, a graceful daemon stop or restart first gives supervised
+A graceful daemon stop or restart first gives supervised
 primaries that declared `drain-daemon-shutdown/v2` in HELLO
 `module_capabilities` up to 20 seconds to finish running tool calls. The daemon
 sends those primaries `module.draining` with reason `daemon_shutdown`,
@@ -926,8 +926,10 @@ its own; v2 also counts as v1. A v1-only module never adds a wait.
 The daemon then closes admission and performs its usual forwarding drain. It
 tries to send all other module connections `module.draining` with the absolute
 `deadline_ms`, within a 500 ms notice budget, then gives forwarding up to 2 s
-to drain before GOODBYE and EOF. On Windows the daemon sends no shutdown notice;
-the module's connection just ends.
+to drain before GOODBYE and EOF. On Windows this holds when `ck` stops or
+restarts the daemon. If the daemon's process is ended from outside, for example
+with `schtasks /End` or Task Manager, there is no notice and every module's
+process ends with it.
 
 For those ordinary notices, when a planned restart was announced within the last
 120 seconds, the reason is

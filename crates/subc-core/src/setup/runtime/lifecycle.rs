@@ -4,6 +4,60 @@ use std::time::SystemTime;
 use subc_transport::connection_file;
 
 pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> {
+    send_intent(connection, "restart")
+}
+
+/// Ask the running service to let running work finish and then end itself. Only
+/// a service on Windows knows this; an older one and those on other systems refuse.
+pub(super) fn ask_to_end(connection: Option<&Path>) -> Result<(), String> {
+    send_intent(connection, "end")
+}
+
+/// The longest a service takes that was asked to end itself, with a little to spare.
+pub(crate) const END_LIMIT: Duration = Duration::from_secs(DAEMON_STOP_TIMEOUT_SECS + 5);
+
+/// How long Task Scheduler gets to notice that the service has ended.
+const TASK_SETTLE: Duration = Duration::from_secs(10);
+
+/// Let the service of `daemon` finish running work and end itself. Returns
+/// whether it has: otherwise it has to be ended from outside.
+///
+/// Task Scheduler ends a program at once and in the middle of whatever it does,
+/// and Windows has no signal that asks for more. On macOS and Linux the service
+/// manager sends one, so nothing calls this there.
+pub(super) fn end_by_itself<R: CommandRunner>(
+    runner: &mut R,
+    daemon: &Path,
+    connection: Option<&Path>,
+    limit: Duration,
+    ask: impl FnOnce(Option<&Path>) -> Result<(), String>,
+) -> bool {
+    // Only the service of this installation: the connection file can name another
+    // one, and a process that ended long ago.
+    let Ok(Some(service)) = connected_daemon(runner, daemon, connection) else {
+        return false;
+    };
+    if ask(connection).is_err()
+        || wait_for_exit(runner, Some(&service), limit.min(END_LIMIT)).is_err()
+    {
+        return false;
+    }
+    // A task that still counts as running ignores the next start.
+    let settled = Instant::now() + TASK_SETTLE;
+    loop {
+        match windows_task_state(runner) {
+            Ok(WindowsTaskState::Running) => {}
+            Ok(_) => return true,
+            Err(_) => return false,
+        }
+        if Instant::now() >= settled {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn send_intent(connection: Option<&Path>, intent: &'static str) -> Result<(), String> {
     let discovered = connection_file::discover(connection).map_err(|error| error.to_string())?;
     // Setup is synchronous and can be called from a Tokio runtime. Keep its
     // bounded control exchange on a separate runtime rather than nesting one.
@@ -41,7 +95,7 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                     .map_err(|error| error.to_string())?;
                 let body =
                     serde_json::to_vec(&subc_control::ClientControlRequest::DaemonShutdownIntent {
-                        intent: Value::String("restart".into()),
+                        intent: Value::String(intent.into()),
                     })
                     .map_err(|error| error.to_string())?;
                 let frame = Frame::build(
@@ -62,7 +116,7 @@ pub(super) fn announce_restart(connection: Option<&Path>) -> Result<(), String> 
                     .ok_or("service disconnected")?;
                 if reply.header.ty != FrameType::Response {
                     return Err(format!(
-                        "service refused restart announcement: {}",
+                        "service refused the {intent} request: {}",
                         String::from_utf8_lossy(&reply.body)
                     ));
                 }
@@ -454,10 +508,21 @@ mod tests {
         linger: bool,
         never_exits: bool,
         observation: Option<String>,
+        /// The service answers when it is asked to end itself.
+        ends_itself: bool,
+        verbs: Vec<String>,
     }
 
     impl CommandRunner for Manager {
-        fn run(&mut self, _program: &str, args: &[String]) -> Result<CommandResult, String> {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            if windows_task::asks_for_state(program, args) {
+                return Ok(CommandResult {
+                    success: true,
+                    stdout: "Ready".into(),
+                    ..CommandResult::default()
+                });
+            }
+            self.verbs.extend(args.first().cloned());
             if args
                 .iter()
                 .any(|arg| matches!(arg.as_str(), "/Run" | "bootstrap" | "kickstart" | "start"))
@@ -490,6 +555,10 @@ mod tests {
             })
         }
 
+        fn end_service(&mut self, _: &Path, _: Option<&Path>, _: Duration) -> bool {
+            self.ends_itself
+        }
+
         fn process_running(&mut self, _: &DaemonProcess) -> bool {
             self.polls += 1;
             self.never_exits || self.polls < 3
@@ -513,7 +582,8 @@ mod tests {
             };
             restart_via_service_manager_on(
                 platform,
-                &paths().definition,
+                &paths(),
+                None,
                 &mut manager,
                 Some(&DaemonProcess {
                     pid: 123,
@@ -524,6 +594,88 @@ mod tests {
             assert_eq!(manager.starts, 1);
             assert_eq!(manager.polls, 3);
         }
+    }
+
+    #[test]
+    fn a_windows_service_that_ends_itself_is_not_cut() {
+        for (ends_itself, restart, uninstall) in [
+            (true, &["/Run"][..], &["/Delete"][..]),
+            (false, &["/End", "/Run"], &["/End", "/PID", "/Delete"]),
+        ] {
+            let manager = || Manager {
+                ends_itself,
+                ..Manager::default()
+            };
+            let windows = RuntimePlatform::Windows;
+            let mut runner = manager();
+            restart_via_service_manager_on(windows, &paths(), None, &mut runner, None).unwrap();
+            assert_eq!(runner.verbs, restart);
+
+            let mut runner = manager();
+            let login = login_start::State::On;
+            restart_preserving_login(windows, &paths(), None, &mut runner, None, login).unwrap();
+            assert_eq!(runner.verbs, restart);
+
+            let mut runner = manager();
+            deregister(windows, &paths(), Some(123), &mut runner).unwrap();
+            assert_eq!(runner.verbs, uninstall);
+        }
+    }
+
+    #[test]
+    fn a_service_counts_as_ended_by_itself_only_when_it_answered_and_is_gone() {
+        let root = cortexkit_test_support::ScratchDir::new("service-ends-itself");
+        let connection = root.join("connection.json");
+        subc_transport::write_atomic(
+            &connection,
+            &subc_transport::ConnectionInfo {
+                schema: subc_transport::SCHEMA_VERSION,
+                wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+                endpoints: vec![subc_transport::Endpoint {
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                }],
+                key: vec![7; 32],
+                daemon_id: [8; 16],
+                pid: 123,
+                daemon_ver: "test".into(),
+            },
+        )
+        .unwrap();
+        let end = |manager: &mut Manager, limit, answer: Result<(), String>| {
+            let mut asked = false;
+            let ended = end_by_itself(manager, &paths().daemon, Some(&connection), limit, |at| {
+                assert_eq!(at, Some(connection.as_path()));
+                asked = true;
+                answer
+            });
+            (asked, ended)
+        };
+        let ours = || Manager {
+            present: true,
+            ..Manager::default()
+        };
+        let long = Duration::from_secs(5);
+
+        let mut manager = ours();
+        assert_eq!(end(&mut manager, long, Ok(())), (true, true));
+        assert_eq!(manager.polls, 3, "waits until the process is gone");
+
+        let mut manager = ours();
+        assert_eq!(
+            end(&mut manager, long, Err("intent must be 'restart'".into())),
+            (true, false)
+        );
+        assert_eq!(manager.polls, 0, "a refusal is not waited for");
+
+        let mut manager = Manager {
+            never_exits: true,
+            ..ours()
+        };
+        assert_eq!(end(&mut manager, Duration::ZERO, Ok(())), (true, false));
+
+        // The connection file names a process that isn't this installation's.
+        assert_eq!(end(&mut Manager::default(), long, Ok(())), (false, false));
     }
 
     #[test]

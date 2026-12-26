@@ -363,6 +363,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
                 ],
             ),
             runtime::RuntimePlatform::Windows => {
+                if self
+                    .runner
+                    .end_service(&self.paths.daemon, self.connection, runtime::END_LIMIT)
+                {
+                    return Ok(());
+                }
                 self.manager("schtasks.exe", vec!["/End".into(), "/TN".into(), unit])
             }
         };
@@ -461,6 +467,7 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
             return runtime::restart_preserving_login(
                 self.platform,
                 self.paths,
+                self.connection,
                 self.runner,
                 old.as_ref(),
                 login,
@@ -468,7 +475,8 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         }
         runtime::restart_via_service_manager_on(
             self.platform,
-            &self.paths.definition,
+            self.paths,
+            self.connection,
             self.runner,
             old.as_ref(),
         )

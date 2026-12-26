@@ -17,9 +17,9 @@ use subc_transport::{
 mod lifecycle;
 pub(crate) mod user_manager;
 mod windows_task;
-pub(crate) use lifecycle::wait_for_service_ready;
 pub(super) use lifecycle::{connected_daemon, pause_after_look};
 use lifecycle::{daemon_processes, wait_for_exit};
+pub(crate) use lifecycle::{wait_for_service_ready, END_LIMIT};
 #[cfg(test)]
 pub(crate) use windows_task::asks_for_state as asks_for_windows_task_state;
 pub(crate) use windows_task::{state as windows_task_state, State as WindowsTaskState};
@@ -123,6 +123,18 @@ pub trait CommandRunner {
         Ok(())
     }
 
+    /// Let the running service finish its work and end itself, and return
+    /// whether it did. Only Windows needs it, where the service manager can't
+    /// ask. Runners that don't touch the real computer never contact a service.
+    fn end_service(
+        &mut self,
+        _daemon: &Path,
+        _connection: Option<&Path>,
+        _limit: Duration,
+    ) -> bool {
+        false
+    }
+
     fn daemon_processes(&mut self, daemon: &Path) -> Result<Vec<DaemonProcess>, String> {
         daemon_processes(self, daemon)
     }
@@ -146,6 +158,11 @@ impl<R: CommandRunner + ?Sized> CommandRunner for Box<R> {
     fn announce_restart(&mut self, connection: Option<&Path>) -> Result<(), String> {
         (**self).announce_restart(connection)
     }
+
+    fn end_service(&mut self, daemon: &Path, connection: Option<&Path>, limit: Duration) -> bool {
+        (**self).end_service(daemon, connection, limit)
+    }
+
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         (**self).run(program, args)
     }
@@ -300,6 +317,11 @@ impl CommandRunner for SystemCommandRunner {
     fn announce_restart(&mut self, connection: Option<&Path>) -> Result<(), String> {
         lifecycle::announce_restart(connection)
     }
+
+    fn end_service(&mut self, daemon: &Path, connection: Option<&Path>, limit: Duration) -> bool {
+        lifecycle::end_by_itself(self, daemon, connection, limit, lifecycle::ask_to_end)
+    }
+
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let output = system_command(program)
             .args(args)
@@ -1565,20 +1587,23 @@ pub fn deregister<R: CommandRunner>(
         // while the task exists; the pid from the connection file covers a
         // daemon whose task was already deleted by an uninstall that failed
         // later. Both best-effort: a task or process that is already gone
-        // must not fail the uninstall.
-        let _ = runner.run(
-            "schtasks.exe",
-            &[
-                "/End".to_string(),
-                "/TN".to_string(),
-                platform.identifier().to_string(),
-            ],
-        );
-        if let Some(pid) = daemon_pid {
+        // must not fail the uninstall. A service that answers ends itself
+        // first, so that a running tool call isn't cut.
+        if !runner.end_service(&paths.daemon, None, END_LIMIT) {
             let _ = runner.run(
-                "taskkill.exe",
-                &["/PID".to_string(), pid.to_string(), "/F".to_string()],
+                "schtasks.exe",
+                &[
+                    "/End".to_string(),
+                    "/TN".to_string(),
+                    platform.identifier().to_string(),
+                ],
             );
+            if let Some(pid) = daemon_pid {
+                let _ = runner.run(
+                    "taskkill.exe",
+                    &["/PID".to_string(), pid.to_string(), "/F".to_string()],
+                );
+            }
         }
     }
     if platform == RuntimePlatform::Linux {
@@ -2119,6 +2144,7 @@ const NOT_RESTARTED: &str = "CortexKit was not restarted; run ck stack start.";
 pub(super) fn restart_preserving_login<R: CommandRunner>(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
+    connection: Option<&Path>,
     runner: &mut R,
     old: Option<&DaemonProcess>,
     login: login_start::State,
@@ -2132,7 +2158,12 @@ pub(super) fn restart_preserving_login<R: CommandRunner>(
     } else {
         restart_commands(platform, &paths.definition).remove(0)
     };
-    let _ = runner.announce_restart(None);
+    let _ = runner.announce_restart(connection);
+    if platform == RuntimePlatform::Windows
+        && runner.end_service(&paths.daemon, connection, END_LIMIT)
+    {
+        return launch_preserving_login(platform, paths, runner, login);
+    }
     let output = runner.run(&program, &args)?;
     if platform == RuntimePlatform::Linux && !output.success {
         return Err(format!(
@@ -2169,10 +2200,12 @@ fn platform_binary(name: &str) -> String {
 /// an unrelated process that reused the old PID.
 pub(super) fn restart_via_service_manager_on<R: CommandRunner>(
     platform: RuntimePlatform,
-    definition: &Path,
+    paths: &RuntimePaths,
+    connection: Option<&Path>,
     runner: &mut R,
     old: Option<&DaemonProcess>,
 ) -> Result<String, String> {
+    let definition = paths.definition.as_path();
     if platform == RuntimePlatform::Linux {
         super::systemd_unit::verify_fragment(definition, runner)?;
     }
@@ -2182,7 +2215,13 @@ pub(super) fn restart_via_service_manager_on<R: CommandRunner>(
         .enumerate()
     {
         if index == 0 {
-            let _ = runner.announce_restart(None);
+            let _ = runner.announce_restart(connection);
+            if platform == RuntimePlatform::Windows
+                && runner.end_service(&paths.daemon, connection, END_LIMIT)
+            {
+                details.push("the service finished its work and ended".into());
+                continue;
+            }
         }
         let output = runner.run(&program, &args)?;
         // A Windows task that is already stopped still needs /Run, and an
@@ -2930,8 +2969,8 @@ mod tests {
             .any(|(_, args)| args.contains(&"start".to_string())));
 
         let mut runner = foreign();
-        let error = restart_via_service_manager_on(platform, &paths.definition, &mut runner, None)
-            .unwrap_err();
+        let error =
+            restart_via_service_manager_on(platform, &paths, None, &mut runner, None).unwrap_err();
         assert!(error.contains("loads it from"), "{error}");
         assert!(!runner
             .calls
@@ -4354,8 +4393,7 @@ mod reconciliation_tests {
             for error in ["unknown_control_op", "connection refused"] {
                 let (_root, paths, _inventory, mut manager) = fixture(platform, false, true);
                 manager.announcement_error = Some(error);
-                restart_via_service_manager_on(platform, &paths.definition, &mut manager, None)
-                    .unwrap();
+                restart_via_service_manager_on(platform, &paths, None, &mut manager, None).unwrap();
                 assert_announcement_immediately_precedes_stop(&manager.calls);
             }
         }
@@ -4715,8 +4753,14 @@ mod reconciliation_tests {
                 start_time: 1,
             });
             let old = connected_daemon(&mut manager, &paths.daemon, Some(&connection)).unwrap();
-            restart_via_service_manager_on(platform, &paths.definition, &mut manager, old.as_ref())
-                .unwrap();
+            restart_via_service_manager_on(
+                platform,
+                &paths,
+                Some(&connection),
+                &mut manager,
+                old.as_ref(),
+            )
+            .unwrap();
             assert_eq!(manager.exit_polls, 3);
         }
     }

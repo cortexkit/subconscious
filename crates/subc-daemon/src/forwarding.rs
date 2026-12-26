@@ -554,7 +554,6 @@ pub(crate) struct ModuleDrainTarget {
 }
 
 /// One registered module connection, with its endpoint-bound output sink.
-#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleConnectionTarget {
     pub module_id: String,
@@ -760,7 +759,6 @@ struct ForwardingInner {
     upgrade_fenced: bool,
     operator_confirms: Arc<crate::operator_confirm::OperatorConfirms>,
     daemon_draining: bool,
-    #[cfg(unix)]
     daemon_shutdown_waits: HashMap<ModuleEndpointId, tokio::sync::oneshot::Sender<()>>,
     /// Whether forwarding reached quiescence during daemon shutdown, for each
     /// active endpoint present when shutdown began. A pending wait is false
@@ -1326,7 +1324,6 @@ impl ForwardingTable {
     /// daemon that went away unannounced. Closing while the daemon is still
     /// alive lets it wait for the modules' own teardowns before it ends
     /// whatever is left.
-    #[cfg(unix)]
     pub(crate) fn close_all_connections(&self, reason: &CloseReason) -> usize {
         self.lock_close_registry()
             .values_mut()
@@ -1337,7 +1334,6 @@ impl ForwardingTable {
     /// Every registered module connection, whichever slot it occupies (active,
     /// swap candidate, or superseded incumbent), once each. Daemon shutdown
     /// uses this to tell each of them it is a planned stop before closing it.
-    #[cfg(unix)]
     pub(crate) fn module_connections(
         &self,
     ) -> Result<Vec<ModuleConnectionTarget>, ForwardingError> {
@@ -2968,7 +2964,6 @@ impl ForwardingTable {
         }))
     }
 
-    #[cfg(unix)]
     pub(crate) fn record_daemon_drain_result(
         &self,
         endpoint: ModuleEndpointId,
@@ -2986,7 +2981,6 @@ impl ForwardingTable {
 
     /// Gate every provider atomically, including registrations racing shutdown.
     /// No supervisor lock is held while taking the forwarding lock.
-    #[cfg(unix)]
     pub(crate) fn begin_daemon_drain(
         &self,
     ) -> Result<Vec<(String, ModuleEndpointId)>, ForwardingError> {
@@ -4316,7 +4310,6 @@ fn remove_module_connection_locked(
     inner.operator_confirms.module_closed(endpoint);
     inner.draining_endpoints.remove(&endpoint);
     inner.accepting_drains.remove(&endpoint);
-    #[cfg(unix)]
     inner.daemon_shutdown_waits.remove(&endpoint);
     inner.daemon_drain_results.remove(&endpoint);
     let module_id = inner.module_id_by_endpoint.remove(&endpoint);

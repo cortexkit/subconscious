@@ -104,6 +104,8 @@ impl Fixture {
             fail_stop: false,
             fail_start: false,
             unanswered_restart: false,
+            ends_itself: false,
+            asked_to_end: Vec::new(),
             foreign_fragment: false,
             gave_up: false,
             login: On,
@@ -353,6 +355,9 @@ struct FakeRunner<'a> {
     fail_stop: bool,
     fail_start: bool,
     unanswered_restart: bool,
+    /// Whether the service ends itself when it is asked to.
+    ends_itself: bool,
+    asked_to_end: Vec<Duration>,
     foreign_fragment: bool,
     gave_up: bool,
     login: LoginStartState,
@@ -397,6 +402,10 @@ impl FakeRunner<'_> {
     }
 }
 impl CommandRunner for FakeRunner<'_> {
+    fn end_service(&mut self, _: &Path, _: Option<&Path>, limit: Duration) -> bool {
+        self.asked_to_end.push(limit);
+        self.ends_itself
+    }
     fn announce_restart(&mut self, _: Option<&Path>) -> Result<(), String> {
         self.calls.push("shutdown intent restart".into());
         if self.unanswered_restart {
@@ -1149,6 +1158,42 @@ fn a_stop_waits_until_the_manager_has_forgotten_the_ended_service() {
         assert!(!result.daemon_past_bound);
         assert!(clock.elapsed() <= Duration::from_secs(11), "{result:?}");
         assert_eq!(result.relaunched_pid, (expected == 1).then_some(42));
+    }
+}
+
+#[test]
+fn a_windows_service_is_asked_to_end_itself_before_the_manager_ends_it() {
+    let seconds = Duration::from_secs;
+    for (platform, timeout, ends_itself, asked, cut) in [
+        (Windows, STOP_TIMEOUT, true, vec![seconds(40)], false),
+        (Windows, STOP_TIMEOUT, false, vec![seconds(40)], true),
+        // What is left of a shorter time is for the service manager.
+        (Windows, seconds(15), false, vec![seconds(5)], true),
+        (Windows, seconds(10), true, vec![], true),
+        // The service manager asks by itself.
+        (Linux, STOP_TIMEOUT, true, vec![], true),
+        (Macos, STOP_TIMEOUT, true, vec![], true),
+    ] {
+        let fixture = Fixture::new(platform);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.ends_itself = ends_itself;
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, timeout),
+            StopIntent::Stop,
+            Preserve,
+            &mut FakeHost::default(),
+            &mut runner,
+        );
+        assert_eq!(result.exit, 0, "{platform:?}: {result:?}");
+        assert_eq!(runner.asked_to_end, asked, "{platform:?}");
+        let expected = if cut {
+            vec![stop_call(&fixture.stack)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(runner.mutations(), expected, "{platform:?}");
+        assert!(fixture.marker().exists());
     }
 }
 

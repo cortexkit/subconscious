@@ -711,7 +711,13 @@ impl LockedStack<'_> {
             let _ = runner.announce_restart(self.stack.connection.as_deref());
         }
         let mut manager = BoundedRunner::new(runner, budget);
-        if let Err(error) = manager::stop(platform, &self.stack.paths, &mut manager) {
+        let stopped = manager::stop(
+            platform,
+            &self.stack.paths,
+            self.stack.connection.as_deref(),
+            &mut manager,
+        );
+        if let Err(error) = stopped {
             result.exit = if manager.mutation_started || manager.overrun.is_some() {
                 1
             } else {

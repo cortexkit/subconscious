@@ -3241,11 +3241,21 @@ stored approvals intact for `config.show`.
 `daemon.shutdown_intent` is a client-originated channel-0 request with
 `{"intent":"restart"}`. It uses the same client admission as `supervisor.restart`
 without asking you to verify it's you. Other or missing intents are refused with
-`invalid_params`. The reply contains `intent: "restart"` and a wall-clock
+`invalid_params`, except `end` on Windows (below). The reply contains `intent: "restart"` and a wall-clock
 `expires_at_ms` for display. The daemon itself measures the 120 seconds on a
 clock that keeps counting while the computer sleeps, and each accepted
 announcement replaces the previous one. It does not
 stop the daemon itself.
+
+On Windows, `{"intent":"end"}` asks the daemon to finish its work and end
+itself. Task Scheduler can only end a program at once, so `ck` sends this before
+it falls back to `schtasks /End`. The daemon answers with `intent: "end"` and,
+in `expires_at_ms`, the time when it has ended at the latest, 35 seconds later.
+Then it does what a SIGTERM makes it do on macOS and Linux (see
+[module-surface.md](module-surface.md#daemon-shutdown)) and exits with code 0. A
+restart announcement that still counts decides which reason its modules hear. A
+daemon on macOS or Linux, and an older one on Windows, refuses `end` with
+`invalid_params`.
 
 While an announcement counts, the daemon refuses an upgrade with
 `upgrade_busy` and `detail.reason: "shutdown"`. Repeated announcements do so

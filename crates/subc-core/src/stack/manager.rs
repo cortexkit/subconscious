@@ -1,3 +1,5 @@
+use std::{path::Path, time::Duration};
+
 use super::{Budget, ManagerState};
 use crate::setup::runtime::login_start;
 use crate::setup::runtime::{
@@ -117,6 +119,7 @@ pub(crate) fn observe(
 pub(super) fn stop(
     platform: RuntimePlatform,
     paths: &RuntimePaths,
+    connection: Option<&Path>,
     runner: &mut BoundedRunner<'_>,
 ) -> Result<(), String> {
     let unit = platform.identifier();
@@ -138,6 +141,11 @@ pub(super) fn stop(
         ),
     };
     runner.mutation_started = false;
+    if platform == RuntimePlatform::Windows
+        && runner.end_service(&paths.daemon, connection, runtime::END_LIMIT)
+    {
+        return Ok(());
+    }
     let stopped = runner.run(program, &args).and_then(|result| {
         if result.success {
             Ok(())
@@ -213,7 +221,20 @@ impl<'a> BoundedRunner<'a> {
     }
 }
 
+/// What is kept of the time for a stop when the service is asked to end itself,
+/// so that Task Scheduler can still end one that doesn't.
+const FORCED_STOP: Duration = Duration::from_secs(10);
+
 impl CommandRunner for BoundedRunner<'_> {
+    fn end_service(&mut self, daemon: &Path, connection: Option<&Path>, limit: Duration) -> bool {
+        let limit = limit.min(self.budget.remaining().saturating_sub(FORCED_STOP));
+        if limit.is_zero() {
+            return false;
+        }
+        self.mutation_started = true;
+        self.inner.end_service(daemon, connection, limit)
+    }
+
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let mutating = args.iter().any(|arg| {
             matches!(

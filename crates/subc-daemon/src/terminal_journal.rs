@@ -70,7 +70,6 @@ impl fmt::Debug for TerminalJournal {
 }
 
 /// How long a daemon shutdown waits for the journal to reach its file.
-#[cfg(unix)]
 pub(crate) const SHUTDOWN_FLUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl TerminalJournal {
@@ -84,7 +83,6 @@ impl TerminalJournal {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn stamp_shutdown(&self) {
         self.writer.stamp_shutdown(DaemonMarker::DaemonShutdown {
             daemon_incarnation: self.incarnation.clone(),
@@ -95,7 +93,6 @@ impl TerminalJournal {
         });
     }
 
-    #[cfg(unix)]
     pub(crate) async fn flush_shutdown(&self) {
         if !self.writer.flush(SHUTDOWN_FLUSH_BUDGET).await {
             tracing::warn!("terminal journal did not flush within the shutdown budget");
@@ -105,7 +102,6 @@ impl TerminalJournal {
     /// Wait, at most `budget`, for everything queued so far (the shutdown
     /// marker included) to reach the journal file. Returns false when the
     /// writer did not catch up in time; the caller goes on regardless.
-    #[cfg(unix)]
     pub(crate) async fn flush_within(&self, budget: std::time::Duration) -> bool {
         self.writer.flush(budget).await
     }

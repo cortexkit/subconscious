@@ -171,6 +171,8 @@ use drain::drained_after_quiescence_wait;
 #[cfg(test)]
 use drain::gauge_verdicts;
 use drain::request_graceful_stop;
+#[cfg(windows)]
+pub(crate) use drain::requested_end_deadline_ms;
 use drain::terminal_disposition;
 #[cfg(test)]
 use drain::wait_for_forwarding_quiescence;
@@ -464,21 +466,12 @@ struct SupervisedChild {
     /// code runs — a daemon crash — because the job carries
     /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
     ///
-    /// That limit is not crash-only, and the difference is worth knowing: a
-    /// Windows daemon *stop* is `taskkill` or the scheduler's `/End` — the
-    /// SIGTERM handler is `#[cfg(unix)]` — so the daemon dies with no stop
-    /// notice and the kernel closes the job handle, `TerminateProcess`ing every
-    /// module at once. Before this change they survived that, saw EOF on the
-    /// control socket, and ran their own teardown; Unix keeps that path
-    /// deliberately, so a module can seal a WAL or close a capture rather than
-    /// be killed mid-write. So this trades graceful teardown on every Windows
-    /// daemon stop for containment on a crash, which is the right way round
-    /// today: orphaned GPU workers are a reported, recurring problem, and the
-    /// modules that write most heavily do not run on Windows.
-    ///
-    /// The fix is a real Windows stop path — the daemon draining before it
-    /// exits, the twin of the Unix SIGTERM handler. Once it exists, this limit
-    /// reaches only what the drain left behind, which is what it should reach.
+    /// That limit is not crash-only: `taskkill` and the scheduler's `/End` end
+    /// the daemon without a stop notice, and the kernel then closes the job
+    /// handle and `TerminateProcess`es every module at once. `ck` therefore
+    /// first asks the daemon to end itself (see [`SupervisorHandle::request_end`]).
+    /// It then drains like on Unix, and the limit reaches only modules that did
+    /// not exit in time and `protocol: "none"` programs, which can't be asked.
     #[cfg(windows)]
     job: Option<Arc<Mutex<subc_jobobject::JobObject>>>,
     stdout_pump: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -987,6 +980,9 @@ pub struct SupervisorHandle {
     host_health: HostHealth,
     observed_health: Arc<observed_health::Observations>,
     restart_intent: Arc<Mutex<restart_intent::DaemonRestartIntent>>,
+    /// Told when `ck` asks the service to finish its work and end itself.
+    #[cfg(windows)]
+    end_request: Arc<tokio::sync::Notify>,
     activity: Arc<Mutex<Option<crate::activity::ActivityLedger>>>,
     activity_images: Arc<Mutex<HashMap<String, activity::ActivityImage>>>,
     modules: Arc<Mutex<HashMap<String, SupervisedModule>>>,
@@ -1077,6 +1073,18 @@ impl SupervisorHandle {
         unix_ms_now().saturating_add(window.as_millis() as u64)
     }
 
+    /// Ask the service to finish its work and end itself. Windows can only end a
+    /// program at once, so this stands in for the SIGTERM of the other systems.
+    #[cfg(windows)]
+    pub(crate) fn request_end(&self) {
+        self.end_request.notify_one();
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn end_requested(&self) {
+        self.end_request.notified().await;
+    }
+
     /// Whether somebody announced that the service will be restarted.
     pub(crate) fn restart_announced(&self) -> bool {
         let intent = self.restart_intent();
@@ -1100,7 +1108,6 @@ impl SupervisorHandle {
         self.restart_intent().skip(by);
     }
 
-    #[cfg(unix)]
     fn take_daemon_shutdown_reason(&self) -> RouteCloseReason {
         let mut intent = self.restart_intent();
         let now = intent.now();

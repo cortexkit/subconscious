@@ -1712,7 +1712,9 @@ pub fn log_lines(entries: &[StderrTailEntry]) -> Vec<LogLine> {
 /// second and a `Z` or `±HH:MM` offset.
 pub fn parse_rfc3339(s: &str) -> Option<Timestamp> {
     let s = s.trim();
-    if s.len() < 20 {
+    // Any first word of a log line gets here, and the split below would panic
+    // inside a character that takes several bytes. A time has none.
+    if s.len() < 20 || !s.is_ascii() {
         return None;
     }
     let (date, rest) = s.split_at(10);

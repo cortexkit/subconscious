@@ -1002,6 +1002,18 @@ fn the_capture_prefix_and_level_word_are_stripped() {
     assert_eq!(map::parse_log_text("[WARN] disk low").0, LogLevel::Warn);
 }
 
+#[test]
+fn a_log_line_that_starts_like_no_time_keeps_its_text_whatever_its_characters() {
+    // Long enough for a time, with a character of two bytes where the date
+    // would end.
+    let line = "abcdefghiéabcdefghijk rest";
+    assert_eq!(
+        map::parse_log_line(line),
+        (None, LogLevel::Info, line.to_string())
+    );
+    assert_eq!(map::parse_rfc3339("2026-10-2é18:43:15.441Z"), None);
+}
+
 #[tokio::test]
 async fn where_many_waits_for_identity_then_asks_in_batches_of_64() {
     use std::sync::{Arc, Mutex};

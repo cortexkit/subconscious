@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.
+
 ## 0.9.56
 
 - No change in behaviour: its dependencies are newer.

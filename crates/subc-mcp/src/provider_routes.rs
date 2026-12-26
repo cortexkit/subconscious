@@ -367,6 +367,21 @@ fn is_failure(outcome: &Result<RouteHandle>) -> bool {
     matches!(outcome, Err(error) if !error.is::<RouteOpenRefused>())
 }
 
+/// The session's routes on the current connection that have closed without the
+/// session having heard of it.
+pub(super) async fn closed_routes(subc: &SubcClient, state: &SessionState) -> Vec<RouteHandle> {
+    let relay = subc.relay();
+    let mut closed = Vec::new();
+    for route in state.route_handles() {
+        if route.connection_token == relay.connection_token
+            && relay.route_session(route).await.is_none()
+        {
+            closed.push(route);
+        }
+    }
+    closed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

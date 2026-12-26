@@ -8,6 +8,17 @@ use super::*;
 pub(super) const CALL_ENDED: &str =
     "the tool call ended before the MCP host answered this question";
 
+/// A question that a module asked. `key` holds the module's own number for it,
+/// which the module may use again once the question is over, and a new
+/// connection has the same routes again. `id` never comes back. So whoever
+/// still holds a question that is over, such as the host's request that shows
+/// it, can't answer or end a later one with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Question {
+    pub(super) key: PendingKey,
+    pub(super) id: u64,
+}
+
 impl Question {
     /// Takes the question off the list of open ones, unless it is over. A later
     /// one with the same number stays.
@@ -68,6 +79,64 @@ impl ReverseRelay {
         if question.take_from(&mut pending).is_some() {
             self.queue_frame(frame);
         }
+    }
+
+    pub(super) async fn settle_host_answer(
+        &self,
+        question: Question,
+        result: std::result::Result<ClientResult, ServiceError>,
+    ) {
+        let key = question.key;
+        let handle = self.route_handle(key.0, key.1);
+        let frame = match result {
+            Ok(result) => self.build_reverse_response(handle, key.2, result),
+            Err(error) => {
+                self.build_reverse_error(handle, key.2, service_error_to_reverse_error(error))
+            }
+        };
+        self.settle_pending_frame(question, frame).await;
+    }
+
+    pub(super) async fn expire_pending(&self, question: Question) {
+        let Some(entry) = self.remove_question(question).await else {
+            return;
+        };
+        if let Some(cancel) = entry.cancel {
+            cancel.cancel("reverse MCP request relay expired").await;
+        }
+    }
+
+    pub(super) async fn fail_session(&self, session: &RelaySession, message: &'static str) {
+        let entries = self
+            .remove_pending_where(|_, entry| entry.session_id == session.id())
+            .await;
+        for (key, mut entry) in entries {
+            if let Some(task) = entry.task.take() {
+                task.abort();
+            }
+            if let Some(cancel) = entry.cancel.take() {
+                cancel.cancel(message).await;
+            }
+            self.refuse(
+                self.route_handle(key.0, key.1),
+                key.2,
+                ErrorData::internal_error(message, None),
+            );
+        }
+    }
+
+    pub(super) async fn clear_all(&self) {
+        let sessions = std::mem::take(&mut *self.routes.lock().await);
+        self.live_epochs.lock().await.clear();
+        let entries = self.remove_pending_where(|_, _| true).await;
+        for (key, entry) in entries {
+            let session = sessions.get(&self.route_handle(key.0, key.1));
+            entry.withdraw_from_host(key, session.map(Arc::as_ref), "subc connection closed");
+        }
+    }
+
+    pub(super) async fn remove_question(&self, question: Question) -> Option<PendingRelayEntry> {
+        question.take_from(&mut *self.pending.lock().await)
     }
 
     /// Admits a question of the module on `key`'s route, bounded per MCP

@@ -30,10 +30,10 @@ use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
     TOOLS_SEARCH_NAME,
 };
-use open_questions::CALL_ENDED;
+use open_questions::{Question, CALL_ENDED};
 use provider_routes::{
-    open_provider_routes, provider_open_slots, LateOpens, ProviderSlot, RouteOpening,
-    PROVIDER_OPEN_WAIT,
+    closed_routes, open_provider_routes, provider_open_slots, LateOpens, ProviderSlot,
+    RouteOpening, PROVIDER_OPEN_WAIT,
 };
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
 use session_scope::{LocalSessionScope, ScopeOwner};
@@ -200,17 +200,6 @@ type BoxError = Box<dyn Error + Send + Sync>;
 type Result<T> = std::result::Result<T, BoxError>;
 type PendingKey = (u16, u32, u64);
 type PendingTx = mpsc::Sender<SubcReply>;
-
-/// A question that a module asked. `key` holds the module's own number for it,
-/// which the module may use again once the question is over, and a new
-/// connection has the same routes again. `id` never comes back. So whoever
-/// still holds a question that is over, such as the host's request that shows
-/// it, can't answer or end a later one with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Question {
-    key: PendingKey,
-    id: u64,
-}
 
 /// A reply plus provenance that cannot be supplied by a module's error body.
 /// Only relay-generated failures carry an established unknown outcome; wire
@@ -1040,64 +1029,6 @@ impl ReverseRelay {
                 self.refuse(route_handle, reverse_corr, error);
             }
         }
-    }
-
-    async fn settle_host_answer(
-        &self,
-        question: Question,
-        result: std::result::Result<ClientResult, ServiceError>,
-    ) {
-        let key = question.key;
-        let handle = self.route_handle(key.0, key.1);
-        let frame = match result {
-            Ok(result) => self.build_reverse_response(handle, key.2, result),
-            Err(error) => {
-                self.build_reverse_error(handle, key.2, service_error_to_reverse_error(error))
-            }
-        };
-        self.settle_pending_frame(question, frame).await;
-    }
-
-    async fn expire_pending(&self, question: Question) {
-        let Some(entry) = self.remove_question(question).await else {
-            return;
-        };
-        if let Some(cancel) = entry.cancel {
-            cancel.cancel("reverse MCP request relay expired").await;
-        }
-    }
-
-    async fn fail_session(&self, session: &RelaySession, message: &'static str) {
-        let entries = self
-            .remove_pending_where(|_, entry| entry.session_id == session.id())
-            .await;
-        for (key, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel(message).await;
-            }
-            self.refuse(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(message, None),
-            );
-        }
-    }
-
-    async fn clear_all(&self) {
-        let sessions = std::mem::take(&mut *self.routes.lock().await);
-        self.live_epochs.lock().await.clear();
-        let entries = self.remove_pending_where(|_, _| true).await;
-        for (key, entry) in entries {
-            let session = sessions.get(&self.route_handle(key.0, key.1));
-            entry.withdraw_from_host(key, session.map(Arc::as_ref), "subc connection closed");
-        }
-    }
-
-    async fn remove_question(&self, question: Question) -> Option<PendingRelayEntry> {
-        question.take_from(&mut *self.pending.lock().await)
     }
 
     fn build_reverse_response(
@@ -3069,21 +3000,6 @@ async fn reconcile_session_reporting_refusals(
         let _ = send_route_goodbyes(subc, removed_routes).await;
     }
     Ok((changed, refusals))
-}
-
-/// The session's routes on the current connection that have closed without the
-/// session having heard of it.
-async fn closed_routes(subc: &SubcClient, state: &SessionState) -> Vec<RouteHandle> {
-    let relay = subc.relay();
-    let mut closed = Vec::new();
-    for route in state.route_handles() {
-        if route.connection_token == relay.connection_token
-            && relay.route_session(route).await.is_none()
-        {
-            closed.push(route);
-        }
-    }
-    closed
 }
 
 /// Reopens the session's provider routes when any of them was minted on a

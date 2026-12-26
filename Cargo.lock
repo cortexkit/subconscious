@@ -888,9 +888,9 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.33"
+version = "0.5.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f05d12332fe345d1b1cc8ecd7cf83dea765acdd4827897faf4ca0c95882a8b6"
+checksum = "a4ceede2a5ef5f4490fcc5292929d7b1d91df2a0bd2ed67959fd72465c7b9bca"
 
 [[package]]
 name = "cortexkit-bus-nats"

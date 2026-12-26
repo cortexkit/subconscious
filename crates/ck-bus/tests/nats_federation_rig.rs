@@ -1407,6 +1407,20 @@ mod leaf_link {
             );
             assert_eq!(kv.get("probe").await.unwrap().unwrap().as_ref(), b"keep");
         }
+
+        // A deletion counts for good, so its key can't be changed, not even by a
+        // computer that may write it: no second value and no delete marker.
+        hub.ensure_streams(&record, &[HubStream::EngramDeletions])
+            .await
+            .unwrap();
+        let deletions = js.get_key_value("engram-deletions").await.unwrap();
+        deletions.put("d.chat", "".into()).await.unwrap();
+        deletions.put("d.chat", "again".into()).await.unwrap_err();
+        deletions.delete("d.chat").await.unwrap_err();
+        deletions.purge("d.chat").await.unwrap_err();
+        let entry = deletions.entry("d.chat").await.unwrap().unwrap();
+        assert!(entry.value.is_empty() && entry.revision == 1);
+        deletions.put("d.other", "".into()).await.unwrap();
     }
 
     /// A hub server holding one account with JetStream, and ck-bus's hub seam signing

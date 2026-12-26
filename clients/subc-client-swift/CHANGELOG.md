@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An app hears at once that a computer has taken its access away while they were connected: the client's state is `disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned"))`, and it doesn't try again by itself. Before, the state said only `disconnected`, as after any lost connection, although the computer says it just this once.
 - `FedCatalogModule.provides` and `FedAppliedCatalog.provides(moduleID:)` tell what a computer's module says it can do, for example `secret-delete-elsewhere/v1`, so an app can hide a button that an older module can't serve. Empty when the computer doesn't send it.
 - A relay or account connection that opens only after its time is over is closed at once. Before, each failed try on a slow mobile network could leave an open socket behind. The library also frees the `URLSession` that it makes for each of these connections; a session that the app passes in stays valid.
 - `FedRendezvousClient` keeps one connection to the account service however often `connect()` and `refresh()` are called. Before, two network changes within seconds could leave it waiting forever, or without a working connection. Overlapping `connect()` calls share one try, and a `refresh()` starts over for all of them. `disconnect()` also ends a connection that is just being made, and a try that fails closes its socket and sets the state to `failed`. A `connect()` while connected now closes the old connection before it opens the new one.

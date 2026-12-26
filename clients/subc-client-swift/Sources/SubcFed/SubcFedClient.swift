@@ -3011,6 +3011,9 @@ public actor SubcFedClient {
     }
 
     private func handleSessionLoss(_ error: Error, context: String = "receive", session: FedDialedSession? = nil) async {
+        var error = error
+        // The engine closes the transport on the computer's goodbye, so the loops of the session only see a closed transport.
+        if let reason = await session?.engine.accessTakenAway { error = reason }
         if let session, !isCurrentSession(session) {
             guard !isSayingGoodbye(on: session) else { return }
             await session.transport.close()

@@ -189,6 +189,9 @@ public struct FedFrame: Sendable, Equatable {
         return .protocolViolation(byeCode: byeCode ?? "fed_goodbye")
     }
 
+    /// Whether the computer says that this phone may not connect any more. After any other goodbye the client tries again.
+    var takesAccessAway: Bool { knownType == .bye && byeCode == "fed_tombstoned" }
+
     /// The same for a frame that comes before the session is ready. A computer
     /// that restarts at that very moment, or wants new keys, isn't refusing
     /// anybody: that counts as a lost connection, and the client tries again.

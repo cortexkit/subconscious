@@ -9,6 +9,7 @@
 - `ck hub join` on a computer that joined another hub earlier no longer stops with "The join report is for a different hub" while the new report is still on its way.
 - `ck quota --verbose` and `ck quota <provider>` show why an account has no Usage Limits data, including when its plan doesn't report limits. `--verbose` shows the whole reason; the shorter view marks where it cuts the text. If a failed reading has no email, the account shows the sign-in label you can use with `ck auth login --replace`. `--redact` hides both names.
 - When the vault is locked, `ck quota` tells you to unlock it instead of saying you have no accounts. When you haven't connected an account yet, it points to `ck auth login`. Credit resets and expiries use your local date. JSON output is unchanged.
+- After a complete `ck upgrade --undo`, the copies of the update are deleted. They stayed on the disk for good. The last sentence names the folder that keeps what the newer version saved.
 - CortexKit keeps the old programs and copies of an update for up to 30 days while a part that worked before the update isn't well. They went after a week, just when they could have helped.
 - After an update, a part that works and says something, for example that a login has to be renewed, counts as well. The old programs then go after a day and not after a week.
 - `ck doctor` advises undoing an update only if it knows that the part worked before. It also advised that after an update by a `ck` that didn't note this yet.

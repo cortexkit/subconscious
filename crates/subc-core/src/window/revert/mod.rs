@@ -487,6 +487,15 @@ impl Windows {
         placement::forget_module_apps(&dir, &current);
         append(&mut locked, Record::RevertEnd, result)?;
         result.set_outcome(Outcome::Reverted);
+        if update.is_some() {
+            if let Some(kept) = super::undo::kept::tidy(&dir, &current, metadata) {
+                let message = result.report.message.get_or_insert_default();
+                if !message.is_empty() {
+                    message.push('\n');
+                }
+                message.push_str(&kept);
+            }
+        }
         Ok(())
     }
 

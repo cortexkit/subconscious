@@ -304,6 +304,82 @@ fn after_a_week_the_copies_of_a_module_that_is_off_go_if_the_service_ran_for_a_d
     f.assert_kept(&a, "expired", late + LOOK);
 }
 
+/// The way back may be what helps the person whose part doesn't work since the
+/// update. It must not disappear just then, but nothing stays for ever.
+#[test]
+fn the_copies_stay_for_a_month_while_a_part_that_worked_before_is_not_well() {
+    let unwell = || roster(&[("a", Health::Unhealthy)]);
+    let silent = || degraded("a");
+    let stopped = || roster(&[("a", Health::Unknown)]);
+    let healthy = || roster(&[("a", Health::Healthy)]);
+    // The part, whether it was down before, and the day on which the copies go.
+    type Seen = fn() -> Option<Roster>;
+    let cases: [(&str, Seen, Option<&[&str]>, u64); 7] = [
+        ("it fails", unwell, Some(&[]), 30),
+        ("another one was down", unwell, Some(&["b"]), 30),
+        (
+            "it has trouble and doesn't say which",
+            silent,
+            Some(&[]),
+            30,
+        ),
+        ("nobody knows how it was", unwell, None, 30),
+        ("it failed before, too", unwell, Some(&["a"]), 7),
+        ("it is switched off", stopped, Some(&[]), 7),
+        ("it is well again", healthy, Some(&[]), 7),
+    ];
+    for (case, seen, down_before, day) in cases {
+        let f = Fixture::new();
+        let a = f.add(1, Some(START), &["a", "off"]);
+        f.change(&a, |meta| {
+            meta.seen_running_ms = DAY_MS;
+            meta.down_before =
+                down_before.map(|down| down.iter().map(|name| (*name).into()).collect());
+        });
+        f.run(START + HOUR, || None, seen);
+        // Somebody stops the part because it doesn't work. That heals nothing.
+        if case == "it fails" {
+            f.run(START + 2 * HOUR, || None, stopped);
+        }
+        let end = START + day * DAY_MS;
+        f.run(end - 1, || None, || seen().filter(|_| case != "it fails"));
+        assert!(f.directory(&a).join("saved").is_dir(), "{case}");
+        f.run(end, || None, || seen().filter(|_| case != "it fails"));
+        f.assert_kept(&a, "expired", end);
+    }
+}
+
+/// An undo by an earlier `ck` left its copies for good, and one on Windows can
+/// leave a file that was open. An undo that was cut off still needs them.
+#[test]
+fn the_copies_of_an_undone_update_go_but_not_those_of_an_unfinished_undo() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &["a"]);
+    let aside = f.directory(&id).join("aside");
+    fs::create_dir(&aside).unwrap();
+    let append = |record| {
+        let mut locked = Locked::open(f.windows.root(), &id).unwrap();
+        locked.append(record).unwrap();
+    };
+    let mut owner = Owner::current().unwrap();
+    owner.start_time += 1;
+    for _ in 0..2 {
+        let owner = owner.clone();
+        append(Record::RevertStart { owner });
+    }
+    append(Record::Restored {
+        targets: Vec::new(),
+    });
+    f.run(START + 40 * DAY_MS, || None, offline);
+    assert!(f.directory(&id).join("saved/copy").is_file());
+    append(Record::RevertEnd);
+    assert!(f.windows.has_copies().unwrap());
+    f.run(START + HOUR, || None, offline);
+    assert!(!f.directory(&id).join("saved").exists());
+    assert!(aside.is_dir(), "it can be the only copy of newer data");
+    assert!(!f.windows.has_copies().unwrap());
+}
+
 #[test]
 fn absent_roster_members_and_offline_daemon_are_unknown() {
     let f = Fixture::new();
@@ -597,6 +673,17 @@ fn module_health_classification_requires_a_serving_healthy_module() {
         (false, false, "disabled", Status::Failing, Unknown, false),
     ] {
         let row = SupervisorEntry::new("a", state, enabled, live, status);
-        assert_eq!(module_health(&row), Found { health, failing }, "{row:?}");
+        // Only a module that works and is degraded is well because of what it says.
+        for summary in [None, Some(" ")] {
+            assert_eq!(
+                module_health(&row, summary),
+                Found { health, failing },
+                "{row:?}"
+            );
+        }
+        let says = module_health(&row, Some("Sign in to GitHub again."));
+        let well = status == Status::Degraded;
+        let health = if well { Healthy } else { health };
+        assert_eq!(says, Found { health, failing }, "{row:?}");
     }
 }

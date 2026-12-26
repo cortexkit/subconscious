@@ -808,6 +808,10 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
 
     let undone = run(&["upgrade", "--undo"]);
     assert_exit(&undone, 0);
+    let kept = format!(
+        "What the newer version of worker saved is still in this folder. Delete it when you don't need it any more: {}\n",
+        root.join("windows").join(&newer).join("aside").display()
+    );
     let intent = if cfg!(windows) {
         "Modules will be told to stop and give up long-running work."
     } else {
@@ -817,7 +821,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_eq!(
         text(&undone.stdout),
         format!(
-            "Undone: Updated Worker.\nStores rolled back:\n{new_store_lines}{CHANGES_UNDONE}\n"
+            "Undone: Updated Worker.\nStores rolled back:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
         )
     );
     assert!(new_paths.iter().all(|path| !path.exists()));

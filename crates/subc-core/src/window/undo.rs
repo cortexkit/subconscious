@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+pub(super) mod kept;
+
 const PREFIX: &str = "upgrade-undo-";
 pub(super) const CHANGED: &str =
     "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";

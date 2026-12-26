@@ -172,8 +172,11 @@ impl Windows {
     fn left_over(&self, snapshot: &Snapshot) -> Result<Option<(PathBuf, String)>, String> {
         let directory = journal::dir(&self.root, &snapshot.id)?;
         let metadata = UpdateMetadata::read(&directory).ok().flatten();
-        let closed = snapshot.state(Owner::liveness) == State::Kept
-            || metadata.as_ref().is_some_and(closed_by_sweep);
+        // An undone update has put its copies back already.
+        let closed = matches!(
+            snapshot.state(Owner::liveness),
+            State::Kept | State::Reverted
+        ) || metadata.as_ref().is_some_and(closed_by_sweep);
         let title = metadata.map_or_else(|| legacy_title(snapshot), |meta| meta.title);
         Ok(closed.then_some((directory, title)))
     }

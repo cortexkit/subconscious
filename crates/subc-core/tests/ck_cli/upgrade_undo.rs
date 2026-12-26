@@ -680,6 +680,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         "the snapshot includes the WAL transaction"
     );
     drop(snapshot);
+    let saved_sha256 = sha256_hex(&fs::read(&saved).unwrap());
     writer.execute_batch("ALTER TABLE notes ADD COLUMN upgraded INTEGER; INSERT INTO notes VALUES (3, 'lost on undo', 1);").unwrap();
     drop(writer);
 
@@ -723,6 +724,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             report(&list, "list")["updates"][0]["state"],
             "revert-interrupted"
         );
+        assert!(saved.is_file(), "the next try needs it");
     }
 
     let undone = command(&fixture, &new, &["upgrade", "--undo"])
@@ -779,9 +781,10 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     let after = installation(&fixture, &root, Some(&db));
     assert_same_install(&expected_after_undo, &after);
     assert!(!companion.exists());
-    assert_eq!(
-        sha256_hex(&fs::read(&db).unwrap()),
-        sha256_hex(&fs::read(saved).unwrap())
+    assert_eq!(sha256_hex(&fs::read(&db).unwrap()), saved_sha256);
+    assert!(
+        !directory.join("saved").exists(),
+        "nobody needs it any more"
     );
     for suffix in ["sqlite-wal", "sqlite-shm", "sqlite-journal"] {
         assert!(

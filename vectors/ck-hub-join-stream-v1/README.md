@@ -33,6 +33,7 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `other-computer-names-its-hub.jsonl` | Right after a pairing, the other computer first has to say which main computer it uses. |
 | `other-computer-silent.jsonl` | It doesn't say it and isn't connected. |
 | `no-report-in-time.jsonl` | The hub is chosen, but no other computer lets this one in within three minutes. |
+| `lists-parted.jsonl` | This computer and the others changed their shared lists separately after a common beginning. The join ends within a few seconds. |
 | `pending-changes.jsonl` | This computer has changes that aren't saved yet with the main computer it used before. |
 | `contents-unread.jsonl` | It can't be read what this computer has. |
 

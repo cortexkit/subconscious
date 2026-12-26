@@ -553,6 +553,47 @@ async fn a_move_that_waits_for_a_join_says_how_to_go_back() {
     );
 }
 
+const PARTED_STUDIO: &str = "Studio and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+
+/// Agents and Projects stops for several causes and names none. Only while it still has the
+/// records of another hub than the one it is connected to did both sides go on separately.
+#[tokio::test]
+async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
+    let parted = "This computer and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+    let stopped = "needs attention: fenced";
+    let not_held = {
+        let mut registry = registry(Some(OLD), "fenced");
+        registry["result"]["moves_held"] = json!(false);
+        registry
+    };
+    for (link, registry, state) in [
+        ("ok", registry(Some(OLD), "fenced"), parted),
+        ("ok", registry(Some(NEW), "fenced"), stopped),
+        ("ok", registry(None, "fenced"), stopped),
+        ("ok", not_held, stopped),
+        // Without a link nobody can have compared the lists with this hub's.
+        ("unreachable", registry(Some(OLD), "fenced"), stopped),
+    ] {
+        for json in [false, true] {
+            let mut calls = Calls::default();
+            calls.roster(peer_hub(), "away");
+            calls.sample(false, bus(Some(NEW), link), registry.clone());
+            let (result, out, _) = calls.run(Action::Status, json).await;
+            result.unwrap();
+            if json {
+                let row = &serde_json::from_str::<Value>(&out).unwrap()["computers"][0];
+                assert_eq!(row["state"], "needs_attention");
+                assert_eq!(row["message"].as_str(), (state == parted).then_some(parted));
+            } else {
+                assert!(
+                    out.contains(&format!("Desk (this computer) | {state}\n")),
+                    "{out}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
     for json in [false, true] {
@@ -588,7 +629,7 @@ async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
                 json!({
                     "computers":[
                         {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"done","hub_id":NEW,"entorhinal_state":"installed"},
-                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"needs_attention","hub_id":NEW,"entorhinal_state":"fenced"}
+                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"needs_attention","message":PARTED_STUDIO,"hub_id":NEW,"entorhinal_state":"fenced"}
                     ],
                     "new_hub_id":NEW
                 })
@@ -596,7 +637,7 @@ async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
         } else {
             assert_eq!(
                 out,
-                "Desk (this computer): done\nStudio: needs attention: fenced\nComputer | State\nDesk (this computer) | done\nStudio | needs attention: fenced\n"
+                format!("Desk (this computer): done\nStudio: {PARTED_STUDIO}\nComputer | State\nDesk (this computer) | done\nStudio | {PARTED_STUDIO}\n")
             );
         }
     }

@@ -1245,6 +1245,22 @@ async fn join_stream_failures_say_whether_anything_changed() {
     assert_eq!(run.outcome()["code"], "report_timeout");
 }
 
+#[tokio::test(start_paused = true)]
+async fn join_stream_ends_at_once_when_the_shared_lists_were_changed_separately() {
+    let mut calls = Calls::joins_with_something(NEW);
+    for _ in 0..3 {
+        calls.join_report(Err(refusal("no_join_pending", None)));
+        calls.join_registry(Some(OLD), "fenced");
+    }
+    let run = sample("lists-parted", calls, join(false), &[Answer::Choice(JOIN)]).await;
+    assert_eq!(run.exit_code, 1);
+    let failed = run.outcome();
+    assert_eq!(failed["code"], "lists_parted");
+    // Another start comes to the same end.
+    assert_eq!(failed["retry"], false);
+    assert_eq!(failed["changed"], true);
+}
+
 /// [`play`] checks every text for commands and module names, so each refusal has
 /// to come up once.
 #[tokio::test(start_paused = true)]

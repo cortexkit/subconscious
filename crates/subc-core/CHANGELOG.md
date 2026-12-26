@@ -2,6 +2,9 @@
 
 ## 0.25.47
 
+- `ck hub join` no longer waits three minutes when this computer and your other computers changed their shared lists of Fonsos and projects separately, for example because one of them went on as its own hub. It stops within seconds and says so. `ck hub status` says the same instead of "needs attention: fenced". Nothing is lost, but this version can't join them again.
+- For apps, `ck hub join --stream` ends with the new code `lists_parted` in this case.
+- `ck hub join` on a computer that joined another hub earlier no longer stops with "The join report is for a different hub" while the new report is still on its way.
 - `ck config protect on` no longer turns Settings protection on where CortexKit can't ask whether it's you and no phone is paired, for example on a Linux server before `ck setup operator-prompt`. Nobody could have approved a change there, or turned protection off again. It now says what is missing. `ck config protect off` says the same if it was turned on like that before.
 - When CortexKit doesn't answer, `ck` says what helps: right after the computer started, to try again in a moment; if it isn't running, `ck stack start`. Before, it gave a command that is meant for the service itself.
 - `ck app open alfonso-desktop` opens Alfonso on a Mac, too. It said "this platform never launches apps through the service".

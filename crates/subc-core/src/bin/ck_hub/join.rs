@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use super::super::ck_terminal_confirm::why_not_asked;
 use super::refusal::{
-    self, apply_failure, is_busy, join_refusal, pending_writes, refused, still_connecting,
-    unconfirmed, Refusal,
+    self, apply_failure, is_busy, join_refusal, lists_parted, pending_writes, refused,
+    still_connecting, unconfirmed, Refusal,
 };
+use super::status::Records;
 use super::{
     callosum, format_json_output, json, message, output_line, status, switch_failure, switch_hub,
     terminal_safe_string, time, CallFailure, CkError, Duration, Instant, ModuleCalls, Output,
@@ -21,6 +22,9 @@ const STATUS: &str = "hub.join_status";
 /// Fonsos here, after both computers are on the hub.
 const REPORT_WAIT: Duration = Duration::from_secs(3 * 60);
 const REPORT_USUALLY_HERE: Duration = Duration::from_secs(5);
+/// How many times in a row Agents and Projects has to say that the shared lists went apart.
+/// Right after the change to another hub it can look like that for a moment.
+const PARTED_LOOKS: u32 = 3;
 /// How long the message bus may take to reach a hub that is chosen already.
 const LINK_WAIT: Duration = Duration::from_secs(3 * 60);
 /// How long a computer that was paired a moment ago may take to name its hub.
@@ -871,6 +875,7 @@ async fn await_report(
     let mut poll = Poll::new(REPORT_WAIT);
     let say_so_from = Instant::now() + REPORT_USUALLY_HERE;
     let mut said = false;
+    let mut parted = 0;
     while poll.tick().await {
         if !said && Instant::now() >= say_so_from {
             said = true;
@@ -885,13 +890,16 @@ async fn await_report(
             Ok(value) if value["state"] == "none" => {}
             Ok(value) => {
                 let report = Report::deserialize(&value).map_err(|_| unreadable())?;
-                if report.hub_id != hub_id {
+                if report.hub_id == hub_id {
+                    return Ok(Awaited::Report(Box::new(report), value));
+                }
+                // The report of the last join stays there until there is a new one.
+                if !matches!(report.state, ReportState::Done) {
                     return Err(refused(
                         message("The join report is for a different hub. Check `ck hub status` before retrying."),
                         refusal::report_of_another_hub(),
                     ));
                 }
-                return Ok(Awaited::Report(Box::new(report), value));
             }
             Err(CallFailure::Refused(refusal)) => match refusal.code.as_str() {
                 "join_keys_pending" => continue,
@@ -907,9 +915,16 @@ async fn await_report(
             },
             Err(_) => return Err(unreadable()),
         }
-        if time::timeout_at(poll.deadline, status::has_records_of(calls, hub_id)).await == Ok(true)
-        {
-            return Ok(Awaited::Arrived);
+        let records = time::timeout_at(poll.deadline, status::records_on(calls, hub_id)).await;
+        match records {
+            Ok(Records::Shared) => return Ok(Awaited::Arrived),
+            Ok(Records::Parted) => {
+                parted += 1;
+                if parted == PARTED_LOOKS {
+                    return Err(lists_parted());
+                }
+            }
+            Ok(Records::Other) | Err(_) => parted = 0,
         }
     }
     Ok(Awaited::TimedOut)

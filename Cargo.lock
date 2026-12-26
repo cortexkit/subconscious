@@ -628,7 +628,6 @@ dependencies = [
  "async-nats",
  "async-trait",
  "base64 0.22.1",
- "cortexkit-bus-inmemory",
  "cortexkit-bus-naming",
  "cortexkit-bus-nats",
  "cortexkit-bus-testkit",
@@ -888,18 +887,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
-name = "cortexkit-bus-inmemory"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f396d6034e9a04aac118453f010f28a7c44534662cf7da0fb5936d9df2d95dc4"
-dependencies = [
- "async-trait",
- "cortexkit-bus-naming",
- "cortexkit-bus-trait",
- "tokio",
-]
-
-[[package]]
 name = "cortexkit-bus-naming"
 version = "0.5.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1053,7 +1040,6 @@ dependencies = [
  "assert_cmd",
  "clap",
  "cortexkit-lease",
- "cortexkit-paths",
  "fs4",
  "predicates",
  "serde",

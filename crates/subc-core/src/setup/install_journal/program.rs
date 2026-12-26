@@ -7,6 +7,8 @@
 //! after nothing leads to it any more. Undoing them in reverse keeps both rules.
 
 use super::{bundle, files, sync_parent, Action, FileStep, Journal, Step};
+#[cfg(target_os = "macos")]
+use crate::setup::app_bundle::make_known;
 use crate::setup::{
     app_bundle::{linked_app, AppBundle},
     runtime::CommandRunner,
@@ -37,6 +39,13 @@ impl Placement {
                 act(journal, index)?;
             } else {
                 bundle::act(journal, index, runner)?;
+                // Does nothing for an app that this placement takes away.
+                #[cfg(target_os = "macos")]
+                make_known(
+                    &journal.step(index).target,
+                    subc_os::real_user_home_dir().ok().as_deref(),
+                    runner,
+                );
             }
         }
         Ok(())

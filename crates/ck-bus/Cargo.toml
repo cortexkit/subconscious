@@ -36,9 +36,7 @@ cortexkit-doctor = { version = "0.7.5", default-features = false }
 base64 = "0.22"
 cortexkit-lease = "0.1.3"
 cortexkit-bus-trait = "0.3.1"
-cortexkit-bus-inmemory = "0.4.0"
 cortexkit-bus-naming = "0.5.33"
-cortexkit-bus-nats = "0.5.11"
 cortexkit-store-types = "0.2.3"
 # Base32 for the nkey encoding ck-bus builds from a vault public key (role prefix, base32,
 # crc16). Pinned exactly, with nkeys, per the spec's rule for nkey and JWT crates.
@@ -67,6 +65,7 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.5"
+cortexkit-bus-nats = "0.5.11"
 cortexkit-bus-testkit = { path = "../cortexkit-bus-testkit", version = "0.16.6" }
 syn = { version = "2", features = ["full", "visit"] }
 cortexkit-test-support = "0.1.3"

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ck stack status --quick --json` also has the modules as `ck module list --json` shows them (`menu`), so a program such as the CortexKit menu needs one command instead of two.
+
 ## 0.25.43
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. Every attempt ended with "The proposed changes don't match your edits."

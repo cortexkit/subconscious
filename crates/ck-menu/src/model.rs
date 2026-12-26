@@ -110,6 +110,12 @@ impl ModuleRow {
             .collect()
     }
 
+    /// The same rows in `ck stack status --quick --json`. `None` when `ck` is
+    /// too old to send them there.
+    pub fn list_from_status(status: &Value) -> Option<Vec<Self>> {
+        Self::list_from_json(status.get("menu")?)
+    }
+
     fn from_json(value: &Value) -> Option<Self> {
         Some(Self {
             id: value.get("module_id")?.as_str()?.into(),

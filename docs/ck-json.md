@@ -1600,7 +1600,7 @@ login_start:"on"|"off"|"unknown", daemon_pid:number|null,
 daemon_start_time:number|null, daemon_version:string, roster_error:RosterError|null,
 manager_error:string|null, modules:[{name:string,
 state:"running"|"stopped"|"indeterminate", health:"healthy"|"unhealthy"|"unknown",
-detail:string|null}], unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
+detail:string|null}], menu?:{modules:[MenuModule]}, unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
 and the look for `unfinished`, which go on side by side (default 2 seconds).
 `stopped_by_person` reflects the stop marker: `true` when present, `false` when
 absent or stale, and `null` when it could not be read. `login_start` reports the
@@ -1609,6 +1609,13 @@ When offline, the report uses the service manager and the roster; daemon version
 and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
+
+`menu` is there only with `--quick`, and only when `source` is `"daemon"`. It is what the
+CortexKit menu shows of the modules, from the same reply of the service as `modules`.
+Each entry is `{module_id:string, display_name?:string, state:string, enabled:boolean,
+configured_enabled?:boolean, health:string}`, with the values that
+[`module list`](#ckmodulelistv1) gives them. An older `ck` doesn't send this member; ask
+`module list` then.
 
 `unfinished` says what a setup left undone, at any later time, also after a restart of
 the computer. The member is always there. An empty list says that `ck` looked at

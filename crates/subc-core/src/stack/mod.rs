@@ -1375,6 +1375,9 @@ impl Stack {
                 report.daemon_start_time = Some(daemon.start_time_ms);
                 report.daemon_version = daemon.version;
             }
+            report.menu = Some(MenuView {
+                modules: list.modules.iter().map(MenuModule::from).collect(),
+            });
             for module in list.modules {
                 let (state, detail) =
                     combined_state(&module, &roster, report.roster_error.as_ref());

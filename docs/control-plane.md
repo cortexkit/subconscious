@@ -1611,7 +1611,7 @@ every Fonso, so it tells the service with `config.edit_note`:
 
 Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
 stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, such as the
-one in core 0.25.42, doesn't know it yet, and its plans name nobody. The reply is
+one in core 0.25.43, doesn't know it yet, and its plans name nobody. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
 doesn't watch and for a note that changes nothing. It watches the files that can get
 [the card](#one-card-for-changed-settings-files) and `subc.jsonc`, and none while

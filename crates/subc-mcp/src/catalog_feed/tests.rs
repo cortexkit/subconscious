@@ -283,25 +283,21 @@ impl HostSession {
     async fn open_for(subc: &SubcClient, config: &str, launch: Option<&str>) -> Self {
         let config = parse_managed_config(config, Path::new("test.jsonc")).unwrap();
         let (effective, _) = compose_gateway_config(Some(config), None, DEFAULT_HARNESS);
-        let identity = BindIdentity::new(
-            DEFAULT_HARNESS.to_owned(),
-            launch.map_or_else(|| generated_id("catalog-feed").unwrap(), str::to_owned),
-        );
-        let relay_session = Arc::new(RelaySession::new(generated_id("shim").unwrap()));
-        let state = SessionState::new(
-            ConfigSnapshot {
-                project_id: None,
-                effective,
-            },
-            identity.clone(),
-            SessionInner {
-                surface_mode: SurfaceMode::Full,
-                catalog_version: None,
-                routes: HashMap::new(),
-                tools: Vec::new(),
-                bindings: HashMap::new(),
-            },
-        );
+        let hello = ShimHello {
+            schema: SHIM_SCHEMA_VERSION,
+            operation: ShimOperation::SettingsGet,
+            project_root: env::temp_dir(),
+            harness: DEFAULT_HARNESS.to_owned(),
+            shim_session_id: generated_id("shim").unwrap(),
+            instance_token: launch.map(str::to_owned),
+        };
+        let config = ConfigSnapshot {
+            project_id: None,
+            effective,
+        };
+        let attached = attach_session(subc, &hello, config).await.unwrap();
+        let identity = attached.state.identity.clone();
+        let relay_session = attached.relay_session;
         let routes: Arc<dyn PromptRouteClient> = Arc::new(SubcPromptRouteClient::new(
             subc.clone(),
             identity.clone(),
@@ -311,13 +307,13 @@ impl HostSession {
             subc.clone(),
             identity,
             Arc::clone(&relay_session),
-            launch.map(str::to_owned),
+            hello.instance_token,
             Arc::clone(&routes),
         ));
         let (shutdown_tx, shutdown) = watch::channel(false);
         let handler = SubcMcpServer::new(
             subc.clone(),
-            Arc::new(state),
+            attached.state,
             relay_session,
             Arc::new(AtomicBool::new(false)),
             shutdown,

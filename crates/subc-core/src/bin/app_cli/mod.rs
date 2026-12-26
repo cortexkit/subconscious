@@ -14,7 +14,7 @@ use subc_control::{
     AppTrustedReply, AppTrustedRequest, AppUntrustReply, TrustedAppBuild,
 };
 
-pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open <app>\n  ck [--json] app place-waiting [--wait] [--reopen]\n  ck [--json] app trust <path>\n  ck [--json] app trusted\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.\n\n`ck upgrade` never changes Alfonso while it may be open: it downloads a new version and keeps it. place-waiting installs that version once Alfonso is closed. With --wait it goes on in the background for up to two minutes, and with --reopen Alfonso is opened afterwards.";
+pub(super) const HELP: &str = "ck app — open desktop apps and manage trusted development builds\n\nusage:\n  ck [--json] app open [<app>]           Alfonso, if you name none\n  ck [--json] app place-waiting [--wait] [--reopen]\n  ck [--json] app trust <path>\n  ck [--json] app trusted\n  ck [--json] app untrust <digest prefix or path; cdhash on macOS>\n\nTrusting each new build asks you to verify it's you on this computer. Select the .app bundle on macOS, Alfonso.exe on Windows, or the app executable on Linux.\n\n`ck upgrade` never changes Alfonso while it may be open: it downloads a new version and keeps it. place-waiting installs that version once Alfonso is closed. With --wait it goes on in the background for up to two minutes, and with --reopen Alfonso is opened afterwards.";
 
 const ALFONSO: &str = "alfonso-desktop";
 const AFTER_SETUP: &str = "--after-setup";
@@ -45,6 +45,9 @@ pub(super) fn parse(args: &[OsString]) -> Result<Command, CkError> {
         [verb] if matches!(verb.to_str(), Some("help" | "-h" | "--help")) => {
             return Ok(Command::Help(HELP.into()))
         }
+        // What a person types. `alfonso` isn't the id of any app, so this takes no name away.
+        [verb] if verb == "open" => Action::Open(ALFONSO.into()),
+        [verb, app] if verb == "open" && app == "alfonso" => Action::Open(ALFONSO.into()),
         [verb, app] if verb == "open" => Action::Open(
             app.to_str()
                 .filter(|app| !app.is_empty())
@@ -347,7 +350,19 @@ mod tests {
         assert!(
             matches!(args.command, Command::App(Action::Open(app)) if app == "alfonso-desktop")
         );
-        assert!(parse_args(["ck", "app", "open"].map(OsString::from)).is_err());
+        for typed in [
+            &["ck", "app", "open"][..],
+            &["ck", "app", "open", "alfonso"],
+        ] {
+            let args = typed.iter().map(OsString::from);
+            assert!(
+                matches!(
+                    parse_args(args).unwrap().command,
+                    Command::App(Action::Open(app)) if app == ALFONSO
+                ),
+                "{typed:?}"
+            );
+        }
     }
 
     #[test]

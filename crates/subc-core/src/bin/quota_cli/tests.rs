@@ -26,6 +26,30 @@ fn reset_timestamp_display_labels_its_utc_timezone() {
     assert!(formatted.ends_with("00:00 UTC"), "{formatted}");
 }
 
+/// An entry may say what went wrong as facts, for apps in other languages. The table
+/// goes on using its English sentence.
+#[test]
+fn causes_beside_an_entry_change_nothing_in_the_table() {
+    let mut failed = serde_json::json!({
+        "provider": "deepseek", "account": "server", "usage": {},
+        "error": {"kind": "auth", "message": "The key was refused."},
+        "staleSince": "2026-01-01T00:00:00Z"
+    });
+    let shown = |entry: &Value| {
+        (
+            quota_error_text(entry, true),
+            quota_error_text(entry, false),
+            quota_account_header_extras(entry, false),
+            quota_stale_segment(entry),
+        )
+    };
+    let before = shown(&failed);
+    failed["causes"] = serde_json::json!([
+        {"code": "key_refused", "group": "sign_in", "values": {"provider": {"id": "deepseek"}}}
+    ]);
+    assert_eq!(shown(&failed), before);
+}
+
 #[test]
 fn balance_only_providers_sort_to_the_end() {
     let providers = vec![

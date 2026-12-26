@@ -11036,7 +11036,8 @@ fn discovery_failure_without_a_service_suggests_setup_in_text_and_json() {
         &["stack", "restart"],
         &["safety"],
         &["safety", "set", "balanced"],
-        &["app", "open", "alfonso"],
+        // On macOS the system opens Alfonso itself, without the service.
+        &["app", "open", "another-app"],
     ] {
         let output = run(command);
         assert_exit(&output, 2);

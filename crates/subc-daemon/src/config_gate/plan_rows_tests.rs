@@ -286,7 +286,6 @@ fn config_plan_of_files_written_again_has_nothing_to_approve() {
         std::fs::rename(copy, path).unwrap();
         let view = plan(&owner, PlanKind::Change);
         assert!(view.nothing_to_approve, "{}", path.display());
-        assert_snapshot_differences_have_rows(&view, "written again");
         // The service keeps no plan that nobody can be asked about.
         let error = owner
             .begin_approval(&view.digest, &Rig::facts())

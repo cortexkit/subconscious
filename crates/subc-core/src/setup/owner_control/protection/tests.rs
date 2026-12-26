@@ -391,7 +391,7 @@ fn a_no_is_told_in_words() {
     let added = json!({"aft": {}});
     for (code, words) in [
         ("approval_declined", "It wasn't confirmed that it's you."),
-        ("approval_surface_unavailable", "Look at them in Alfonso"),
+        ("approval_surface_unavailable", "Look at them with ck config plan"),
     ] {
         let Approval::Refused(reason) = approve(vec![plan(added.clone()), refused(code)]) else {
             panic!("{code}")

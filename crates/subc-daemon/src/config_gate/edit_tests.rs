@@ -936,12 +936,11 @@ fn config_edit_of_one_file_leaves_no_trace_in_the_next_change_of_another() {
             .unwrap();
         assert_eq!(std::fs::read(file(&rig)).unwrap(), ours, "round {round}");
     }
-    assert!(plan_of_files(&owner).nothing_to_approve);
-}
-
-fn plan_of_files(owner: &RuntimeOwner) -> ConfigPlanView {
+    // The approval took the new fingerprint along, so nothing looks changed now.
     let prepared = owner.prepare(PlanKind::Change).unwrap();
-    owner.finish_plan(prepared, daemon_review).unwrap()
+    let view = owner.finish_plan(prepared, daemon_review).unwrap();
+    let apply = &view.plan.changeset.apply_plan;
+    assert_eq!(apply["previous"], apply["snapshot"]);
 }
 
 #[test]

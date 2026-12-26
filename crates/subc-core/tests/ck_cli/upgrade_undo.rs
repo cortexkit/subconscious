@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
-use subc_core::window::update::{ChangeAction, UpdateMetadata};
+use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 #[cfg(unix)]
 pub(super) const STORE_PROGRAM: &str = "ck-mc";
@@ -659,9 +659,11 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     assert_eq!(directories.len(), 1);
     let directory = &directories[0];
     let metadata = UpdateMetadata::read(directory).unwrap().unwrap();
+    // The copy from before the update gave way to one made after the module had stopped.
     let index = metadata
         .changes
         .iter()
+        .filter(|change| change.state != ChangeState::Undone)
         .find_map(|change| match change.action {
             ChangeAction::Snapshot { index, .. } => Some(index),
             _ => None,

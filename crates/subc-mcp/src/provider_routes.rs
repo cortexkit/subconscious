@@ -1,7 +1,10 @@
 //! Opens the routes from a session to its providers, several at a time.
 
 use super::*;
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
 
 /// Most provider routes that one relay connection opens at a time, for all its
 /// sessions together. The service accepts eight pending opens per connection
@@ -9,11 +12,85 @@ use tokio::{sync::Semaphore, task::JoinSet};
 /// single tool call or prompt opens for itself.
 const MAX_PROVIDER_OPENS: usize = 4;
 
+/// Longest wait for one of these places. The service answers an open after 12
+/// seconds at the latest, unless it is configured otherwise, so this passes only
+/// if many slow modules are waited for or the service lost an open.
+const PROVIDER_SLOT_WAIT: Duration = Duration::from_secs(30);
+
 /// A provider's id with its open route or the service's refusal.
 type ProviderRoute = (String, std::result::Result<RouteHandle, RouteOpenRefused>);
 
 pub(super) fn provider_open_slots() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(MAX_PROVIDER_OPENS))
+}
+
+/// A place among the provider opens of one connection, and that connection. The
+/// open goes out there: another connection has places of its own.
+pub(super) struct ProviderSlot {
+    pub(super) connection: Arc<SubcConnection>,
+    pub(super) permit: OwnedSemaphorePermit,
+}
+
+/// What a route.open keeps until the service has answered it. The gateway may
+/// have stopped waiting by then, but the service still counts it as pending.
+#[derive(Clone)]
+pub(super) struct RouteOpening {
+    /// The session that the route is for.
+    pub(super) session: Arc<RelaySession>,
+    /// The place it occupies among the provider opens, if it is one.
+    pub(super) _permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+impl SubcClient {
+    /// Sends route.open on the live connection. Returns the answer with the
+    /// token of the connection that carried it: the route it opens exists
+    /// only on that connection.
+    /// `frame` makes the request for the connection that carries it, because
+    /// what proves the gateway there depends on the connection. With a `slot`,
+    /// that is the connection the slot is on.
+    pub(super) async fn request_route_open(
+        &self,
+        frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,
+        wait: Duration,
+        session: Arc<RelaySession>,
+        slot: Option<ProviderSlot>,
+    ) -> Result<(SubcFrame, u64)> {
+        let (connection, permit) = match slot {
+            Some(slot) => (slot.connection, Some(Arc::new(slot.permit))),
+            None => (self.live_connection().await?, None),
+        };
+        let frame = frame(connection.link)?;
+        let opening = RouteOpening {
+            session,
+            _permit: permit,
+        };
+        let response = await_terminal(&connection, frame, wait, Some(opening)).await?;
+        Ok((response, connection.connection_token))
+    }
+}
+
+async fn provider_slot(subc: &SubcClient) -> Result<ProviderSlot> {
+    let deadline = time::Instant::now() + PROVIDER_SLOT_WAIT;
+    loop {
+        let connection = subc.live_connection().await?;
+        let slots = Arc::clone(&connection.provider_opens);
+        match time::timeout_at(deadline, slots.acquire_owned()).await {
+            // The end of a connection frees its places, but there is nothing to
+            // open on it any more.
+            Ok(_) if connection.is_closed() => {}
+            Ok(permit) => {
+                return Ok(ProviderSlot {
+                    connection,
+                    permit: permit?,
+                })
+            }
+            Err(_elapsed) => {
+                return Err(Box::new(RelayNotSent::Transient(format!(
+                    "other modules took more than {PROVIDER_SLOT_WAIT:?} to connect"
+                ))))
+            }
+        }
+    }
 }
 
 /// Opens a route to each of `module_ids` and returns the outcomes in the same
@@ -29,35 +106,50 @@ pub(super) async fn open_provider_routes(
     scope: Option<ScopeSelector>,
 ) -> Result<Vec<ProviderRoute>> {
     let mut outcomes = BTreeMap::new();
-    let mut failed = false;
     let mut opens = JoinSet::new();
     for (index, module_id) in module_ids.iter().cloned().enumerate() {
         // Waiting here and not in the task keeps the opens in order.
-        let slot = Arc::clone(&subc.connection().provider_opens)
-            .acquire_owned()
-            .await;
-        while let Some(finished) = opens.try_join_next() {
-            let (index, outcome) = finished.expect("opening a provider route panicked");
-            failed |= is_failure(&outcome);
-            outcomes.insert(index, outcome);
-        }
-        if failed {
-            break;
-        }
+        let mut slot = std::pin::pin!(provider_slot(subc));
+        let slot = loop {
+            tokio::select! {
+                biased;
+                Some(finished) = opens.join_next() => {
+                    let (index, outcome) = finished.expect("opening a provider route panicked");
+                    let failed = is_failure(&outcome);
+                    outcomes.insert(index, outcome);
+                    if failed {
+                        break None;
+                    }
+                }
+                slot = &mut slot => break Some(slot),
+            }
+        };
+        let slot = match slot {
+            Some(Ok(slot)) => slot,
+            Some(Err(error)) => {
+                outcomes.insert(index, Err(error));
+                break;
+            }
+            None => break,
+        };
         let subc = subc.clone();
         let identity = identity.clone();
         let consumer_capabilities = consumer_capabilities.clone();
         let session = Arc::clone(session);
         let scope = scope.clone();
         opens.spawn(async move {
-            let _slot = slot;
-            let outcome = open_provider_route(
+            let target = RouteTarget::ToolProvider {
+                module_id: module_id.clone(),
+            };
+            let outcome = open_scoped_route(
                 &subc,
+                target,
                 &module_id,
                 &identity,
                 consumer_capabilities,
                 session,
                 scope,
+                Some(slot),
             )
             .await;
             (index, outcome)
@@ -231,6 +323,95 @@ mod tests {
             assert_eq!(seen.goodbyes, seen.opened);
         }
         assert!(subc.relay().routes.lock().await.is_empty());
+        service.abort();
+    }
+
+    /// Reads the next frame that isn't a Ping, which it answers.
+    async fn next_frame(service: &mut DuplexStream) -> SubcFrame {
+        loop {
+            let frame = read_frame(service).await.unwrap().unwrap();
+            if frame.header.ty != FrameType::Ping {
+                return frame;
+            }
+            let corr = frame.header.corr;
+            let pong = build_frame(FrameType::Pong, control_flags(), 0, 0, corr, Vec::new());
+            write_frame(service, &pong.unwrap()).await.unwrap();
+        }
+    }
+
+    /// The gateway gives an open up after ten seconds. The service goes on with
+    /// it, and it takes one of the service's places until then.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_keeps_its_place_until_the_service_has_answered_it() {
+        let (subc, mut service) = test_support::connect();
+        let seen = Arc::new(StdMutex::new(Seen::default()));
+        let slow = tokio::spawn({
+            let subc = subc.clone();
+            async move { open(&subc, &["a", "b", "c", "d", "e"]).await }
+        });
+        let mut pending = Vec::new();
+        for _ in 0..MAX_PROVIDER_OPENS {
+            pending.push(next_frame(&mut service).await);
+        }
+        let next = tokio::spawn({
+            let subc = subc.clone();
+            async move { open(&subc, &["f"]).await }
+        });
+
+        let extra = time::timeout(Duration::from_secs(11), next_frame(&mut service)).await;
+        assert!(extra.is_err(), "a fifth open while four are pending");
+        assert!(slow.is_finished(), "it gave up after ten seconds");
+        assert!(!next.is_finished());
+        assert!(!subc.connection().is_closed());
+
+        let late = answer(&pending.remove(0), &mut seen.lock().unwrap());
+        write_frame(&mut service, &late).await.unwrap();
+        let mut seen_types = Vec::new();
+        for _ in 0..2 {
+            let frame = next_frame(&mut service).await;
+            seen_types.push(frame.header.ty);
+            if frame.header.ty == FrameType::Request {
+                let opened = answer(&frame, &mut seen.lock().unwrap());
+                write_frame(&mut service, &opened).await.unwrap();
+            }
+        }
+        seen_types.sort_by_key(|ty| *ty == FrameType::Goodbye);
+        assert_eq!(seen_types, [FrameType::Request, FrameType::Goodbye]);
+        assert!(next.await.unwrap().is_ok());
+        assert!(slow.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_waited_for_a_place_goes_out_on_the_new_connection() {
+        let (subc, mut old_service) = test_support::connect();
+        let old = subc.connection();
+        let waiting = |module_ids: &'static [&'static str]| {
+            let subc = subc.clone();
+            tokio::spawn(async move { open(&subc, module_ids).await })
+        };
+        let lost = waiting(&["a", "b", "c", "d"]);
+        for _ in 0..MAX_PROVIDER_OPENS {
+            next_frame(&mut old_service).await;
+        }
+        let first = waiting(&["e", "f", "g"]);
+        let second = waiting(&["h", "i", "j"]);
+        time::sleep(Duration::from_millis(1)).await;
+        drop(old_service);
+        time::sleep(Duration::from_millis(1)).await;
+        assert!(old.is_closed());
+        let lost = lost.await.unwrap().unwrap();
+        assert!(lost.iter().all(|(_, route)| route.is_err()));
+
+        let (gateway, service) = tokio_io::duplex(1 << 16);
+        let seen = Arc::new(StdMutex::new(Seen::default()));
+        let service = tokio::spawn(serve(service, Arc::clone(&seen)));
+        let replacement = test_support::start_connection(gateway, subc.events.clone());
+        subc.current.send_replace(replacement);
+        for opened in [first, second] {
+            let routes = opened.await.unwrap().unwrap();
+            assert!(routes.iter().all(|(_, route)| route.is_ok()));
+        }
+        assert_eq!(seen.lock().unwrap().most_pending, MAX_PROVIDER_OPENS);
         service.abort();
     }
 }

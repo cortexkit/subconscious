@@ -31,7 +31,7 @@ use meta_tools::{
     TOOLS_SEARCH_NAME,
 };
 use open_questions::CALL_ENDED;
-use provider_routes::{open_provider_routes, provider_open_slots};
+use provider_routes::{open_provider_routes, provider_open_slots, ProviderSlot, RouteOpening};
 use relay_link::{await_terminal, subc_writer_loop, Liveness};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
@@ -675,7 +675,7 @@ impl RelayCancelHandle {
 #[derive(Clone)]
 struct PendingRequest {
     reply: PendingTx,
-    route_session: Option<Arc<RelaySession>>,
+    opening: Option<RouteOpening>,
 }
 
 struct PendingRelayEntry {
@@ -1815,23 +1815,6 @@ impl SubcClient {
         let connection = self.connection_for_route(handle)?;
         await_terminal(&connection, frame, wait, None).await
     }
-
-    /// Sends route.open on the live connection. Returns the answer with the
-    /// token of the connection that carried it: the route it opens exists
-    /// only on that connection.
-    /// `frame` makes the request for the connection that carries it, because
-    /// what proves the gateway there depends on the connection.
-    async fn request_route_open(
-        &self,
-        frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,
-        wait: Duration,
-        route_session: Arc<RelaySession>,
-    ) -> Result<(SubcFrame, u64)> {
-        let connection = self.live_connection().await?;
-        let frame = frame(connection.link)?;
-        let response = await_terminal(&connection, frame, wait, Some(route_session)).await?;
-        Ok((response, connection.connection_token))
-    }
 }
 
 /// Keeps the module's relay connected for the life of the process. Each time
@@ -2389,6 +2372,7 @@ async fn open_provider_route(
         consumer_capabilities,
         route_session,
         scope,
+        None,
     )
     .await
 }
@@ -2443,6 +2427,7 @@ async fn open_route(
         consumer_capabilities,
         route_session,
         None,
+        None,
     )
     .await
 }
@@ -2456,6 +2441,7 @@ async fn open_scoped_route(
     consumer_capabilities: Option<Vec<String>>,
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
+    slot: Option<ProviderSlot>,
 ) -> Result<RouteHandle> {
     let corr = subc.next_corr()?;
     let frame = |link: DaemonLink| {
@@ -2473,7 +2459,7 @@ async fn open_scoped_route(
         build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)
     };
     let (response, connection_token) = subc
-        .request_route_open(frame, SUBC_RESPONSE_TIMEOUT, route_session)
+        .request_route_open(frame, SUBC_RESPONSE_TIMEOUT, route_session, slot)
         .await?;
 
     match response.header.ty {
@@ -5615,7 +5601,7 @@ async fn subc_reader_loop_until_closed<R>(
                 if let Some(reply) = reply {
                     let mut opened = None;
                     if terminal {
-                        if let Some(route_session) = reply.route_session.as_ref() {
+                        if let Some(opening) = reply.opening.as_ref() {
                             opened = match serde_json::from_slice::<ClientControlResponse>(
                                 &frame.body,
                             ) {
@@ -5629,8 +5615,9 @@ async fn subc_reader_loop_until_closed<R>(
                                 _ => None,
                             };
                             if let Some(handle) = opened {
-                                if let Err(error) =
-                                    relay.install_route(handle, Arc::clone(route_session)).await
+                                if let Err(error) = relay
+                                    .install_route(handle, Arc::clone(&opening.session))
+                                    .await
                                 {
                                     tracing::error!(target: "route",
                                         "rejected invalid route.open handle: {error}"
@@ -7113,7 +7100,7 @@ mod tests {
             (7, 2, 44),
             PendingRequest {
                 reply: tx,
-                route_session: None,
+                opening: None,
             },
         );
         relay.end_route(route, "provider ended").await;
@@ -7692,7 +7679,7 @@ mod tests {
             (7, 2, 44),
             PendingRequest {
                 reply: reply_tx,
-                route_session: None,
+                opening: None,
             },
         );
         let current = relay.route_handle(7, 2);
@@ -7825,7 +7812,7 @@ mod tests {
             (0, 0, 42),
             PendingRequest {
                 reply: reply_tx,
-                route_session: None,
+                opening: None,
             },
         );
 

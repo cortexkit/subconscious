@@ -161,16 +161,16 @@ impl SubcConnection {
     pub(super) async fn register_and_send(
         &self,
         frame: SubcFrame,
-        route_session: Option<Arc<RelaySession>>,
+        opening: Option<RouteOpening>,
         deadline: time::Instant,
     ) -> Result<(mpsc::Receiver<SubcReply>, Option<SlowRequest>)> {
         let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
         let (reply_tx, reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER + 1);
         // The service opens a route beside its reading loop.
-        let is_slow = key.0 == 0 && route_session.is_none();
+        let is_slow = key.0 == 0 && opening.is_none();
         let pending_request = PendingRequest {
             reply: reply_tx,
-            route_session,
+            opening,
         };
         let not_sent = |reason: String| -> BoxError { Box::new(RelayNotSent::Transient(reason)) };
         let closed = "the subc connection closed before the request was sent";
@@ -225,13 +225,13 @@ pub(super) async fn await_terminal(
     connection: &SubcConnection,
     frame: SubcFrame,
     wait: Duration,
-    route_session: Option<Arc<RelaySession>>,
+    opening: Option<RouteOpening>,
 ) -> Result<SubcFrame> {
     let deadline = time::Instant::now() + wait;
     let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
-    let retain_late_route_open = route_session.is_some();
+    let retain_late_route_open = opening.is_some();
     let (mut reply_rx, slow_request) = connection
-        .register_and_send(frame, route_session, deadline)
+        .register_and_send(frame, opening, deadline)
         .await?;
 
     match time::timeout_at(deadline, async {

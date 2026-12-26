@@ -1262,6 +1262,45 @@ async fn bootstrap_removes_striatum_step_filters_preserving_delivered_position()
     plane.server.stop().await;
 }
 
+/// A later ck-bus can set a module's reader back. This one has to go on with it when
+/// `ck upgrade --undo` brings it back.
+#[tokio::test]
+async fn bootstrap_keeps_an_event_reader_that_starts_at_a_sequence() {
+    let _gate = harness::acceptance_gate().await;
+    let Some(plane) = UpgradePlane::start().await else {
+        return;
+    };
+    drop(plane.bootstrap().await);
+    let event = &plane.names.streams().event;
+    let first = plane.store_event("broca", "run.started").await;
+    let mut config = plane
+        .consumer("m_prefrontal")
+        .await
+        .get_info()
+        .await
+        .unwrap()
+        .config;
+    config.deliver_policy = jetstream::consumer::DeliverPolicy::ByStartSequence {
+        start_sequence: first,
+    };
+    plane
+        .js
+        .delete_consumer_from_stream("m_prefrontal", event)
+        .await
+        .unwrap();
+    plane
+        .js
+        .create_consumer_on_stream(config, event)
+        .await
+        .unwrap();
+    assert_eq!(plane.ack_one("m_prefrontal").await, first);
+    let before = plane.cursor("m_prefrontal").await;
+
+    drop(plane.bootstrap().await);
+    assert_eq!(plane.cursor("m_prefrontal").await, before);
+    plane.server.stop().await;
+}
+
 #[tokio::test]
 async fn bootstrap_refuses_immutable_event_config_without_deleting_an_acked_durable() {
     let _gate = harness::acceptance_gate().await;

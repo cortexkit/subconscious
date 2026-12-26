@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.102
+## 0.13.103
 
 - After a home folder was put back from a backup, or while two computers used copies of one,
   the other computers took new messages from there for repeats and threw them away, for up to
@@ -23,6 +23,11 @@
   computer's clock had been ahead when the bus gave it out and was put right since: for as
   long as the clock had been ahead, and up to 15 minutes more. The bus now remembers the
   latest time of any sign-in it gave out and revokes all of them up to that time.
+
+## 0.13.102
+
+- The bus also starts when a later version of it has set a module's reader back, so
+  `ck upgrade --undo` can bring this version back.
 
 ## 0.13.101
 

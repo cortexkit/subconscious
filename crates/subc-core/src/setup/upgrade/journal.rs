@@ -460,9 +460,8 @@ impl SystemUpgradeBackend {
 
     /// Call this right before the first new program of `module` is placed. From
     /// then on the service, or a person, can start the new version at any moment,
-    /// and it may update the databases. So what a command does that finds this
-    /// update cut off is written down here: it puts the databases back with the
-    /// old version, or it keeps the new one.
+    /// and it may update the databases and go on working for days. So a command
+    /// that finds this update cut off finishes it, and that is written down here.
     ///
     /// `target` with its `steps` is the program that is placed first. Of a group,
     /// the others are laid ready as well.
@@ -477,21 +476,8 @@ impl SystemUpgradeBackend {
         if !self.rollback.decided.insert(module) {
             return Ok(());
         }
-        let main = self
-            .targets
-            .values()
-            .map(|item| item.target)
-            .find(|item| item.module_id() == Some(module))
-            .unwrap_or(target);
-        let change = self.data_change(module);
-        if change == DataChange::InBackup {
-            let program = self.program_steps(main, target, steps);
-            self.inventory
-                .transaction()
-                .ok_or("upgrade target has no install transaction")?
-                .journal()
-                .owe_data(module, program)?;
-        }
+        let main = self.main_program(module).unwrap_or(target);
+        let program = self.program_steps(main, target, steps);
         // The databases are copied for the last time while the module is down.
         // Whoever starts it before the new program is there makes that copy too
         // old. That is repaired once; a second time somebody needs the module.
@@ -509,11 +495,23 @@ impl SystemUpgradeBackend {
                     }
                     self.stop_module_for_update(
                         main,
+                        "old",
                         super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
                     )?;
                 }
-                let folder =
-                    upgrade_backup::final_data_folder(&self.config_path, module, &mut self.runner)?;
+                let Some(folder) =
+                    upgrade_backup::final_data_folder(&self.config_path, module, &mut self.runner)?
+                else {
+                    // It has never saved anything, so there is nothing to copy. The
+                    // new version saves its first data at a place that isn't known.
+                    self.rollback
+                        .data_changes
+                        .insert(module.into(), DataChange::Unknown);
+                    crate::window::upgrade_recording::record(|recording| {
+                        recording.drop_copies(module).map(drop)
+                    })?;
+                    break;
+                };
                 upgrade_backup::copy_stores_again(module, &plan.clone().in_folder(folder))?;
                 #[cfg(test)]
                 before_last_look();
@@ -529,10 +527,81 @@ impl SystemUpgradeBackend {
             }
         }
         crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
-        if change == DataChange::Unknown {
-            self.keep_new_before_placement(target, prepared)?;
+        self.keep_new_before_placement(target, prepared, program)
+    }
+
+    fn main_program(&self, module: &str) -> Option<UpgradeTarget> {
+        self.targets
+            .values()
+            .map(|item| item.target)
+            .find(|target| target.module_id() == Some(module))
+    }
+
+    /// Put the databases back that the new version may have changed, before the old
+    /// program can find them. All of them are ready and checked before the first
+    /// one is exchanged. While the new program is still at its place, a cut-off is
+    /// harmless: that version reads older data as in any update.
+    ///
+    /// Returns modules that ran and that the journal doesn't start again, because
+    /// they were off when the update began.
+    fn put_data_back(&mut self) -> Result<Vec<UpgradeTarget>, String> {
+        use super::super::upgrade_backup::DataChange;
+        use crate::window::upgrade_recording::record;
+        let mut started_since = Vec::new();
+        for module in self.rollback.decided.clone() {
+            let Some(main) = self
+                .main_program(module)
+                .filter(|_| self.data_change(module) == DataChange::InBackup)
+            else {
+                continue;
+            };
+            let paths = self.runtime_paths()?;
+            let lifecycle = self.lifecycle();
+            let placed = self
+                .inventory
+                .transaction()
+                .ok_or("a rollback has no install transaction")?
+                .journal()
+                .new_program_is_there(&mut SystemRecovery {
+                    module_control: self.module_control.clone(),
+                    lifecycle,
+                    executable: &self.executable,
+                    connection: self.subc.as_deref(),
+                    platform: super::super::runtime::RuntimePlatform::current(),
+                    paths: &paths,
+                    runner: &mut self.runner,
+                })?;
+            if !placed {
+                // The old version may have run again and saved more than the copy has.
+                continue;
+            }
+            if self.runs(main)? {
+                if !self.journal_activations.contains_key(main.label()) {
+                    started_since.push(main);
+                }
+                self.stop_module_for_update(
+                    main,
+                    "new",
+                    super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+                )?;
+            }
+            let mut ready = None;
+            record(|recording| {
+                ready = Some(recording.ready_data(module)?);
+                Ok(())
+            })?;
+            let name = Component::module_display_name(module).unwrap_or(module);
+            let ready = ready.ok_or_else(|| {
+                format!("{name} keeps its new version, because the copy of its data is missing.")
+            })?;
+            if self.runs(main)? {
+                return Err(format!(
+                    "{name} was started again while its data was being put back, so it keeps its new version."
+                ));
+            }
+            record(|recording| recording.exchange_data(module, ready))?;
         }
-        Ok(())
+        Ok(started_since)
     }
 
     /// The steps that place the program of `main`.
@@ -555,14 +624,15 @@ impl SystemUpgradeBackend {
         prepared.replacement_step.into_iter().collect()
     }
 
-    /// Write down that the new version stays, with the ownership record for the
-    /// programs that are about to be placed. The rows have no archive digest: the
+    /// Write down that recovery finishes this update, with the ownership record for
+    /// the programs that are about to be placed. The rows have no archive digest: the
     /// next update then does this part once more, with everything that belongs to
     /// it, such as license notices.
     fn keep_new_before_placement(
         &mut self,
         target: UpgradeTarget,
         prepared: &PreparedUpgradeAsset,
+        program: Vec<usize>,
     ) -> Result<(), String> {
         let declarations = self
             .assets
@@ -594,7 +664,7 @@ impl SystemUpgradeBackend {
             ));
         }
         let new_companions = &self.new_companions;
-        self.inventory.keep_new_version_as(|inventory| {
+        self.inventory.keep_new_version_as(program, |inventory| {
             for (target, destination, digest, version) in rows {
                 if new_companions.contains(target.label()) {
                     let component = Value::String(target.component.label().into());
@@ -661,10 +731,12 @@ impl SystemUpgradeBackend {
         ask(&mut recovery.control(&destination, None))
     }
 
-    /// Stop the module of `target`, and note who has stopped it.
+    /// Stop the module of `target`, and note who has stopped it. `keeps` is the
+    /// version that it has if it doesn't end.
     pub(super) fn stop_module_for_update(
         &mut self,
         target: UpgradeTarget,
+        keeps: &str,
         completion: Duration,
     ) -> Result<(), String> {
         let module = target.module_id().ok_or("an update stops only modules")?;
@@ -688,6 +760,7 @@ impl SystemUpgradeBackend {
         let by_update = activation::stop_for_update(
             &mut recovery.control(&destination, None),
             module,
+            keeps,
             completion,
             |by_update| journal.note_update_stop(module, by_update),
         )?;
@@ -706,12 +779,7 @@ impl SystemUpgradeBackend {
             if self.data_change(module) != super::super::upgrade_backup::DataChange::Unknown {
                 continue;
             }
-            let Some(target) = self
-                .targets
-                .values()
-                .map(|item| item.target)
-                .find(|target| target.module_id() == Some(module))
-            else {
+            let Some(target) = self.main_program(module) else {
                 continue;
             };
             if self.rollback.started.contains(target.label())
@@ -830,7 +898,7 @@ impl SystemUpgradeBackend {
             .insert(target.label().into(), index);
         // None of these modules carries a process over its own restart, so the
         // stop for an update ends the workers too, before their files change.
-        self.stop_module_for_update(target, timeout)?;
+        self.stop_module_for_update(target, "old", timeout)?;
         Ok("module stopped for its update and no longer live".into())
     }
 
@@ -860,6 +928,11 @@ impl SystemUpgradeBackend {
     }
 
     pub(super) fn close_upgrade_journal(&mut self, commit: bool) -> Result<(), String> {
+        let started_since = if commit {
+            Vec::new()
+        } else {
+            self.put_data_back()?
+        };
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
@@ -876,6 +949,11 @@ impl SystemUpgradeBackend {
             crate::setup::install_journal::crash_hook("upgrade-part-committed");
         } else {
             self.inventory.undo_transaction(&mut recovery)?;
+        }
+        for target in started_since {
+            self.with_module_control(target, |control| {
+                activation::Control::start(control, target.module_id())
+            })?;
         }
         self.journal_activations.clear();
         self.activated_inodes.clear();
@@ -1580,10 +1658,7 @@ mod prompt_tests {
         backend
             .resume_app_rollback(RollbackDecision::Declined)
             .unwrap();
-        backend
-            .inventory
-            .leave_transaction_unconfirmed(false)
-            .unwrap();
+        backend.inventory.leave_transaction_unconfirmed().unwrap();
         assert_eq!(fs::read(path).unwrap(), b"unconfirmed");
         assert!(super::super::super::install_journal::Journal::exists(&manifest).unwrap());
     }

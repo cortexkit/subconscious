@@ -4,7 +4,7 @@ use super::{switched_off_tests::Fixture, *};
 use crate::{
     setup::{
         execute_upgrade,
-        install_journal::{system::recover_with_module_control, Journal},
+        install_journal::{system::recover_with_module_control, Journal, CUT_OFF_AFTER},
         install_lock::WAIT,
         planner::{plan_upgrade, UpgradePlan},
         runtime::{CommandResult, CommandRunner, RuntimePaths},
@@ -30,7 +30,7 @@ type Starts = Arc<Mutex<Vec<Start>>>;
 /// The service of the other fixture, which also notes each start. The old
 /// program saves something when it is told to stop. The new one, at its first
 /// start, brings the data to its format and then ends. With a file `works` in the
-/// root it goes on running. With `cut-off`, `ck` ends with the next stop.
+/// root it goes on running.
 struct Watching {
     service: Box<dyn CommandRunner>,
     root: PathBuf,
@@ -43,7 +43,8 @@ impl CommandRunner for Watching {
         let data = self.root.join("data/cortexkit/aft");
         let old = fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD;
         let restarts = called == ["module", "restart", "aft"];
-        if restarts || called == ["module", "start", "aft"] {
+        let starts = called == ["module", "start", "aft"];
+        if restarts || starts {
             let found = format(&data.join("state.db"));
             self.starts.lock().unwrap().push(Start { old, data: found });
             if !old && found == 1 {
@@ -74,11 +75,7 @@ impl CommandRunner for Watching {
                 note(&data.join("state.db"), "when it was stopped");
             }
         }
-        if called == ["module", "stop", "aft"] && self.root.join("cut-off").exists() {
-            self.service.run(program, args)?;
-            return Err("ck was cut off".into());
-        }
-        if restarts {
+        if restarts || (starts && !old) {
             fs::write(self.root.join("aft"), "new").unwrap();
             return Ok(CommandResult {
                 success: true,
@@ -92,16 +89,18 @@ impl CommandRunner for Watching {
 /// What the new program does to the data at its first start.
 fn bring_data_forward(root: &Path) {
     let data = root.join("data/cortexkit/aft");
+    fs::create_dir_all(&data).unwrap();
     for name in ["state.db", "fresh.db"] {
-        fs::copy(root.join("updated.db"), data.join(name)).unwrap();
+        let database = data.join(name);
+        if database.exists() {
+            Connection::open(database)
+                .unwrap()
+                .pragma_update(None, "user_version", 2)
+                .unwrap();
+        } else {
+            fs::copy(root.join("updated.db"), database).unwrap();
+        }
     }
-}
-
-/// The new program runs although the update hasn't started it: the service does
-/// that when the old process ends by itself, and a person can do it as well.
-fn starts_by_itself(root: &Path) {
-    bring_data_forward(root);
-    fs::write(root.join("aft"), "new").unwrap();
 }
 
 pub(in crate::setup) fn format(database: &Path) -> u32 {
@@ -160,6 +159,8 @@ pub(in crate::setup) struct After {
     ck: PathBuf,
     paths: RuntimePaths,
     starts: Starts,
+    /// `ck` ended before its work was done.
+    cut_off: bool,
 }
 
 impl World {
@@ -178,6 +179,7 @@ impl World {
                 r#"#!/bin/sh
 [ "$*" = "--json module restart aft" ] || exit 2
 cd '{}' || exit 1
+if [ -e works ]; then echo new > aft; echo '{{"applied":true}}'; exit 0; fi
 cp updated.db data/cortexkit/aft/state.db
 cp updated.db data/cortexkit/aft/fresh.db
 echo broken > aft
@@ -225,6 +227,7 @@ exit 1
         plan
     }
 
+    /// `ck` ends if `execute` asks for it with [`CUT_OFF_AFTER`].
     pub(in crate::setup) fn update(
         self,
         keeps: Keeps,
@@ -234,11 +237,12 @@ exit 1
         let Fixture {
             root, mut backend, ..
         } = self.fixture;
-        let after = After {
+        let mut after = After {
             ck: backend.executable.clone(),
             paths: backend.runtime_paths().unwrap(),
             starts: self.starts,
             root,
+            cut_off: false,
         };
         // `ck` holds the install lock for the whole update.
         backend.rollback.holds_lock = true;
@@ -254,13 +258,22 @@ exit 1
         )
         .unwrap();
         backend.set_data_changes(&backup, keeps == Keeps::Backup);
-        if keeps == Keeps::Nothing {
-            execute(&plan, backend);
-        } else {
-            backup
-                .apply(None, keeps == Keeps::Backup, || execute(&plan, backend))
-                .unwrap();
+        let run = std::panic::AssertUnwindSafe(|| {
+            if keeps == Keeps::Nothing {
+                execute(&plan, backend);
+            } else {
+                backup
+                    .apply(None, keeps == Keeps::Backup, || execute(&plan, backend))
+                    .unwrap();
+            }
+        });
+        if let Err(why) = std::panic::catch_unwind(run) {
+            after.cut_off = why.downcast_ref() == Some(&"cut off");
+            if !after.cut_off {
+                std::panic::resume_unwind(why);
+            }
         }
+        CUT_OFF_AFTER.set(None);
         after
     }
 }
@@ -332,7 +345,8 @@ impl After {
     }
 
     fn state(&self) -> String {
-        fs::read_to_string(self.root.join("aft")).unwrap()
+        let state = fs::read_to_string(self.root.join("aft")).unwrap();
+        state.trim().to_owned()
     }
 }
 
@@ -387,28 +401,6 @@ fn what_the_old_version_saves_during_the_update_survives_a_rollback() {
     assert_eq!(notes(&after.data("fresh.db")), ["in a new database"]);
 }
 
-/// `ck` ends after it has stopped the module and before the new version runs.
-/// The module isn't switched off by the person, so it comes back.
-#[test]
-fn a_module_that_a_cut_off_update_had_stopped_runs_again_with_its_data() {
-    let after = World::new().update(Keeps::Backup, |_, mut backend| {
-        let aft = tests::upgrade_target("ck-aft");
-        backend.create_rollback_copy(aft).unwrap();
-        backend.replace_destination(aft).unwrap();
-    });
-    assert_eq!(after.starts(), []);
-    after.recover();
-    assert!(after.has_old_program());
-    assert_eq!(after.starts(), [Start { old: true, data: 1 }]);
-    assert_eq!(
-        notes(&after.data("state.db")),
-        ["before the update", "when it was stopped"]
-    );
-    // Nothing of the update is left that an undo would put back.
-    let windows = Windows::at(after.root.path(), None).unwrap();
-    assert!(windows.open_upgrade_updates().unwrap().is_empty());
-}
-
 /// A process that doesn't end keeps its old program and its data.
 #[test]
 fn a_module_that_does_not_end_in_time_is_not_updated() {
@@ -420,7 +412,7 @@ fn a_module_that_does_not_end_in_time_is_not_updated() {
         let candidate = backend.prepared[aft.label()].candidate.clone();
         backend.prepare_journal_target(aft, &candidate).unwrap();
         let error = backend
-            .stop_module_for_update(aft, Duration::ZERO)
+            .stop_module_for_update(aft, "old", Duration::ZERO)
             .unwrap_err();
         assert_eq!(
             error,
@@ -466,62 +458,11 @@ fn without_a_copy_the_new_version_stays_and_the_person_reads_why() {
                 assert!(backend.kept_new_because_of_data());
             });
             assert!(!after.has_old_program(), "{keeps:?}");
+            assert!(!after.is_unfinished(), "{keeps:?}");
             assert_eq!(after.starts(), [], "{keeps:?}");
-            after.recover();
-            assert!(!after.has_old_program(), "{keeps:?}");
-            assert_eq!(
-                after.starts(),
-                [Start {
-                    old: false,
-                    data: 2
-                }],
-                "{keeps:?}"
-            );
         });
         let why = "Agent Foundational Toolkit keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.";
         assert!(said.iter().any(|line| line == why), "{said:?}");
-    }
-}
-
-/// `ck` ends after the new version has changed the data and before it knows
-/// whether that version works.
-#[test]
-fn a_command_that_was_cut_off_starts_no_old_version_on_new_data() {
-    for keeps in [Keeps::Backup, Keeps::NoBackup, Keeps::Nothing] {
-        let after = World::new().update(keeps, |_, mut backend| {
-            let aft = tests::upgrade_target("ck-aft");
-            backend.create_rollback_copy(aft).unwrap();
-            backend.replace_destination(aft).unwrap();
-            backend.warm_execute(aft).unwrap();
-            backend.initiate_module_restart(aft).unwrap_err();
-        });
-        assert_eq!(format(&after.data("state.db")), 2);
-        after.recover();
-        let goes_back = keeps == Keeps::Backup;
-        assert_eq!(after.has_old_program(), goes_back, "{keeps:?}");
-        if goes_back {
-            assert_eq!(after.starts(), NEW_THEN_OLD);
-        } else {
-            assert_eq!(
-                after.starts(),
-                [Start {
-                    old: false,
-                    data: 2
-                }],
-                "{keeps:?}"
-            );
-        }
-        // The installation records the version that is there.
-        let manifest = after.root.join("installer-manifest.json");
-        let inventory = Inventory::load_snapshot(manifest, "linux-x64").unwrap();
-        let row = inventory
-            .entry_for_path("managed-binary", &after.root.join("bin/ck-aft"))
-            .unwrap();
-        assert_eq!(
-            row["stores"]["state.db"] == json!(2),
-            !goes_back,
-            "{keeps:?}: {row}"
-        );
     }
 }
 
@@ -558,113 +499,325 @@ fn place_and_start(backend: &mut SystemUpgradeBackend) -> UpgradeTarget {
     aft
 }
 
-/// `ck` ends in the middle of going back, right after it has stopped the new
-/// version. That stop isn't the person's.
+/// The copy is checked before anything goes back. Then nothing goes back, and the
+/// next command finishes the update.
 #[test]
-fn a_rollback_that_was_cut_off_still_puts_the_data_back_and_starts_the_old_version() {
+fn a_way_back_with_a_damaged_copy_changes_no_data_and_no_program() {
     let after = World::new().update(Keeps::Backup, |_, mut backend| {
         let root = backend.inventory.manifest().parent().unwrap().to_owned();
         let aft = place_and_start(&mut backend);
-        fs::write(root.join("cut-off"), "").unwrap();
+        note(&root.join("data/cortexkit/aft/state.db"), "by the new one");
+        fs::write(saved_copy(&root), "damaged").unwrap();
         backend.rollback(aft).unwrap_err();
-        fs::remove_file(root.join("cut-off")).unwrap();
     });
-    assert!(!after.has_old_program() && after.state() == "stopped");
-    after.recover();
-    assert!(after.has_old_program());
-    assert_eq!(after.starts(), NEW_THEN_OLD);
+    assert!(!after.has_old_program());
+    for _ in 0..2 {
+        assert_eq!(
+            notes(&after.data("state.db")).last().unwrap(),
+            "by the new one"
+        );
+        assert!(after.data("fresh.db").exists());
+        after.recover();
+    }
+    assert_eq!(after.state(), "new");
+}
+
+/// The copy of `state.db` in the only update below `root`.
+fn saved_copy(root: &Path) -> PathBuf {
+    fs::read_dir(root.join("windows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("saved"))
+        .filter(|saved| saved.is_dir())
+        .flat_map(|saved| fs::read_dir(saved).unwrap())
+        .map(|entry| entry.unwrap().path().join("snapshot"))
+        .find(|copy| copy.exists())
+        .unwrap()
+}
+
+/// What the way back has kept of `name`.
+fn kept(after: &After, name: &str) -> Vec<PathBuf> {
+    let Ok(folders) = fs::read_dir(after.record().unwrap().join("aside")) else {
+        return Vec::new();
+    };
+    folders
+        .flat_map(|entry| fs::read_dir(entry.unwrap().path()).unwrap())
+        .map(|attempt| attempt.unwrap().path().join(name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+/// The new version has damaged its database, which can be why it doesn't work. A
+/// log of that database must not lie beside the copy that takes its place.
+#[test]
+fn a_damaged_database_does_not_stop_the_way_back() {
+    let mut damaged_header = b"no database any more".to_vec();
+    let mut damaged_pages = b"SQLite format 3\0".to_vec();
+    damaged_header.resize(8192, 7);
+    damaged_pages.resize(8192, 7);
+    for damaged in [damaged_header, damaged_pages, Vec::new()] {
+        let mut cut_after = Some(0);
+        while let Some(points) = cut_after {
+            let after = World::new().update(Keeps::Backup, |_, mut backend| {
+                let root = backend.inventory.manifest().parent().unwrap().to_owned();
+                let aft = place_and_start(&mut backend);
+                let data = root.join("data/cortexkit/aft");
+                fs::write(data.join("state.db"), &damaged).unwrap();
+                fs::write(data.join("state.db-wal"), "left over").unwrap();
+                fs::write(data.join("state.db-journal"), "").unwrap();
+                CUT_OFF_AFTER.set(Some(points));
+                backend.rollback(aft).unwrap();
+            });
+            let present = fs::read(after.data("state.db")).unwrap();
+            if present == damaged {
+                assert!(after.cut_off && !after.has_old_program());
+            } else {
+                for log in ["state.db-wal", "state.db-journal"] {
+                    assert!(!after.data(log).exists(), "{log} after {points}");
+                }
+                assert_eq!(kept(&after, "state.db").len(), 1);
+                assert_eq!(fs::read(&kept(&after, "state.db")[0]).unwrap(), damaged);
+                assert_eq!(
+                    fs::read(&kept(&after, "state.db-wal")[0]).unwrap(),
+                    b"left over"
+                );
+                assert_eq!(
+                    notes(&after.data("state.db")),
+                    ["before the update", "when it was stopped"]
+                );
+            }
+            if !after.cut_off {
+                assert!(after.has_old_program() && present != damaged);
+            }
+            cut_after = after.cut_off.then_some(points + 1);
+        }
+    }
+}
+
+/// The new version was killed, so what it saved last is only in the log.
+#[test]
+fn the_way_back_keeps_what_the_new_version_had_only_in_its_log() {
+    let after = World::new().update(Keeps::Backup, |_, mut backend| {
+        let root = backend.inventory.manifest().parent().unwrap().to_owned();
+        let aft = place_and_start(&mut backend);
+        let database = root.join("data/cortexkit/aft/state.db");
+        let log = database.with_file_name("state.db-wal");
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; INSERT INTO notes VALUES ('only in the log');",
+            )
+            .unwrap();
+        let files = [database, log].map(|path| (fs::read(&path).unwrap(), path));
+        drop(writer);
+        for (bytes, path) in files {
+            fs::write(path, bytes).unwrap();
+        }
+        backend.rollback(aft).unwrap();
+    });
+    assert!(!after.data("state.db-wal").exists());
     assert_eq!(
         notes(&after.data("state.db")),
         ["before the update", "when it was stopped"]
     );
+    assert_eq!(
+        notes(&kept(&after, "state.db")[0]).last().unwrap(),
+        "only in the log"
+    );
 }
 
-/// The switch only says that the module doesn't start. Its old version has to
-/// find its data whenever the person starts it again.
+/// The person hasn't allowed the way back. Then the new version stays for good:
+/// it can get well, and what it saves until the next command must stay.
 #[test]
-fn the_data_goes_back_also_for_a_module_or_a_service_that_the_person_stopped() {
-    for service in [false, true] {
-        let after = World::new().update(Keeps::Backup, |_, mut backend| {
-            place_and_start(&mut backend);
-        });
-        if service {
-            fs::write(after.root.join(switched_off_tests::SERVICE_OFF), "").unwrap();
-            fs::write(after.root.join(crate::stack::STOPPED_MARKER), "").unwrap();
-        }
-        fs::write(after.root.join("aft"), "stopped").unwrap();
-        after.recover();
-        assert!(after.has_old_program(), "service: {service}");
-        assert_eq!(after.starts(), NEW_THEN_OLD[..1], "service: {service}");
-        assert_eq!(after.state(), "stopped", "service: {service}");
-        assert_eq!(
-            notes(&after.data("state.db")),
-            ["before the update", "when it was stopped"],
-            "service: {service}"
-        );
-    }
-}
-
-#[test]
-fn a_rollback_stays_open_until_the_data_is_back() {
-    let after = World::new().update(Keeps::Backup, |_, mut backend| {
-        place_and_start(&mut backend);
+fn an_update_that_may_not_go_back_leaves_nothing_open() {
+    let after = World::new().update(Keeps::Backup, |plan, mut backend| {
+        let failure = execute_upgrade(plan, &mut backend).unwrap_err();
+        let offer = failure.report.evidence.last().unwrap();
+        assert!(offer.detail.starts_with("offered; declined; "), "{offer}");
     });
-    let copies = || {
-        fs::read_dir(after.record().unwrap().join("saved"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path().join("snapshot"))
-            .find(|copy| copy.exists())
-    };
-    let copy = copies().unwrap();
-    let hidden = after.root.join("hidden-copy");
-    fs::rename(&copy, &hidden).unwrap();
-    for _ in 0..2 {
-        after.try_to_recover().unwrap_err();
-        assert!(after.is_unfinished());
-        assert_eq!(
-            after.starts(),
-            NEW_THEN_OLD[..1],
-            "nothing starts meanwhile"
-        );
-    }
-    fs::rename(&hidden, &copy).unwrap();
+    assert!(!after.has_old_program() && !after.is_unfinished());
+    note(&after.data("state.db"), "days later");
+    fs::write(after.root.join("aft"), "stopped").unwrap();
     after.recover();
-    assert_eq!(after.starts(), NEW_THEN_OLD);
-    assert_eq!(format(&after.data("state.db")), 1);
+    assert!(!after.has_old_program());
+    assert_eq!(after.state(), "stopped");
+    assert_eq!(notes(&after.data("state.db")).last().unwrap(), "days later");
+    // The person can still take the update back.
+    after.undo();
 }
 
-/// The new version ran before `ck` started it, and then `ck` was cut off.
+/// The service isn't running, and nobody has stopped it on purpose. The next
+/// command needs no answer from it: it starts its modules by itself.
 #[test]
-fn a_new_version_that_started_by_itself_never_leaves_its_data_to_the_old_one() {
-    for keeps in [Keeps::Backup, Keeps::NoBackup, Keeps::Nothing] {
-        let after = World::new().update(keeps, |_, mut backend| {
-            let root = backend.inventory.manifest().parent().unwrap().to_owned();
-            let aft = tests::upgrade_target("ck-aft");
-            backend.create_rollback_copy(aft).unwrap();
-            backend.replace_destination(aft).unwrap();
-            starts_by_itself(&root);
+fn an_update_is_finished_also_while_the_service_does_not_run() {
+    for going_back in [false, true] {
+        let after = World::new().update(Keeps::Backup, |_, mut backend| {
+            let aft = place_and_start(&mut backend);
+            if going_back {
+                CUT_OFF_AFTER.set(Some(0));
+                let _ = backend.rollback(aft);
+            }
         });
+        assert_eq!(after.cut_off, going_back);
+        note(&after.data("state.db"), "by the new one");
+        fs::write(after.root.join(switched_off_tests::SERVICE_OFF), "").unwrap();
         after.recover();
-        let goes_back = keeps == Keeps::Backup;
-        assert_eq!(after.has_old_program(), goes_back, "{keeps:?}");
+        assert!(!after.has_old_program());
         assert_eq!(
-            format(&after.data("state.db")),
-            if goes_back { 1 } else { 2 },
-            "{keeps:?}"
+            notes(&after.data("state.db")).last().unwrap(),
+            "by the new one"
         );
-        // The installation says what is there, and that this part isn't complete.
-        let manifest = after.root.join("installer-manifest.json");
-        let inventory = Inventory::load_snapshot(manifest, "linux-x64").unwrap();
-        let program = after.root.join("bin/ck-aft");
-        let row = inventory
-            .entry_for_path("managed-binary", &program)
-            .unwrap();
-        if !goes_back {
-            assert_eq!(row["sha256"], sha256_file(&program).unwrap(), "{keeps:?}");
-            assert_eq!(row["stores"]["state.db"], 2, "{keeps:?}");
-            assert!(row.get("archive_sha256").is_none(), "{keeps:?}");
+    }
+}
+
+/// What the module did before the update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Before {
+    Runs,
+    SwitchedOff,
+    /// The person has stopped the whole service.
+    ServiceStopped,
+}
+
+/// How the update ends if nothing cuts it off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ends {
+    Works,
+    /// The new version changes the data and then ends.
+    BreaksAtTheStart,
+    /// The new program doesn't answer to `--version`.
+    BreaksBeforeTheStart,
+}
+
+const LATER: &str = "after the cut-off";
+
+impl After {
+    /// The computer starts again. The service starts what lies there, because it
+    /// remembers no switch, and the module saves something.
+    fn service_starts_again(&self) {
+        for off in [
+            switched_off_tests::SERVICE_OFF,
+            crate::stack::STOPPED_MARKER,
+        ] {
+            let _ = fs::remove_file(self.root.join(off));
+        }
+        if !self.has_old_program() && format(&self.data("state.db")) == 1 {
+            bring_data_forward(self.root.path());
+        }
+        note(&self.data("state.db"), LATER);
+        fs::write(self.root.join("aft"), "again").unwrap();
+    }
+
+    /// `ck upgrade --undo` finds everything that it needs.
+    fn undo(&self) {
+        let windows = Windows::at(self.root.path(), None).unwrap();
+        let result = windows.undo_with_test_stack();
+        assert_eq!(
+            result.outcome,
+            crate::window::RevertOutcome::Reverted,
+            "{}",
+            result.human()
+        );
+        assert!(self.has_old_program());
+        assert_eq!(format(&self.data("state.db")), 1);
+    }
+}
+
+fn cut_off_at(before: Before, keeps: Keeps, ends: Ends, points: usize) -> After {
+    let mut world = World::new();
+    let root = world.fixture.root.path().to_owned();
+    let backend = &mut world.fixture.backend;
+    if ends == Ends::Works {
+        fs::write(root.join("works"), "").unwrap();
+    }
+    if ends == Ends::BreaksBeforeTheStart {
+        write_executable(
+            &root.join("candidate-workspace-ck-aft/candidate"),
+            b"#!/bin/sh\nexit 3\n",
+        );
+    }
+    if before != Before::Runs {
+        fs::write(root.join("aft"), "stopped").unwrap();
+    }
+    if before == Before::ServiceStopped {
+        fs::write(root.join(switched_off_tests::SERVICE_OFF), "").unwrap();
+        fs::write(root.join(crate::stack::STOPPED_MARKER), "").unwrap();
+        backend.set_supervised_modules(BTreeSet::new());
+        let paths = backend.runtime_paths().unwrap();
+        let decision = crate::setup::protected::Decision::read(
+            &root,
+            crate::setup::runtime::RuntimePlatform::current(),
+            &paths,
+            &mut *backend.runner,
+        );
+        backend.set_lifecycle_decision(decision);
+        assert!(backend.person_stopped());
+    }
+    world.update(keeps, |plan, mut backend| {
+        backend.set_unattended();
+        CUT_OFF_AFTER.set(Some(points));
+        let _ = crate::setup::wizard::execute_reported(plan, backend, &mut |_| ());
+    })
+}
+
+/// Wherever an update is cut off, and whatever happens until the next command.
+fn check_cut_offs(before: Before, keeps: Keeps, ends: Ends) {
+    for starts_again in [false, true] {
+        for points in 0.. {
+            let case = format!("{before:?}, {keeps:?}, {ends:?}, {starts_again}, {points}");
+            let after = cut_off_at(before, keeps, ends, points);
+            if !after.cut_off {
+                assert!(points > 10, "{case}: nothing was cut off");
+                break;
+            }
+            assert!(after.data("state.db").exists(), "{case}");
+            if starts_again {
+                after.service_starts_again();
+            }
+            let had_new_program = !after.has_old_program();
+            // From now on, the new version would work.
+            fs::write(after.root.join("works"), "").unwrap();
+            after.recover();
+
+            let old = after.has_old_program();
+            assert!(!(old && had_new_program), "{case}: it was taken back");
+            let data = format(&after.data("state.db"));
+            assert!(!old || data == 1, "{case}: the old version finds new data");
+            let saved = notes(&after.data("state.db"));
+            assert_eq!(saved.contains(&LATER.into()), starts_again, "{case}");
+            let is_on = after.state() != "stopped";
+            assert_eq!(is_on, before == Before::Runs || starts_again, "{case}");
+            if starts_again && !had_new_program && before != Before::Runs {
+                assert_eq!(after.state(), "again", "{case}: it was stopped");
+            }
+            if !old && keeps == Keeps::Backup && !starts_again {
+                after.undo();
+            }
         }
     }
+}
+
+#[test]
+fn an_update_that_was_cut_off_is_never_taken_back() {
+    let mut cases = Vec::new();
+    for before in [Before::Runs, Before::SwitchedOff, Before::ServiceStopped] {
+        for keeps in [Keeps::Backup, Keeps::NoBackup] {
+            for ends in [
+                Ends::Works,
+                Ends::BreaksAtTheStart,
+                Ends::BreaksBeforeTheStart,
+            ] {
+                // Nothing starts a module that is off.
+                if before == Before::Runs || ends != Ends::BreaksAtTheStart {
+                    cases.push((before, keeps, ends));
+                }
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        for (before, keeps, ends) in cases {
+            scope.spawn(move || check_cut_offs(before, keeps, ends));
+        }
+    });
 }
 
 /// The new program doesn't answer to `--version`. Without a copy of the data, the
@@ -693,11 +846,7 @@ fn a_failed_first_look_at_the_new_program_brings_the_old_one_back_only_without_a
         assert_eq!(after.has_old_program(), !ran);
         assert_eq!(format(&after.data("state.db")), if ran { 2 } else { 1 });
         assert_eq!(after.starts(), []);
-        assert_eq!(after.is_unfinished(), ran);
-        if ran {
-            after.recover();
-            assert!(!after.has_old_program());
-        }
+        assert!(!after.is_unfinished());
     }
 }
 
@@ -780,15 +929,12 @@ fn the_last_copy_is_taken_where_the_service_keeps_the_data() {
                 unattended(plan, backend);
                 return;
             }
-            backend.set_unattended();
-            let failure = execute_upgrade(plan, &mut backend).unwrap_err();
-            assert_eq!(failure.stage, "destination-replacement", "{failure}");
-            assert!(
-                failure.reason.contains("keeps its old version"),
-                "{failure}"
-            );
+            // It has never saved anything. The new version works, and the update
+            // goes on with the other parts.
+            fs::write(root.join("works"), "").unwrap();
+            execute_upgrade(plan, &mut backend).unwrap();
         });
-        assert!(after.has_old_program());
+        assert_eq!(after.has_old_program(), appears);
         if appears {
             assert_eq!(after.starts(), NEW_THEN_OLD);
             assert_eq!(
@@ -796,7 +942,12 @@ fn the_last_copy_is_taken_where_the_service_keeps_the_data() {
                 ["before the update", "when it was stopped"]
             );
         } else {
-            assert_eq!(after.starts(), [Start { old: true, data: 0 }]);
+            let first = Start {
+                old: false,
+                data: 0,
+            };
+            assert_eq!(after.starts(), [first]);
+            assert!(!after.is_unfinished());
         }
     }
 }
@@ -836,7 +987,7 @@ fn a_module_that_the_person_stopped_just_before_the_update_stays_off() {
         if cut_off {
             after.recover();
         }
-        assert_eq!(after.has_old_program(), cut_off);
+        assert!(!after.has_old_program());
         assert_eq!(
             (after.state().as_str(), after.starts()),
             ("stopped", vec![])

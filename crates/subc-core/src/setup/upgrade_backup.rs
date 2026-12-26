@@ -610,7 +610,10 @@ impl UpgradeBackupPlan {
             .unwrap_or_default();
         // The module can still make its first database before it is replaced, so
         // this folder is only checked for the last copies.
-        let folder = data_folder(config, module, |homes| homes.data_home(module, false))?;
+        let Some(folder) = data_folder(config, module, |homes| homes.data_home(module, false))?
+        else {
+            return Ok(());
+        };
         self.native_stores.insert(
             module.into(),
             NativeStores {
@@ -645,12 +648,13 @@ impl UpgradeBackupPlan {
 
 /// The folder with the data of `module`, looked up once more now that the module
 /// has ended. Everything that its old version has saved is on the disk by now.
-/// Without a sure answer there is no copy that a rollback could trust.
+/// Without a sure answer there is no copy that a rollback could trust. `None`
+/// means that there is no data and that nothing says where it would be.
 pub(super) fn final_data_folder(
     config: &Path,
     module: &str,
     runner: &mut dyn super::runtime::CommandRunner,
-) -> Result<PathBuf, String> {
+) -> Result<Option<PathBuf>, String> {
     data_folder(config, module, |homes| {
         homes.ask_service_manager(runner);
         homes.data_home(module, true)
@@ -666,8 +670,8 @@ pub(super) fn final_data_folder(
 fn data_folder(
     config: &Path,
     module: &str,
-    of_service: impl FnOnce(&mut Homes) -> Result<PathBuf, String>,
-) -> Result<PathBuf, String> {
+    of_service: impl FnOnce(&mut Homes) -> Result<Option<PathBuf>, String>,
+) -> Result<Option<PathBuf>, String> {
     // Older configurations may omit a version and still be edited by setup.
     // Only a declared storage override needs the daemon's strict decoder.
     let document = super::config::read_registration_config(config)?
@@ -686,11 +690,11 @@ fn data_folder(
         Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home })
             if !document["storage"]["data_home"].is_null() =>
         {
-            data_home
+            Some(data_home)
         }
         _ => of_service(&mut Homes::current()?)?,
     };
-    Ok(data_home.join("cortexkit").join(module))
+    Ok(data_home.map(|data_home| data_home.join("cortexkit").join(module)))
 }
 
 /// What is known about the folder in which the service keeps its data. The
@@ -756,8 +760,9 @@ impl Homes {
         }
     }
 
-    /// With `certain`, a guess is an error.
-    fn data_home(&self, module: &str, certain: bool) -> Result<PathBuf, String> {
+    /// With `certain`, a guess between folders with data is an error, and without
+    /// any data the answer is `None`.
+    fn data_home(&self, module: &str, certain: bool) -> Result<Option<PathBuf>, String> {
         let mut named = Vec::new();
         for definition in &self.definitions {
             let homes = subc_transport::ServiceHomes::read_definition(definition).map_err(|name| {
@@ -784,12 +789,12 @@ fn data_home_with(
     here: PathBuf,
     usual: PathBuf,
     certain: bool,
-) -> Result<PathBuf, String> {
-    if let Some(of_service) = of_service {
+) -> Result<Option<PathBuf>, String> {
+    if of_service.is_some() {
         return Ok(of_service);
     }
     if here == usual {
-        return Ok(here);
+        return Ok(Some(here));
     }
     // The service manager can have the terminal's variable, too, so a service
     // without a named folder may use either.
@@ -800,13 +805,9 @@ fn data_home_with(
             here.display(),
             usual.display()
         )),
-        (false, true) => Ok(usual),
-        (false, false) if certain => Err(format!(
-            "It has no data yet, neither below {} nor below {}, and nothing says which one the service uses. Start the update again when it has saved something.",
-            here.display(),
-            usual.display()
-        )),
-        _ => Ok(here),
+        (false, true) => Ok(Some(usual)),
+        (false, false) if certain => Ok(None),
+        _ => Ok(Some(here)),
     }
 }
 

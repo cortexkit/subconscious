@@ -182,32 +182,24 @@ impl Transaction {
         self.journal.commit(recovery)
     }
 
-    /// Decide that the previous files don't come back, before the new program can
-    /// run for the first time. Until this command commits or undoes the
-    /// transaction itself, recovery keeps the files of the steps so far with
-    /// `inventory`. Every such step must be able to finish from what the journal
-    /// has laid ready.
-    pub fn keep_new(&mut self, inventory: String) -> Result<(), String> {
+    /// Have recovery finish this transaction from now on. It keeps the files of
+    /// the steps so far with `inventory`, so everything that those need must lie
+    /// ready. `program` are the steps that place the main program. Only this
+    /// command itself can still undo the transaction.
+    pub fn keep_new(&mut self, inventory: String, program: Vec<usize>) -> Result<(), String> {
         self.journal.append(super::Record::KeepNew {
             manifest: Some(super::NextManifest {
                 path: self.manifest.clone(),
                 contents: inventory,
             }),
+            program,
         })
     }
 
     /// Prepare the ownership update without publishing it. Recovery can
     /// publish it after the daemon or module proves it is running the new
     /// release; otherwise recovery restores the previous installation.
-    /// With `keep_new` recovery never restores the previous installation.
-    pub fn leave_unconfirmed(
-        mut self,
-        inventory: &Inventory,
-        keep_new: bool,
-    ) -> Result<(), String> {
-        if keep_new {
-            self.keep_new(inventory.serialized())?;
-        }
+    pub fn leave_unconfirmed(mut self, inventory: &Inventory) -> Result<(), String> {
         let data = inventory.serialized();
         files::prepare(
             &mut self.journal,
@@ -332,7 +324,7 @@ mod tests {
         assert_eq!(transaction.journal().next_index(), 0);
         transaction.write(&target, b"new", 0o700).unwrap();
         ownership.record("managed-binary", &target, Map::new());
-        transaction.leave_unconfirmed(&ownership, false).unwrap();
+        transaction.leave_unconfirmed(&ownership).unwrap();
         assert!(!manifest.exists());
         assert_eq!(
             Journal::open(&manifest)
@@ -384,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_keeps_a_broken_new_version_only_if_its_data_was_updated() {
+    fn recovery_keeps_a_broken_new_version_only_if_the_journal_says_so() {
         for keep_new in [true, false] {
             let scratch = cortexkit_test_support::ScratchDir::new("journal-keep-new");
             let root = fs::canonicalize(scratch.path()).unwrap();
@@ -404,7 +396,12 @@ mod tests {
             )
             .unwrap();
             transaction.write(&target, b"new", 0o700).unwrap();
-            transaction.leave_unconfirmed(&ownership, keep_new).unwrap();
+            if keep_new {
+                transaction
+                    .keep_new(ownership.serialized(), vec![1])
+                    .unwrap();
+            }
+            transaction.leave_unconfirmed(&ownership).unwrap();
             let mut backend = BrokenModule::default();
             let outcome = Journal::open(&manifest)
                 .unwrap()
@@ -421,6 +418,55 @@ mod tests {
             }
             assert!(!Journal::exists(&manifest).unwrap());
         }
+    }
+
+    /// The main program shows whether an undo was past the point from which it goes
+    /// on. In both cases, every file is of the same version afterwards.
+    #[test]
+    fn an_undo_that_was_cut_off_goes_on_only_once_the_main_program_is_back() {
+        use crate::setup::install_journal::CUT_OFF_AFTER;
+
+        let mut ends = Vec::new();
+        for points in 0.. {
+            let scratch = cortexkit_test_support::ScratchDir::new("journal-undo-cut-off");
+            let root = fs::canonicalize(scratch.path()).unwrap();
+            let manifest = root.join("manifest");
+            let files = ["helper", "program", "notices"].map(|name| root.join(name));
+            let ownership = Inventory::read(manifest.clone(), "test").unwrap();
+            let mut transaction = Transaction::begin(&manifest).unwrap();
+            for file in &files {
+                fs::write(file, "old").unwrap();
+                transaction.write(file, b"new", 0o700).unwrap();
+            }
+            transaction
+                .keep_new(ownership.serialized(), vec![1])
+                .unwrap();
+            CUT_OFF_AFTER.set(Some(points));
+            let undo = std::panic::AssertUnwindSafe(|| transaction.undo(&mut FileRecovery));
+            let undone = std::panic::catch_unwind(undo);
+            CUT_OFF_AFTER.set(None);
+            if undone.is_ok() {
+                break;
+            }
+            let read = || {
+                files
+                    .each_ref()
+                    .map(|file| fs::read_to_string(file).unwrap())
+            };
+            let main = read()[1].clone();
+            if main == "new" {
+                assert_eq!(read(), ["new"; 3], "the main program goes back first");
+            }
+            let outcome = Journal::open(&manifest)
+                .unwrap()
+                .unwrap()
+                .recover(&mut FileRecovery)
+                .unwrap();
+            assert_eq!(read(), [main.as_str(); 3], "after {points}");
+            assert_eq!(outcome == Outcome::Committed, main == "new");
+            ends.push(main);
+        }
+        assert!(ends.contains(&"new".to_owned()) && ends.contains(&"old".to_owned()));
     }
 
     /// An older `ck` wrote the decision first and then, in a second step, the
@@ -446,7 +492,10 @@ mod tests {
         transaction.write(&target, b"new", 0o700).unwrap();
         transaction
             .journal
-            .append(super::super::Record::KeepNew { manifest: None })
+            .append(super::super::Record::KeepNew {
+                manifest: None,
+                program: Vec::new(),
+            })
             .unwrap();
         drop(transaction);
         let path = Journal::path(&manifest);

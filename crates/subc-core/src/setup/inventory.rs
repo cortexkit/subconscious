@@ -50,7 +50,7 @@ fn an_unconfirmed_or_failed_undo_cannot_leak_inventory_rows() {
             .unwrap();
         inventory.record("managed-binary", &target, Map::new());
         if unconfirmed {
-            inventory.leave_transaction_unconfirmed(false).unwrap();
+            inventory.leave_transaction_unconfirmed().unwrap();
         } else {
             fs::write(&target, "unexpected bytes").unwrap();
             assert!(inventory.undo_transaction(&mut FileRecovery).is_err());
@@ -535,14 +535,14 @@ impl Inventory {
         Ok(())
     }
 
-    /// The new version of the open transaction is about to run for the first
-    /// time, and the old one couldn't use the data that it changes. A command
-    /// that finds the transaction cut off then keeps the new version.
-    pub(super) fn keep_new_version(&mut self) -> Result<(), String> {
+    /// Have recovery finish the open transaction with this ownership record.
+    /// `program` are the steps that place the main program, if they aren't on
+    /// record yet.
+    pub(super) fn keep_new_version(&mut self, program: Vec<usize>) -> Result<(), String> {
         self.record_upgrade_inventory()?;
         let next = self.serialized();
         match self.transaction() {
-            Some(transaction) => transaction.keep_new(next),
+            Some(transaction) => transaction.keep_new(next, program),
             None => Ok(()),
         }
     }
@@ -551,20 +551,22 @@ impl Inventory {
     /// aren't in their place yet. This inventory itself stays as it is.
     pub(super) fn keep_new_version_as(
         &mut self,
+        program: Vec<usize>,
         change: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let (document, changed) = (self.document.clone(), self.changed);
-        let kept = change(self).and_then(|()| self.keep_new_version());
+        let kept = change(self).and_then(|()| self.keep_new_version(program));
         self.document = document;
         self.changed = changed;
         kept
     }
 
-    /// With `keep_new` recovery never puts the previous files back.
-    pub(super) fn leave_transaction_unconfirmed(&mut self, keep_new: bool) -> Result<(), String> {
+    /// Leave the open transaction to the next command, which can find out whether
+    /// the new version runs.
+    pub(super) fn leave_transaction_unconfirmed(&mut self) -> Result<(), String> {
         self.record_upgrade_inventory()?;
         if let Some((transaction, prior)) = self.active.take() {
-            let result = transaction.leave_unconfirmed(self, keep_new);
+            let result = transaction.leave_unconfirmed(self);
             self.document = prior;
             self.changed = false;
             result?;
@@ -573,54 +575,10 @@ impl Inventory {
     }
 
     fn record_upgrade_inventory(&self) -> Result<(), String> {
-        use crate::window::{update::ChangeAction, upgrade_recording};
-        upgrade_recording::record(|recording| {
-            let Some((transaction, prior)) = &self.active else {
-                return Ok(());
-            };
-            let rows = |document: &Value| {
-                document["mutations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|row| {
-                        Some((
-                            (
-                                row.get("kind")?.as_str()?.to_owned(),
-                                row.get("path")?.as_str()?.to_owned(),
-                            ),
-                            row.clone(),
-                        ))
-                    })
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            };
-            let before = rows(prior);
-            let after = rows(&self.document);
-            let keys = before
-                .keys()
-                .chain(after.keys())
-                .collect::<std::collections::BTreeSet<_>>();
-            for (kind, path) in keys {
-                if kind == super::desktop::LAUNCHER_KIND {
-                    continue;
-                }
-                let key = (kind.clone(), path.clone());
-                let before = before.get(&key);
-                let after = after.get(&key);
-                if before != after {
-                    recording.add(
-                        Some(transaction.id()),
-                        ChangeAction::Inventory {
-                            row_kind: kind.clone(),
-                            path: path.into(),
-                            before: before.cloned(),
-                            after: after.cloned(),
-                        },
-                    )?;
-                }
-            }
-            Ok(())
-        })
+        match &self.active {
+            Some((transaction, prior)) => record_rows(transaction.id(), prior, &self.document),
+            None => Ok(()),
+        }
     }
 
     fn mutations(&self) -> impl Iterator<Item = &Value> {
@@ -634,6 +592,70 @@ impl Inventory {
     fn mutations_mut(&mut self) -> &mut Vec<Value> {
         mutations_mut(&mut self.document)
     }
+}
+
+/// Recovery is about to publish `next` as the ownership record at `path`. The
+/// interrupted command may have noted other rows for the undo of the update.
+pub(super) fn record_next(transaction: &str, path: &Path, next: &str) -> Result<(), String> {
+    let read = |text: &str| {
+        serde_json::from_str(text).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let prior = match std::fs::read_to_string(path) {
+        Ok(text) => read(&text)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    record_rows(transaction, &prior, &read(next)?)
+}
+
+/// Note for the undo of an update which rows `transaction` changes.
+fn record_rows(transaction: &str, prior: &Value, next: &Value) -> Result<(), String> {
+    use crate::window::{update::ChangeAction, upgrade_recording};
+    upgrade_recording::record(|recording| {
+        recording.forget_inventory(transaction);
+        let rows = |document: &Value| {
+            document["mutations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    Some((
+                        (
+                            row.get("kind")?.as_str()?.to_owned(),
+                            row.get("path")?.as_str()?.to_owned(),
+                        ),
+                        row.clone(),
+                    ))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = rows(prior);
+        let after = rows(next);
+        let keys = before
+            .keys()
+            .chain(after.keys())
+            .collect::<std::collections::BTreeSet<_>>();
+        for (kind, path) in keys {
+            if kind == super::desktop::LAUNCHER_KIND {
+                continue;
+            }
+            let key = (kind.clone(), path.clone());
+            let before = before.get(&key);
+            let after = after.get(&key);
+            if before != after {
+                recording.add(
+                    Some(transaction),
+                    ChangeAction::Inventory {
+                        row_kind: kind.clone(),
+                        path: path.into(),
+                        before: before.cloned(),
+                        after: after.cloned(),
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    })
 }
 
 fn serialize_document(document: &Value) -> String {

@@ -626,7 +626,7 @@ fn upgrade_backup_declined_transaction_finishes_at_recovery_but_unrelated_recove
                 .unwrap();
             inventory.commit_transaction(&mut recovery).unwrap();
             record_files(&root, &mut inventory, b"unconfirmed executable");
-            inventory.leave_transaction_unconfirmed(false).unwrap();
+            inventory.leave_transaction_unconfirmed().unwrap();
         })
         .unwrap();
     let (dir, mut update) = read_update(&root);
@@ -838,7 +838,7 @@ fn upgrade_backup_matching_live_owner_prevents_unrecorded_recovery() {
     let mut inventory = inventory(&root);
     plan.apply(None, true, || {
         record_files(&root, &mut inventory, b"pending update");
-        inventory.leave_transaction_unconfirmed(false).unwrap();
+        inventory.leave_transaction_unconfirmed().unwrap();
     })
     .unwrap();
     let error = recover(&root, || panic!("must not recover outside the recorder")).unwrap_err();
@@ -1054,10 +1054,10 @@ fn a_backup_takes_the_data_that_the_service_uses_not_the_terminals() {
             certain,
         )
     };
-    let chosen = |of_service| look(of_service, false);
+    let chosen = |of_service| look(of_service, false).map(Option::unwrap);
     assert_eq!(chosen(None).unwrap(), here, "without data, as before");
-    assert!(look(None, true).unwrap_err().contains("no data yet"));
-    assert_eq!(look(Some(&usual), true).unwrap(), usual);
+    assert_eq!(look(None, true).unwrap(), None);
+    assert_eq!(look(Some(&usual), true).unwrap(), Some(usual.clone()));
     std::fs::create_dir_all(usual.join("cortexkit/claustrum")).unwrap();
     assert_eq!(chosen(None).unwrap(), usual);
     assert_eq!(chosen(Some(&here)).unwrap(), here);

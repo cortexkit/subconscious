@@ -1066,42 +1066,50 @@ trains, so its version is compared as a train id rather than a number.
 For every selected non-self target, the executor verifies the archive SHA-256,
 journals the previous and candidate files, places and warm-executes the
 candidate, and verifies the resulting process identity, destination, health,
-and version. Failed activation leaves the journal available for recovery;
-accepting rollback restores the previous files and verifies the previous live
-build before closing the transaction. If the new version was started and may have
-updated its databases, they go back to this update's copies before the previous
-version starts. If they may have been updated and nothing has a copy, the new
-version stays, whoever would like to go back: nobody is asked about a rollback
-then, and one sentence says why. A streamed run has nobody to ask. It rolls back
-in every other case. If the person doesn't approve the rest after the service has restarted, it restores the
-part whose new version was placed and not started yet.
+and version. If that fails, the update can go back at once: `ck` restores the
+previous files and verifies the previous live build before it closes the
+transaction. If the new version may have updated its databases and nothing has a
+copy, it stays, whoever would like to go back: nobody is asked about a rollback
+then, and one sentence says why. A streamed run has nobody to ask. It rolls back in
+every other case. If the person doesn't approve the rest after the service has
+restarted, it restores the part whose new version was placed and not started yet.
 
-An old program never starts on data that a newer one may have updated, also
-after `ck` was cut off. A new program can run as soon as it lies at its place: the
-service starts a module that ends by itself again from there, and a person can
-start it, too. So before the first new program of a module is placed, `ck` writes
-into the install journal what recovery does. By then, everything that recovery
-needs for it is laid ready beside the programs.
+A new version that doesn't work and stays is committed: a later command could
+decide nothing else about it, and `ck upgrade --undo` can still take the update
+back. Only when the service hasn't said whether its new version took over does the
+transaction stay open for the next `ck upgrade`.
 
-- If this update's backup has the databases (`data-back`), recovery restores them
-  together with the old program. This is a step of its own while the module is
-  down. It also happens if the module or the whole service is switched off, which
-  only keeps the old version from starting. The transaction can't close as undone
-  before the databases are back. As long as the new program was never at its place,
-  the databases stay as they are, because the old one may have saved more.
-- If nothing has a copy (`keep-new`, with the ownership record for the new files),
-  recovery never restores the old program: it starts the new version once more, and
-  commits the transaction whether or not that works. What the update did after
-  that record is put back, so that the ownership record and the files agree. A
-  record from before everything was placed has no archive digest for the part, so
-  the next update does the part once more. If recovery can't finish, for example
-  because an older `ck` was cut off before it wrote the ownership record, it changes
-  nothing, and says so.
+**Recovery goes forward. Only the running update itself, or the person with
+`ck upgrade --undo`, takes the update of a module back.** An update that was cut off
+can lie there for days, and the service starts modules from their places
+meanwhile, because it keeps the switch of a module in memory only. So the next
+command can't know what the new version has done with the data. These rules follow:
 
-A command that isn't cut off keeps to the same two rules, also when the new
-program fails its first `--version`. Without a copy of the data, the old program
-then comes back only if its process never ended or the module stayed switched off.
-A journal without such a note, as an older `ck` wrote it, is recovered as before.
+- Before the first new program of a module is placed, everything that recovery
+  needs lies ready beside the programs. `ck` then writes `keep-new` into the install
+  journal, with the ownership record for the new files.
+- Recovery that finds `keep-new` places the remaining files, publishes the ownership
+  record, starts the new version if the module isn't switched off, and commits
+  whether or not that version works. It never touches a database. What the update
+  did after the record is put back, so that the record and the files agree. A record
+  from before everything was placed has no archive digest for the part, so the next
+  update does the part once more.
+- An update that goes back stops the module, gets all its databases ready beside
+  their places and checks them, and exchanges each with one rename. Then it puts the
+  main program back, then the helper programs, and starts the module. While the new
+  main program is at its place, a cut-off is still recovered forward, and the new
+  version reads the older data as in any update. Once the old one is back, recovery
+  only completes the programs. A cut-off in the milliseconds between two renames
+  leaves some databases as they were before the update and some as the new version
+  had them.
+- If the module was off or the service is stopped, files are exchanged and nothing
+  is started or asked.
+- If recovery can't finish, for example because an older `ck` was cut off before it
+  wrote the ownership record, it changes nothing, and says so.
+
+A journal without `keep-new`, as an older `ck` wrote it, is recovered as before, and
+so is one of the service, of `ck` itself or of a setup: complete transactions are
+finished, others are undone.
 
 The copies are made twice. The first ones, before anything changes, show whether a
 backup is possible at all. A module whose release changes the format of a database
@@ -1115,10 +1123,12 @@ while the module finishes its work. If the module doesn't end, or can't be copie
 nothing of it is replaced and its old version goes on.
 
 The folder of the data is looked up again for the second copy, because a module can
-make its first database after the backup was taken. If that folder isn't certain,
-the module keeps its old version. Right before the new program is placed, `ck`
-looks once more whether the module is still stopped. If somebody has started it, it
-is stopped and copied once more. The second time it keeps its old version.
+make its first database after the backup was taken. If two folders have data and
+nothing says which one counts, the module keeps its old version. If there is no data
+anywhere, there is nothing to copy, and the module is updated like one without a
+copy. Right before the new program is placed, `ck` looks once more whether the module
+is still stopped. If somebody has started it, it is stopped and copied once more. The
+second time it keeps its old version.
 
 The install journal says before every such stop that it is the update's
 (`update-stop`). Recovery starts those modules again, and leaves a module off that
@@ -1128,10 +1138,13 @@ stop counts as the update's, because the module was on right before. Before an u
 stops anything, the journal keeps which modules stay off (`undo-plan`), so that a
 command that goes on with it doesn't take the undo's own stop for the person's.
 
-A database that was missing when the backup was taken is never deleted by a
-rollback or an undo. It is moved to `aside/new-<change>/<attempt>/` in the
-update's folder under `windows/`, and that folder stays even if the rollback left
-nothing else of the update.
+A rollback never deletes the present database. It keeps it in the update's folder
+under `windows/`, in `aside/back-<change>/<attempt>/`. SQLite first brings the log
+(`-wal`) into the file. If it can't, because the database is damaged, the log is kept
+beside it. No old log ever lies beside a database that was put back. An undo moves a
+database that was missing when the backup was taken to
+`aside/new-<change>/<attempt>/`. These folders stay even if a rollback left nothing
+else of the update.
 
 The command prints evidence for each completed stage.
 

@@ -50,10 +50,14 @@ pub(super) fn owner_lease(
         let lock = target.with_file_name(lease_filename(&module, &namespace));
         (module, lock)
     };
-    let file = match crate::setup::install_journal::open_journal(&lock, false) {
+    take_lease(&module, &lock)
+}
+
+fn take_lease(module: &str, lock: &Path) -> Result<Option<std::fs::File>, String> {
+    let file = match crate::setup::install_journal::open_journal(lock, false) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error_at(&lock, error)),
+        Err(error) => return Err(error_at(lock, error)),
     };
     file.try_lock().map_err(|error| {
         format!("Cannot undo while {module} holds the store owner lease: {error}.")
@@ -381,6 +385,42 @@ impl Store<'_> {
         }
     }
 
+    /// Get the copy ready beside the place of the database, and check it. The
+    /// present database isn't opened: it can be the damaged one that has to go.
+    pub(super) fn ready(&self, aside: PathBuf) -> Result<Exchange, String> {
+        self.preflight()?;
+        let snapshot = self.saved().join("snapshot");
+        let lease = if self.target.ends_with("fed-state.sqlite") {
+            owner_lease(self.target, Some(&snapshot))?
+        } else {
+            match store_owner(&snapshot)? {
+                Some((module, namespace)) => {
+                    let lock = lease_filename(&module, &namespace);
+                    take_lease(&module, &self.target.with_file_name(lock))?
+                }
+                None => None,
+            }
+        };
+        let mut exchange = Exchange::away(self.target.to_owned(), aside);
+        exchange.lease = lease;
+        let scratch = files::scratch_directory(files::check_parent(self.target)?)?;
+        let staged = exchange.staged.insert(scratch).join("restore.partial");
+        durable::parent(&staged)?;
+        let mode = cfg!(unix).then_some(0o600);
+        Kind::File.copy(&snapshot, &staged, self.sha, mode)?;
+        integrity_check(&staged)?;
+        exchange.floors = Some(
+            self.floors
+                .iter()
+                .map(|floor| {
+                    let copy = self.saved().join("floors").join(&floor.path);
+                    (floor.path.clone(), (copy, floor.sha256.clone()))
+                })
+                .collect(),
+        );
+        Ok(exchange)
+    }
+
     fn recognized(
         &self,
         attempt: &Attempt,
@@ -509,6 +549,197 @@ impl Store<'_> {
         files::check_parent(target)?;
         Ok(())
     }
+}
+
+/// A database that the running update is about to put back.
+pub(crate) struct Exchange {
+    target: PathBuf,
+    /// A folder beside `target` with the checked copy. Missing if the old version
+    /// had no such database.
+    staged: Option<PathBuf>,
+    /// The format marks of the old version beside `target`, with their copies.
+    floors: Option<BTreeMap<PathBuf, (PathBuf, String)>>,
+    /// Takes the present files as they are.
+    aside: PathBuf,
+    lease: Option<std::fs::File>,
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        if let Some(scratch) = &self.staged {
+            let _ = durable::remove_artifact(scratch);
+        }
+    }
+}
+
+impl Exchange {
+    /// Nothing takes the place of the database at `target`.
+    pub(super) fn away(target: PathBuf, aside: PathBuf) -> Self {
+        Self {
+            target,
+            staged: None,
+            floors: None,
+            aside,
+            lease: None,
+        }
+    }
+
+    fn sidecars(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        SIDECARS
+            .iter()
+            .map(|suffix| files::suffix(&self.target, suffix))
+    }
+
+    /// Keep the present files in the folder of the update in `dir`. They stay at
+    /// their place as well.
+    fn keep(&self, dir: &Path) -> Result<(), String> {
+        let mut logs = Vec::new();
+        for path in self.sidecars() {
+            if content::file_info(&path)?.is_some() {
+                let kept = self.kept(dir, path.file_name().expect("log name").as_ref())?;
+                content::copy_checked(&path, &kept)?;
+                logs.push(kept);
+            }
+        }
+        if !logs.is_empty() && settle(&self.target) {
+            for kept in logs {
+                durable::remove_artifact(&kept)?;
+            }
+        }
+        let name = self.target.file_name().expect("store name");
+        self.keep_file(dir, &self.target, name.as_ref())
+    }
+
+    fn kept(&self, dir: &Path, name: &Path) -> Result<PathBuf, String> {
+        let kept = self.aside.join(name);
+        durable::ensure_dir(dir, kept.parent().expect("kept file has a folder"))?;
+        Ok(kept)
+    }
+
+    fn keep_file(&self, dir: &Path, path: &Path, name: &Path) -> Result<(), String> {
+        if content::file_info(path)?.is_none() {
+            return Ok(());
+        }
+        let kept = self.kept(dir, name)?;
+        if std::fs::hard_link(path, &kept).is_err() {
+            content::copy_checked(path, &kept)?;
+        }
+        durable::parent(&kept)
+    }
+
+    /// Put the copy in the place of the database with one rename. An old log must
+    /// never lie beside it, because SQLite would write that into the copy.
+    fn swap(&self) -> Result<(), String> {
+        for sidecar in self.sidecars() {
+            durable::remove(&sidecar)?;
+        }
+        #[cfg(test)]
+        crate::setup::install_journal::may_be_cut_off();
+        if let Some(scratch) = &self.staged {
+            let copy = scratch.join("restore.partial");
+            subc_os::durable_replace(&copy, &self.target)
+                .map_err(|error| error_at(&self.target, error))?;
+            durable::parent(&self.target)?;
+        } else {
+            durable::remove(&self.target)?;
+        }
+        #[cfg(test)]
+        crate::setup::install_journal::may_be_cut_off();
+        Ok(())
+    }
+
+    fn put_floors_back(&self, dir: &Path) -> Result<(), String> {
+        let Some(floors) = &self.floors else {
+            return Ok(());
+        };
+        let tree = files::check_parent(&self.target)?;
+        for name in content::floor_paths(tree)? {
+            let path = tree.join(&name);
+            let digest = content::file_digest(&path)?;
+            if floors.get(&name).map(|(_, sha)| sha) == digest.as_ref() {
+                continue;
+            }
+            self.keep_file(dir, &path, &name)?;
+            if !floors.contains_key(&name) {
+                durable::remove(&path)?;
+            }
+        }
+        for (name, (copy, sha)) in floors {
+            let path = tree.join(name);
+            durable::ensure_dir(tree, path.parent().expect("floor has a folder"))?;
+            let present = Kind::File.snapshot(&path)?;
+            if present.digest.as_ref() != Some(sha) {
+                files::restore_copy(Kind::File, copy, &path, sha, None, &present)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Put databases back that are all ready. The present ones are kept in the folder
+/// of the update in `dir`.
+///
+/// Databases that only the new version has go last: until then, that version
+/// finds them if this is cut off. The format marks follow, because one that is
+/// too high for the data does no harm.
+pub(in crate::window) fn exchange(dir: &Path, mut ready: Vec<Exchange>) -> Result<(), String> {
+    ready.sort_by_key(|store| store.staged.is_none());
+    for (at, store) in ready.iter().enumerate() {
+        if let Err(error) = store.keep(dir) {
+            for store in &ready[..=at] {
+                let _ = durable::remove_artifact(&store.aside);
+            }
+            return Err(error);
+        }
+    }
+    for store in &ready {
+        store.swap()?;
+    }
+    for store in &ready {
+        store.put_floors_back(dir)?;
+    }
+    Ok(())
+}
+
+/// Have SQLite bring the log of a database into its file. Returns whether it
+/// could: a damaged database is kept with its log.
+fn settle(target: &Path) -> bool {
+    use rusqlite::{Connection, OpenFlags};
+    let settled = has_header(target)
+        .map_err(|error| error.to_string())
+        .and_then(|valid| valid.then_some(()).ok_or("not a SQLite database".into()))
+        .and_then(|()| {
+            Connection::open_with_flags(
+                target,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .and_then(|db| {
+                // The first read brings an interrupted write back.
+                db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+                db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, bool>(0)
+                })
+            })
+            .map_err(|error| error.to_string())
+        });
+    match settled {
+        Ok(busy) => !busy,
+        Err(error) => {
+            crate::setup::presentation::log(format!(
+                "{} is kept together with its log: {error}",
+                target.display()
+            ));
+            false
+        }
+    }
+}
+
+fn has_header(path: &Path) -> std::io::Result<bool> {
+    let mut header = [0_u8; 16];
+    subc_os::open_regular_nofollow(path)
+        .map_err(std::io::Error::other)?
+        .read_exact(&mut header)?;
+    Ok(&header == b"SQLite format 3\0")
 }
 
 impl Attempt {

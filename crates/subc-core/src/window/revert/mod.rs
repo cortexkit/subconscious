@@ -11,6 +11,8 @@ mod update;
 mod tests;
 
 pub use report::{Outcome, RevertResult};
+pub(super) use store::exchange;
+pub(crate) use store::Exchange;
 pub(super) use update::nothing_was_put_back;
 
 use std::{
@@ -680,32 +682,45 @@ fn check_restored(
     }
 }
 
-/// Put one database of the update in `dir` back as it was before that update.
-/// Nothing may use it meanwhile. `change` is a copy, or the note that the
-/// database didn't exist, and `number` its one-based place in the update.
-pub(super) fn restore_store(
+/// Get one database of the update in `dir` ready to go back to what it was before
+/// that update. Nothing may use it meanwhile. `change` is a copy, or the note that
+/// the database didn't exist, and `number` its one-based place in the update.
+pub(super) fn ready_store(
     root: &Path,
     dir: &Path,
     snapshot: &Snapshot,
     number: usize,
     change: &super::update::ChangeAction,
-) -> Result<(), String> {
+) -> Result<store::Exchange, String> {
     use super::update::ChangeAction;
+    let kept = dir.join("aside").join(format!("{BACK}{number}"));
+    let mut attempts = (1_u32..).map(|attempt| kept.join(attempt.to_string()));
+    let aside = loop {
+        let folder = attempts.next().expect("attempts have no end");
+        if paths::info(&folder)?.is_none() {
+            break folder;
+        }
+    };
     match change {
         ChangeAction::Snapshot { index, .. } => index
             .checked_sub(1)
             .and_then(|at| store_step(dir, at, &snapshot.steps.get(at)?.step))
             .ok_or_else(|| format!("the update has no database copy {index}"))?
-            .undo(store::integrity_check, |_| Ok(())),
+            .ready(aside),
         ChangeAction::AbsentStore {
             data_folder,
             relative,
             anchor: Some(anchor),
             ..
-        } => update::set_new_store_aside(root, dir, number, data_folder, relative, anchor),
+        } => update::check_absent_store(root, data_folder, relative, anchor)
+            .map(|target| store::Exchange::away(target, aside)),
         _ => Err("this change is no database".into()),
     }
 }
+
+/// The folders in `aside` with this prefix are from an update that went back by
+/// itself, not from an undo.
+const BACK: &str = "back-";
 
 fn store_step<'a>(dir: &'a Path, i: usize, step: &'a journal::Step) -> Option<Store<'a>> {
     match &step.action {

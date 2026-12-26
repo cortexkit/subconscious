@@ -213,7 +213,8 @@ impl CommandRunner for Runner {
                     state.remaining_stop_polls = (!self.never_stop).then_some(1);
                     state.calls.push("stop");
                     if let Some(candidate) = self.fail_placement.take() {
-                        // Also the copy that lies ready beside the program.
+                        // The copy that lies ready beside the program is gone, and
+                        // the download is damaged.
                         let bytes = fs::read(&candidate).unwrap();
                         for stage in fs::read_dir(&self.bin).unwrap() {
                             let ready = stage.unwrap().path().join("next");
@@ -221,7 +222,7 @@ impl CommandRunner for Runner {
                                 fs::remove_file(ready).unwrap();
                             }
                         }
-                        fs::remove_file(candidate).unwrap();
+                        fs::write(candidate, "damaged").unwrap();
                     }
                 }
                 "stop acknowledged".into()
@@ -434,7 +435,7 @@ fn basal_stop_timeout_does_not_place_binaries_and_restores_enabled_state() {
 }
 
 #[test]
-fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
+fn basal_interrupted_cut_places_the_whole_new_pair_then_starts_it() {
     let mut fixture = Fixture::new(true, false, false);
     let [module, worker] = targets();
     for target in [worker, module] {
@@ -455,7 +456,6 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
     drop(fixture.backend);
     let _lock =
         InstallLock::acquire_within(&manifest, "basal test recovery", install_lock::WAIT).unwrap();
-    fixture.runner.expect_new_on_start = false;
     crate::setup::install_journal::system::recover_with_module_control(
         &manifest,
         &ck,
@@ -466,7 +466,7 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
         None,
     )
     .unwrap();
-    fixture.runner.assert_pair(false);
+    fixture.runner.assert_pair(true);
     assert_eq!(
         fixture.runner.process.lock().unwrap().calls,
         ["stop", "wait", "stopped", "start"]

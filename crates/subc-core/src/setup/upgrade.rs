@@ -1355,8 +1355,8 @@ struct RollbackRule {
     final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
-    /// Modules for which the open transaction says already what recovery does
-    /// with their data.
+    /// Modules for which the open transaction says already that recovery finishes
+    /// their update.
     decided: BTreeSet<&'static str>,
     /// The new version stays although it doesn't work, because the old one
     /// can't use the data any more.
@@ -1642,6 +1642,12 @@ impl SystemUpgradeBackend {
         self.rollback.data_keeps_new
     }
 
+    /// The next update finds out how the hand-over of the service ended.
+    #[doc(hidden)]
+    pub fn is_left_open(&self) -> bool {
+        self.in_place.unknown()
+    }
+
     /// Modules of the open transaction whose new version may have updated their
     /// databases, and what is known about those.
     fn updated_data(&self) -> Vec<(&'static str, super::upgrade_backup::DataChange)> {
@@ -1669,15 +1675,12 @@ impl SystemUpgradeBackend {
         }
     }
 
-    /// Everything that belongs to the new version is in its place now. If that
-    /// version stays whatever happens, also after a cut-off, keep all of it.
+    /// Everything that belongs to the new version is in its place now. After a
+    /// cut-off, keep all of it.
     fn note_complete_placement(&mut self, target: UpgradeTarget) -> Result<(), String> {
-        use super::upgrade_backup::DataChange;
         match target.component.module_id() {
-            Some(module) if self.data_change(module) == DataChange::Unknown => {
-                self.inventory.keep_new_version()
-            }
-            _ => Ok(()),
+            Some(_) => self.inventory.keep_new_version(Vec::new()),
+            None => Ok(()),
         }
     }
 
@@ -2267,15 +2270,13 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         })
     }
     fn leave_unconfirmed(&mut self, _target: UpgradeTarget) -> Result<(), String> {
-        use super::upgrade_backup::DataChange;
-        // Recovery, at the start of the next upgrade, tries the new version once
-        // more. If that still doesn't work, the old one may come back only
-        // together with its data, which was noted before the first placement.
-        let keep_new = self
-            .updated_data()
-            .iter()
-            .any(|(_, change)| *change == DataChange::Unknown);
-        self.inventory.leave_transaction_unconfirmed(keep_new)
+        if self.is_left_open() {
+            // The service may still take over. Only the next command can see that.
+            return self.inventory.leave_transaction_unconfirmed();
+        }
+        // The new version stays although it doesn't work. A later command could
+        // not decide anything else, so nothing is left open.
+        self.close_upgrade_journal(true)
     }
 
     fn finish_verified(&mut self, target: UpgradeTarget) -> Result<(), String> {

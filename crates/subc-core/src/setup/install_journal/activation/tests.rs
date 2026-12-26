@@ -770,6 +770,7 @@ fn a_stop_for_an_update_is_claimed_before_it_and_only_kept_if_it_is_the_updates(
         let result = stop_for_update(
             &mut service,
             "aft",
+            "old",
             std::time::Duration::from_secs(60),
             |claim| {
                 claims.push((claim, asked.get()));

@@ -117,23 +117,6 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             && self.step_control(step).module_is_off(module)
     }
 
-    fn put_data_back(&mut self, module: &str, activation: Option<&Step>) -> Result<bool, String> {
-        if self.lifecycle.person_stopped() {
-            // The whole service is off, and every module ended with it.
-            activation::restore_data(module)?;
-            return Ok(false);
-        }
-        let program = self.paths.daemon.clone();
-        activation::put_data_back(module, activation, &mut self.control(&program, None))
-    }
-
-    fn new_may_have_run(&mut self, step: &Step) -> Result<bool, String> {
-        if self.lifecycle.person_stopped() {
-            return Ok(false);
-        }
-        activation::new_may_have_run(step, &mut self.step_control(step))
-    }
-
     fn start_if_draining(&mut self, step: &Step) {
         if !self.lifecycle.person_stopped() {
             activation::start_if_draining(step, &mut self.step_control(step));

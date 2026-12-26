@@ -807,26 +807,56 @@ impl Recording {
         self.save()
     }
 
-    /// Put the databases of `module` back. The module must be stopped, and its old
-    /// program must not have started yet. What an earlier try has put back stays.
-    pub(crate) fn restore_data(&mut self, module: &str) -> Result<(), String> {
-        for at in (0..self.metadata.changes.len()).rev() {
-            let change = &self.metadata.changes[at];
-            if !is_store_of(&change.action, module) || change.state != ChangeState::Done {
-                continue;
+    /// Get every database of `module` ready to go back, and check the copies. The
+    /// module must be stopped. Nothing is changed so far.
+    pub(crate) fn ready_data(&self, module: &str) -> Result<Vec<super::revert::Exchange>, String> {
+        self.metadata
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| {
+                is_store_of(&change.action, module) && change.state == ChangeState::Done
+            })
+            .map(|(at, change)| {
+                super::revert::ready_store(
+                    &self.root,
+                    self.locked.directory(),
+                    self.locked.snapshot(),
+                    at + 1,
+                    &change.action,
+                )
+            })
+            .collect()
+    }
+
+    /// Put the databases of `module` back that [`Self::ready_data`] got ready. Its
+    /// old program must not have started yet.
+    pub(crate) fn exchange_data(
+        &mut self,
+        module: &str,
+        ready: Vec<super::revert::Exchange>,
+    ) -> Result<(), String> {
+        super::revert::exchange(self.locked.directory(), ready)?;
+        for change in &mut self.metadata.changes {
+            if is_store_of(&change.action, module) && change.state == ChangeState::Done {
+                // The update has changed nothing about this database any more.
+                change.state = ChangeState::Undone;
             }
-            super::revert::restore_store(
-                &self.root,
-                self.locked.directory(),
-                self.locked.snapshot(),
-                at + 1,
-                &change.action,
-            )?;
-            // The update has changed nothing about this database any more.
-            self.metadata.changes[at].state = ChangeState::Undone;
-            self.save()?;
         }
-        Ok(())
+        self.save()
+    }
+
+    /// The ownership rows of `transaction` that were noted so far don't count. A
+    /// new list of them follows.
+    pub(crate) fn forget_inventory(&mut self, transaction: &str) {
+        for item in &mut self.metadata.changes {
+            if item.transaction.as_deref() == Some(transaction)
+                && matches!(item.action, ChangeAction::Inventory { .. })
+            {
+                item.state = ChangeState::Undone;
+                item.transaction = None;
+            }
+        }
     }
 
     pub(crate) fn has_armed_store(&self, module: &str) -> Result<bool, String> {

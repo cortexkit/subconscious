@@ -58,7 +58,13 @@ impl Kind {
         }
     }
 
-    fn copy(self, source: &Path, dest: &Path, sha: &str, mode: Option<u32>) -> Result<(), String> {
+    pub(super) fn copy(
+        self,
+        source: &Path,
+        dest: &Path,
+        sha: &str,
+        mode: Option<u32>,
+    ) -> Result<(), String> {
         let actual = match self {
             Self::File => content::copy_checked(source, dest)?,
             Self::Bundle => content::bundle_copy_checked(source, dest)?,

@@ -225,10 +225,12 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
 ///
 /// `claim` writes down whether the update is what stops the module, always before
 /// that can be true: whoever finds the update cut off then knows whether to start
-/// the module again. Returns whether the update has stopped it.
+/// the module again. Returns whether the update has stopped it. `keeps` is the
+/// version that the module has if it doesn't end: "old" or "new".
 pub(in crate::setup) fn stop_for_update(
     control: &mut impl Control,
     module: &str,
+    keeps: &str,
     completion: std::time::Duration,
     mut claim: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<bool, String> {
@@ -270,7 +272,7 @@ pub(in crate::setup) fn stop_for_update(
         follow_drain(&mut wait, Some(module), control);
         if wait.expired(std::time::Instant::now()) {
             return Err(format!(
-                "{} didn't end in time, so it keeps its old version. Start the update again later.",
+                "{} didn't end in time, so it keeps its {keeps} version. Start the update again later.",
                 crate::setup::Component::module_display_name(module).unwrap_or(module)
             ));
         }
@@ -310,8 +312,9 @@ pub(in crate::setup) fn new_may_have_run(
 
 pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result<(), String> {
     let (module, _, _) = facts(step);
-    if !control.daemon_live()? {
-        return Err(daemon_needed(step, "daemon is not running"));
+    // A service that starts later starts its modules by itself.
+    if !control.daemon_live()? || verify(step, control)? {
+        return Ok(());
     }
     // The command that placed it may have stopped it before that.
     let stopped = module.is_some_and(|module| is_switched_off(control, module));
@@ -323,7 +326,7 @@ pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result
     .and_then(|()| wait_verified(step, control));
     if let Err(error) = works {
         crate::setup::presentation::log(format!(
-            "the new version stays, because its data was updated: {error}"
+            "the new version stays although it didn't start: {error}"
         ));
     }
     Ok(())
@@ -692,74 +695,6 @@ pub(super) fn start_if_draining(step: &Step, control: &mut impl Control) {
             crate::setup::presentation::log(format!("{module} may stay stopped: {error}"));
         }
     }
-}
-
-/// Put the databases of `module` back to what its old version left. Its files are
-/// the old ones again, and it must not run before this is done, whether or not it
-/// starts afterwards. Returns whether it ran and had to be stopped.
-pub(super) fn put_data_back(
-    module: &str,
-    activation: Option<&Step>,
-    control: &mut impl Control,
-) -> Result<bool, String> {
-    let needs_service = |error: String| {
-        format!("refusal: {module}: {error}; start the service, then rerun the installer command")
-    };
-    if !control.module_supervised(module).map_err(needs_service)? {
-        // The service runs no such module, so there is no process to ask about.
-        restore_data(module)?;
-        return Ok(false);
-    }
-    let before = activation.and_then(|step| facts(step).1);
-    if before.is_some()
-        && control
-            .same_process(Some(module), before)
-            .map_err(needs_service)?
-    {
-        // The old process never ended, so the new version never ran. It goes on
-        // with its data, which has more in it than the copy.
-        return Ok(false);
-    }
-    let ran = !control
-        .same_process(Some(module), None)
-        .map_err(needs_service)?;
-    if ran {
-        // A restart that was asked for earlier can start it late, and so can a
-        // person.
-        control.stop(Some(module))?;
-        let mut wait = restart_wait();
-        while !control
-            .same_process(Some(module), None)
-            .is_ok_and(|ended| ended)
-        {
-            follow_drain(&mut wait, Some(module), control);
-            if wait.expired(std::time::Instant::now()) {
-                return Err(format!(
-                    "refusal: {module} did not stop, and its data has to go back first; stop it with `{}`, then rerun the installer command",
-                    control.stop_instruction(Some(module))
-                ));
-            }
-            std::thread::sleep(LOOK_AGAIN);
-        }
-    }
-    restore_data(module)?;
-    Ok(ran)
-}
-
-/// The copies belong to the update's own record. Without it, saying that the data
-/// is back would be wrong.
-pub(super) fn restore_data(module: &str) -> Result<(), String> {
-    let mut recorded = false;
-    crate::window::upgrade_recording::record(|recording| {
-        recorded = true;
-        recording.restore_data(module)
-    })?;
-    if !recorded {
-        return Err(format!(
-            "refusal: the data of {module} has to go back to its old version first, but the record of the update that has the copy isn't open; run ck upgrade"
-        ));
-    }
-    Ok(())
 }
 
 fn daemon_needed(step: &Step, reason: &str) -> String {

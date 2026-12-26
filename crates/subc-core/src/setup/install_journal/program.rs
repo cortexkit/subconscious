@@ -279,7 +279,10 @@ pub(super) fn restore(id: &str, step: &Step) -> Result<(), String> {
 
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
     subc_os::durable_replace(from, to).map_err(|error| message(to, error))?;
-    sync_parent(from)
+    sync_parent(from)?;
+    #[cfg(test)]
+    super::may_be_cut_off();
+    Ok(())
 }
 
 fn expect(path: &Path, expected: &Option<String>) -> Result<(), String> {

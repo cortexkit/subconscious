@@ -1058,7 +1058,10 @@ fn replace(
         || subc_os::durable_replace(source, target),
         || recheck_digest(target, public_target),
     )?;
-    sync_parent(source).map_err(BootstrapError::local)
+    sync_parent(source).map_err(BootstrapError::local)?;
+    #[cfg(test)]
+    super::may_be_cut_off();
+    Ok(())
 }
 
 fn file_op<T, E: std::error::Error + 'static>(

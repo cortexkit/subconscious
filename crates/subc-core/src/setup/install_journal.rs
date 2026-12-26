@@ -154,9 +154,6 @@ struct Seal {
 struct UndoPlan {
     /// The person has these switched off, so they don't start.
     left_stopped: BTreeSet<String>,
-    /// The new program of these may have updated their databases. The databases go
-    /// back as well, whether or not the module starts after that.
-    data_back: BTreeSet<String>,
 }
 
 /// The ownership record as it is once the new files stay.
@@ -196,13 +193,18 @@ enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reported_build: Option<Build>,
     },
-    /// The previous files must not come back, because a program among the new
-    /// ones may have updated its data and nothing has a copy of it.
+    /// Recovery finishes this update. The service starts a new program from its
+    /// place, so nobody knows afterwards what it has done with the data.
+    ///
+    /// In an undo that hasn't put the main program back yet, this ends the undo.
     KeepNew {
         /// Recovery seals the journal with this. An older `ck` wrote the seal in
         /// a second step, so it can be missing if that command was cut off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         manifest: Option<NextManifest>,
+        /// The steps that place the main program of the module.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        program: Vec<usize>,
     },
     /// Whether `module` is stopped because this command asked for it, or is about
     /// to be. Otherwise a module that is off was switched off by the person.
@@ -210,18 +212,8 @@ enum Record {
         module: String,
         by_update: bool,
     },
-    /// An undo also has to put the databases of `module` back, as soon as one of
-    /// the steps in `program`, which place its new program, may have acted.
-    DataBack {
-        module: String,
-        program: Vec<usize>,
-    },
     UndoPlan {
         plan: UndoPlan,
-    },
-    /// The databases of `module` are as the old program left them.
-    DataIsBack {
-        module: String,
     },
     Undo {
         phase: Undo,
@@ -293,8 +285,9 @@ struct State {
     /// exactly those.
     kept_steps: Option<usize>,
     next_manifest: Option<NextManifest>,
+    /// The steps that place the main program of the module.
+    program: Vec<usize>,
     update_stops: BTreeMap<String, bool>,
-    data_back: BTreeMap<String, Vec<usize>>,
     undo_plan: Option<UndoPlan>,
     undo: Option<Undo>,
     undo_done: Vec<bool>,
@@ -314,8 +307,8 @@ impl Default for State {
             untrusted_seal: false,
             kept_steps: None,
             next_manifest: None,
+            program: Vec::new(),
             update_stops: BTreeMap::new(),
-            data_back: BTreeMap::new(),
             undo_plan: None,
             undo: None,
             undo_done: Vec::new(),
@@ -401,27 +394,38 @@ impl State {
                     .ok_or("done mark for unknown step")?;
                 *done = true;
             }
-            Record::KeepNew { manifest } if self.undo.is_none() => {
+            Record::KeepNew { manifest, program } if self.undo.is_none() => {
                 self.kept_steps = Some(self.steps.len());
                 self.next_manifest = manifest.or(self.next_manifest.take());
+                if !program.is_empty() {
+                    self.program = program;
+                }
+            }
+            Record::KeepNew { .. }
+                if self.kept_steps.is_some() && self.undo != Some(Undo::Reactivate) =>
+            {
+                self.undo = None;
+                self.undo_done.clear();
+                // The undo may have put a file back already.
+                self.done.fill(false);
+                // It has stopped every module that it would have started again.
+                let plan = self.undo_plan.take().unwrap_or_default();
+                for step in &self.steps {
+                    if let Action::Activation {
+                        module: Some(module),
+                        ..
+                    } = &step.action
+                    {
+                        self.update_stops
+                            .insert(module.clone(), !plan.left_stopped.contains(module));
+                    }
+                }
             }
             Record::UpdateStop { module, by_update } if self.undo.is_none() => {
                 self.update_stops.insert(module, by_update);
             }
-            Record::DataBack { module, program } if self.undo.is_none() => {
-                self.data_back.insert(module, program);
-            }
             Record::UndoPlan { plan } if self.undo.is_none() => {
                 self.undo_plan = Some(plan);
-            }
-            Record::DataIsBack { module } if self.undo.is_some() => {
-                let outstanding = self
-                    .undo_plan
-                    .as_mut()
-                    .is_some_and(|plan| plan.data_back.remove(&module));
-                if !outstanding {
-                    return Err("mark for databases that need no restoring".into());
-                }
             }
             Record::Undo { phase } if next_undo(self.undo) == Some(phase) => {
                 if self.undo.is_some() && self.undo_done.contains(&false) {
@@ -444,13 +448,7 @@ impl State {
             }
             Record::Close {
                 outcome: Outcome::Undone,
-            } if self.undo == Some(Undo::Reactivate)
-                && !self.undo_done.contains(&false)
-                && self
-                    .undo_plan
-                    .as_ref()
-                    .is_none_or(|plan| plan.data_back.is_empty()) =>
-            {
+            } if self.undo == Some(Undo::Reactivate) && !self.undo_done.contains(&false) => {
                 self.outcome = Some(Outcome::Undone);
             }
             _ => return Err("unexpected record for the transaction state".into()),
@@ -875,13 +873,23 @@ impl Journal {
         if let Some(outcome) = self.state.outcome {
             return self.discard(backend, outcome).map_err(String::from);
         }
-        let forward =
-            !force_undo && self.state.kind != JournalKind::Removal && self.state.undo.is_none();
-        if forward && self.state.kept_steps.is_some() {
-            // The command ended after the new program may have run for the first
-            // time and before it knew whether that works.
+        let install = !force_undo && self.state.kind != JournalKind::Removal;
+        let forward = install && self.state.undo.is_none();
+        // Nobody knows what happened since the command ended. A new program that is
+        // at its place may have worked for days. An old one that is back found the
+        // data that it knows.
+        if install
+            && self.state.kept_steps.is_some()
+            && (forward || self.new_program_is_there(backend)?)
+        {
             if let Some(why) = self.why_new_cannot_stay(backend)? {
                 return Err(self.stays_unfinished(&why));
+            }
+            if !forward {
+                self.append(Record::KeepNew {
+                    manifest: None,
+                    program: Vec::new(),
+                })?;
             }
             self.finish_new(backend)?;
             return self.commit(backend);
@@ -891,18 +899,10 @@ impl Journal {
         if forward && self.state.end == End::Sealed && self.finish_forward(backend)? {
             return self.commit(backend);
         }
-        if self.state.kept_steps.is_some()
-            && self.state.undo != Some(Undo::Reactivate)
-            && self.new_may_have_run(backend)?
-        {
-            return Err(self.stays_unfinished(
-                "its new version may have run while its old one was being put back",
-            ));
-        }
         // Plan before quiescing: a module stopped by this recovery must not be
         // mistaken for one that was already switched off, also not by a later
         // command that goes on with this undo.
-        let mut left_stopped = match (&self.state.undo, &self.state.undo_plan) {
+        let left_stopped = match (&self.state.undo, &self.state.undo_plan) {
             (Some(_), Some(plan)) => plan.left_stopped.clone(),
             (Some(_), None) => self.modules_left_stopped(backend),
             (None, _) => self.plan_undo(backend)?,
@@ -921,11 +921,6 @@ impl Journal {
                     crash_hook("journal-after-first-undo");
                 }
             }
-            if current == Undo::Reactivate {
-                for module in self.put_data_back(backend)? {
-                    left_stopped.remove(&module);
-                }
-            }
             let mut indices = (0..self.state.steps.len()).collect::<Vec<_>>();
             if current == Undo::Reactivate {
                 // Restore registration before restarting the daemon, then
@@ -937,11 +932,14 @@ impl Journal {
                 });
             } else {
                 indices.reverse();
-                if current == Undo::Quiesce {
-                    indices.sort_by_key(|&index| {
+                indices.sort_by_key(|&index| match current {
+                    Undo::Quiesce => {
                         !matches!(self.state.steps[index].action, Action::Activation { .. })
-                    });
-                }
+                    }
+                    // As long as the new main program is at its place, everything
+                    // else of the new version is, too.
+                    _ => !self.state.program.contains(&index),
+                });
             }
             for index in indices {
                 if self.state.undo_done[index] {
@@ -987,22 +985,6 @@ impl Journal {
     /// Decide what this undo has to respect, and write it down.
     fn plan_undo(&mut self, backend: &mut impl Recovery) -> Result<BTreeSet<String>, String> {
         let left_stopped = self.modules_left_stopped(backend);
-        // While its new program isn't there, a module can't have updated its
-        // data. The old program may have run again and saved more than the copy
-        // has, so that copy must not go back.
-        let data_back: BTreeSet<_> = self
-            .state
-            .data_back
-            .iter()
-            .filter(|(_, program)| {
-                program.is_empty()
-                    || program.iter().any(|&index| {
-                        self.state.done[index]
-                            || backend.is_applied(&self.state.steps[index]).unwrap_or(true)
-                    })
-            })
-            .map(|(module, _)| module.clone())
-            .collect();
         let has_modules = self.state.steps.iter().any(|step| {
             matches!(
                 step.action,
@@ -1014,11 +996,10 @@ impl Journal {
         });
         // An older `ck` can't read this record, so a journal without modules,
         // such as the one that replaces `ck` itself, does without it.
-        if has_modules || !data_back.is_empty() {
+        if has_modules {
             self.append(Record::UndoPlan {
                 plan: UndoPlan {
                     left_stopped: left_stopped.clone(),
-                    data_back,
                 },
             })?;
         }
@@ -1050,31 +1031,6 @@ impl Journal {
     fn is_stopped_by_update(&self, step: &Step) -> bool {
         matches!(&step.action, Action::Activation { module: Some(module), .. }
             if self.stopped_by_update(module))
-    }
-
-    /// Put back every database that the undo owes to its old program. Nothing
-    /// starts before this is complete. Returns the modules that somebody had
-    /// started meanwhile and that had to be stopped for it.
-    fn put_data_back(&mut self, backend: &mut impl Recovery) -> Result<Vec<String>, String> {
-        let owed = self
-            .state
-            .undo_plan
-            .as_ref()
-            .map(|plan| plan.data_back.clone())
-            .unwrap_or_default();
-        let mut stopped = Vec::new();
-        for module in owed {
-            let activation = self.state.steps.iter().find(|step| {
-                matches!(&step.action, Action::Activation { module: Some(id), .. } if *id == module)
-            });
-            if backend.put_data_back(&module, activation)? {
-                stopped.push(module.clone());
-            }
-            #[cfg(feature = "test-support")]
-            crash_hook("journal-data-put-back");
-            self.append(Record::DataIsBack { module })?;
-        }
-        Ok(stopped)
     }
 
     /// The step at `index`, unless a later one has the same target: only the last
@@ -1145,7 +1101,8 @@ impl Journal {
             {
                 continue;
             }
-            if self.state.done[index] || !backend.can_replay(self.id(), step)? {
+            let was_there = self.state.done[index] && self.state.undo.is_none();
+            if was_there || !backend.can_replay(self.id(), step)? {
                 return Ok(Some(format!(
                     "{} has changed since it was installed",
                     step.target.display()
@@ -1210,6 +1167,7 @@ impl Journal {
                 .next_manifest
                 .take()
                 .ok_or("internal: no ownership record for the new files")?;
+            super::inventory::record_next(self.id(), &next.path, &next.contents)?;
             files::prepare(
                 self,
                 &next.path,
@@ -1231,7 +1189,6 @@ impl Journal {
             if self.state.steps[index + 1..self.kept().end.max(index + 1)]
                 .iter()
                 .any(|later| step.same_target(later))
-                || backend.is_applied_with_mark(step, self.state.done[index])?
             {
                 continue;
             }
@@ -1241,33 +1198,39 @@ impl Journal {
                 }
                 continue;
             }
+            if backend.is_applied_with_mark(step, self.state.done[index])? {
+                continue;
+            }
             backend.replay(self.id(), step)?;
             self.done(index)?;
         }
         Ok(())
     }
 
-    /// Whether a new program that is still in its place may have run.
-    fn new_may_have_run(&self, backend: &mut impl Recovery) -> Result<bool, String> {
-        let mut in_place = false;
-        for step in &self.state.steps {
-            in_place |= step.action.file().is_some()
-                && !matches!(step.action, Action::Inventory { .. })
-                && backend.is_applied(step)?;
+    /// Whether the new main program is at its place, so that it may have used the
+    /// data. That program is what an undo puts back first.
+    pub(super) fn new_program_is_there(&self, backend: &mut impl Recovery) -> Result<bool, String> {
+        if self.state.undo == Some(Undo::Reactivate) {
+            return Ok(false);
         }
-        for step in self.state.steps.iter().filter(|_| in_place) {
-            if matches!(
-                &step.action,
-                Action::Activation {
-                    module: Some(_),
-                    ..
-                }
-            ) && backend.new_may_have_run(step)?
+        let steps = || self.state.program.iter().map(|&at| &self.state.steps[at]);
+        // A program in an app has a step for the app, too. The program's own step
+        // says which app is used.
+        let program = steps()
+            .find(|step| matches!(step.action, Action::Program(_)))
+            .or_else(|| steps().next());
+        match program {
+            // The same program may be placed once more.
+            Some(step)
+                if step
+                    .action
+                    .file()
+                    .is_some_and(|file| file.before != file.after) =>
             {
-                return Ok(true);
+                backend.is_applied(step)
             }
+            _ => Ok(false),
         }
-        Ok(false)
     }
 
     pub(super) fn stopped_by_update(&self, module: &str) -> bool {
@@ -1282,15 +1245,6 @@ impl Journal {
         self.append(Record::UpdateStop {
             module: module.into(),
             by_update,
-        })
-    }
-
-    /// From now on, undoing this transaction also puts the databases of `module`
-    /// back. `program` are the steps that place its new program.
-    pub(super) fn owe_data(&mut self, module: &str, program: Vec<usize>) -> Result<(), String> {
-        self.append(Record::DataBack {
-            module: module.into(),
-            program,
         })
     }
 
@@ -1479,6 +1433,8 @@ impl Journal {
             return Err(journal_io_error(&self.path, &error));
         }
         self.state = next;
+        #[cfg(test)]
+        may_be_cut_off();
         Ok(())
     }
 
@@ -1498,19 +1454,6 @@ pub(super) trait Recovery {
     /// about every stop by the command that wrote it.
     fn module_is_switched_off(&mut self, _step: &Step, _known: bool) -> bool {
         false
-    }
-    /// Put the databases of `module` back, while it is stopped. `activation` is
-    /// the step that describes its process, if it had one. Returns whether the
-    /// module ran and had to be stopped.
-    fn put_data_back(&mut self, module: &str, _activation: Option<&Step>) -> Result<bool, String> {
-        Err(format!(
-            "refusal: the data of {module} has to go back to its old version first; run ck upgrade"
-        ))
-    }
-    /// Whether the new program of an activation may have run, with its files in
-    /// their place.
-    fn new_may_have_run(&mut self, _step: &Step) -> Result<bool, String> {
-        Ok(false)
     }
     /// A module that this update had told to end may still be finishing its work.
     /// Have it started again after that.
@@ -1701,6 +1644,24 @@ fn sync_parent_bootstrap(path: &Path) -> Result<(), BootstrapError> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The number of changes on the disk after which this thread's command ends.
+    pub(crate) static CUT_OFF_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A test ends a command here as if the computer had lost its power.
+#[cfg(test)]
+pub(crate) fn may_be_cut_off() {
+    if let Some(left) = CUT_OFF_AFTER.get() {
+        CUT_OFF_AFTER.set(left.checked_sub(1));
+        if left == 0 {
+            // Without the message of a panic.
+            std::panic::resume_unwind(Box::new("cut off"));
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]

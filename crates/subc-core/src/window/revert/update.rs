@@ -784,24 +784,6 @@ impl Sidecar {
     }
 }
 
-/// Take a database out of the way that wasn't there when the update in `dir`
-/// looked for it. `change` is the one-based change with that note.
-pub(super) fn set_new_store_aside(
-    root: &Path,
-    dir: &Path,
-    change: usize,
-    data_folder: &Path,
-    relative: &str,
-    anchor: &StoreAnchor,
-) -> Result<(), String> {
-    Sidecar::AbsentStore(
-        data_folder.into(),
-        relative.into(),
-        Box::new(anchor.clone()),
-    )
-    .apply(root, dir, change)
-}
-
 /// The folder of the update that takes a database which was missing in its
 /// backup. The old version may have made it after the backup was taken, so what
 /// is in it can be the person's only copy, and an undo never deletes it.
@@ -852,6 +834,17 @@ fn absent_store_paths(
             Ok(path)
         })
         .collect()
+}
+
+/// The place of a database that was missing when the update looked for it.
+pub(super) fn check_absent_store(
+    root: &Path,
+    folder: &Path,
+    relative: &str,
+    anchor: &StoreAnchor,
+) -> Result<PathBuf, String> {
+    absent_store_paths(root, folder, relative, anchor)?;
+    Ok(anchor.target.clone())
 }
 
 #[cfg(unix)]
@@ -908,8 +901,16 @@ pub(in crate::window) fn nothing_was_put_back(dir: &Path, snapshot: &Snapshot) -
 
 fn look_for_exchanged(dir: &Path, snapshot: &Snapshot) -> Result<bool, String> {
     // An undo moves an app or a database here before it puts the older one back.
-    if paths::info(&dir.join("aside"))?.is_some() {
-        return Ok(false);
+    let aside = dir.join("aside");
+    if paths::plain_dir(&aside)? {
+        let entries = super::journal::entries(&aside)?;
+        let from_the_update = |path: &PathBuf| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(super::BACK))
+        };
+        if entries.is_empty() || !entries.iter().all(from_the_update) {
+            return Ok(false);
+        }
     }
     let metadata = UpdateMetadata::read(dir)?.filter(|metadata| !metadata.changes.is_empty());
     if metadata

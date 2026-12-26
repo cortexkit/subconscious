@@ -239,9 +239,8 @@ Repository and dependencies.
   non-unix host (Windows), where the A1 rows assert nothing. No row is restricted to
   Linux. The argv read is the portable `ps -ww -o args= -p <pid>`.
 - `ck-bus` dev-depends on `subc-daemon` with `features = ["test-support"]` as a
-  workspace path dep resolving to subc-daemon >= 0.20.5. The floor is checked against
-  the workspace source, not a wire op: `ServerDescribe` carries `protocol_ver`,
-  `build_git_sha` and `build_lock_digest` but no crate version. Every such test calls
+  workspace path dep. The version requirement in `crates/ck-bus/Cargo.toml` is the floor
+  for these tests: Cargo refuses an older daemon. Every such test calls
   `BootstrapConfig::with_capture_logs_dir` and `with_terminal_journal_path` with
   fixture-tree paths. The capture directory carries stdout and stderr only, so no arm
   reads argv from it. Wire types come from `subc-protocol`, `subc-transport` and
@@ -1358,7 +1357,7 @@ records it.
 | Row | Consumes | served-by | Gates named | State |
 | --- | --- | --- | --- | --- |
 | Module declaration and registration | daemon config parse; nonce echo; `supervisor.list`, `catalog.list`, `supervisor.provenance` | none | none row-specific | green (slice 0) |
-| A1 supervised server lifecycle | acceptance daemon >= 0.20.5; real `nats-server` under `protocol: "none"`; stand-in child | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
+| A1 supervised server lifecycle | acceptance daemon from the workspace; real `nats-server` under `protocol: "none"`; stand-in child | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
 | A1 argv non-injection | the same spawn; provenance pid; `ps -ww -o args= -p <pid>`; effective `connection_file_path` | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
 | Grant generation | naming crate generator; vendored foundation and golden | none | none row-specific | gates now |
 | Signer wire shape | `credential.sign`, `credential.public_key` shapes cited at claustrum `57a501b`; golden request/reply pair | harness-signer; claustrum-binary for the real-binary half | `claustrum-binary-absent` (C, real-binary half only) | harness half gates now |
@@ -1407,7 +1406,8 @@ Row contents.
 - A1 supervised server lifecycle, unix (kept). The declared `nats-server` is launched
   directly under `protocol: "none"`, with no wrapper and no stand-in for the primary
   arm.
-  - Precondition: the recorded subc-daemon version is >= 0.20.5.
+  - Precondition: none on the version. ck-bus's manifest names the daemon it needs; the first
+    run used 0.20.5 (`crates/ck-bus/tests/fixtures/FIRE-TIME-RECORD.md`).
   - Terminal records come from the fixture journal, cross-read against
     `supervisor.terminals`. "Inside the budget" means the record's completion timestamp
     minus the instant captured just before teardown, against `drain_timeout_ms` from

@@ -18,7 +18,6 @@ use std::{
 async fn a1_argv_non_injection() {
     let _gate = harness::acceptance_gate().await;
     harness::install_tracing();
-    support::version_floor();
     let args = support::declared_args(support::SERVER);
     let operator = data_home::operator_module_dir();
     let before = data_home::fingerprint(operator.as_deref());

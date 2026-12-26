@@ -16,25 +16,6 @@ use crate::harness::{control, daemon::AcceptanceRun};
 
 pub const SERVER: &str = "nats-server";
 
-pub fn version_floor() {
-    let version = include_str!("../../../subc-daemon/Cargo.toml")
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("version = \"")
-                .and_then(|v| v.strip_suffix('"'))
-        })
-        .expect("fire-time subc-daemon package version must exist");
-    let parts: Vec<u64> = version
-        .split('.')
-        .map(|p| p.parse().expect("numeric daemon version"))
-        .collect();
-    assert!(
-        parts.as_slice() >= [0, 20, 5].as_slice(),
-        "subc-daemon {version} is below 0.20.5"
-    );
-    eprintln!("fire-time crates/subc-daemon/Cargo.toml version={version}; slice-0 FIRE-TIME-RECORD.md records TerminalEntry.at_ms/exit_code/exit_signal and SupervisorModuleProvenance.daemon_observed.pid");
-}
-
 pub fn declared_args(id: &str) -> Vec<String> {
     let value = crate::harness::config::template_value();
     let args = value["modules"][id]["args"]

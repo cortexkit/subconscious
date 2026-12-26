@@ -228,6 +228,7 @@ case_terminal_restore_store() {
   local output
   printf 'old store\n' >"$CASE_DIR/store.db"
   printf 'restored store\n' >"$STAGING/demo.store.db.rollback-$STAMP"
+  (cd "$STAGING" && shasum -a 256 "demo.store.db.rollback-$STAMP" >"demo.store.db.rollback-$STAMP.sha256")
   output=$(invoke empty rollback --restore-store "$CASE_DIR/store.db" --place) || fail "rollback failed: $output"
   assert_placed "$STAGING/ck-demo.rollback-$STAMP"
   assert cmp -s "$CASE_DIR/store.db" "$STAGING/demo.store.db.rollback-$STAMP"

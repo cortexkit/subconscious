@@ -846,7 +846,7 @@ print(pid)
 
 rollback_mode() {
   local rollback_source rollback_program live_program rollback_file rollback_sidecar rollback_digest sidecar_digest current_backup backup_tmp
-  local current_digest backup_digest store_snapshot store_saved_dir suffix restore_suffix source_path saved_path
+  local current_digest backup_digest store_snapshot store_digest store_saved_dir suffix restore_suffix source_path saved_path
   local integrity_output integrity_status placed_digest placed_version restart_out restart_verb
   rollback_file="$STAGING/$(basename "$DEST").rollback-$ROLLBACK"
   rollback_sidecar="$rollback_file.sha256"
@@ -876,6 +876,12 @@ rollback_mode() {
   if [ -n "$RESTORE_STORE" ]; then
     store_snapshot="$STAGING/$MODULE.store.db.rollback-$ROLLBACK"
     [ -f "$store_snapshot" ] || refuse "store rollback snapshot not found: $store_snapshot"
+    # integrity_check after the copy finds a broken database, not another whole one.
+    [ -f "$store_snapshot.sha256" ] \
+      || refuse "store rollback snapshot has no checksum file, so it can't be shown to be the copy that was taken: $store_snapshot. If you know that it is, write the file and run the rollback again: (cd '$STAGING' && shasum -a 256 '${store_snapshot##*/}' > '${store_snapshot##*/}.sha256')"
+    store_digest=$(shasum -a 256 "$store_snapshot" | awk '{print $1}')
+    [ -n "$store_digest" ] && [ "$store_digest" = "$(awk 'NR==1{print $1}' "$store_snapshot.sha256")" ] \
+      || refuse "store rollback snapshot was changed since it was taken, its checksum differs: $store_snapshot; nothing was stopped or placed"
   else
     say "store: untouched (--restore-store not given)"
   fi

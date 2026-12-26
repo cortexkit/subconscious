@@ -3,6 +3,7 @@
 ## Unreleased
 
 - When a module takes a question back, it can go away instead of staying on the screen. Register the handler with the new `on_request_cancellable`, whose token is cancelled when the module takes its question back or the route ends. For handlers registered as before, only the late answer is dropped.
+- A module with large requests needs less memory: a request's body is kept a second time only if it is binary.
 
 ## 0.52.33
 

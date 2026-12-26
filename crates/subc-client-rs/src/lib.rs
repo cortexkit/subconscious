@@ -2800,6 +2800,7 @@ pub struct RequestCtx {
     cancelled: CancellationToken,
     binary_reply: Arc<AtomicBool>,
     request_flags: Flags,
+    /// Kept for [`RequestCtx::request_payload`], so empty unless the request is binary.
     request_body: Arc<[u8]>,
     /// True until the terminal frame is queued. [`RequestCtx::push`] checks and
     /// sends under this lock, and the terminal path clears it under the same
@@ -3720,7 +3721,7 @@ where
         cancelled: cancellation,
         binary_reply: Arc::new(AtomicBool::new(false)),
         request_flags: frame.header.flags,
-        request_body: if admission.is_ok() {
+        request_body: if admission.is_ok() && frame.header.flags.is_binary() {
             Arc::from(frame.body.as_slice())
         } else {
             Arc::default()

@@ -80,7 +80,7 @@ type Card = (&'static str, [&'static str; 5], &'static [&'static str]);
 pub(super) const DEFAULT_LEVEL: SafetyLevel = SafetyLevel::Balanced;
 
 pub(super) const NEVER_CHANGES: [&str; 7] = [
-    "Deleting backups, retiring a Fonso, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always need Approve in Alfonso.",
+    "Deleting backups, retiring a Fonso, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always ask you to verify it's you.",
     "Secrets and keys live only in the vault, never in a file.",
     "Only you answer an approval, and silence never approves anything.",
     "Backups are encrypted before they leave your computer.",

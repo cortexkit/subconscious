@@ -43,5 +43,5 @@ To run the export tests, build `ck` as above, then run `npm ci`,
 this directory. The tests replace the generated `content/docs/` and `out/`
 trees with fixture builds and serve the export over HTTP. Run
 `npm run test:assembly` separately for the assembly and settings fixtures.
-Run `node --test tests/deploy.test.ts` to build an export with fixture release
-inputs and check the deploy guards without contacting Cloudflare.
+Run `node --test tests/deploy.test.ts` to check the deploy guards. It needs no
+build or installed dependencies and doesn't contact Cloudflare.

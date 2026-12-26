@@ -205,6 +205,7 @@ test('real ck build exports one command reference page per built-in domain', { t
   const expected = commands.trim().split('\n').map((line) => line.trim().split(/\s+/)[0])
     .filter((command) => command !== 'help').sort();
   await build(api, ck);
+  for (const page of ['index.html', '404.html']) assert.ok(statSync(join(out, page)).isFile(), page);
 
   const directory = join(out, 'using-ck/reference');
   const exported = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory())

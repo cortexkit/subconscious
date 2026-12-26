@@ -381,6 +381,46 @@ final class FedRelayCarrierTests: XCTestCase {
         }
     }
 
+    // MARK: - a stream that opens too late
+
+    /// Opening a stream isn't required to honor cancellation. After the deadline
+    /// the caller has no stream it could close, so the carriers do it.
+    func testAStreamThatOpensAfterItsDeadlineIsClosed() async throws {
+        let (material, _) = try makeMaterial()
+        for relay in [true, false] {
+            let pair = LoopbackWebSocketPair()
+            let clock = FedFakeClock()
+            let started = expectation(description: "the upgrade has begun")
+            let upgrade: @Sendable () async throws -> any FedWebSocketStream = {
+                started.fulfill()
+                // Ends at the runner's cancel, which comes with the deadline.
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                return pair.client
+            }
+            let establishing = Task {
+                if relay {
+                    _ = try await FedRelayRecordCarrier.establish(material: material, clock: clock, upgrade: upgrade)
+                } else {
+                    _ = try await FedWebSocketRecordCarrier.establish(clock: clock, upgrade: upgrade)
+                }
+            }
+            await fulfillment(of: [started], timeout: 10)
+            clock.advance(byMilliseconds: 3_000)
+            do {
+                try await establishing.value
+                XCTFail("expected the upgrade's deadline")
+            } catch {
+                XCTAssertEqual(error as? FedCarrierError, .timeout(.webSocketUpgrade))
+            }
+            for _ in 0..<5_000 {
+                if await pair.client.closed { break }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            let closed = await pair.client.closed
+            XCTAssertTrue(closed, "nobody closed the late stream")
+        }
+    }
+
     // MARK: - post-ready binary byte bridge
 
     func testPostReadyPipeIsAVerbatimBinaryByteBridge() async throws {

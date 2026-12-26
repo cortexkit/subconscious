@@ -49,11 +49,15 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
     // The session owns the task's transport; retaining it keeps the socket alive
     // for the lifetime of the stream.
     private let session: URLSession
+    /// Whether the session was made for this stream alone. URLSession keeps
+    /// itself in memory until it is invalidated, so the stream has to do that.
+    private let ownsSession: Bool
     private var closed = false
 
-    private init(task: URLSessionWebSocketTask, session: URLSession) {
+    private init(task: URLSessionWebSocketTask, session: URLSession, ownsSession: Bool) {
         self.task = task
         self.session = session
+        self.ownsSession = ownsSession
     }
 
     /// Opens the WebSocket to `url`, authenticating the upgrade with the device
@@ -86,7 +90,19 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         session: URLSession? = nil,
         upgradeTimeout: TimeInterval = FedURLSessionWebSocketStream.defaultUpgradeTimeout
     ) async throws -> FedURLSessionWebSocketStream {
-        let session = session ?? upgradeSession(timeout: upgradeTimeout)
+        try await open(
+            url: url, bearerToken: bearerToken, subprotocol: subprotocol,
+            session: session ?? upgradeSession(timeout: upgradeTimeout), ownsSession: session == nil
+        )
+    }
+
+    static func open(
+        url: URL,
+        bearerToken: String,
+        subprotocol: String?,
+        session: URLSession,
+        ownsSession: Bool
+    ) async throws -> FedURLSessionWebSocketStream {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         // The control WS negotiates `rdv-v1`; the relay pipe upgrade (§7.2) carries
@@ -109,15 +125,23 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         let task = session.webSocketTask(with: request)
         observer.attach(to: task)
         task.resume()
-        let stream = FedURLSessionWebSocketStream(task: task, session: session)
+        let stream = FedURLSessionWebSocketStream(task: task, session: session, ownsSession: ownsSession)
         do {
-            try await observer.awaitOpen()
+            // A caller's own deadline cancels this long before URLSession gives
+            // up, and nobody would close a socket that opens after it.
+            try await withTaskCancellationHandler {
+                try await observer.awaitOpen()
+            } onCancel: {
+                task.cancel()
+            }
+            try Task.checkCancellation()
         } catch {
             let status = (task.response as? HTTPURLResponse)?.statusCode
             await stream.close()
             if (error as? FedWebSocketError) == .close(.accountDeleted) {
                 throw error
             }
+            try Task.checkCancellation()
             if status == 403 { throw FedWebSocketError.upgradeForbidden }
             if status == 426 { throw FedWebSocketError.upgradeRequired }
             // Report the transport's own cause: the URLError code is the difference
@@ -201,9 +225,17 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         lastPongAt = ContinuousClock.now
     }
 
-    private func declareDead() {
+    /// Every way to end the stream comes through here, because `close()` does
+    /// nothing after a failed send or receive.
+    private func markClosed() {
         guard !closed else { return }
         closed = true
+        if ownsSession { session.finishTasksAndInvalidate() }
+    }
+
+    private func declareDead() {
+        guard !closed else { return }
+        markClosed()
         // Abnormal cancel: the pending receive() throws, close code is not
         // 1000/1001 and not an rdv application code, so the reader surfaces
         // carrierClosed -- the same path a genuine transport drop takes.
@@ -220,7 +252,7 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
         do {
             try await task.send(taskMessage)
         } catch {
-            closed = true
+            markClosed()
             throw terminalClose ?? FedCarrierError.carrierClosed
         }
     }
@@ -236,7 +268,7 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
             @unknown default: throw FedWebSocketError.unsupportedMessage
             }
         } catch {
-            closed = true
+            markClosed()
             // A clean close (1000 normalClosure / 1001 goingAway) is EOF, not an
             // error. An rdv-wire application code (4000+) is a typed error. Any
             // other failure (abnormal close, transport error) is a closed carrier.
@@ -258,7 +290,7 @@ public actor FedURLSessionWebSocketStream: FedWebSocketStream {
 
     public func close() async {
         guard !closed else { return }
-        closed = true
+        markClosed()
         keepaliveTask?.cancel()
         keepaliveTask = nil
         task.cancel(with: .normalClosure, reason: nil)
@@ -347,20 +379,40 @@ extension FedRelayRecordCarrier {
     /// relay_challenge → relay_hello → relay_ready PoP barrier. The returned
     /// carrier is a ready byte-bridge: binary outer records only, with the relay
     /// application close codes surfaced as typed `relayClosed` outcomes.
+    /// The carrier uses a URLSession of its own and invalidates it at its end.
+    public static func establishOverURLSession(
+        material: FedRelayMaterial,
+        clock: any FedMonotonicClock,
+        deadlines: FedStageDeadlinePolicy = FedStageDeadlinePolicy()
+    ) async throws -> FedRelayRecordCarrier {
+        try await establishOverURLSession(material: material, clock: clock, deadlines: deadlines, sharedSession: nil)
+    }
+
+    /// The same over the caller's `session`, which stays valid afterwards.
     public static func establishOverURLSession(
         material: FedRelayMaterial,
         clock: any FedMonotonicClock,
         deadlines: FedStageDeadlinePolicy = FedStageDeadlinePolicy(),
-        session: URLSession = URLSession(configuration: .default)
+        session: URLSession
+    ) async throws -> FedRelayRecordCarrier {
+        try await establishOverURLSession(material: material, clock: clock, deadlines: deadlines, sharedSession: session)
+    }
+
+    private static func establishOverURLSession(
+        material: FedRelayMaterial,
+        clock: any FedMonotonicClock,
+        deadlines: FedStageDeadlinePolicy,
+        sharedSession: URLSession?
     ) async throws -> FedRelayRecordCarrier {
         let relayURL = material.relayURL
         let bearerToken = String(decoding: material.pipeToken, as: UTF8.self)
         return try await establish(material: material, clock: clock, deadlines: deadlines) {
-            try await FedURLSessionWebSocketStream.connect(
+            try await FedURLSessionWebSocketStream.open(
                 url: relayURL,
                 bearerToken: bearerToken,
                 subprotocol: nil,
-                session: session
+                session: sharedSession ?? URLSession(configuration: .default),
+                ownsSession: sharedSession == nil
             )
         }
     }

@@ -146,6 +146,52 @@ final class FedURLSessionWebSocketStreamTests: XCTestCase {
         }
     }
 
+    /// A caller whose time is over cancels the upgrade. The socket must not go
+    /// on opening, because the caller would never close it.
+    func testCancellingAnUpgradeEndsItsSocket() async throws {
+        let asked = XCTestExpectation(description: "the server has the upgrade request")
+        let left = XCTestExpectation(description: "the client has closed the socket")
+        let server = try await ManualWebSocketEchoServer.start(
+            holdsUpgrade: { asked.fulfill() }, onDisconnect: { left.fulfill() })
+        defer { server.stop() }
+        let url = URL(string: "ws://127.0.0.1:\(server.port)/")!
+        let connecting = Task { try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: "token") }
+        await fulfillment(of: [asked], timeout: 10)
+        connecting.cancel()
+        await fulfillment(of: [left], timeout: 10)
+        do {
+            _ = try await connecting.value
+            XCTFail("the server did not upgrade")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+    }
+
+    func testAClosedStreamEndsTheSessionMadeForItAndNoOther() async throws {
+        let server = try await ManualWebSocketEchoServer.start()
+        defer { server.stop() }
+        let url = URL(string: "ws://127.0.0.1:\(server.port)/")!
+        for ownsSession in [true, false] {
+            let ended = SessionEnd()
+            let session = URLSession(configuration: .ephemeral, delegate: ended, delegateQueue: nil)
+            let stream = try await fedTestWithTimeout {
+                try await FedURLSessionWebSocketStream.open(
+                    url: url, bearerToken: "token", subprotocol: nil, session: session, ownsSession: ownsSession)
+            }
+            await stream.close()
+            if ownsSession {
+                await fulfillment(of: [ended.invalidated], timeout: 10)
+            } else {
+                // The caller's session still opens sockets.
+                let next = try await fedTestWithTimeout {
+                    try await FedURLSessionWebSocketStream.connect(url: url, bearerToken: "token", session: session)
+                }
+                await next.close()
+                session.invalidateAndCancel()
+            }
+        }
+    }
+
     func testCloseCodeSurfaceMapsRdvWireCodes() {
         // The transport surfaces the rdv-wire application close codes (§9) as
         // typed errors; normalClosure/goingAway (1000/1001) are clean EOF, not
@@ -196,6 +242,12 @@ final class FedURLSessionWebSocketStreamTests: XCTestCase {
     }
 }
 
+private final class SessionEnd: NSObject, URLSessionDelegate, @unchecked Sendable {
+    let invalidated = XCTestExpectation(description: "the session is invalid")
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) { invalidated.fulfill() }
+}
+
 // MARK: - Minimal RFC 6455 WebSocket echo server
 
 /// Per-connection receive buffer and handshake state. NWConnection delivers
@@ -219,20 +271,28 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
     /// cannot rely on. Upgrade validation must not depend on a pong.
     private let answersPings: Bool
     private let upgradeRejection: AccountDeletionRecording.Sample.Reply?
+    /// Called for an upgrade request, which then never gets an answer.
+    private let holdsUpgrade: (@Sendable () -> Void)?
+    private let onDisconnect: (@Sendable () -> Void)?
     let port: UInt16
 
-    private init(listener: NWListener, port: UInt16, answersPings: Bool, upgradeRejection: AccountDeletionRecording.Sample.Reply?) {
+    private init(listener: NWListener, port: UInt16, answersPings: Bool, upgradeRejection: AccountDeletionRecording.Sample.Reply?,
+                 holdsUpgrade: (@Sendable () -> Void)? = nil, onDisconnect: (@Sendable () -> Void)? = nil) {
         self.listener = listener
         self.port = port
         self.answersPings = answersPings
         self.upgradeRejection = upgradeRejection
+        self.holdsUpgrade = holdsUpgrade
+        self.onDisconnect = onDisconnect
     }
 
     static func start(
-        answersPings: Bool = true, rejectUpgradeWith reply: AccountDeletionRecording.Sample.Reply? = nil
+        answersPings: Bool = true, rejectUpgradeWith reply: AccountDeletionRecording.Sample.Reply? = nil,
+        holdsUpgrade: (@Sendable () -> Void)? = nil, onDisconnect: (@Sendable () -> Void)? = nil
     ) async throws -> ManualWebSocketEchoServer {
         let listener = try NWListener(using: .tcp)
-        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings, upgradeRejection: reply)
+        let server = ManualWebSocketEchoServer(listener: listener, port: 0, answersPings: answersPings, upgradeRejection: reply,
+                                               holdsUpgrade: holdsUpgrade, onDisconnect: onDisconnect)
         listener.newConnectionHandler = { connection in
             let state = WebSocketConnectionState()
             connection.start(queue: server.queue)
@@ -276,6 +336,7 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
                 }
                 self.receiveLoop(connection: connection, state: state)
             } else if isComplete || error != nil {
+                self.onDisconnect?()
                 connection.cancel()
             } else {
                 self.receiveLoop(connection: connection, state: state)
@@ -289,6 +350,10 @@ private final class ManualWebSocketEchoServer: @unchecked Sendable {
         let bytes = Array(state.buffer)
         let separator: [UInt8] = [0x0D, 0x0A, 0x0D, 0x0A] // \r\n\r\n
         guard let headerEnd = indexOf(separator, in: bytes).map({ $0 + separator.count }) else {
+            return false
+        }
+        if let holdsUpgrade {
+            holdsUpgrade()
             return false
         }
         if let reply = upgradeRejection {

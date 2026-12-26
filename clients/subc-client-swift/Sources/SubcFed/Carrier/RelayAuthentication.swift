@@ -375,7 +375,11 @@ public actor FedRelayRecordCarrier {
         let runner = FedStageDeadlineRunner(clock: clock)
         let stream: any FedWebSocketStream
         do {
-            stream = try await runner.run(stage: .webSocketUpgrade, policy: deadlines) {
+            stream = try await runner.run(
+                stage: .webSocketUpgrade,
+                duration: deadlines.duration(for: .webSocketUpgrade),
+                discard: { (late: any FedWebSocketStream) in await late.close() }
+            ) {
                 try await material.accountBinding?.client.requireActiveAccount()
                 try Task.checkCancellation()
                 return try await upgrade()

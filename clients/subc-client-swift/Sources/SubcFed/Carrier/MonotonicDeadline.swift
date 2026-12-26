@@ -89,13 +89,24 @@ public struct FedStageDeadlineRunner: Sendable {
         duration: Duration,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
+        try await run(stage: stage, duration: duration, discard: nil, operation: operation)
+    }
+
+    /// For an operation that opens something: `discard` gets a value that comes
+    /// after the deadline, because nobody else could close it.
+    func run<Value: Sendable>(
+        stage: FedCandidateStage,
+        duration: Duration,
+        discard: (@Sendable (Value) async -> Void)?,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
         let now = clock.nowNanoseconds()
         let delta = fedDurationNanoseconds(duration)
         let deadline: UInt64
         let sum = now.addingReportingOverflow(delta)
         deadline = sum.overflow ? UInt64.max : sum.partialValue
 
-        return try await run(stage: stage, deadline: deadline, race: FedDeadlineRace(), operation: operation)
+        return try await run(stage: stage, deadline: deadline, race: FedDeadlineRace(), discard: discard, operation: operation)
     }
 
     /// Bounds an operation without waiting for it to cooperate with cancellation.
@@ -107,7 +118,7 @@ public struct FedStageDeadlineRunner: Sendable {
         let race = FedDeadlineRace<Value>()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await run(stage: stage, deadline: deadline, race: race, operation: operation)
+            return try await run(stage: stage, deadline: deadline, race: race, discard: nil, operation: operation)
         } onCancel: {
             Task { await race.finish(.failure(CancellationError())) }
         }
@@ -117,6 +128,7 @@ public struct FedStageDeadlineRunner: Sendable {
         stage: FedCandidateStage,
         deadline: UInt64,
         race: FedDeadlineRace<Value>,
+        discard: (@Sendable (Value) async -> Void)?,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
@@ -128,7 +140,8 @@ public struct FedStageDeadlineRunner: Sendable {
             let operationTask = Task {
                 do {
                     try Task.checkCancellation()
-                    await race.finish(.success(try await operation()))
+                    let value = try await operation()
+                    if await !race.finish(.success(value)) { await discard?(value) }
                 } catch {
                     await race.finish(.failure(error))
                 }
@@ -175,18 +188,21 @@ private actor FedDeadlineRace<Value: Sendable> {
         }
     }
 
-    func finish(_ result: Result<Value, Error>) {
-        guard !didFinish else { return }
+    /// Whether this result is the one that the caller gets.
+    @discardableResult
+    func finish(_ result: Result<Value, Error>) -> Bool {
+        guard !didFinish else { return false }
         didFinish = true
         guard let continuation else {
             earlyResult = result
-            return
+            return true
         }
         self.continuation = nil
         let tasks = tasks
         self.tasks.removeAll()
         tasks.forEach { $0.cancel() }
         continuation.resume(with: result)
+        return true
     }
 }
 

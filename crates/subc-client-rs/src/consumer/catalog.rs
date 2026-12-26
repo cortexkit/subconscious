@@ -1,5 +1,5 @@
 use super::*;
-use subc_control::{CatalogWatchRequest, CatalogWatchResponse};
+use subc_control::{CatalogListRequest, CatalogWatchRequest, CatalogWatchResponse};
 
 impl SubcConsumer {
     /// Target authority captured on this live route's open reply. An older
@@ -26,7 +26,7 @@ impl SubcConsumer {
             generation,
             modules,
             subc_ops,
-        } = self.catalog_reply(None).await?
+        } = self.catalog_reply(&CatalogListRequest::all()).await?
         else {
             return Err(CallError::invalid_response(
                 "catalog.list returned an unexpected control response",
@@ -52,19 +52,26 @@ impl SubcConsumer {
         &self,
         module_id: Option<&str>,
     ) -> Result<subc_control::CatalogListReply, CallError> {
-        self.catalog_reply(module_id).await
+        let request = module_id.map_or_else(CatalogListRequest::all, CatalogListRequest::of_module);
+        self.catalog_reply(&request).await
+    }
+
+    /// The modules that provide `capability`. An older daemon answers with all
+    /// modules, so the caller still has to look at each row.
+    pub(super) async fn catalog_providing(
+        &self,
+        capability: &str,
+    ) -> Result<subc_control::CatalogListReply, CallError> {
+        self.catalog_reply(&CatalogListRequest::providing(capability))
+            .await
     }
 
     async fn catalog_reply<T: serde::de::DeserializeOwned>(
         &self,
-        module_id: Option<&str>,
+        request: &CatalogListRequest,
     ) -> Result<T, CallError> {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let mut request = serde_json::json!({ "op": subc_control::ops::CATALOG_LIST });
-        if let Some(module_id) = module_id {
-            request["module_id"] = module_id.into();
-        }
-        let body = serde_json::to_vec(&request)
+        let body = serde_json::to_vec(request)
             .map_err(|err| CallError::not_sent(format!("failed to encode catalog.list: {err}")))?;
 
         let mut attempt = 0usize;

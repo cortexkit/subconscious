@@ -20,6 +20,9 @@
 - A subscription whose request is too large to send ends at once, and `ended`
   says so with kind `error` and code `frame_body_too_large`. Until now `ended`
   could stay open forever or report a lost connection.
+- `resolveProvider` and `resolveProviders` ask the service only for the modules
+  with that capability, not for the whole list of modules. Older services still
+  send it.
 
 ## 0.30.3
 

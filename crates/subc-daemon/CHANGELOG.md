@@ -13,6 +13,7 @@
 - With many modules, `ck module list` shows the memory and the program of more of them. It read them one after the other within a tenth of a second for all, and now reads two at a time.
 - The look at every module's and command's memory and processor time takes less computing time on a computer with many processes.
 - No change in behaviour: `subc-transport` now says where the run directory lies, for the service and for its clients.
+- `catalog.list` takes `provides`, the name of a capability, and answers with the modules that declare it. On a Mac with 28 modules the whole list has 546 KB, and programs that only looked for one module loaded it every few seconds.
 
 ## 0.75.3
 

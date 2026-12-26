@@ -63,6 +63,8 @@ interface FakeStats {
   dataFlags: number[];
   reverseReplies: Frame[];
   requestFrames: { channel: number; controlOp?: string }[];
+  // The capability that each catalog.list asked for, in order.
+  catalogProvides: unknown[];
   // The consumer_identity sent on each route.open, in order (undefined when absent),
   // so a test can assert the principal survives a reconnect reopen.
   routeOpenConsumerIdentities: (unknown | undefined)[];
@@ -165,6 +167,7 @@ function newStats(): FakeStats {
     dataFlags: [],
     reverseReplies: [],
     requestFrames: [],
+    catalogProvides: [],
     routeOpenConsumerIdentities: [],
     routeOpenBodies: [],
     connections: 0,
@@ -829,6 +832,10 @@ describe("SubcClient capability resolution", () => {
         code: "capability_unprovided",
       });
       expect(await client.resolveProvider("single-provider/v1")).toBe("single-provider");
+      // This daemon is an older one and answers with every module.
+      expect(stats.catalogProvides.at(-1)).toBe("single-provider/v1");
+      await client.catalogList();
+      expect(stats.catalogProvides.at(-1)).toBeUndefined();
       expect(await client.resolveProviders("many-provider/v1")).toEqual(["a-provider", "z-provider"]);
       expect(await rejectionOf(client.resolveProvider("many-provider/v1"))).toMatchObject({
         code: "capability_ambiguous",
@@ -3150,6 +3157,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
             deadline,
           );
         }
+        stats.catalogProvides.push((request as { provides?: unknown }).provides);
         await writeFrame(
           socket,
           responseFrame(frame, { op: "catalog.list", modules: options.catalogModules ?? [] }),

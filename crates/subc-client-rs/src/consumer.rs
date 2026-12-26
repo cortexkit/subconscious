@@ -1907,8 +1907,8 @@ impl SubcConsumer {
     /// typo cannot become a network-dependent "unprovided" result.
     pub async fn resolve_providers(&self, capability: &str) -> Result<Vec<String>, CallError> {
         validate_capability_for_resolution(capability)?;
-        let catalog = self.catalog_list().await?;
-        Ok(capability_claimants(&catalog, capability))
+        let catalog = self.catalog_providing(capability).await?;
+        Ok(capability_claimants(&catalog.modules, capability))
     }
 
     /// Send one request using an already-opened route handle.
@@ -6948,9 +6948,8 @@ fn validate_capability_for_resolution(capability: &str) -> Result<(), CallError>
     }
 }
 
-fn capability_claimants(catalog: &CatalogList, capability: &str) -> Vec<String> {
-    let mut claimants = catalog
-        .modules
+fn capability_claimants(modules: &[CatalogEntry], capability: &str) -> Vec<String> {
+    let mut claimants = modules
         .iter()
         .filter(|module| module.is_running())
         .filter(|module| {

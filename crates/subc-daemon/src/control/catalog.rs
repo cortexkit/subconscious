@@ -27,17 +27,44 @@ pub(super) struct CatalogCache {
     key: Option<(u64, u64, u64)>,
     full: Option<Vec<u8>>,
     filtered: Option<(String, Vec<u8>)>,
+    /// By capability. Programs ask for the same few again and again.
+    providing: BTreeMap<String, Vec<u8>>,
+}
+
+/// So many capabilities keep their reply. Others are answered without a copy.
+const CACHED_CAPABILITIES: usize = 64;
+
+/// Which modules a `catalog.list` asks for.
+#[derive(Clone, Copy)]
+pub(super) enum CatalogFilter<'a> {
+    All,
+    Module(&'a str),
+    /// Those whose manifest says that they provide this capability.
+    Provides(&'a str),
+}
+
+impl CatalogFilter<'_> {
+    fn admits(self, entry: &CatalogEntry) -> bool {
+        let Self::Provides(capability) = self else {
+            return true;
+        };
+        entry
+            .capabilities
+            .as_ref()
+            .is_some_and(|declared| declared.provides.iter().any(|claim| claim == capability))
+    }
 }
 
 impl CatalogCache {
-    fn body(&self, module_id: Option<&str>) -> Option<Vec<u8>> {
-        match module_id {
-            None => self.full.clone(),
-            Some(module_id) => self
+    fn body(&self, filter: CatalogFilter<'_>) -> Option<Vec<u8>> {
+        match filter {
+            CatalogFilter::All => self.full.clone(),
+            CatalogFilter::Module(module_id) => self
                 .filtered
                 .as_ref()
                 .filter(|(id, _)| id == module_id)
                 .map(|(_, body)| body.clone()),
+            CatalogFilter::Provides(capability) => self.providing.get(capability).cloned(),
         }
     }
 }
@@ -86,18 +113,20 @@ enum CatalogRead {
 }
 
 impl ControlHandler {
+    #[cfg(test)]
     pub(super) fn cached_catalog_body(
         &self,
         corr: u64,
         module_id: Option<&str>,
     ) -> Result<Vec<u8>, RouterError> {
-        self.cached_catalog_body_observed(corr, module_id, |_| {})
+        let filter = module_id.map_or(CatalogFilter::All, CatalogFilter::Module);
+        self.cached_catalog_body_observed(corr, filter, |_| {})
     }
 
     fn cached_catalog_body_observed(
         &self,
         corr: u64,
-        module_id: Option<&str>,
+        filter: CatalogFilter<'_>,
         mut observe: impl FnMut(CatalogRead),
     ) -> Result<Vec<u8>, RouterError> {
         let mut cache = self.catalog_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -128,28 +157,35 @@ impl ControlHandler {
                     ..CatalogCache::default()
                 };
             }
-            if let Some(body) = cache.body(module_id) {
+            if let Some(body) = cache.body(filter) {
                 return Ok(body);
             }
             let built = self.build_catalog_body(
                 corr,
                 key.0,
-                module_id,
+                filter,
                 subc_protocol::MAX_FRAME_BODY_LEN as usize,
                 || observe(CatalogRead::Listed),
             );
             observe(CatalogRead::Built);
             if revision()? != key {
-                if module_id.is_some() {
+                if matches!(filter, CatalogFilter::Module(_)) {
                     return built.map(|(body, _)| body);
                 }
                 raced = Some(built);
                 continue;
             }
             let (body, has_entry) = built?;
-            match module_id {
-                None => cache.full = Some(body.clone()),
-                Some(id) if has_entry => cache.filtered = Some((id.to_owned(), body.clone())),
+            match filter {
+                CatalogFilter::All => cache.full = Some(body.clone()),
+                CatalogFilter::Module(id) if has_entry => {
+                    cache.filtered = Some((id.to_owned(), body.clone()));
+                }
+                CatalogFilter::Provides(capability)
+                    if has_entry && cache.providing.len() < CACHED_CAPABILITIES =>
+                {
+                    cache.providing.insert(capability.to_owned(), body.clone());
+                }
                 _ => {}
             }
             return Ok(body);
@@ -163,17 +199,19 @@ impl ControlHandler {
         &self,
         corr: u64,
         generation: u64,
-        module_id: Option<&str>,
+        filter: CatalogFilter<'_>,
         limit: usize,
         listed: impl FnOnce(),
     ) -> Result<(Vec<u8>, bool), RouterError> {
         let registry_error = |err: crate::registry::RegistryError| {
             RouterError::backend(0, corr, format!("registry error: {err}"))
         };
-        let filtered = module_id
-            .map(|id| self.registry.catalog_module_snapshot(id))
-            .transpose()
-            .map_err(registry_error)?;
+        let filtered = match filter {
+            CatalogFilter::Module(id) => Some(self.registry.catalog_module_snapshot(id)),
+            CatalogFilter::All | CatalogFilter::Provides(_) => None,
+        }
+        .transpose()
+        .map_err(registry_error)?;
         let generation = filtered
             .as_ref()
             .map_or(generation, |filtered| filtered.generation);
@@ -207,7 +245,8 @@ impl ControlHandler {
             let read = self.registry.catalog_ids().map_err(registry_error)?;
             listed();
             for id in &read.ids {
-                add(self.catalog_entry(corr, id, false)?)?;
+                let entry = self.catalog_entry(corr, id, false)?;
+                add(entry.filter(|entry| filter.admits(entry)))?;
             }
             // The entries were read one by one after their ids. If a module
             // came or went meanwhile, they are no complete list of any moment.
@@ -579,7 +618,17 @@ impl ControlHandler {
         frame: Frame,
         module_id: Option<String>,
     ) -> Result<Vec<Frame>, RouterError> {
-        let body = self.cached_catalog_body(frame.header.corr, module_id.as_deref())?;
+        // An older client can't send it, and an older service answers with the whole
+        // list, which the client narrows itself.
+        let provides = serde_json::from_slice::<subc_control::CatalogListRequest>(&frame.body)
+            .ok()
+            .and_then(|request| request.provides);
+        let filter = match (&module_id, &provides) {
+            (Some(id), _) => CatalogFilter::Module(id),
+            (None, Some(capability)) => CatalogFilter::Provides(capability),
+            (None, None) => CatalogFilter::All,
+        };
+        let body = self.cached_catalog_body_observed(frame.header.corr, filter, |_| {})?;
         Ok(vec![Frame::build_with_version(
             response_version(&frame),
             FrameType::Response,

@@ -29,7 +29,7 @@ serde_json = "1"
 # account's email or id.
 sha2 = "0.10"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.33" }
-subc-control = { path = "../subc-control", version = "0.52.25" }
+subc-control = { path = "../subc-control", version = "0.52.26" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 subc-os = { path = "../subc-os", version = "0.1.94" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.14" }

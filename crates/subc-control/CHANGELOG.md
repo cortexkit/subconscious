@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.26
+
+- `CatalogListRequest`, the whole request of `catalog.list`, with the new optional `provides`: only the modules that declare this capability.
+
 ## 0.52.25
 
 - `ConfigStatus` has `waiting_project_files`: a `ConfigWaitingProjectFile` for each settings file of a project that doesn't say what was approved for it. `pending_proposals` counts them together as one change.

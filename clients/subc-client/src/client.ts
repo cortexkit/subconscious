@@ -1026,12 +1026,12 @@ export class SubcClient {
    * say whether an unlisted module is missing for good; `catalogSnapshot` does.
    */
   async catalogList(moduleId?: string): Promise<CatalogEntry[]> {
-    return catalogEntries((await this.readCatalog(moduleId)).modules ?? []);
+    return catalogEntries((await this.readCatalog(moduleId === undefined ? {} : { module_id: moduleId })).modules ?? []);
   }
 
   /** Read the catalog, optionally narrowed to one module, with its completeness. */
   async catalogSnapshot(moduleId?: string): Promise<CatalogSnapshot> {
-    const reply = await this.readCatalog(moduleId);
+    const reply = await this.readCatalog(moduleId === undefined ? {} : { module_id: moduleId });
     const { generation, modules, catalog_complete: complete } = reply;
     // An unreadable list must not pass for an empty one.
     if (!Array.isArray(modules) || typeof generation !== "number" ||
@@ -1045,10 +1045,8 @@ export class SubcClient {
     };
   }
 
-  private async readCatalog(moduleId?: string): Promise<CatalogReply> {
-    const body = this.encode(
-      moduleId === undefined ? { op: "catalog.list" } : { op: "catalog.list", module_id: moduleId },
-    );
+  private async readCatalog(only: { module_id?: string; provides?: string }): Promise<CatalogReply> {
+    const body = this.encode({ op: "catalog.list", ...only });
     return this.parseJson(await this.controlRpc(body)) as CatalogReply;
   }
 
@@ -1123,7 +1121,8 @@ export class SubcClient {
         "invalid_capability_identifier",
       );
     }
-    const modules = await this.catalogList();
+    // An older daemon answers with all modules, so each row is still looked at.
+    const modules = catalogEntries((await this.readCatalog({ provides: capability })).modules ?? []);
     return modules
       .filter(isCatalogEntryRunning)
       .filter((module) => module.capabilities?.provides.includes(capability) ?? false)

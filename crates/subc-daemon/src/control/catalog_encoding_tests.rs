@@ -20,13 +20,13 @@ fn catalog_cache_builds_only_requested_entry_and_bounds_full_body() {
     let handler = ControlHandler::new(registry);
 
     let (bytes, _) = handler
-        .build_catalog_body(0, generation, Some("small"), 4_096, || {})
+        .build_catalog_body(0, generation, CatalogFilter::Module("small"), 4_096, || {})
         .unwrap();
     let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(reply["modules"].as_array().unwrap().len(), 1);
     assert_eq!(reply["modules"][0]["module_id"], "small");
     let error = handler
-        .build_catalog_body(0, generation, None, 4_096, || {})
+        .build_catalog_body(0, generation, CatalogFilter::All, 4_096, || {})
         .unwrap_err();
     assert!(error.to_string().contains("control frame size bound"));
 
@@ -55,7 +55,7 @@ fn catalog_cache_returns_the_filtered_snapshot_during_unrelated_churn() {
     for _ in 2..6 {
         let generation = registry.catalog_generation().unwrap();
         let bytes = handler
-            .cached_catalog_body_observed(1, Some("stable"), |step| {
+            .cached_catalog_body_observed(1, CatalogFilter::Module("stable"), |step| {
                 if step != CatalogRead::Built {
                     return;
                 }
@@ -94,7 +94,7 @@ fn catalog_cache_answers_a_full_read_while_modules_keep_changing() {
     register("first", 1);
     let mut builds = 0;
     let bytes = handler
-        .cached_catalog_body_observed(1, None, |step| {
+        .cached_catalog_body_observed(1, CatalogFilter::All, |step| {
             if step != CatalogRead::Built {
                 return;
             }
@@ -141,14 +141,17 @@ fn catalog_complete_is_false_in_a_reply_that_a_membership_change_raced() {
             .catalog_install(id, ModuleProtocol::Subc, lifecycle(ModuleState::Starting))
             .unwrap()
     };
-    registry.catalog_configured(
-        ["bus", "notes"].map(|id| (id.to_owned(), ModuleProtocol::Subc, true)),
-    );
+    registry
+        .catalog_configured(["bus", "notes"].map(|id| (id.to_owned(), ModuleProtocol::Subc, true)));
     install("bus");
     install("notes");
     let read = |observe: &mut dyn FnMut(CatalogRead)| -> serde_json::Value {
-        serde_json::from_slice(&handler.cached_catalog_body_observed(1, None, observe).unwrap())
-            .unwrap()
+        serde_json::from_slice(
+            &handler
+                .cached_catalog_body_observed(1, CatalogFilter::All, observe)
+                .unwrap(),
+        )
+        .unwrap()
     };
 
     let raced = read(&mut |step| match step {
@@ -178,7 +181,11 @@ fn catalog_complete_is_false_in_a_reply_that_a_membership_change_raced() {
     let plain = read(&mut |step| {
         if step == CatalogRead::Listed {
             registry
-                .catalog_install("plain", ModuleProtocol::None, lifecycle(ModuleState::Starting))
+                .catalog_install(
+                    "plain",
+                    ModuleProtocol::None,
+                    lifecycle(ModuleState::Starting),
+                )
                 .unwrap();
             registry.catalog_remove("plain");
         }
@@ -202,4 +209,72 @@ fn catalog_complete_is_false_in_a_reply_that_a_membership_change_raced() {
     });
     assert_eq!(raced["catalog_complete"], true);
     assert!(handler.catalog_cache.lock().unwrap().full.is_none());
+}
+
+/// Programs look for the module behind a capability all the time. They get its
+/// row, not every module's.
+#[test]
+fn catalog_list_narrows_to_the_modules_that_provide_a_capability() {
+    use subc_protocol::manifest::{CapabilityDeclarations, ModuleManifest};
+    let registry = Arc::new(Registry::default());
+    let handler = ControlHandler::new(registry.clone());
+    let register = |id: &str, capability: &str, connection| {
+        let declared = CapabilityDeclarations {
+            provides: vec![capability.to_owned()],
+            requires: vec![],
+            must_never_reach: vec![],
+        };
+        let manifest = ModuleManifest::builder(id, "0.1.0")
+            .capabilities(Some(declared))
+            .build();
+        registry
+            .register_with_control_ops(
+                manifest,
+                PROTOCOL_VERSION,
+                ConnectionId::new(connection),
+                vec![],
+            )
+            .unwrap();
+    };
+    let ask = |request: serde_json::Value| -> serde_json::Value {
+        let module_id = request["module_id"].as_str().map(str::to_owned);
+        let frame = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            2,
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let reply = handler.handle_catalog_list(frame, module_id).unwrap();
+        serde_json::from_slice(&reply[0].body).unwrap()
+    };
+    let named = |reply: &serde_json::Value| -> Vec<String> {
+        let rows = reply["modules"].as_array().unwrap().iter();
+        rows.map(|row| row["module_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let spending = serde_json::json!({"op": "catalog.list", "provides": "spending/v1"});
+    register("one", "spending/v1", 1);
+    register("two", "other/v1", 2);
+    for _ in 0..2 {
+        assert_eq!(named(&ask(spending.clone())), ["one"]);
+    }
+    let builds = handler.catalog_cache.lock().unwrap().builds;
+    let all = ask(serde_json::json!({"op": "catalog.list"}));
+    assert_eq!(named(&all), ["one", "two"], "nothing else is narrowed");
+    let narrowed = ask(spending.clone());
+    assert_eq!(narrowed["modules"][0], all["modules"][0], "the same row");
+    assert_eq!(narrowed["catalog_complete"], all["catalog_complete"]);
+    assert_eq!(handler.catalog_cache.lock().unwrap().builds, builds);
+
+    // A module that comes later is in the next answer.
+    register("three", "spending/v1", 3);
+    assert_eq!(named(&ask(spending)), ["one", "three"]);
+    let unknown = serde_json::json!({"op": "catalog.list", "provides": "nobody/v1"});
+    assert!(named(&ask(unknown)).is_empty());
+    let both =
+        serde_json::json!({"op": "catalog.list", "module_id": "two", "provides": "spending/v1"});
+    assert_eq!(named(&ask(both)), ["two"], "a module's name goes first");
 }

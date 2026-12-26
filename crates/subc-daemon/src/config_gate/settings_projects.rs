@@ -398,12 +398,14 @@ fn project_user_digest(
 ) -> Digest {
     // Raw bytes affect formatting proposals even if the parsed value is equal.
     // A failed user observation also changes what the project views can serve.
-    let raw = capture
-        .configuration
-        .modules
-        .get(module)
-        .and_then(|user| user.view.layers.first())
-        .and_then(|layer| layer.digest.as_ref());
+    // A fleet layer comes before the user's, so one layer alone doesn't do.
+    let raw = capture.configuration.modules.get(module).map(|user| {
+        user.view
+            .layers
+            .iter()
+            .map(|layer| (&layer.layer, &layer.digest))
+            .collect::<Vec<_>>()
+    });
     subc_config::raw_digest(
         &serde_json::to_vec(&serde_json::json!([
             declaration,
@@ -1448,7 +1450,15 @@ impl RuntimeOwner {
                                     }))
                     }));
             let (proposal, formatting) = if snapshot.stamped {
-                file_drift(files, entry.and_then(|entry| project_view(entry, &tuple)))
+                let approved = match entry {
+                    Some(entry) => project_view(entry, &tuple),
+                    // Nothing was approved for the project alone, so it has
+                    // the settings that count everywhere.
+                    None => approved_entry(body, &tuple.module)
+                        .and_then(|entry| entry.delivery.as_ref())
+                        .and_then(|delivery| delivery.modules.get(&tuple.module)),
+                };
+                file_drift(files, approved)
             } else {
                 (false, false)
             };
@@ -1521,20 +1531,24 @@ fn file_drift(files: Option<&ProjectFiles>, approved: Option<&ConfigView>) -> (b
             ))
         })
         .collect();
+    let empty = LayerDigest::of(None);
     let mut formatting = false;
-    if approved.len() != observed.len() {
-        return (true, false);
-    }
-    for (path, digest) in observed {
-        let Some((raw, bytes)) = approved.get(path) else {
-            return (true, false);
-        };
-        if *raw != &digest.raw {
-            if digest.parsed.is_none() || digest.parsed != LayerDigest::new(bytes).parsed {
-                return (true, false);
-            }
-            formatting = true;
+    let paths: BTreeSet<_> = approved.keys().copied().chain(observed.keys()).collect();
+    for path in paths {
+        let (before, now) = (approved.get(path), observed.get(path));
+        let same_bytes = before
+            .zip(now)
+            .is_some_and(|((raw, _), now)| *raw == &now.raw);
+        if same_bytes {
+            continue;
         }
+        let was = LayerDigest::of(before.map(|(_, bytes)| *bytes));
+        if !now.unwrap_or(&empty).says_the_same(&was) {
+            return (true, false);
+        }
+        // A file without any setting that came or went isn't a change of the
+        // layout of an approved file.
+        formatting |= before.is_some() && now.is_some();
     }
     (false, formatting)
 }

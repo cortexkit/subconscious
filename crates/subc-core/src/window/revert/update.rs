@@ -571,11 +571,26 @@ impl<'a> Restore<'a> {
         env: &impl Environment,
         result: &mut RevertResult,
     ) -> Result<(), String> {
+        // The inventory is put back in one write, even when it has several rows.
+        let total = self.steps.len()
+            + self.self_steps.len()
+            + usize::from(
+                self.inventory
+                    .iter()
+                    .any(|index| !self.completed.contains(index)),
+            );
+        let mut current = 0;
+        let mut next = || {
+            current += 1;
+            env.progress(super::UndoStep::Restoring { current, total });
+        };
         for step in std::mem::take(&mut self.steps) {
+            next();
             self.apply(step, locked, env, result)?;
         }
         let rows = self.rows();
         if !rows.is_empty() {
+            next();
             setup::undo_rows(
                 &self.root.join("installer-manifest.json"),
                 &rows,
@@ -588,6 +603,7 @@ impl<'a> Restore<'a> {
             env.checkpoint("after-undo-inventory-mark")?;
         }
         for step in std::mem::take(&mut self.self_steps) {
+            next();
             self.apply(step, locked, env, result)?;
             env.checkpoint("after-undo-self-mark")?;
         }

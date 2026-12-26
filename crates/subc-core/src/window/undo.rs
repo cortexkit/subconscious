@@ -77,8 +77,19 @@ pub struct UndoRequest {
 /// How far that process is.
 #[derive(Debug)]
 pub enum UndoProgress {
-    Working,
+    Working(Option<UndoStep>),
     Done(UndoAnswer),
+}
+
+/// A step the undo worker has actually reached.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum UndoStep {
+    Stopping,
+    Restoring { current: usize, total: usize },
+    Starting,
+    HandingBack,
+    WaitingForHealth,
 }
 
 impl UndoRequest {
@@ -108,7 +119,7 @@ impl UndoRequest {
     /// Look once whether `worker` has finished the undo.
     pub fn look(&self, worker: Seen) -> UndoProgress {
         UndoProgress::Done(match self.request.look(worker) {
-            Progress::Working => return UndoProgress::Working,
+            Progress::Working => return UndoProgress::Working(self.request.step()),
             Progress::Done(answer) => answer,
             Progress::Ended { began: true } => self.refused(
                 "The undo ended before it was finished. Run ck upgrade --undo again to finish it."
@@ -135,7 +146,7 @@ enum Part<'a> {
     /// Only the question, for another process that does the rest.
     Ask,
     /// The rest.
-    Work(&'a Confirmed),
+    Work(&'a Confirmed, Option<&'a Request>),
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -476,7 +487,7 @@ impl Windows {
         match candidate {
             Ok(candidate) => {
                 let mut restored = Vec::new();
-                let mut result = self.undo_revert(&candidate, None, None, &mut restored);
+                let mut result = self.undo_revert(&candidate, None, None, |_| {}, &mut restored);
                 result.set_undo_title(candidate.title());
                 for path in restored {
                     if !result.report.restored.contains(&path) {
@@ -530,7 +541,7 @@ impl UndoReport {
             }
         };
         let mut report = Self::new(UndoAction::Undo);
-        if let Err(error) = report.execute(connection, None, Part::Work(&confirmed)) {
+        if let Err(error) = report.execute(connection, None, Part::Work(&confirmed, None)) {
             report.refuse("refused", error);
         }
         report
@@ -585,7 +596,11 @@ impl UndoReport {
         let report = match apart {
             Ok(()) => {
                 let mut report = Self::new(UndoAction::Undo);
-                if let Err(error) = report.execute(connection, in_place(), Part::Work(&confirmed)) {
+                if let Err(error) = report.execute(
+                    connection,
+                    in_place(),
+                    Part::Work(&confirmed, Some(&request)),
+                ) {
                     report.refuse("refused", error);
                 }
                 report
@@ -636,7 +651,7 @@ impl UndoReport {
         }
         if matches!(self.action, UndoAction::Undo) {
             if let Some(version) = kept_by_itself(&root, candidates.first()) {
-                if matches!(part, Part::Work(_)) {
+                if matches!(part, Part::Work(..)) {
                     return Err(CHANGED.into());
                 }
                 return self
@@ -661,7 +676,7 @@ impl UndoReport {
             UndoAction::Undo => {
                 require_installer_idle(windows.root())?;
                 let update = &newest.snapshot.id;
-                let Part::Work(confirmed) = part else {
+                let Part::Work(confirmed, request) = part else {
                     let question = windows.ask_undo(newest, in_place, &mut self.restored)?;
                     return Ok(Some(Confirmed {
                         update: update.clone(),
@@ -671,8 +686,17 @@ impl UndoReport {
                 if confirmed.update != *update {
                     return Err(CHANGED.into());
                 }
-                let result =
-                    windows.undo_revert(newest, in_place, Some(confirmed), &mut self.restored);
+                let result = windows.undo_revert(
+                    newest,
+                    in_place,
+                    Some(confirmed),
+                    |step| {
+                        if let Some(request) = request {
+                            request.report_step(&step);
+                        }
+                    },
+                    &mut self.restored,
+                );
                 if result.exit() != 0 {
                     // The clean-up can come first until the undo has its lock.
                     let message = windows.copies_deleted().or(result.report.message);

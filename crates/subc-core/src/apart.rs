@@ -28,6 +28,7 @@ use crate::{
 const REQUESTED: &str = "requested";
 const TAKEN: &str = "taken";
 const ANSWER: &str = "answer";
+const STEP: &str = "step";
 /// Files that nobody took or read, because a process was ended.
 const OLD: Duration = Duration::from_secs(60 * 60);
 #[cfg(target_os = "linux")]
@@ -190,6 +191,18 @@ impl Request {
         serde_json::from_slice(&fs::read(self.file(TAKEN)).ok()?).ok()
     }
 
+    /// Leave the current step for the waiting process without changing the answer.
+    pub(crate) fn report_step(&self, step: &impl Serialize) {
+        let bytes = serde_json::to_vec(step).expect("a step is plain data");
+        if let Err(error) = write_update_metadata(&self.file(STEP), &bytes) {
+            tracing::debug!(%error, "could not leave progress for the waiting process");
+        }
+    }
+
+    pub(crate) fn step<S: DeserializeOwned>(&self) -> Option<S> {
+        serde_json::from_slice(&fs::read(self.file(STEP)).ok()?).ok()
+    }
+
     /// Leave the answer for the process that asked. Returns whether that process
     /// is still there.
     pub(crate) fn answer(&self, answer: &impl Serialize) -> bool {
@@ -208,7 +221,7 @@ impl Request {
     }
 
     fn remove(&self) {
-        for state in [REQUESTED, TAKEN, ANSWER] {
+        for state in [REQUESTED, TAKEN, ANSWER, STEP] {
             let _ = fs::remove_file(self.file(state));
         }
     }

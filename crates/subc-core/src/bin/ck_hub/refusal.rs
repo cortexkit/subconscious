@@ -400,6 +400,22 @@ pub(super) fn join_refusal(code: &str) -> Option<Stop> {
                 "A retired Fonso can't come back, so retire it on this computer too. Then try again.",
             ),
         ),
+        "join_archived_agents_present" => (
+            "A Fonso is archived on this computer. Restore it first, then join. Its archive couldn't be restored afterwards.",
+            later(
+                "join_archived_agents_present",
+                "A Fonso is archived on this computer. Its archive couldn't be restored after joining.",
+                "Restore the Fonso first, then try again.",
+            ),
+        ),
+        "join_agent_archived_in_fleet" => (
+            "A Fonso of this computer is archived on one of your other computers. Restore it there first, then join.",
+            later(
+                "join_agent_archived_in_fleet",
+                "A Fonso of this computer is archived on one of your other computers.",
+                "Restore the Fonso there first, then try again.",
+            ),
+        ),
         "join_agent_conflict" => (
             "A Fonso's role or relationships conflict with the selected fleet's records.",
             never(

@@ -32,8 +32,8 @@ reply.
 | `apply-declined.json` | `config.apply` when the person declines. Show `approval_declined`; the plan remains pending and can be read again. |
 | `apply-terminal.json` | `config.apply` for a stamp from an owner-local caller without the trusted desktop mark or another way to approve it. Show `approval_surface_unavailable`. |
 | `apply-non-owner.json` | `config.apply` from a connection without kernel-observed owner credentials. It is refused as `owner_required` before plan admission. |
-| `status-stamped.json` | `config.status` after the approved stamp and settings activation. Approval is on and there is no pending proposal. |
-| `status-hand-edited.json` | `config.status` after `a`'s user file is edited directly. Show one pending proposal. Until its own approval commits, reads still serve the approved value. |
+| `status-stamped.json` | `config.status` after the approved stamp and settings activation. Approval is on. The one change that waits is the project's settings file, which `waiting_project_files` names. |
+| `status-hand-edited.json` | `config.status` after `a`'s user file is edited directly. Two changes wait now: that file and the project's. Until its own approval commits, reads still serve the approved value. |
 | `pending-proposal.json` | `config.plan` with no edits, capturing that hand edit for review. It also carries the separate project-file approval; initial stamping does not approve project tuples. |
 | `unstamp.json` | `config.unstamp`, planning a return to file authority. This plan reviews the files as they exist now. |
 | `plan-get-unstamp.json` | `config.plan_get` for the unstamp digest, returning the same stored review. |

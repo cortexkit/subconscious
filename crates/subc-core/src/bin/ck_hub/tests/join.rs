@@ -688,6 +688,14 @@ join_refusal_test!(
     "A Fonso that's live on this computer is already retired in the selected fleet."
 );
 join_refusal_test!(
+    join_archived_agents_present,
+    "A Fonso is archived on this computer. Restore it first, then join. Its archive couldn't be restored afterwards."
+);
+join_refusal_test!(
+    join_agent_archived_in_fleet,
+    "A Fonso of this computer is archived on one of your other computers. Restore it there first, then join."
+);
+join_refusal_test!(
     join_agent_conflict,
     "A Fonso's role or relationships conflict with the selected fleet's records."
 );

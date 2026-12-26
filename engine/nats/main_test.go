@@ -44,7 +44,7 @@ func TestVersionExitsBeforeConfigOrStoreAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--version failed: %v: %s", err, output)
 	}
-	if string(output) != "ck-nats-engine 0.1.9\n" {
+	if string(output) != "ck-nats-engine 0.1.10\n" {
 		t.Fatalf("unexpected version output: %q", output)
 	}
 }

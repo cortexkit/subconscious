@@ -35,7 +35,7 @@ type statusRig struct {
 	frames  chan timedFrame
 }
 
-func startStatus(t *testing.T) *statusRig {
+func startStatus(t *testing.T, now func() time.Time) *statusRig {
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "server.conf")
 	if err := os.WriteFile(config, []byte("listen: \"127.0.0.1:-1\"\n"), 0600); err != nil {
@@ -51,6 +51,7 @@ func startStatus(t *testing.T) *statusRig {
 	}
 	reader, writer := io.Pipe()
 	r := &statusRig{t: t, srv: startServer(t, opts), tracker: newRemoteTracker(), states: make(chan message), frames: make(chan timedFrame, 1000)}
+	r.tracker.now = now
 	out := &output{w: writer}
 	sign := newSigner(out, r.tracker.failed)
 	done := make(chan struct{})
@@ -116,7 +117,7 @@ func TestStatusShowsALostAndANewLinkWithinASecond(t *testing.T) {
 		configureHub(opts, &hubListener{Port: uint16(port)}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
 		return startServer(t, opts)
 	}
-	r := startStatus(t)
+	r := startStatus(t, time.Now)
 	// The first status comes at once.
 	r.next("status", func(frame map[string]any) bool { return len(frame["leafs"].([]any)) == 0 })
 

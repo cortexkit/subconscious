@@ -21,10 +21,11 @@ type remoteTracker struct {
 	errors map[string]string
 	nonces map[string]string
 	last   map[string]leafStatus
+	now    func() time.Time
 }
 
 func newRemoteTracker() *remoteTracker {
-	return &remoteTracker{errors: make(map[string]string), nonces: make(map[string]string), last: make(map[string]leafStatus)}
+	return &remoteTracker{errors: make(map[string]string), nonces: make(map[string]string), last: make(map[string]leafStatus), now: time.Now}
 }
 
 func (t *remoteTracker) signing(name string, nonce []byte) {
@@ -86,7 +87,7 @@ func (t *remoteTracker) status(srv *server.Server, js bool, remotes []remote) ma
 		if old.State == state.State && old.Error == state.Error {
 			state.SinceMS = old.SinceMS
 		} else {
-			state.SinceMS = time.Now().UnixMilli()
+			state.SinceMS = t.now().UnixMilli()
 		}
 		t.last[r.Name] = state
 		leafs = append(leafs, state)

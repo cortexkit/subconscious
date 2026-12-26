@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+- When this computer wakes from sleep, its link to the message hub is made anew within a few seconds. The old one could look alive for up to six minutes, and until then no message went to your other computers or came from them.
+
 ## 0.1.9
 
 - After a power cut, the message server comes back on a slow computer too. It reads all its stored messages again then, and used to give up after ten seconds and start over, so with many messages it never came up. Now it goes on as long as it reads.

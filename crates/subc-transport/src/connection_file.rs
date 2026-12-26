@@ -15,7 +15,7 @@ use std::fs::OpenOptions;
 use serde::{Deserialize, Serialize};
 use subc_protocol::PROTOCOL_VERSION;
 
-use crate::service_homes::{ServiceHomes, DATA_HOME};
+use crate::service_homes::{ServiceHomes, CONFIG_HOME, DATA_HOME};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MIN_KEY_LEN: usize = 32;
@@ -597,26 +597,31 @@ pub fn read_for_client(path: impl AsRef<Path>) -> Result<ConnectionInfo, Connect
 /// `SUBC_CONNECTION_FILE` read by the caller. Either, when present, is the
 /// ONLY candidate.
 pub fn discovery_candidates(explicit: Option<&Path>, env_named: Option<&OsStr>) -> Vec<PathBuf> {
-    let installed = if explicit.is_none() && env_named.is_none_or(OsStr::is_empty) {
-        installed_connection_files()
-    } else {
-        Vec::new()
-    };
-    candidates_with_installed(explicit, env_named, &installed)
+    candidates_and_data_homes(explicit, env_named).0
 }
 
-fn candidates_with_installed(
+fn candidates_and_data_homes(
     explicit: Option<&Path>,
     env_named: Option<&OsStr>,
-    installed: &[PathBuf],
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, DataHomePaths) {
+    let data_homes = if explicit.is_none() && env_named.is_none_or(OsStr::is_empty) {
+        DataHomePaths::from_environment()
+    } else {
+        DataHomePaths::default()
+    };
+    let data_paths: Vec<_> = data_homes
+        .caller
+        .iter()
+        .chain(&data_homes.installed)
+        .cloned()
+        .collect();
     let runtime_dir = non_empty_os_var("XDG_RUNTIME_DIR");
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut candidates = discovery_candidates_with_environment(
         explicit,
         env_named,
         runtime_dir.as_deref(),
-        installed,
+        &data_paths,
         &env::temp_dir(),
     );
     // `su` and `sudo -u` don't set XDG_RUNTIME_DIR, although this user's service
@@ -635,22 +640,21 @@ fn candidates_with_installed(
             PathBuf::from(usual).join(CONNECTION_FILE_NAME),
         );
     }
-    candidates
+    (candidates, data_homes)
 }
 
-/// Read the reader-side environment and return the first usable connection file.
-/// Unlike writer-side `subc_daemon::bootstrap::connection_file_path()`, this searches
-/// every location where an already-running daemon may have written its file.
+/// Return the first usable connection file; only probe a path inferred from the
+/// caller's `XDG_DATA_HOME` when a later installed file exists, and only pass it
+/// over for a refusal if that installed file can be read.
 pub fn discover(explicit: Option<&Path>) -> Result<Discovered, DiscoveryError> {
-    let env_named = non_empty_os_var("SUBC_CONNECTION_FILE");
-    discover_candidates(discovery_candidates(explicit, env_named.as_deref()))
+    discover_with_probe(explicit, false).map(|found| found.discovered)
 }
 
 fn discovery_candidates_with_environment(
     explicit: Option<&Path>,
     env_named: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
-    installed: &[PathBuf],
+    data_paths: &[PathBuf],
     temp_dir: &Path,
 ) -> Vec<PathBuf> {
     if let Some(path) = explicit {
@@ -683,7 +687,7 @@ fn discovery_candidates_with_environment(
             PathBuf::from(runtime_dir).join(CONNECTION_FILE_NAME),
         );
     }
-    for path in installed {
+    for path in data_paths {
         push_unique(&mut candidates, path.clone());
     }
     push_unique(
@@ -693,44 +697,48 @@ fn discovery_candidates_with_environment(
     candidates
 }
 
-/// Where an installed service without a runtime directory publishes its file.
-fn installed_connection_files() -> Vec<PathBuf> {
-    // On Windows, the service never publishes in the data home it is given.
-    let data_home = if cfg!(unix) {
-        non_empty_os_var(DATA_HOME)
-            .map(PathBuf::from)
-            .or_else(|| ServiceHomes::missing_in_environment().data)
-    } else {
-        None
-    };
-    installed_connection_files_in(data_home.as_deref(), non_empty_os_var("HOME").as_deref())
+#[derive(Default)]
+struct DataHomePaths {
+    caller: Option<PathBuf>,
+    installed: Vec<PathBuf>,
 }
 
-/// The usual data home stays a candidate after a chosen one: a service whose
-/// definition doesn't name the chosen one publishes there.
-fn installed_connection_files_in(data_home: Option<&Path>, home: Option<&OsStr>) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    // The service refuses a relative data home, too.
-    let data_home = data_home.filter(|path| path.is_absolute());
-    let usual = home.map(|home| Path::new(home).join(".local").join("share"));
-    for data_home in data_home.into_iter().chain(usual.as_deref()) {
-        push_unique(&mut files, run_dir(data_home).join(CONNECTION_FILE_NAME));
+impl DataHomePaths {
+    fn from_environment() -> Self {
+        let home = non_empty_os_var("HOME");
+        // On Windows, the service never publishes in the data home it is given.
+        let (caller, service) = if cfg!(unix) {
+            let config = non_empty_os_var(CONFIG_HOME);
+            let service = home.as_deref().and_then(|home| {
+                ServiceHomes::installed(Path::new(home), config.as_deref().map(Path::new)).data
+            });
+            (non_empty_os_var(DATA_HOME), service)
+        } else {
+            (None, None)
+        };
+        Self::new(
+            caller.as_deref().map(Path::new),
+            service.as_deref(),
+            home.as_deref().map(Path::new),
+        )
     }
-    files
-}
 
-fn discover_candidates(candidates: Vec<PathBuf>) -> Result<Discovered, DiscoveryError> {
-    let mut tried = Vec::new();
-    for path in candidates {
-        match read_for_client(&path) {
-            Ok(info) => return Ok(Discovered { path, info }),
-            Err(source) => tried.push(TriedCandidate {
-                path,
-                reason: discovery_reason(&source),
-            }),
+    fn new(caller: Option<&Path>, service: Option<&Path>, home: Option<&Path>) -> Self {
+        let mut installed = Vec::new();
+        let file = |home: &Path| run_dir(home).join(CONNECTION_FILE_NAME);
+        let usual = home.map(|home| home.join(".local/share"));
+        for data_home in service.into_iter().chain(usual.as_deref()) {
+            push_unique(&mut installed, file(data_home));
         }
+        // The service refuses a relative data home, too.
+        let caller = caller.filter(|path| path.is_absolute()).map(file);
+        Self { caller, installed }
     }
-    Err(DiscoveryError { tried })
+
+    fn is_inferred(&self, path: &Path) -> bool {
+        // The caller's environment alone does not say where the installed service runs.
+        self.caller.as_deref() == Some(path) && !self.installed.iter().any(|file| file == path)
+    }
 }
 
 /// A connection file chosen by [`discover_reachable`], with what implicit
@@ -748,42 +756,40 @@ pub struct ReachableDiscovery {
     pub others: Vec<PathBuf>,
 }
 
-/// Like [`discover`], but implicit discovery passes over a readable default
-/// file whose endpoint has nothing listening (the connection is refused)
-/// when another default file follows it. A readable installed run-dir file
-/// is authoritative: a refusal can mean that the installed daemon has not
-/// started listening yet, so it does not fall through to temporary credentials.
-/// A missing or unreadable run-dir file does not block discovery. An explicit
-/// path or `SUBC_CONNECTION_FILE` stays the only candidate. The final default
-/// candidate is chosen without a listener check, so the caller reports any
-/// connection error itself.
+/// Like [`discover`], but also probes runtime and temporary candidates when a later
+/// file exists. Only a refusal allows fallback past a readable file. An installed
+/// run-dir file is authoritative even before the service starts listening. An
+/// explicit path or `SUBC_CONNECTION_FILE` stays the only candidate and is never probed.
 pub fn discover_reachable(explicit: Option<&Path>) -> Result<ReachableDiscovery, DiscoveryError> {
+    discover_with_probe(explicit, true)
+}
+
+fn discover_with_probe(
+    explicit: Option<&Path>,
+    probe_other_defaults: bool,
+) -> Result<ReachableDiscovery, DiscoveryError> {
     let env_named = non_empty_os_var("SUBC_CONNECTION_FILE");
-    let named = explicit.is_some() || env_named.is_some();
-    let installed = if named {
-        Vec::new()
-    } else {
-        installed_connection_files()
-    };
-    let candidates = candidates_with_installed(explicit, env_named.as_deref(), &installed);
-    if named {
-        return discover_candidates(candidates).map(|discovered| ReachableDiscovery {
-            discovered,
-            stale: Vec::new(),
-            others: Vec::new(),
-        });
-    }
-    discover_reachable_candidates(candidates, &installed, nothing_listening)
+    let (candidates, data_homes) = candidates_and_data_homes(explicit, env_named.as_deref());
+    select_candidate(
+        candidates,
+        &data_homes,
+        nothing_listening,
+        probe_other_defaults,
+    )
 }
 
 /// How long the listener check waits for a connection before treating the
 /// endpoint as live: only a refusal proves a file stale.
 const LISTENER_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
+// Checking a shell's inferred data home should add only the cost of a local
+// connect. A slow or unresponsive endpoint isn't grounds to switch daemons.
+const INFERRED_HOME_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// Whether the first endpoint a client dials refuses connections. Anything
 /// short of a refusal (a timeout, an unparsable host) is not proof that the
 /// daemon is gone, so it counts as listening.
-fn nothing_listening(info: &ConnectionInfo) -> bool {
+fn nothing_listening(info: &ConnectionInfo, timeout: std::time::Duration) -> bool {
     let Some(endpoint) = info.endpoints.first() else {
         return false;
     };
@@ -791,56 +797,88 @@ fn nothing_listening(info: &ConnectionInfo) -> bool {
         return false;
     };
     let address = std::net::SocketAddr::new(ip, endpoint.port);
-    listener_probe(address)
+    listener_probe(address, timeout)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
-fn listener_probe(address: std::net::SocketAddr) -> io::Result<std::net::TcpStream> {
+fn listener_probe(
+    address: std::net::SocketAddr,
+    timeout: std::time::Duration,
+) -> io::Result<std::net::TcpStream> {
     #[cfg(windows)]
     if address.ip().is_loopback() {
-        return subc_os::connect_loopback(address, LISTENER_CHECK_TIMEOUT);
+        return subc_os::connect_loopback(address, timeout);
     }
-    std::net::TcpStream::connect_timeout(&address, LISTENER_CHECK_TIMEOUT)
+    std::net::TcpStream::connect_timeout(&address, timeout)
 }
 
-/// Reads candidates in priority order and stops at the first one to use: a
-/// lower-priority file is never opened while a higher one serves. A readable
-/// file other than an installed one is checked for a listener only when a
-/// later candidate exists on disk (a `stat`, which cannot block on a special
-/// file); a refusal there makes it stale and the search goes on. When every
-/// readable file proved stale, the first is returned so the caller's own
-/// connection reports it.
-fn discover_reachable_candidates(
+/// Don't open a lower-priority file until a higher one is unusable or refused.
+fn select_candidate(
     candidates: Vec<PathBuf>,
-    installed: &[PathBuf],
-    mut nothing_listening: impl FnMut(&ConnectionInfo) -> bool,
+    data_homes: &DataHomePaths,
+    mut nothing_listening: impl FnMut(&ConnectionInfo, std::time::Duration) -> bool,
+    probe_other_defaults: bool,
 ) -> Result<ReachableDiscovery, DiscoveryError> {
-    let present = |paths: &[PathBuf]| -> Vec<PathBuf> {
+    let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
+    let present = |paths: &[PathBuf]| {
         paths
             .iter()
-            .filter(|path| fs::symlink_metadata(path).is_ok())
+            .filter(|path| exists(path))
             .cloned()
-            .collect()
+            .collect::<Vec<_>>()
     };
     let mut tried = Vec::new();
     let mut stale: Vec<Discovered> = Vec::new();
-    for (index, path) in candidates.iter().enumerate() {
+    for (mut index, path) in candidates.iter().enumerate() {
         match read_for_client(path) {
             Ok(info) => {
-                let later = present(&candidates[index + 1..]);
-                if installed.contains(path) || later.is_empty() || !nothing_listening(&info) {
-                    return Ok(ReachableDiscovery {
-                        discovered: Discovered {
-                            path: path.clone(),
-                            info,
-                        },
-                        stale: stale.into_iter().map(|file| file.path).collect(),
-                        others: later,
-                    });
-                }
-                stale.push(Discovered {
+                let mut discovered = Discovered {
                     path: path.clone(),
                     info,
+                };
+                let later = &candidates[index + 1..];
+                if data_homes.is_inferred(path) {
+                    let mut installed = later
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, file)| data_homes.installed.contains(file) && exists(file));
+                    // A refusal only justifies switching to an installed service,
+                    // not to temporary credentials or an unreadable file.
+                    if installed.clone().next().is_some()
+                        && nothing_listening(&discovered.info, INFERRED_HOME_CHECK_TIMEOUT)
+                    {
+                        if let Some((offset, next)) = installed.find_map(|(offset, file)| {
+                            read_for_client(file).ok().map(|info| {
+                                (
+                                    offset,
+                                    Discovered {
+                                        path: file.clone(),
+                                        info,
+                                    },
+                                )
+                            })
+                        }) {
+                            stale.push(discovered);
+                            discovered = next;
+                            index += offset + 1;
+                        }
+                    }
+                } else if probe_other_defaults
+                    && !data_homes.installed.contains(path)
+                    && later.iter().any(|path| exists(path))
+                    && nothing_listening(&discovered.info, LISTENER_CHECK_TIMEOUT)
+                {
+                    stale.push(discovered);
+                    continue;
+                }
+                return Ok(ReachableDiscovery {
+                    discovered,
+                    stale: stale.into_iter().map(|file| file.path).collect(),
+                    others: if probe_other_defaults {
+                        present(&candidates[index + 1..])
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
             Err(source) => tried.push(TriedCandidate {
@@ -1403,6 +1441,130 @@ mod tests {
             .join(CONNECTION_FILE_NAME)
     }
 
+    fn inferred_home_fixture(root: &Path) -> (DataHomePaths, Vec<PathBuf>) {
+        let homes = DataHomePaths::new(Some(&root.join("caller")), None, Some(root));
+        let paths = vec![homes.caller.clone().unwrap(), prod_connection_file(root)];
+        (homes, paths)
+    }
+
+    #[test]
+    fn inferred_refusal_selects_a_readable_installed_file_in_both_entry_points() {
+        let root = unique_temp_dir("inferred-refused");
+        let (homes, mut paths) = inferred_home_fixture(root.path());
+        let temp = root.join("temp.json");
+        paths.push(temp.clone());
+        let refused = tokio::net::TcpSocket::new_v4().unwrap();
+        refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut info = sample_info();
+        info.endpoints[0].port = refused.local_addr().unwrap().port();
+        write_atomic(&paths[0], &info).unwrap();
+        info.endpoints[0].port = live.local_addr().unwrap().port();
+        write_atomic(&paths[1], &info).unwrap();
+        write_atomic(&temp, &info).unwrap();
+
+        for reachable in [false, true] {
+            let found =
+                select_candidate(paths.clone(), &homes, nothing_listening, reachable).unwrap();
+            assert_eq!(found.discovered.path, paths[1]);
+            assert_eq!(found.stale, vec![paths[0].clone()]);
+        }
+        fs::write(&paths[1], "not a connection file").unwrap();
+        let found = select_candidate(paths.clone(), &homes, nothing_listening, true).unwrap();
+        assert_eq!(
+            found.discovered.path, paths[0],
+            "temporary credentials aren't an installed alternative"
+        );
+        assert!(found.stale.is_empty());
+    }
+
+    #[test]
+    fn inferred_answering_endpoint_wins_over_the_installed_file() {
+        let root = unique_temp_dir("inferred-answering");
+        let (homes, paths) = inferred_home_fixture(root.path());
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut info = sample_info();
+        info.endpoints[0].port = live.local_addr().unwrap().port();
+        write_atomic(&paths[0], &info).unwrap();
+        write_atomic(&paths[1], &sample_info()).unwrap();
+        for reachable in [false, true] {
+            let found =
+                select_candidate(paths.clone(), &homes, nothing_listening, reachable).unwrap();
+            assert_eq!(found.discovered.path, paths[0]);
+            assert!(found.stale.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn inferred_authentication_failure_leaves_the_installed_file_untried() {
+        let root = unique_temp_dir("inferred-authentication");
+        let (homes, paths) = inferred_home_fixture(root.path());
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut info = sample_info();
+        info.endpoints[0].port = live.local_addr().unwrap().port();
+        write_atomic(&paths[1], &info).unwrap();
+        info.key[0] ^= 1;
+        write_atomic(&paths[0], &info).unwrap();
+
+        let found = select_candidate(paths.clone(), &homes, nothing_listening, true).unwrap();
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        let expected = sample_info();
+        let deadline = Duration::from_secs(2);
+        let (auth, _) = tokio::join!(
+            crate::authenticate_client(&mut client, &found.discovered.info, deadline),
+            crate::authenticate_server(
+                &mut server,
+                &expected.key,
+                &expected.daemon_id,
+                &expected.daemon_ver,
+                deadline
+            ),
+        );
+        assert!(
+            matches!(auth, Err(crate::AuthError::InvalidServerProof)),
+            "{auth:?}"
+        );
+        assert_eq!(found.discovered.path, paths[0]);
+        assert_eq!(found.others, paths[1..]);
+        assert!(found.stale.is_empty());
+    }
+
+    #[test]
+    fn explicit_refusal_does_not_consider_the_installed_file() {
+        let root = unique_temp_dir("explicit-refused");
+        let (homes, paths) = inferred_home_fixture(root.path());
+        let refused = tokio::net::TcpSocket::new_v4().unwrap();
+        refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut info = sample_info();
+        info.endpoints[0].port = refused.local_addr().unwrap().port();
+        assert!(nothing_listening(&info, INFERRED_HOME_CHECK_TIMEOUT));
+        write_atomic(&paths[0], &info).unwrap();
+        write_atomic(&paths[1], &sample_info()).unwrap();
+
+        for (explicit, named) in [
+            (Some(paths[0].as_path()), None),
+            (None, Some(paths[0].as_os_str())),
+        ] {
+            let candidates = discovery_candidates_with_environment(
+                explicit,
+                named,
+                None,
+                &homes.installed,
+                root.path(),
+            );
+            let found = select_candidate(
+                candidates,
+                &DataHomePaths::default(),
+                nothing_listening,
+                true,
+            )
+            .unwrap();
+            assert_eq!(found.discovered.path, paths[0]);
+            assert!(found.stale.is_empty());
+            assert!(found.others.is_empty());
+        }
+    }
+
     #[test]
     fn an_explicit_path_is_the_only_discovery_candidate() {
         let explicit = PathBuf::from("/rig/explicit.json");
@@ -1436,10 +1598,11 @@ mod tests {
         // Decide reachability by port rather than probing the network: on a
         // busy machine another process can take the freed port before the
         // probe runs, which made the stale file look live.
-        let found = discover_reachable_candidates(
+        let found = select_candidate(
             vec![stale_path.clone(), live_path.clone()],
-            &[],
-            |info: &ConnectionInfo| info.endpoints[0].port == gone_port,
+            &DataHomePaths::default(),
+            |info, _| info.endpoints[0].port == gone_port,
+            true,
         )
         .unwrap();
 
@@ -1460,9 +1623,11 @@ mod tests {
         write_atomic(&installed, &sample_info()).unwrap();
         write_atomic(&temp, &sample_info()).unwrap();
 
-        let discover = || {
-            discover_reachable_candidates(candidates(), std::slice::from_ref(&installed), |_| true)
+        let homes = DataHomePaths {
+            caller: None,
+            installed: vec![installed.clone()],
         };
+        let discover = || select_candidate(candidates(), &homes, |_, _| true, true);
         let found = discover().unwrap();
         assert_eq!(found.discovered.path, installed);
         assert!(found.stale.is_empty());
@@ -1484,10 +1649,15 @@ mod tests {
             write_atomic(path, &sample_info()).unwrap();
         }
         let mut checked = 0;
-        let found = discover_reachable_candidates(vec![first.clone(), second.clone()], &[], |_| {
-            checked += 1;
-            false
-        })
+        let found = select_candidate(
+            vec![first.clone(), second.clone()],
+            &DataHomePaths::default(),
+            |_, _| {
+                checked += 1;
+                false
+            },
+            true,
+        )
         .unwrap();
         assert_eq!(found.discovered.path, first);
         assert!(found.stale.is_empty());
@@ -1500,13 +1670,14 @@ mod tests {
         // With every earlier file stale, the last is chosen unchecked and the
         // caller's own connection reports what it finds there.
         let mut checked = 0;
-        let found = discover_reachable_candidates(
+        let found = select_candidate(
             vec![first.clone(), root.join("absent.json")],
-            &[],
-            |_| {
+            &DataHomePaths::default(),
+            |_, _| {
                 checked += 1;
                 true
             },
+            true,
         )
         .unwrap();
         assert_eq!(found.discovered.path, first);
@@ -1532,7 +1703,12 @@ mod tests {
         let within = |candidates: Vec<PathBuf>| {
             let (done, finished) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = done.send(discover_reachable_candidates(candidates, &[], |_| false));
+                let _ = done.send(select_candidate(
+                    candidates,
+                    &DataHomePaths::default(),
+                    |_, _| false,
+                    true,
+                ));
             });
             finished
                 .recv_timeout(Duration::from_secs(5))
@@ -1589,7 +1765,7 @@ mod tests {
             &[prod_connection_file(&home)],
             &temp,
         );
-        let error = discover_candidates(candidates)
+        let error = select_candidate(candidates, &DataHomePaths::default(), |_, _| false, false)
             .expect_err("set-and-wrong SUBC_CONNECTION_FILE must fail rather than use production");
 
         assert_eq!(
@@ -1773,7 +1949,7 @@ mod tests {
         let leftover = temp.join(format!("subc-{}.connection.json", user_connection_token()));
         write_atomic(&published, &sample_info()).unwrap();
         write_atomic(&leftover, &sample_info()).unwrap();
-        let run = |with_variable: bool| {
+        let run = |caller: Option<&Path>| {
             let mut child = process::Command::new(env::current_exe().unwrap());
             child
                 .args(["--exact", TEST, "--nocapture"])
@@ -1784,8 +1960,8 @@ mod tests {
                 .env_remove("XDG_DATA_HOME")
                 .env("HOME", &home)
                 .env("TMPDIR", &temp);
-            if with_variable {
-                child.env("XDG_DATA_HOME", &data);
+            if let Some(caller) = caller {
+                child.env("XDG_DATA_HOME", caller);
             }
             let output = child.output().unwrap();
             assert!(
@@ -1795,7 +1971,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
-        run(true);
+        run(Some(&data));
 
         let (definition, text) = if cfg!(target_os = "macos") {
             (
@@ -1813,22 +1989,21 @@ mod tests {
         };
         fs::create_dir_all(definition.parent().unwrap()).unwrap();
         fs::write(definition, text).unwrap();
-        run(false);
+        write_atomic(prod_connection_file(&home), &sample_info()).unwrap();
+        run(None);
+        run(Some(&data));
+        run(Some(&root.join("another-data-home")));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_relative_data_home_names_no_connection_file() {
         let home = Path::new("/home/ada");
-        assert_eq!(
-            installed_connection_files_in(Some(Path::new("relative")), Some(home.as_os_str())),
-            vec![prod_connection_file(home)]
-        );
-        assert_eq!(
-            installed_connection_files_in(Some(&home.join(".local/share")), Some(home.as_os_str())),
-            vec![prod_connection_file(home)],
-            "the usual folder is named once"
-        );
+        let homes = DataHomePaths::new(Some(Path::new("relative")), None, Some(home));
+        assert!(homes.caller.is_none());
+        assert_eq!(homes.installed, vec![prod_connection_file(home)]);
+        let homes = DataHomePaths::new(Some(&home.join(".local/share")), None, Some(home));
+        assert!(!homes.is_inferred(&prod_connection_file(home)));
     }
 
     #[cfg(target_os = "linux")]

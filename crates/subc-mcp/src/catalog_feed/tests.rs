@@ -25,6 +25,11 @@ struct ServiceState {
     cancels: usize,
     watchers: Vec<(u64, mpsc::UnboundedSender<SubcFrame>)>,
     next_channel: u16,
+    /// Whether the modules want every conversation on a route of its own.
+    binds_conversations: bool,
+    /// The tool calls with their channels, and the routes the gateway closed.
+    calls: Vec<(u16, serde_json::Value)>,
+    closed: Vec<u16>,
 }
 
 /// The service end of a relay connection. It keeps its catalog and its counts
@@ -58,10 +63,13 @@ impl FakeService {
     fn change(&self, tools: &[(&str, &str)]) {
         let mut state = self.state();
         state.generation += 1;
+        let provides = state
+            .binds_conversations
+            .then(|| MCP_CONVERSATION_BINDING_CAPABILITY.to_owned());
         state.modules = tools
             .iter()
             .map(|(module_id, tool)| {
-                CatalogEntry::new(
+                let mut entry = CatalogEntry::new(
                     *module_id,
                     vec![ProviderRole::ToolProvider {
                         tools: vec![ManifestTool {
@@ -76,7 +84,13 @@ impl FakeService {
                         sub_supervises: false,
                     }],
                     vec![],
-                )
+                );
+                entry.capabilities = Some(subc_protocol::manifest::CapabilityDeclarations {
+                    provides: provides.iter().cloned().collect(),
+                    requires: vec![],
+                    must_never_reach: vec![],
+                });
+                entry
             })
             .collect();
         let generation = state.generation;
@@ -121,10 +135,35 @@ impl FakeService {
             let _ = tx.send(control_frame(FrameType::Pong, corr, Vec::new()));
             return;
         }
-        if frame.header.ty != FrameType::Request || frame.header.channel != 0 {
+        if frame.header.ty == FrameType::Goodbye {
+            state.closed.push(frame.header.channel);
+        }
+        if frame.header.ty != FrameType::Request {
             return;
         }
         let request: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+        if frame.header.channel != 0 {
+            let reply = if request["method"] == "session.resolve" {
+                serde_json::json!({ "session": request["params"]["tool_use_id"] })
+            } else {
+                let stays_open = request["arguments"]["stays_open"] == true;
+                state.calls.push((frame.header.channel, request));
+                if stays_open {
+                    return;
+                }
+                serde_json::json!({ "content": [] })
+            };
+            let reply = build_frame(
+                FrameType::Response,
+                data_flags(),
+                frame.header.channel,
+                frame.header.epoch,
+                corr,
+                serde_json::to_vec(&reply).unwrap(),
+            );
+            let _ = tx.send(reply.unwrap());
+            return;
+        }
         let reply = match request["op"].as_str().unwrap() {
             "catalog.list" => {
                 state.lists.push(time::Instant::now());
@@ -237,13 +276,18 @@ struct HostSession {
 
 impl HostSession {
     async fn open(subc: &SubcClient, config: &str) -> Self {
+        Self::open_for(subc, config, None).await
+    }
+
+    /// A session of the app that `launch`, an instance token, started.
+    async fn open_for(subc: &SubcClient, config: &str, launch: Option<&str>) -> Self {
         let config = parse_managed_config(config, Path::new("test.jsonc")).unwrap();
         let (effective, _) = compose_gateway_config(Some(config), None, DEFAULT_HARNESS);
         let identity = BindIdentity::new(
             DEFAULT_HARNESS.to_owned(),
-            generated_id("catalog-feed").unwrap(),
+            launch.map_or_else(|| generated_id("catalog-feed").unwrap(), str::to_owned),
         );
-        let relay_session = Arc::new(RelaySession::new(identity.session.clone()));
+        let relay_session = Arc::new(RelaySession::new(generated_id("shim").unwrap()));
         let state = SessionState::new(
             ConfigSnapshot {
                 project_id: None,
@@ -267,7 +311,7 @@ impl HostSession {
             subc.clone(),
             identity,
             Arc::clone(&relay_session),
-            None,
+            launch.map(str::to_owned),
             Arc::clone(&routes),
         ));
         let (shutdown_tx, shutdown) = watch::channel(false);
@@ -307,6 +351,26 @@ impl HostSession {
             .collect::<Vec<_>>();
         names.sort();
         names
+    }
+
+    /// Calls `tool` as the tool use `tool_use_id`, and waits for the answer
+    /// unless the call `stays_open`.
+    async fn call(&self, tool: &'static str, tool_use_id: &str, stays_open: bool) {
+        let object =
+            |value: serde_json::Value| serde_json::from_value::<JsonObject>(value).unwrap();
+        let mut call = CallToolRequestParams::new(tool)
+            .with_arguments(object(serde_json::json!({ "stays_open": stays_open })));
+        call.meta = Some(
+            object(serde_json::json!({ CLAUDE_CODE_TOOL_USE_ID_META_KEY: tool_use_id })).into(),
+        );
+        let peer = self.client.peer().clone();
+        let answer = tokio::spawn(async move { peer.call_tool_once(call).await });
+        if stays_open {
+            settle().await;
+            assert!(!answer.is_finished());
+        } else {
+            answer.await.unwrap().unwrap();
+        }
     }
 
     fn tool_changes(&self) -> usize {
@@ -569,4 +633,47 @@ async fn a_route_the_service_closed_is_opened_again_with_the_next_catalog() {
     let _ = subc.events.send(SubcEvent::RouteGoodbye { handle });
     settle().await;
     assert_eq!(session.tools().await, ["aft_read"]);
+}
+
+/// Both connections of a launch are bound to its instance token and count
+/// their requests from the beginning.
+#[tokio::test(start_paused = true)]
+async fn first_notes_of_two_connections_of_one_launch_are_two_notes() {
+    let service = FakeService::with_tools(&[("mc", "ctx_note")]);
+    let (subc, _connection) = connect(&service);
+    for _ in 0..2 {
+        let session = HostSession::open_for(&subc, "{}", Some("launch")).await;
+        session.call("mc_ctx_note", "toolu", false).await;
+        session.close().await;
+    }
+    let state = service.state();
+    let ids = state
+        .calls
+        .iter()
+        .map(|(_, call)| call["arguments"]["command_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_with_a_running_call_keeps_its_route() {
+    let service = FakeService::with_tools(&[]);
+    service.state().binds_conversations = true;
+    service.change(&[("mc", "reduce")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open_for(&subc, "{}", Some("launch")).await;
+
+    session.call("mc_reduce", "first", true).await;
+    for conversation in 0..MAX_CONVERSATION_ROUTES {
+        let conversation = format!("other-{conversation}");
+        session.call("mc_reduce", &conversation, false).await;
+        // Which one is idle longest shows only if time passes.
+        settle().await;
+    }
+    let state = service.state();
+    assert_eq!(state.calls.len(), MAX_CONVERSATION_ROUTES + 1);
+    let [running, idle_longest] = [state.calls[0].0, state.calls[1].0];
+    assert!(!state.closed.contains(&running));
+    assert!(state.closed.contains(&idle_longest), "one had to make room");
 }

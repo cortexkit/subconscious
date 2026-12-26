@@ -163,12 +163,8 @@ impl UpdateSet {
                 durable::remove_artifact(&path)?;
             }
         }
-        let id = id::candidate(now, id::suffix());
+        let (id, final_path) = free_id(&self.windows.root, now, id::suffix)?;
         let temp = windows.join(format!(".tmp-update-{id}"));
-        let final_path = journal::dir(&self.windows.root, &id)?;
-        if paths::info(&final_path)?.is_some() {
-            return Err("could not reserve an update id; rerun ck upgrade".into());
-        }
         subc_os::create_private_directory_exclusive(&temp)
             .map_err(|error| paths::error_at(&temp, error))?;
         let stage = Staging {
@@ -1100,5 +1096,39 @@ pub(crate) fn backup_file_bytes(path: &Path) -> Result<u64, String> {
         Ok(_) => content::tree_size(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(paths::error_at(path, error)),
+    }
+}
+
+/// An id for an update that begins now, and the folder it will have. Two updates
+/// in one second can draw the same suffix. That's no reason to fail one of them,
+/// so draw again.
+fn free_id(
+    root: &Path,
+    now: u64,
+    mut draw: impl FnMut() -> u16,
+) -> Result<(String, PathBuf), String> {
+    for _ in 0..=u16::MAX {
+        let id = id::candidate(now, draw());
+        let folder = journal::dir(root, &id)?;
+        if paths::info(&folder)?.is_none() {
+            return Ok((id, folder));
+        }
+    }
+    Err("could not reserve an update id; rerun ck upgrade".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_that_is_taken_is_drawn_again() {
+        let scratch = cortexkit_test_support::ScratchDir::new("update-id");
+        let taken = journal::dir(scratch.path(), &id::candidate(1_000, 7)).unwrap();
+        std::fs::create_dir_all(&taken).unwrap();
+        let mut suffixes = [7, 7, 8].into_iter();
+        let (id, folder) = free_id(scratch.path(), 1_000, || suffixes.next().unwrap()).unwrap();
+        assert_eq!(id, id::candidate(1_000, 8));
+        assert_eq!(folder, journal::dir(scratch.path(), &id).unwrap());
     }
 }

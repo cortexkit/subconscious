@@ -3420,6 +3420,30 @@ fn doctor_reports_a_locked_vault_only_from_its_own_metric() {
 }
 
 #[test]
+fn doctor_locked_vault_keeps_the_reason_and_does_not_suggest_a_password() {
+    for (reason, summary) in [
+        ("key_missing", Some("The vault's key is missing.")),
+        (
+            "key_store_unavailable",
+            Some("The key store could not be opened."),
+        ),
+        ("other_lock", None),
+    ] {
+        let mut host = Fixture::new("doctor-vault-closed");
+        let mut daemon = daemon_with_vault(json!(reason));
+        let mut report = serde_json::to_value(&daemon.health_data[1]).unwrap();
+        report["summary"] = json!(summary);
+        daemon.health_data[1] = serde_json::from_value(report).unwrap();
+        host.set_daemon(daemon);
+        let result = execute(host);
+        let row = finding(&result, "vault.locked");
+        let fallback = format!("The Credential Vault is closed on this computer ({reason}).");
+        assert_eq!(row.summary, summary.unwrap_or(&fallback));
+        assert_eq!(row.evidence, json!({"locked": reason}));
+    }
+}
+
+#[test]
 fn doctor_account_deletion_hung_host_is_quiet_and_keeps_local_budget() {
     let mut host = Fixture::new("doctor-account-deletion-hung-host");
     let gate = Arc::new(Gate::default());

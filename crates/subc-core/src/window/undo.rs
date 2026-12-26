@@ -181,10 +181,21 @@ struct SavedStore {
     snapshot_time: u64,
     #[serde(skip)]
     module: Option<String>,
-    /// Its older copy comes back. Otherwise it was missing in the backup, and
-    /// can be missing now as well.
     #[serde(skip)]
-    goes_back: bool,
+    change: StoreChange,
+}
+
+enum StoreChange {
+    Restore,
+    /// There was no store at backup time, so undo moves the new one aside.
+    Remove,
+    Unchanged,
+}
+
+impl SavedStore {
+    fn goes_back(&self) -> bool {
+        !matches!(self.change, StoreChange::Unchanged)
+    }
 }
 
 pub(super) struct UndoCandidate {
@@ -267,9 +278,15 @@ impl UndoCandidate {
                 // the one in the older copy may no longer work.
                 text.push_str("\nSign-ins renewed since then may need to be done again.");
             }
-            if stores.iter().any(|store| store.goes_back) {
+            if stores.iter().any(SavedStore::goes_back) {
                 text.push('\n');
                 text.push_str(CHANGES_UNDONE);
+            }
+            if stores.iter().any(|store| {
+                store.module.as_deref() == Some("claustrum")
+                    && matches!(store.change, StoreChange::Restore)
+            }) {
+                text.push_str("\nIf you made a new recovery key since the update, the old one counts again. Make a new one afterwards.");
             }
         }
         text
@@ -297,14 +314,14 @@ impl UndoCandidate {
                         path: entry.step.target.clone(),
                         snapshot_time,
                         module: entry.step.module.clone(),
-                        goes_back: true,
+                        change: StoreChange::Restore,
                     }),
                     Some(_) => None,
                     None => Some(SavedStore {
                         path: entry.step.target.clone(),
                         snapshot_time: self.snapshot.began_ms,
                         module: entry.step.module.clone(),
-                        goes_back: true,
+                        change: StoreChange::Restore,
                     }),
                 }
             })
@@ -320,7 +337,11 @@ impl UndoCandidate {
                             captured_ms,
                             ..
                         } if change.state == ChangeState::Done => Some(SavedStore {
-                            goes_back: data_folder.join(relative).exists(),
+                            change: if data_folder.join(relative).exists() {
+                                StoreChange::Remove
+                            } else {
+                                StoreChange::Unchanged
+                            },
                             path: data_folder.join(relative),
                             snapshot_time: *captured_ms,
                             module: Some(module.clone()),
@@ -780,7 +801,7 @@ impl UndoReport {
                     text.push_str("\nStores rolled back:");
                 }
                 append_stores(&mut text, &item.stores);
-                if item.stores.iter().any(|store| store.goes_back) {
+                if item.stores.iter().any(SavedStore::goes_back) {
                     text.push('\n');
                     text.push_str(CHANGES_UNDONE);
                 }

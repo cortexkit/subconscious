@@ -1,9 +1,9 @@
-//! A vault that is locked since the computer started, seen by `ck setup` and
-//! `ck upgrade` before they change anything.
+//! Vault health for `ck health`, `ck setup` and `ck upgrade`.
 //!
-//! Both need the vault open: they give permissions, make keys and wait for
-//! modules that read it. With a person at the terminal they ask for the vault's
-//! password and hand it to `ck auth unlock`. Without one they stop. After a
+//! Setup and upgrade can open a vault that waits for a password before making
+//! changes. With a person at the terminal they hand the password to `ck auth
+//! unlock`. Without one they stop. Other lock reasons don't block a run, since
+//! a new version can fix what is wrong. After a
 //! wrong password they say what helps. A plain `ck setup` does more: it offers to
 //! put an empty vault in place of one that was never used, and to start from the
 //! beginning where the vault holds something.
@@ -50,15 +50,23 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Vault {
     /// There is no vault here yet, or no running service to ask about it.
     Unknown,
     /// The vault isn't locked. It can have other problems.
     Open,
-    Locked,
+    PasswordNeeded,
+    /// The vault's own explanation, when entering a password would not open it.
+    Closed(String),
     /// This run put it in place of one that was never used. It's open and empty.
     New,
+}
+
+impl Vault {
+    pub(super) fn is_closed(&self) -> bool {
+        matches!(self, Self::PasswordNeeded | Self::Closed(_))
+    }
 }
 
 /// The vault's program in this installation. A `ck-auth` from anywhere else must
@@ -113,21 +121,25 @@ pub(super) async fn answer(client: &mut CkClient) -> Option<Vault> {
 /// What stands above a list of all modules' health while the vault is locked. Most
 /// modules report a problem then, and only this one is the person's to solve.
 pub(super) fn above_health(modules: &[Value]) -> Option<String> {
-    modules
-        .iter()
-        .find(|module| module["module_id"] == VAULT)
-        .filter(|report| matches!(state_in(report), Some(Vault::Locked)))
-        .map(|_| {
-            format!("{VAULT_LOCKED} Other parts wait for it. Enter its password: ck auth unlock")
-        })
+    let report = modules.iter().find(|module| module["module_id"] == VAULT)?;
+    match state_in(report)? {
+        Vault::PasswordNeeded => Some(format!(
+            "{VAULT_LOCKED} Other parts wait for it. Enter its password: ck auth unlock"
+        )),
+        Vault::Closed(summary) => Some(summary),
+        _ => None,
+    }
 }
 
 /// The state in a health report, or `None` if the vault hasn't reported yet.
 pub(super) fn state_in(report: &Value) -> Option<Vault> {
-    if report["metrics"]["locked"] == "password_needed" {
-        Some(Vault::Locked)
-    } else {
-        (report["status"] != "unknown").then_some(Vault::Open)
+    match report["metrics"]["locked"].as_str() {
+        Some(vault_password::PASSWORD_NEEDED) => Some(Vault::PasswordNeeded),
+        Some(reason) => Some(Vault::Closed(vault_password::closed_summary(
+            reason,
+            report["summary"].as_str(),
+        ))),
+        None => (report["status"] != "unknown").then_some(Vault::Open),
     }
 }
 
@@ -160,7 +172,7 @@ pub(super) async fn open(
     start_again: Option<StartAgain<'_>>,
 ) -> Result<Vault, Refusal> {
     let seen = look(subc).await;
-    if seen != Vault::Locked {
+    if seen != Vault::PasswordNeeded {
         return Ok(seen);
     }
     let (mut offers, control) = start_again
@@ -255,7 +267,7 @@ impl LockedVault for Installed<'_> {
     }
 
     async fn is_open(&mut self) -> bool {
-        look(self.subc).await != Vault::Locked
+        !look(self.subc).await.is_closed()
     }
 
     fn recovery(&self, waiting: bool) -> Vec<String> {
@@ -423,11 +435,26 @@ mod tests {
         let report = |status: &str, metrics: Value| json!({"status": status, "detail": "Locked. Enter the vault's password with `ck auth unlock`.", "metrics": metrics});
         assert_eq!(
             state_in(&report("degraded", json!({"locked": "password_needed"}))),
-            Some(Vault::Locked)
+            Some(Vault::PasswordNeeded)
         );
         assert_eq!(state_in(&report("degraded", json!({}))), Some(Vault::Open));
         assert_eq!(state_in(&report("ok", Value::Null)), Some(Vault::Open));
         assert_eq!(state_in(&report("unknown", Value::Null)), None);
+    }
+
+    #[test]
+    fn a_vault_closed_without_a_password_shows_its_own_summary() {
+        for reason in ["key_missing", "key_store_unavailable", "other_lock"] {
+            let report = json!({
+                "module_id": "claustrum", "status": "degraded",
+                "metrics": {"locked": reason}, "summary": "The system key is unavailable."
+            });
+            assert!(state_in(&report).unwrap().is_closed());
+            assert_eq!(
+                above_health(&[report]).as_deref(),
+                Some("The system key is unavailable.")
+            );
+        }
     }
 
     /// A vault that answers from a script and writes down what is done with it.

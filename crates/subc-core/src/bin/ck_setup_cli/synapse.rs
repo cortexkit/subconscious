@@ -1,9 +1,10 @@
-use std::{borrow::Cow, path::Path, time::Duration};
+use std::{borrow::Cow, future::Future, path::Path, time::Duration};
 
 use ck_ui::setup::Question;
 use serde_json::{json, Value};
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
+    left_over::LeftOver,
     presentation::{
         self, PartState, SetupEvent, SetupSession, StreamQuestion, MODEL_DOWNLOAD_CONTINUES,
     },
@@ -13,7 +14,6 @@ use tokio::time;
 
 use super::super::{
     discover_connection_file, policy_root_cli, terminal_safe_string, CkClient, CkError,
-    CONTROL_RESPONSE_TIMEOUT,
 };
 
 mod models;
@@ -21,6 +21,7 @@ use models::{Model, ModelOptions, Offer};
 
 const COMPONENT: Component = Component::Synapse;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const CATALOG_WINDOW: Duration = Duration::from_secs(30);
 const DOWNLOAD_WINDOW: Duration = Duration::from_secs(60 * 60);
 const UNSUPPORTED: &str = "This computer has no graphics hardware Local AI Engine can use, so search works by exact words.";
 const UNCERTAIN: &str = "Setup couldn't decide whether Local AI Engine can run here. Search works by exact words for now. Setup will check again next time.";
@@ -38,31 +39,26 @@ pub(super) async fn offer(
     if let Some(notice) = check.experimental_notice() {
         presentation::limited(COMPONENT, notice);
     }
-    let (mut client, offers) =
-        match time::timeout(CONTROL_RESPONSE_TIMEOUT, available_models(None)).await {
-            Ok(Ok((client, ModelOptions::Available(offers)))) => (client, offers),
-            Ok(Ok((_, ModelOptions::Installed))) => return Ok(()),
-            Ok(Ok((_, ModelOptions::Unavailable))) => {
-                show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
-                return Ok(());
-            }
-            Ok(Err(error)) => {
-                presentation::log(format!("Local AI Engine model catalog: {error}"));
-                show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
-                return Ok(());
-            }
-            Err(_) => {
-                presentation::log("Local AI Engine model catalog check timed out");
-                show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
-                return Ok(());
-            }
-        };
+    let lookup = catalog_check(available_models(None, true), catalog_interrupted(session));
+    let (mut client, offers) = match lookup.await {
+        Ok((client, ModelOptions::Available(offers))) => (client, offers),
+        Ok((_, ModelOptions::Installed)) => return Ok(()),
+        Ok((_, ModelOptions::Unavailable)) => {
+            show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
+            return Ok(());
+        }
+        Err(error @ CkError::RenderedExit { exit_code: 130 }) => return Err(error),
+        Err(error) => {
+            presentation::log(format!("Local AI Engine model catalog: {error}"));
+            show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
+            return Ok(());
+        }
+    };
 
     let picked = if may_ask {
-        let choices = offers.iter().map(Offer::choice).collect::<Vec<_>>();
         ask(
             session,
-            presentation::model_download_question(&choices),
+            download_question(&offers),
             StreamQuestion::new("search_models", "Skip"),
         )
         .and_then(|index| offers.get(index))
@@ -77,6 +73,36 @@ pub(super) async fn offer(
     };
 
     download_selected_offer(session, &mut client, picked, check).await
+}
+
+fn download_question(offers: &[Offer]) -> Question {
+    let choices = offers.iter().map(Offer::choice).collect::<Vec<_>>();
+    if offers[0].needs_embedding() {
+        presentation::model_download_question(&choices)
+    } else {
+        presentation::ranking_download_question(&choices)
+    }
+}
+
+async fn catalog_check<T>(
+    lookup: impl Future<Output = Result<T, CkError>>,
+    interrupted: impl Future<Output = ()>,
+) -> Result<T, CkError> {
+    tokio::select! {
+        biased;
+        () = interrupted => Err(CkError::RenderedExit { exit_code: 130 }),
+        result = time::timeout(CATALOG_WINDOW, lookup) => {
+            result.map_err(|_| CkError::Message("model catalog check timed out".into()))?
+        }
+    }
+}
+
+async fn catalog_interrupted(session: &SetupSession) {
+    // Let plain setup keep the OS's Ctrl-C behavior. A Tokio signal handler
+    // would stay installed after the catalog check, including at the next prompt.
+    while !session.choice_stopping() {
+        time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn download_selected_offer(
@@ -180,16 +206,27 @@ fn later_command(id: &str) -> String {
     format!("ck synapse models download {id}")
 }
 
-/// Whether Local AI Engine runs here, could use a search model and has none yet, so
-/// that setup asks about them. False when it can't tell.
-pub(in super::super) async fn models_are_missing(connection: Option<&Path>) -> bool {
-    matches!(
-        available_models(connection).await,
-        Ok((_, ModelOptions::Available(_)))
-    )
+/// What setup can still download. Say nothing when the engine can't answer.
+pub(in super::super) async fn model_left_over(connection: &Path) -> Option<LeftOver> {
+    let (_, options) = available_models(Some(connection), false).await.ok()?;
+    missing_model(&options)
 }
 
-async fn available_models(connection: Option<&Path>) -> Result<(CkClient, ModelOptions), CkError> {
+fn missing_model(options: &ModelOptions) -> Option<LeftOver> {
+    let ModelOptions::Available(offers) = options else {
+        return None;
+    };
+    Some(if offers[0].needs_embedding() {
+        LeftOver::SearchModels
+    } else {
+        LeftOver::RankingModel
+    })
+}
+
+async fn available_models(
+    connection: Option<&Path>,
+    wait_for_route: bool,
+) -> Result<(CkClient, ModelOptions), CkError> {
     let mut client = CkClient::connect(discover_connection_file(connection)?).await?;
     let health = client
         .rpc_value(ClientControlRequest::SupervisorHealthProbe {
@@ -199,8 +236,30 @@ async fn available_models(connection: Option<&Path>) -> Result<(CkClient, ModelO
     if health["status"] != "ok" {
         return Err(CkError::Message("Local AI Engine isn't running".into()));
     }
-    let offers = catalog_offers(&mut client, cfg!(target_os = "macos")).await?;
+    let macos = cfg!(target_os = "macos");
+    let offers = if wait_for_route {
+        catalog_while_warming(&mut client, macos).await?
+    } else {
+        catalog_offers(&mut client, macos).await?
+    };
     Ok((client, offers))
+}
+
+async fn catalog_while_warming(
+    client: &mut impl ModelCalls,
+    macos: bool,
+) -> Result<ModelOptions, CkError> {
+    // The health probe can succeed before the daemon admits model routes.
+    loop {
+        match catalog_offers(client, macos).await {
+            Err(CkError::Rejected {
+                code: Some(code), ..
+            }) if code == "module_warming" => {
+                time::sleep(POLL_INTERVAL).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 async fn catalog_offers(

@@ -984,6 +984,18 @@ mod tests {
         assert!(text.contains("5 things need attention"), "{text}");
     }
 
+    #[test]
+    fn a_closed_vault_shows_its_summary_and_hides_what_waits_for_it() {
+        let mut run = locked_vault_run();
+        run.document.findings[0].summary = "The vault's key is missing.".into();
+        run.document.findings[0].evidence = serde_json::json!({"locked": "key_missing"});
+        let text = shown(run, false, false);
+        assert!(text.contains("3 things need attention"), "{text}");
+        assert!(text.contains("The vault's key is missing."), "{text}");
+        assert!(!text.contains("ck auth unlock"), "{text}");
+        assert!(!text.contains("Model Runner"), "{text}");
+    }
+
     #[tokio::test]
     async fn precheck_refusals_do_not_create_a_report() {
         let dir = ScratchDir::new("doctor-argument-refusals");

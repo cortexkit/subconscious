@@ -61,6 +61,18 @@ pub const FRESH_START_IN_SETUP: &str =
 pub const WITHOUT_RECOVERY_KEY: &str =
     "If you forget your password, everything saved in CortexKit on this computer is lost.";
 
+#[doc(hidden)]
+pub const PASSWORD_NEEDED: &str = "password_needed";
+
+/// What to show for a closed vault that doesn't ask for a password.
+#[doc(hidden)]
+pub fn closed_summary(reason: &str, summary: Option<&str>) -> String {
+    summary.map_or_else(
+        || format!("The Credential Vault is closed on this computer ({reason})."),
+        str::to_owned,
+    )
+}
+
 /// What a person does after a wrong password for a vault that holds something.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Helps {

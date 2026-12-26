@@ -192,14 +192,14 @@ const VAULT_PAUSE: Duration = Duration::from_secs(2);
 /// anyway: such a vault works, and `ck auth recovery-key` says itself what it
 /// can't do. `wait` says whether there is time for another look.
 fn vault_takes_a_key(
-    mut health: impl FnMut() -> Option<String>,
+    mut health: impl FnMut() -> Result<Option<String>, String>,
     mut wait: impl FnMut() -> bool,
-) -> bool {
-    let mut last = health();
+) -> Result<bool, String> {
+    let mut last = health()?;
     while last.as_deref() != Some("ok") && wait() {
-        last = health();
+        last = health()?;
     }
-    works(last.as_deref())
+    Ok(works(last.as_deref()))
 }
 
 /// Whether a vault with this health does its work. A vault can say "degraded"
@@ -208,28 +208,34 @@ fn works(health: Option<&str>) -> bool {
     matches!(health, Some("ok" | "degraded"))
 }
 
-/// The health in the vault's own report, or `None` while the vault is locked. A
-/// locked vault says "degraded", too, but can't do anything yet.
-fn open_vault_health(report: &Value) -> Option<String> {
-    if vault_lock::state_in(report) == Some(vault_lock::Vault::Locked) {
-        return None;
+/// A closed vault can say "degraded", too. Its lock reason takes precedence.
+fn open_vault_health(report: &Value) -> Result<Option<String>, String> {
+    match vault_lock::state_in(report) {
+        Some(vault_lock::Vault::PasswordNeeded) => {
+            Err(subc_core::setup::left_over::VAULT_LOCKED.into())
+        }
+        Some(vault_lock::Vault::Closed(summary)) => Err(summary),
+        _ => Ok(report["status"].as_str().map(str::to_owned)),
     }
-    Some(report.get("status")?.as_str()?.to_owned())
 }
 
 /// Whether the vault works again after its restart. It says for some seconds that
 /// it has a problem while it starts. A problem that stays, for example a login
-/// that has to be renewed, doesn't keep Setup from going on: the vault works.
+/// that has to be renewed, doesn't keep Setup from going on: the vault works. A
+/// vault that stays closed ends the wait with its own reason.
 fn works_again(
-    mut health: impl FnMut() -> Option<String>,
+    mut health: impl FnMut() -> Result<Option<String>, String>,
     elapsed: impl Fn() -> Duration,
     mut pause: impl FnMut(),
-) -> bool {
+) -> Result<bool, String> {
     loop {
-        match health().as_deref() {
-            Some("ok") => return true,
-            Some("degraded") if elapsed() >= PROBLEM_STAYS => return true,
-            _ if elapsed() >= HEALTH_TIMEOUT => return false,
+        let now = health();
+        let stays = elapsed() >= PROBLEM_STAYS;
+        match now.as_ref().map(Option::as_deref) {
+            Ok(Some("ok")) => return Ok(true),
+            Ok(Some("degraded")) if stays => return Ok(true),
+            Err(_) if stays => return now.map(|_| false),
+            _ if elapsed() >= HEALTH_TIMEOUT => return Ok(false),
             _ => pause(),
         }
     }
@@ -570,10 +576,15 @@ impl<'a> Offer<'a> {
     }
 
     pub(super) fn note_only(&self, installed: bool) {
-        self.summarize(self.status_note(installed));
+        if !installed || !self.note_if_closed() {
+            self.summarize(self.status_note(installed));
+        }
     }
 
     pub(super) fn note_on_no_changes(&self, installed: bool) {
+        if installed && self.note_if_closed() {
+            return;
+        }
         let summary = self.status_note(installed);
         presentation::emit_with_stream(
             SetupEvent::Notice {
@@ -598,6 +609,9 @@ impl<'a> Offer<'a> {
         if !existing && joining {
             return Ok(false);
         }
+        if self.note_if_closed() {
+            return Ok(true);
+        }
         let status = self.status();
         let membership = with_answer(self.current_membership(status.as_ref(), existing), answer);
         if joining && membership != Membership::Fleet {
@@ -608,6 +622,9 @@ impl<'a> Offer<'a> {
     }
 
     pub(super) fn after_join(&mut self) -> Result<(), String> {
+        if self.note_if_closed() {
+            return Ok(());
+        }
         let status = self.status();
         // The stream leaves sign-in and pairing to the app. Do not wait for
         // a key ID to appear as a result of a join that setup did not run.
@@ -633,12 +650,14 @@ impl<'a> Offer<'a> {
             });
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
-            Decision::Create if self.session.stream().is_some() => Summary::NotSetUp,
+            Decision::Create if self.session.stream().is_some() => Some(Summary::NotSetUp),
             Decision::Create => self.ask_if_healthy(None, membership)?,
             Decision::Import(id) => self.ask_if_healthy(Some(id), membership)?,
-            decision => self.report_decision(decision, membership),
+            decision => Some(self.report_decision(decision, membership)),
         };
-        self.summarize_run(summary);
+        if let Some(summary) = summary {
+            self.summarize_run(summary);
+        }
         Ok(())
     }
 
@@ -726,11 +745,23 @@ impl<'a> Offer<'a> {
         bounded(Duration::from_secs(5), read_devices(self.connection)).flatten()
     }
 
+    fn note_if_closed(&self) -> bool {
+        match self.health(STATUS_TIMEOUT) {
+            Err(summary) => {
+                presentation::emit(SetupEvent::SummaryNote { line: summary });
+                true
+            }
+            Ok(_) => false,
+        }
+    }
+
     /// The health of the open vault. `ck health` reports a problem with its exit
     /// code, too.
-    fn health(&self, timeout: Duration) -> Option<String> {
-        let output = self.output(&["--json", "health", "claustrum"], timeout)?;
-        open_vault_health(&serde_json::from_slice(&output.stdout).ok()?)
+    fn health(&self, timeout: Duration) -> Result<Option<String>, String> {
+        let report = self
+            .output(&["--json", "health", "claustrum"], timeout)
+            .and_then(|output| serde_json::from_slice(&output.stdout).ok());
+        report.as_ref().map_or(Ok(None), open_vault_health)
     }
 
     fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
@@ -757,7 +788,7 @@ impl<'a> Offer<'a> {
         &mut self,
         id: Option<&str>,
         membership: Membership,
-    ) -> Result<Summary, String> {
+    ) -> Result<Option<Summary>, String> {
         let mut deadline = None;
         let ready = vault_takes_a_key(
             || self.health(STATUS_TIMEOUT),
@@ -770,6 +801,13 @@ impl<'a> Offer<'a> {
                 std::time::Instant::now() < deadline
             },
         );
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(summary) => {
+                presentation::emit(SetupEvent::SummaryNote { line: summary });
+                return Ok(None);
+            }
+        };
         if !ready {
             self.session
                 .important("The Credential Vault is not healthy yet.");
@@ -778,9 +816,9 @@ impl<'a> Offer<'a> {
             } else {
                 Membership::First
             }));
-            return Ok(Summary::NotSetUp);
+            return Ok(Some(Summary::NotSetUp));
         }
-        self.ask_and_run(id, membership)
+        self.ask_and_run(id, membership).map(Some)
     }
 
     fn ask_and_run(&mut self, id: Option<&str>, membership: Membership) -> Result<Summary, String> {
@@ -983,7 +1021,7 @@ impl<'a> Offer<'a> {
             || self.health(STATUS_TIMEOUT),
             || start.elapsed(),
             || std::thread::sleep(POLL_INTERVAL),
-        );
+        )?;
         if works {
             return Ok(());
         }

@@ -185,7 +185,7 @@ pub(super) fn unused_project_settings(notes: SettingNotes) -> Vec<Finding> {
     findings
 }
 
-/// The vault's own health metric says that it waits for its password. That is
+/// The vault's own health metric says that it can't open. That is
 /// one problem of this computer, and the modules that read the vault follow from
 /// it.
 pub(super) fn locked_vault(
@@ -201,19 +201,28 @@ pub(super) fn locked_vault(
         .iter()
         .map(SupervisorHealthReport::entry)
         .find(|entry| entry.module_id == vault)?;
-    let locked = report.metrics.as_ref()?.get("locked")?;
-    (locked == "password_needed").then(|| {
-        Finding::new(
-            VAULT_LOCKED,
-            Layer::Service,
-            Severity::Error,
+    let locked = report.metrics.as_ref()?.get("locked")?.as_str()?;
+    let (summary, evidence) = if locked == crate::setup::vault_password::PASSWORD_NEEDED {
+        (
             format!(
                 "{} Enter its password: `{COMMAND}`",
                 crate::setup::left_over::VAULT_LOCKED
             ),
             json!({"locked": locked, "command": COMMAND}),
         )
-    })
+    } else {
+        (
+            crate::setup::vault_password::closed_summary(locked, report.summary.as_deref()),
+            json!({"locked": locked}),
+        )
+    };
+    Some(Finding::new(
+        VAULT_LOCKED,
+        Layer::Service,
+        Severity::Error,
+        summary,
+        evidence,
+    ))
 }
 
 pub(super) fn missing_hub(

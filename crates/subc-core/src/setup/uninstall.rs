@@ -2,6 +2,8 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -135,6 +137,9 @@ pub struct UninstallReport {
 #[doc(hidden)]
 pub const BEFORE_REMOVAL: &str = "Sign in to your services on another computer first if you still need them there, and remove this computer from your account with `ck account devices remove`.";
 
+const DOWNLOADED_MODELS: &str = "downloaded models";
+const MODEL_SIZE_LIMIT: Duration = Duration::from_secs(2);
+
 /// The data that an uninstall leaves on this computer, each with its name for the
 /// person. All of it is in the data folder.
 pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
@@ -145,13 +150,70 @@ pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
             config::claustrum_key_dir(data_dir),
         ),
     ];
+    let models = data_dir.join("models");
+    let models = models.is_dir().then_some((DOWNLOADED_MODELS, models));
     std::iter::once((
         "all data, with your chats and memories",
         data_dir.to_owned(),
     ))
     .chain(vault)
     .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
+    .chain(models)
     .collect()
+}
+
+fn retained_data_line(name: &str, path: &Path, size_limit: Duration) -> String {
+    let size = (name == DOWNLOADED_MODELS)
+        .then(|| model_size_within(path.to_owned(), size_limit))
+        .flatten();
+    match size {
+        Some(bytes) => format!(
+            "{name}, {}: {}",
+            super::presentation::rough_size(bytes),
+            path.display()
+        ),
+        None => format!("{name}: {}", path.display()),
+    }
+}
+
+fn model_size_within(path: PathBuf, limit: Duration) -> Option<u64> {
+    let deadline = Instant::now() + limit;
+    // A filesystem operation can block past the deadline. The report doesn't
+    // wait for the worker in that case, and the walk stops once it can run again.
+    let (send, receive) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(model_size(&path, deadline));
+        })
+        .ok()?;
+    receive
+        .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+        .ok()
+        .flatten()
+}
+
+fn model_size(path: &Path, deadline: Instant) -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut dirs = vec![fs::read_dir(path).ok()?];
+    while let Some(dir) = dirs.last_mut() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let Some(entry) = dir.next() else {
+            dirs.pop();
+            continue;
+        };
+        let entry = entry.ok()?;
+        // DirEntry::metadata doesn't follow links, so files outside the model
+        // folder don't count and links to ancestors can't make a loop.
+        let metadata = entry.metadata().ok()?;
+        if metadata.is_dir() {
+            dirs.push(fs::read_dir(entry.path()).ok()?);
+        } else if metadata.is_file() {
+            bytes = bytes.saturating_add(metadata.len());
+        }
+    }
+    (Instant::now() < deadline).then_some(bytes)
 }
 
 /// Remove only paths named by the ownership inventory. Configuration and `kept`
@@ -384,7 +446,9 @@ pub(super) fn uninstall_user_data(
         .retained
         .push(format!("configuration: {}", config_path.display()));
     for (name, path) in kept {
-        report.retained.push(format!("{name}: {}", path.display()));
+        report
+            .retained
+            .push(retained_data_line(name, path, MODEL_SIZE_LIMIT));
     }
     for path in callosum::owned_profiles(inventory) {
         remove_owned_path(
@@ -994,6 +1058,35 @@ mod tests {
         ];
         assert!(kept().starts_with(&lines), "{:?}", kept());
         assert!(!kept().iter().any(|line| line.contains("stores")));
+    }
+
+    #[test]
+    fn uninstall_names_downloaded_models_and_only_reports_the_size_in_time() {
+        let data = fixture_dir("uninstall-kept-models");
+        let models = data.join("models");
+        assert!(!kept_data(&data).iter().any(|(_, path)| *path == models));
+        fs::create_dir_all(models.join("weights")).unwrap();
+        for path in [models.join("model"), models.join("weights").join("part")] {
+            fs::File::create(path)
+                .unwrap()
+                .set_len(1_200_000_000)
+                .unwrap();
+        }
+        let mut inventory = mac_inventory(&data.join("installer-manifest.json"));
+        let report = uninstall_user_data(
+            RuntimePlatform::Linux,
+            &mut inventory,
+            &data.join("subc.jsonc"),
+            &kept_data(&data),
+        )
+        .unwrap();
+        assert!(report
+            .retained
+            .contains(&format!("downloaded models, 2.4 GB: {}", models.display())));
+        assert_eq!(
+            retained_data_line("downloaded models", &models, Duration::ZERO),
+            format!("downloaded models: {}", models.display())
+        );
     }
 
     #[test]

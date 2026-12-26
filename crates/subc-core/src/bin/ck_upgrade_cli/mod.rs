@@ -831,7 +831,7 @@ async fn apply_command(
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
-        if vault_lock::look(subc).await == vault_lock::Vault::Locked {
+        if vault_lock::look(subc).await == vault_lock::Vault::PasswordNeeded {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
             let sentence = vault_lock::locked().replace('`', "");

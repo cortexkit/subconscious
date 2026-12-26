@@ -36,6 +36,10 @@
 - You can close the terminal window while Setup shows the recovery words. The Credential Vault is running again by then. It stayed off until CortexKit was started again.
 - After `ck setup` starts from the beginning because the vault's password and the recovery key are gone, `ck account login` works. What it had noted about the old sign-in now moves aside, too, for example to `account.before-20261225-182233`, and Setup says where.
 - `ck setup --uninstall` names the folders in which your data, the Credential Vault and its key stay. It named one in which the vault isn't. Before it begins, it reminds you to sign in to your services on another computer, and to remove this computer from your account.
+- `ck health`, `ck doctor` and `ck stack status` show why the Credential Vault can't open when a password won't help. Setup skips the recovery key while the vault is closed and shows what the vault says if it refuses to give a module access to saved keys.
+- `ck upgrade --undo` warns that a restored copy of the Credential Vault can bring back the old recovery key.
+- `ck setup synapse` gives Local AI Engine up to 30 seconds to finish starting before it says it couldn't find local models. If search already works by meaning, setup offers only the missing ranking model, and `ck stack status` says what still needs it.
+- `ck setup --uninstall` names the folder where downloaded models stay and shows its size if it can read it within two seconds.
 
 ## 0.25.45
 

@@ -19,8 +19,8 @@ pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 pub use screen::signal_setup_group;
 pub use screen::{
     app_question, confirm_question, full_screen_wanted, model_download_question,
-    search_unavailable_question, terminal_for_question, QuestionLender, ScreenRenderer,
-    ScreenSession, SearchModelChoice, SetupSession,
+    ranking_download_question, search_unavailable_question, terminal_for_question, QuestionLender,
+    ScreenRenderer, ScreenSession, SearchModelChoice, SetupSession,
 };
 pub(super) use stream::OPERATOR_PROMPT;
 pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};

@@ -108,13 +108,13 @@ async fn from_service(deadline: Instant, connection: Option<&Path>) -> [Seen; 3]
             Some(safety_cli::nobody_was_asked(Some(&connection)).await)
         }),
         in_time(deadline, async {
-            Some(synapse::models_are_missing(Some(&connection)).await)
+            Some(synapse::model_left_over(&connection).await)
         }),
     );
     [
         vault,
         no_level.map(|missing| missing.then_some(LeftOver::SafetyLevel)),
-        no_models.map(|missing| missing.then_some(LeftOver::SearchModels)),
+        no_models,
     ]
 }
 
@@ -125,7 +125,8 @@ async fn vault(connection: &Path) -> Seen {
     let found = discover_connection_file_quiet(Some(connection)).ok()?;
     let mut client = CkClient::connect(found).await.ok()?;
     match vault_lock::answer(&mut client).await? {
-        Vault::Locked => Some(Some(LeftOver::VaultLocked)),
+        Vault::PasswordNeeded => Some(Some(LeftOver::VaultLocked)),
+        Vault::Closed(summary) => Some(Some(LeftOver::VaultClosed(summary))),
         Vault::Open | Vault::New => Some(
             recovery::what_is_missing(&program, connection)
                 .await

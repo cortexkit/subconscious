@@ -508,7 +508,11 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             };
             P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
         }
-        (Layer::Service, "vault.locked") => P::say("Your vault is locked since this computer started").command("Enter its password", text("command").unwrap_or("ck auth unlock")),
+        (Layer::Service, "vault.locked") => match text("command") {
+            Some(command) => P::say("Your vault is locked since this computer started")
+                .command("Enter its password", command),
+            None => P::say(&finding.summary),
+        },
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }

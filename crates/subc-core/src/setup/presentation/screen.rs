@@ -112,17 +112,7 @@ pub fn model_download_question(choices: &[SearchModelChoice]) -> Question {
         &["Your Fonsos can find code, memories, notes and skills by what they mean, not only by exact words. It's used by code search, memory and history search, and skill search."],
         &[],
     );
-    for (index, choice) in choices.iter().enumerate() {
-        question
-            .body
-            .push(format!("{}: {}", choice.label, choice.models));
-        let recommended = if index == 0 { " (recommended)" } else { "" };
-        question.choices.push(format!(
-            "{}{recommended} — about {}",
-            choice.label,
-            rough_size(choice.bytes)
-        ));
-    }
+    add_model_choices(&mut question, choices);
     let privacy = if matches!(choices, [choice] if !choice.has_reranker) {
         question
             .body
@@ -136,6 +126,35 @@ pub fn model_download_question(choices: &[SearchModelChoice]) -> Question {
         .choices
         .push("Not now — search by exact words".into());
     question
+}
+
+#[doc(hidden)]
+pub fn ranking_download_question(choices: &[SearchModelChoice]) -> Question {
+    let mut question = Question::new(
+        "Improve search results",
+        &["Search already finds by meaning. A second model puts the most relevant results first."],
+        &[],
+    );
+    add_model_choices(&mut question, choices);
+    question
+        .body
+        .push("This model runs on this computer. Your text never leaves it.".into());
+    question.choices.push("Not now".into());
+    question
+}
+
+fn add_model_choices(question: &mut Question, choices: &[SearchModelChoice]) {
+    for (index, choice) in choices.iter().enumerate() {
+        question
+            .body
+            .push(format!("{}: {}", choice.label, choice.models));
+        let recommended = if index == 0 { " (recommended)" } else { "" };
+        question.choices.push(format!(
+            "{}{recommended} — about {}",
+            choice.label,
+            rough_size(choice.bytes)
+        ));
+    }
 }
 
 #[doc(hidden)]

@@ -203,14 +203,14 @@ fn a_vault_that_is_still_starting_gets_its_recovery_key_all_the_same() {
         let takes = vault_takes_a_key(
             || {
                 looks += 1;
-                answers[(looks - 1).min(answers.len() - 1)].map(str::to_owned)
+                Ok(answers[(looks - 1).min(answers.len() - 1)].map(str::to_owned))
             },
             || {
                 waits += 1;
                 waits <= WAITS
             },
         );
-        (takes, looks)
+        (takes.unwrap(), looks)
     };
     assert_eq!(ask(&[Some("ok")]), (true, 1));
     assert_eq!(ask(&[Some("degraded"), None, Some("ok")]), (true, 3));
@@ -222,7 +222,8 @@ fn a_vault_that_is_still_starting_gets_its_recovery_key_all_the_same() {
 /// One login that needs signing in again leaves the vault "degraded" for good.
 #[test]
 fn an_open_vault_with_a_problem_is_back_and_a_locked_one_is_not() {
-    let back = |report: serde_json::Value| works(open_vault_health(&report).as_deref());
+    let back =
+        |report: serde_json::Value| works(open_vault_health(&report).ok().flatten().as_deref());
     assert!(back(json!({"status": "ok", "metrics": {}})));
     assert!(back(
         json!({"status": "degraded", "summary": "Sign in again.", "metrics": {"expired": 1}})
@@ -256,12 +257,28 @@ fn a_vault_whose_problem_stays_lets_setup_go_on_and_a_locked_one_does_not() {
         ["ok", "degraded", "unknown"].map(|word| json!({"status": word}));
     let locked = json!({"status": "degraded", "metrics": {"locked": "password_needed"}});
     assert_eq!(
-        seconds(&[starting.clone(), degraded.clone(), ok]),
-        (true, 2)
+        seconds(&[starting.clone(), locked.clone(), degraded.clone(), ok]),
+        (Ok(true), 3)
     );
-    assert_eq!(seconds(&[degraded]), (true, PROBLEM_STAYS.as_secs()));
-    assert_eq!(seconds(&[locked]), (false, HEALTH_TIMEOUT.as_secs()));
-    assert_eq!(seconds(&[starting]), (false, HEALTH_TIMEOUT.as_secs()));
+    assert_eq!(seconds(&[degraded]), (Ok(true), PROBLEM_STAYS.as_secs()));
+    let closed = Err(subc_core::setup::left_over::VAULT_LOCKED.into());
+    assert_eq!(seconds(&[locked]), (closed, PROBLEM_STAYS.as_secs()));
+    assert_eq!(seconds(&[starting]), (Ok(false), HEALTH_TIMEOUT.as_secs()));
+}
+
+#[test]
+fn a_closed_vault_skips_recovery_without_waiting_and_keeps_its_summary() {
+    for reason in ["key_missing", "key_store_unavailable", "other_lock"] {
+        let report = json!({
+            "status": "degraded", "metrics": {"locked": reason},
+            "summary": "The system key is unavailable."
+        });
+        let ready = vault_takes_a_key(
+            || open_vault_health(&report),
+            || panic!("a closed vault must not be mistaken for one that is starting"),
+        );
+        assert_eq!(ready.unwrap_err(), "The system key is unavailable.");
+    }
 }
 
 fn nobody_has_a_key() -> Status {

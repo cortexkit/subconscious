@@ -29,6 +29,67 @@ fn doctor_undo_refuses_an_offer_superseded_by_a_newer_update() {
 }
 
 #[test]
+fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
+    use crate::window::{
+        journal::{Entry, SnapshotTransfer, Step},
+        update::Change,
+    };
+
+    let root = ScratchDir::new("undo-vault-recovery-key");
+    let windows = Windows::at(&root, None).unwrap();
+    let dir = windows.root().join("windows").join(OLDER);
+    fs::create_dir_all(&dir).unwrap();
+    journal::create(&dir, OLDER, 0, None).unwrap();
+    let target = root.join("store.db");
+    fs::write(&target, b"new store").unwrap();
+    let mut candidate = UndoCandidate {
+        snapshot: windows.snapshot(OLDER).unwrap(),
+        metadata: None,
+    };
+    candidate.snapshot.steps.push(Entry {
+        step: Step {
+            target,
+            action: Action::Store {
+                snapshot_sha256: "00".repeat(32),
+                snapshot_transfer: SnapshotTransfer::Copied,
+                floors: Vec::new(),
+            },
+            owner: Owner::current().unwrap(),
+            module: Some("broca".into()),
+            role: None,
+            config_generation: None,
+        },
+        done: true,
+        undone: false,
+    });
+    assert!(!candidate
+        .prompt(false, false, false)
+        .contains("recovery key"));
+    candidate.snapshot.steps[0].step.module = Some("claustrum".into());
+    assert!(candidate.prompt(false, false, false).contains(
+        "If you made a new recovery key since the update, the old one counts again. Make a new one afterwards."
+    ));
+
+    candidate.snapshot.steps.clear();
+    let mut metadata = UpdateMetadata::new("Update".into(), None);
+    metadata.changes.push(Change {
+        transaction: None,
+        state: ChangeState::Done,
+        action: ChangeAction::AbsentStore {
+            data_folder: root.to_path_buf(),
+            relative: "store.db".into(),
+            module: "claustrum".into(),
+            captured_ms: 0,
+            anchor: None,
+        },
+    });
+    candidate.metadata = Some(metadata);
+    let prompt = candidate.prompt(false, false, false);
+    assert!(prompt.contains(CHANGES_UNDONE));
+    assert!(!prompt.contains("recovery key"));
+}
+
+#[test]
 fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
     for (begun, interrupted) in [(false, false), (true, false), (true, true)] {
         let root = ScratchDir::new("upgrade-forget");

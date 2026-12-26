@@ -181,6 +181,11 @@ impl Appended<'_> {
             line.clear();
             complete = append_line(&mut reader, &mut line)?;
         }
+        // The caller keeps this until the next poll, also when it's empty, and a
+        // long line before it leaves its whole space.
+        if line.capacity() / 4 > line.len() {
+            line.shrink_to_fit();
+        }
         Ok(line)
     }
 }
@@ -554,4 +559,49 @@ fn read_prefix(file: &mut fs::File, length: u64) -> io::Result<Vec<u8>> {
 fn read_from(file: &mut fs::File, offset: u64, bytes: &mut Vec<u8>) -> io::Result<u64> {
     file.seek(SeekFrom::Start(offset))?;
     Ok(file.read_to_end(bytes)? as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_reader::supervisor::{poll, read, LogQuery};
+    use cortexkit_test_support::ScratchDir;
+    use std::io::Write as _;
+    use subc_control::{SupervisorLogLevel, SupervisorLogOptions};
+
+    fn dirs(root: &ScratchDir) -> LogDirs {
+        LogDirs {
+            module_logs: root.path().to_owned(),
+            run_logs: None,
+        }
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut options = fs::File::options();
+        let mut file = options.create(true).append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// A follower lives as long as somebody looks at the log, so it must not
+    /// keep the space of the longest line it ever read.
+    #[test]
+    fn a_long_line_leaves_no_memory_behind() {
+        const LONG: usize = 4 * 1024 * 1024;
+        let root = ScratchDir::new("log-follow-long-line");
+        let log = root.join("example.log");
+        append(&log, "first\n");
+        let only_errors = SupervisorLogOptions {
+            levels: Some(vec![SupervisorLogLevel::Error]),
+            ..Default::default()
+        };
+        let query = LogQuery::new("example", only_errors, None).unwrap();
+        let mut follower = read("example", dirs(&root), &query, true).unwrap().1;
+        for rest in ["", "begun"] {
+            append(&log, &format!("{}\n{rest}", "x".repeat(LONG)));
+            assert!(poll(&mut follower, &query).unwrap().is_empty());
+            let pending = &follower.cursors[&log].pending;
+            assert_eq!(pending, rest.as_bytes());
+            assert!(pending.capacity() < 1024, "{}", pending.capacity());
+        }
+    }
 }

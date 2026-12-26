@@ -28,6 +28,7 @@
 - No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
 - `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started.
 - An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). A change that nobody told about is marked with `others`, so it's never put on an agent. The names are for display: what a person approves is as before. The service keeps the last 64 notes for each file in memory and knows no name after a restart.
+- Following a module's log no longer keeps the memory of the longest line that ever came by, for as long as somebody follows.
 
 ## 0.75.3
 

@@ -66,11 +66,6 @@
 - On Windows, `ck doctor` no longer says "Checking the background service took too long" right after a start of the computer.
 - `ck` without arguments checks for updates again if the last check has a date in the future, because the computer's clock was ahead then. It said for up to eight days that everything is up to date.
 - Windows: after `ck upgrade --undo`, the older `ck` can update again also if a program of a part still ran while its update ended. The note about that program's old copy, which waits in `installer.retired`, was written in a way that only the newer `ck` can read, and the older one refused each `ck upgrade` and `ck setup`. The undo now deletes such leftovers first, and what is still in use stays with a note that `ck` 0.25.45 to 0.25.47 can read.
-
-## 0.25.47
-
-- On a Mac, `ck setup` installs CortexKit again after `ck setup --uninstall` and a restart of the computer. It stopped with "Other changes to CortexKit's settings are waiting, too" and removed everything that it had just installed.
-- When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
 - `ck setup` offers a third way to keep your recovery key: "Save a protected file". It asks for a place for a new file, never replaces one, and you type a password for it twice. Before, setup only showed the 24 words.
 - The help of `ck setup` and the Linux page no longer explain how to keep the vault's key in a plain text file. `--key-path` still works if you have such a file.
 - `ck doctor` names a setting in a project's settings file that this computer doesn't use, and says why. It only counted it, and you had to know `--verbose`.
@@ -78,6 +73,11 @@
 - `ck setup join` asks less. On a computer that has nothing of its own yet, the pairing is the last thing you confirm: it then joins the other computer's message hub without a question about the hub and without "Verify it's you" once more.
 - Removing CortexKit's permission on a Linux computer leaves the setting for saved keys and Alfonso in place while another account there uses CortexKit, and says so. That account lost its saved keys after the next restart.
 - The install script on a Mac makes `ck` available in Terminal also when your shell is bash. It wrote to a file that Terminal doesn't read, and said that new terminals find `ck`.
+
+## 0.25.47
+
+- On a Mac, `ck setup` installs CortexKit again after `ck setup --uninstall` and a restart of the computer. It stopped with "Other changes to CortexKit's settings are waiting, too" and removed everything that it had just installed.
+- When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
 
 ## 0.25.46
 

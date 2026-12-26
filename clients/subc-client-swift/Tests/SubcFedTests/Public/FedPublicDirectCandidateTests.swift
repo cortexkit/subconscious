@@ -93,7 +93,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
             )
         }
         // A mapped GLOBAL IPv4 address is held to the same rules and so accepted.
-        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "::ffff:79.152.99.84", peerVerified: true))
+        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "::ffff:93.184.215.14", peerVerified: true))
     }
 
     /// 64:ff9b::a.b.c.d (the NAT64 well-known prefix) reaches a.b.c.d through
@@ -107,9 +107,9 @@ final class FedPublicDirectCandidateTests: XCTestCase {
                 "\(host) reaches a refused IPv4 address through NAT64"
             )
         }
-        // 64:ff9b::4f98:6354 is 79.152.99.84, a global address.
+        // 64:ff9b::4f98:6354 is 93.184.215.14, a global address.
         XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::4f98:6354", peerVerified: true))
-        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::79.152.99.84", peerVerified: true))
+        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::93.184.215.14", peerVerified: true))
     }
 
     /// The NAT64 local-use prefix's embedding layout is chosen per network, so
@@ -153,7 +153,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     /// string dialed can only mean the address that was classified.
     func testPublicHygieneRefusesNonCanonicalIPv4Literals() {
         for host in ["1.2.3", "01.2.3.4", "1.2.3.4.5", "0x7f.1", "127.1", "010.0.0.1",
-                     "79.152.25428", "079.152.99.84", "256.1.1.1", "79.152.99.84.", ".79.152.99.84",
+                     "79.152.25428", "093.184.215.14", "256.1.1.1", "93.184.215.14.", ".93.184.215.14",
                      "79..99.84", "7 9.152.99.84"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
@@ -172,7 +172,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     // MARK: - Hygiene: accepted addresses
 
     func testPublicHygieneAcceptsGlobalAddresses() {
-        let globalV4 = ["79.152.99.84", "8.8.8.8"]
+        let globalV4 = ["93.184.215.14", "8.8.8.8"]
         let globalV6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
         for host in globalV4 {
             XCTAssertNil(FedPublicCandidateHygiene.classify(host: host, peerVerified: true), host)
@@ -200,7 +200,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     /// literal is refused as `invalidAddress`.
     func testPublicHygieneRefusesHostnamesWithoutDNS() {
         for host in ["example.com", "localhost", "callosum.local", "[2606:4700:4700::1111]",
-                     "79.152.99.84:7841", "fe80::1%en0", "2606:4700:4700::1111%en0"] {
+                     "93.184.215.14:7841", "fe80::1%en0", "2606:4700:4700::1111%en0"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
                 .invalidAddress,
@@ -211,7 +211,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
 
     func testPublicHygieneRefusesUnverifiedPeer() {
         XCTAssertEqual(
-            FedPublicCandidateHygiene.classify(host: "79.152.99.84", peerVerified: false),
+            FedPublicCandidateHygiene.classify(host: "93.184.215.14", peerVerified: false),
             .unverifiedPeerLAN
         )
         XCTAssertEqual(
@@ -223,13 +223,13 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     // MARK: - Candidate model
 
     func testPublicDirectCandidateValidationAndClassMapping() throws {
-        let candidate = try FedPublicDirectCandidate(candidateID: " pub-1 ", host: " 79.152.99.84 ", port: 7841)
+        let candidate = try FedPublicDirectCandidate(candidateID: " pub-1 ", host: " 93.184.215.14 ", port: 7841)
         XCTAssertEqual(candidate.candidateID, "pub-1")
-        XCTAssertEqual(candidate.host, "79.152.99.84")
+        XCTAssertEqual(candidate.host, "93.184.215.14")
         XCTAssertEqual(candidate.port, 7841)
-        XCTAssertThrowsError(try FedPublicDirectCandidate(candidateID: " ", host: "79.152.99.84", port: 7841))
+        XCTAssertThrowsError(try FedPublicDirectCandidate(candidateID: " ", host: "93.184.215.14", port: 7841))
         XCTAssertThrowsError(try FedPublicDirectCandidate(candidateID: "pub", host: "  ", port: 7841))
-        XCTAssertThrowsError(try FedPublicDirectCandidate(candidateID: "pub", host: "79.152.99.84", port: 0))
+        XCTAssertThrowsError(try FedPublicDirectCandidate(candidateID: "pub", host: "93.184.215.14", port: 0))
 
         let wrapped = FedPeerCandidate.publicDirect(candidate)
         XCTAssertEqual(wrapped.candidateID, "pub-1")
@@ -311,7 +311,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
         }
         let profile = try FedPublicTestSupport.humanProfile(
             candidates: [
-                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841)),
+                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841)),
             ],
             isVerified: false
         )
@@ -341,7 +341,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     /// promotes nor demotes public-direct relative to other candidates.
     func testPublicDirectIsDialedInEmbeddingOrder() async throws {
         let publicCandidate = FedPeerCandidate.publicDirect(
-            try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841))
+            try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841))
         let lanCandidate = FedPeerCandidate.lanDirect(
             try FedLANDirectCandidate(candidateID: "lan-1", host: "192.168.1.10", port: 7700))
 
@@ -378,7 +378,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
         let network = ObservedNetworkBox(try FedPublicTestSupport.observedHomeLAN())
         let client = SubcFedClient(
             profile: try FedPublicTestSupport.humanProfile(candidates: [
-                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841)),
+                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841)),
             ]),
             keyStore: try FedPublicTestSupport.keyStore(),
             stateStore: FedMemoryStateStore(),
@@ -426,7 +426,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
         let responderPublic = try FedPublicTestSupport.publicKey(fromPrivateKey: Data(repeating: 0x10, count: 32))
         let profile = try FedPublicTestSupport.humanProfile(
             candidates: [
-                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841)),
+                .publicDirect(try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841)),
             ],
             dialOwnership: FedDialOwnershipFacts(localPublishesAddress: true, remotePublishesAddress: true),
             responderPublicKey: responderPublic

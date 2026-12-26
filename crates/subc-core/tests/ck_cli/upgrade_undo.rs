@@ -6,7 +6,7 @@ use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 #[cfg(unix)]
 pub(super) const STORE_PROGRAM: &str = "ck-mc";
 #[cfg(windows)]
-pub(super) const STORE_PROGRAM: &str = "ck-auth";
+pub(super) const STORE_PROGRAM: &str = "ck-claustrum";
 #[cfg(unix)]
 pub(super) const STORE_MODULE: &str = "magic-context";
 #[cfg(windows)]
@@ -93,25 +93,25 @@ pub(super) fn release(
     }
     #[cfg(windows)]
     {
-        // Setup does not offer magic-context on Windows. Replace a companion
-        // of the installed vault instead so the test still exercises a signed
-        // artifact and its owning module's store format change.
-        let auth = tagged_vault_fixture("undo-auth-upgrade");
+        // The other fixture is a shell script, so on Windows this replaces the
+        // installed vault's main program. A companion alone wouldn't do: it
+        // touches no database, so no copy of one is armed for it.
+        let vault_program = tagged_vault_fixture("undo-vault-upgrade");
         let program = platform_binary(STORE_PROGRAM);
-        let mut files = vec![(program.as_str(), auth.as_slice())];
+        let mut files = vec![(program.as_str(), vault_program.as_slice())];
         if with_notice {
             files.push((NOTICES, notice.as_bytes()));
         }
         let archive = stored_zip(&files);
         let vault = &mut release.0["components"][STORE_MODULE];
         vault["assets"][host_target()][STORE_PROGRAM] = fixture_asset(
-            format!("{base}/auth.zip"),
+            format!("{base}/vault-upgrade.zip"),
             sha256_hex(&archive),
             archive.len() as u64,
             Some(VAULT_VERSION),
         );
         vault["stores"] = stores;
-        release.1.insert("/auth.zip".into(), archive);
+        release.1.insert("/vault-upgrade.zip".into(), archive);
     }
     let core = release.0["components"]["core"]["assets"][host_target()]
         .as_object_mut()

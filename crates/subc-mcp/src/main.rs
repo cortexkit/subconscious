@@ -353,6 +353,7 @@ struct InputWaiter {
 
 #[derive(Debug)]
 struct RelaySession {
+    /// The shim's id for this connection. Unlike the bind session it is never shared.
     id: String,
     peer_state: RwLock<RelayPeerState>,
     local_scope: Option<LocalSessionScope>,
@@ -2472,7 +2473,8 @@ async fn attach_session(
         .as_deref()
         .is_some_and(valid_instance_token);
     tracing::info!(session = %identity.session, owner = if gateway_owned { "gateway" } else { "subc-mcp" }, "MCP session owner selected");
-    let mut relay_session = RelaySession::new(identity.session.clone());
+    // Not the bind session: all connections of a launch have the same instance token.
+    let mut relay_session = RelaySession::new(hello.shim_session_id.clone());
     if !gateway_owned {
         match LocalSessionScope::new(hello.project_root.clone()) {
             Ok(local) => relay_session.local_scope = Some(local),
@@ -4413,25 +4415,23 @@ fn mutation_replay_protected_tool(bare_tool_name: &str) -> bool {
 /// returns the stored response instead of double-writing), distinct across
 /// connections so per-connection request-id counters restarting from 1 can
 /// never collide two different logical calls into a false dedup, which would
-/// silently drop a write. The relay session id is minted per shim connection
+/// silently drop a write. The shim mints `connection_id` for each connection
 /// from a CSPRNG, so it is exactly the scope where request ids are unique. A
-/// conscious re-issue (new request id, or a reconnect creating a new session)
-/// deliberately writes twice.
-fn mutation_command_id(session_id: &str, request_id: &RequestId) -> String {
+/// conscious re-issue (new request id, or a reconnect) deliberately writes twice.
+fn mutation_command_id(connection_id: &str, request_id: &RequestId) -> String {
     let id_json =
         serde_json::to_string(request_id).unwrap_or_else(|_| String::from("unserializable"));
-    let raw = format!("{session_id}:{id_json}");
+    let raw = format!("{connection_id}:{id_json}");
     if raw.len() <= 128 {
         return raw;
     }
-    // Pathologically long string request ids: keep the session prefix (the
-    // cross-connection uniqueness component) and collapse the request id to a
-    // fixed-width hash. DefaultHasher is deterministic within one build, and
-    // stability is only required within one live session anyway.
+    // Either part can be long, so the hash covers both. DefaultHasher is
+    // deterministic within one build, and stability is only required within
+    // one live connection anyway.
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hasher.write(id_json.as_bytes());
-    format!("{session_id}:h{:016x}", hasher.finish())
+    hasher.write(raw.as_bytes());
+    format!("h{:016x}", hasher.finish())
 }
 
 /// v1 subc-mcp ↔ provider progress contract carried as an opaque route-channel
@@ -7048,6 +7048,83 @@ mod tests {
             mutation_command_id("shim-aaaa", &long_id),
             "hash fallback must stay stable"
         );
+        assert_ne!(derived, mutation_command_id("shim-bbbb", &long_id));
+        assert!(mutation_command_id(&"s".repeat(200), &number_id).len() <= 128);
+    }
+
+    /// A harness counts its request ids from the beginning on every connection,
+    /// so two connections of one launch both send request 1. The module must
+    /// not take the second write for a retry of the first.
+    #[tokio::test]
+    async fn connections_with_one_instance_token_never_share_a_command_id() {
+        let (client, server) = connected_tcp_stream_pair().await;
+        let subc = SubcClient::start(client);
+        let _daemon = FakeDaemon::start(server);
+        let mut command_ids = Vec::new();
+        for shim_session_id in ["shim-first", "shim-second"] {
+            let mut hello = shim_hello_with_token(Some(TEST_INSTANCE_TOKEN));
+            hello.shim_session_id = shim_session_id.to_owned();
+            let attached = attach_session(&subc, &hello, ConfigSnapshot::test_default())
+                .await
+                .unwrap();
+            assert_eq!(attached.state.identity.session, TEST_INSTANCE_TOKEN);
+            command_ids.push(mutation_command_id(
+                attached.relay_session.id(),
+                &RequestId::Number(1),
+            ));
+        }
+        assert_ne!(command_ids[0], command_ids[1]);
+    }
+
+    /// Two connections of one launch bind the same session. The end of one
+    /// must leave the other's routes and questions alone.
+    #[tokio::test]
+    async fn the_end_of_a_connection_leaves_others_with_its_token_alone() {
+        let (client, server) = connected_tcp_stream_pair().await;
+        let subc = SubcClient::start(client);
+        let _daemon = FakeDaemon::start(server);
+        let mut sessions = Vec::new();
+        for (channel, shim_session_id) in [(7, "shim-first"), (8, "shim-second")] {
+            let mut hello = shim_hello_with_token(Some(TEST_INSTANCE_TOKEN));
+            hello.shim_session_id = shim_session_id.to_owned();
+            let session = attach_session(&subc, &hello, ConfigSnapshot::test_default())
+                .await
+                .unwrap()
+                .relay_session;
+            let relay = subc.relay();
+            relay
+                .install_route(relay.route_handle(channel, 1), Arc::clone(&session))
+                .await
+                .unwrap();
+            assert!(relay
+                .admit_pending((channel, 1, 5), &session)
+                .await
+                .is_some());
+            sessions.push(session);
+        }
+
+        let relay = subc.relay();
+        relay
+            .fail_session(&sessions[0], "MCP host session disconnected")
+            .await;
+        relay.unregister_session_routes(&sessions[0]).await;
+
+        assert!(relay
+            .route_session(relay.route_handle(7, 1))
+            .await
+            .is_none());
+        assert!(relay
+            .route_session(relay.route_handle(8, 1))
+            .await
+            .is_some());
+        let questions = relay
+            .pending
+            .lock()
+            .await
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(questions, [(8, 1, 5)]);
     }
 
     #[test]
@@ -8731,8 +8808,8 @@ mod tests {
         },
     }
 
-    /// The daemon end of a `SubcClient`: answers every route.open with a new
-    /// channel and records what arrives. Route requests are recorded and never
+    /// The daemon end of a `SubcClient`: has an empty catalog, answers every
+    /// route.open with a new channel and records what arrives. Route requests are recorded and never
     /// answered, so a request to the gateway on it times out.
     struct FakeDaemon {
         events: Arc<StdMutex<Vec<FakeDaemonEvent>>>,
@@ -8753,6 +8830,27 @@ mod tests {
                         FrameType::Request if frame.header.channel == 0 => {
                             let request: ClientControlRequest =
                                 serde_json::from_slice(&frame.body).unwrap();
+                            if matches!(request, ClientControlRequest::CatalogList { .. }) {
+                                let body =
+                                    serde_json::to_vec(&ClientControlResponse::CatalogList {
+                                        generation: 1,
+                                        modules: vec![],
+                                        subc_ops: vec![],
+                                    })
+                                    .unwrap();
+                                let response = build_frame(
+                                    FrameType::Response,
+                                    control_flags(),
+                                    0,
+                                    0,
+                                    frame.header.corr,
+                                    body,
+                                )
+                                .unwrap();
+                                write_frame(&mut stream, &response).await.unwrap();
+                                stream.flush().await.unwrap();
+                                continue;
+                            }
                             let ClientControlRequest::RouteOpen {
                                 target,
                                 identity,

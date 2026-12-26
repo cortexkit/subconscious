@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
+
 ## 0.2.59
 
 - The gateway starts where Settings protection is on. It insisted on a launch secret that the service no longer hands out there, and ended at once, so apps such as Claude Code or Cursor got none of CortexKit's tools. It now signs in over the channel that the service gives it, and proves its connection for tool calls the same way.

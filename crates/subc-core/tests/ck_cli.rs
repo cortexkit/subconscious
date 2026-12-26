@@ -63,6 +63,9 @@ mod key_list_off;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[cfg(windows)]
+#[path = "common/redirected_terminal.rs"]
+mod redirected_terminal;
 #[cfg(unix)]
 #[path = "ck_cli/setup_app_offer.rs"]
 mod setup_app_offer;
@@ -1234,6 +1237,32 @@ fn ckni_external_face_passes_ansi_own_json_stderr_and_exit_seven_unchanged() {
         );
         assert_eq!(output.stderr, b"face error\n");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn external_domain_waits_for_child_exit_after_console_ctrl_c() {
+    let data = TempDir::new("ck-external-ctrl-c");
+    let bin = data.join("cortexkit/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_external-face-fixture"),
+        bin.join(platform_binary("ck-example-face")),
+    )
+    .unwrap();
+    let mut command = ck_command();
+    command
+        .current_dir(data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .env("LOCALAPPDATA", data.path())
+        .args(["example-face", "wait-for-interrupt"]);
+    let mut tty = redirected_terminal::Tty::start(&command);
+    tty.expect("face ready for Ctrl-C", 1);
+    tty.interrupt();
+    // The launcher returns ck's status, not the module's. A premature exit
+    // from ck loses both the cleanup line and the module's exit code.
+    let (stdout, _) = tty.finish(203);
+    assert_eq!(stdout, "face cleanup complete\n");
 }
 
 #[cfg(target_os = "linux")]

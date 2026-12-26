@@ -81,6 +81,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
@@ -101,7 +102,7 @@ windows-sys = { version = "0.61", features = [
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 
 [features]
-test-support = ["windows-sys/Win32_System_Console"]
+test-support = []
 tokio = ["dep:tokio"]
 
 [lints.rust]

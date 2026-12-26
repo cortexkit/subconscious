@@ -43,6 +43,7 @@
 - `ck upgrade --undo` warns that a restored copy of the Credential Vault can bring back the old recovery key.
 - `ck setup synapse` gives Local AI Engine up to 30 seconds to finish starting before it says it couldn't find local models. If search already works by meaning, setup offers only the missing ranking model, and `ck stack status` says what still needs it.
 - `ck setup --uninstall` names the folder where downloaded models stay and shows its size if it can read it within two seconds.
+- On Windows, when you press Ctrl-C while `ck` runs a module command, `ck` waits for the command to finish and returns its exit code. The prompt came back before the command finished writing, and scripts saw a crash code instead.
 
 ## 0.25.46
 

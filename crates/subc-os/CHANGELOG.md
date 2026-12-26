@@ -3,6 +3,7 @@
 ## 0.1.94
 
 - `ProcessTable` finds the processes of a tree without going through the whole table for each one. With many running commands, a look at their memory and processor time takes less computing time.
+- On Windows, add `windows_console::ignore_ctrl_c_and_break()`: a program can keep running after Ctrl-C or Ctrl-Break without changing how its children respond.
 
 ## 0.1.93
 

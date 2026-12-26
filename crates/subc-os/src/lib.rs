@@ -193,6 +193,8 @@ mod visible_desktop;
 pub mod windows_acl;
 #[cfg(windows)]
 pub use visible_desktop::runs_on_visible_desktop;
+#[cfg(windows)]
+pub mod windows_console;
 #[cfg(all(windows, feature = "test-support"))]
 pub mod windows_console_test;
 #[cfg(windows)]

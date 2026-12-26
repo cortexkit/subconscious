@@ -424,7 +424,7 @@ fn basal_stop_timeout_does_not_place_binaries_and_restores_enabled_state() {
         .backend
         .stop_module(module, Duration::ZERO)
         .unwrap_err();
-    assert!(error.contains("did not stop"), "{error}");
+    assert!(error.contains("didn't end in time"), "{error}");
     assert!(fixture.backend.abort_before_activation().unwrap());
     fixture.runner.assert_pair(false);
     let process = fixture.runner.process.lock().unwrap();
@@ -470,5 +470,48 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
     assert_eq!(
         fixture.runner.process.lock().unwrap().calls,
         ["stop", "wait", "stopped", "start"]
+    );
+}
+
+/// Whoever calls the module hears that it comes back, and work in it can finish.
+#[test]
+fn basal_is_stopped_for_its_update_and_not_switched_off() {
+    use crate::setup::owner_control::tests::{update_service, ModuleControl};
+
+    let mut fixture = Fixture::new(true, false, false);
+    let connection = fixture._root.join("c.json");
+    let process = fixture.runner.process.clone();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let seen = changes.clone();
+    let service = update_service(&connection, &fixture._root.join("s"), move |request| {
+        seen.lock().unwrap().push(request.clone());
+        let mut process = process.lock().unwrap();
+        process.enabled = request["enabled"] == true;
+        process.live = process.enabled;
+        process.pid += u64::from(process.enabled);
+        serde_json::json!({"applied": true})
+    });
+    let control = ModuleControl::new(Some(&connection), "ck upgrade").unwrap();
+    fixture.backend.set_module_control(Some(control));
+    execute_upgrade(&prepared_plan(), &mut fixture.backend).unwrap();
+    fixture.runner.assert_pair(true);
+    drop(fixture.backend);
+    service.join().unwrap();
+    let changes = changes.lock().unwrap();
+    let operations: Vec<_> = changes
+        .iter()
+        .map(|request| {
+            (
+                request["op"].as_str().unwrap(),
+                request["enabled"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            ("supervisor.stop_for_update", None),
+            ("supervisor.set_enabled", Some(true)),
+        ]
     );
 }

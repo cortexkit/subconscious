@@ -1105,7 +1105,8 @@ A journal without such a note, as an older `ck` wrote it, is recovered as before
 
 The copies are made twice. The first ones, before anything changes, show whether a
 backup is possible at all. A module whose release changes the format of a database
-is then stopped before its new program is placed
+is then stopped before its new program is placed, and so is one whose helper
+programs are replaced with it
 ([`supervisor.stop_for_update`](control-plane.md), or `supervisor.set_enabled` on
 a service without it), and its databases are copied again once its process has
 ended. Those copies replace the first ones, so a rollback has everything that the

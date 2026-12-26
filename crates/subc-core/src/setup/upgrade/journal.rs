@@ -828,8 +828,10 @@ impl SystemUpgradeBackend {
         )?;
         self.journal_activations
             .insert(target.label().into(), index);
-        stop_module_and_wait(&mut control, module, timeout)?;
-        Ok("module disabled and no longer live".into())
+        // None of these modules carries a process over its own restart, so the
+        // stop for an update ends the workers too, before their files change.
+        self.stop_module_for_update(target, timeout)?;
+        Ok("module stopped for its update and no longer live".into())
     }
 
     pub(super) fn start_after_placement(

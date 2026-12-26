@@ -23,6 +23,7 @@
 - `ck upgrade --undo` refuses before it changes anything if a part has data that would stay as it is and that the old version may not be able to read. It names the part.
 - A part that you stop right before `ck upgrade` wants to stop it stays off. The update started it again.
 - After an update that was cut off at the wrong moment, CortexKit's list of installed files no longer names a program that the update had removed.
+- Automations, Browser and Computer Use and, on Windows, the Local AI Engine are stopped for an update as in a restart: they may finish their work first, and whoever uses them is told that they come back. They were switched off.
 - `ck upgrade` no longer waits forever for a new program that hangs at its first start. After 30 seconds the part goes back to its old version, unless the new one may already have changed data of which there is no copy.
 - With settings protection on, an update keeps one copy of its release list instead of two.
 - An older folder that somebody left commented out in the service's file on macOS no longer counts. The backup before an update could look for the data there, and the update could move the service to that folder. When the file has two folders for the same variable and it isn't certain which one the service uses, `ck` says so and changes nothing.

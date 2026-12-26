@@ -150,7 +150,7 @@ fn systemd_value(definition: &str, name: &str) -> Option<String> {
                 't' => '\t',
                 other => other,
             },
-            // systemd replaces what follows a single one.
+            // systemd replaces a single percent sign and the letter after it.
             '%' => characters.next().filter(|next| *next == '%')?,
             other => other,
         });

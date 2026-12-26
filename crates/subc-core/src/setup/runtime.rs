@@ -1161,8 +1161,9 @@ pub(super) fn definition_trusted(
         // None of the earlier templates named folders.
         None => definition_with(platform, paths, &ServiceHomes::default()).is_ok_and(|desired| {
             legacy_definitions(platform, paths, &desired)
-                .iter()
-                .any(|old| canonical(platform, old).ok().as_ref() == Some(&parsed))
+                .into_iter()
+                .chain(desired_definition_checked(platform, paths))
+                .any(|own| canonical(platform, &own).ok().as_ref() == Some(&parsed))
         }),
     }
 }

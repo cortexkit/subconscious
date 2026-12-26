@@ -356,9 +356,11 @@ impl Rig {
         fs::write(
             &unit,
             format!(
-                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nEnvironment=\"XDG_DATA_HOME={}\"\nEnvironment=\"XDG_CONFIG_HOME={}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
                 self.bin("ck-subc").display(),
-                self.data().join("config-store").display()
+                self.data().join("config-store").display(),
+                self.root.join("data").display(),
+                self.root.join("config").display()
             ),
         )
         .unwrap();

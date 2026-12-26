@@ -70,6 +70,9 @@ mod stop_tests;
 #[cfg(all(test, unix))]
 #[path = "upgrade/switched_off_tests.rs"]
 mod switched_off_tests;
+#[cfg(all(test, unix))]
+#[path = "upgrade/way_back_tests.rs"]
+pub(super) mod way_back_tests;
 
 #[cfg(all(test, unix))]
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
@@ -1640,10 +1643,7 @@ impl SystemUpgradeBackend {
             .started
             .iter()
             .filter_map(|label| self.targets.get(*label)?.target.component.module_id())
-            .map(|module| {
-                let change = self.rollback.data_changes.get(module).copied();
-                (module, change.unwrap_or(DataChange::Unknown))
-            })
+            .map(|module| (module, self.data_change(module)))
             .filter(|(_, change)| *change != DataChange::Same)
             .collect();
         modules.dedup();
@@ -1661,27 +1661,29 @@ impl SystemUpgradeBackend {
         }
     }
 
-    /// Whether the old version can run again. If this update's backup has the
-    /// data that changed, that goes back with the program.
-    fn prepare_rollback(&mut self) -> bool {
+    /// Write down what brings the old version of a module back, before the new
+    /// one runs for the first time: a command that finds this one cut off can't
+    /// tell any more what became of the data.
+    fn note_way_back(&mut self, target: UpgradeTarget) -> Result<(), String> {
         use super::upgrade_backup::DataChange;
-        let updated = self.updated_data();
-        let known = updated
-            .iter()
-            .all(|(_, change)| *change == DataChange::InBackup);
-        for (module, _) in updated
-            .iter()
-            .filter(|(_, change)| *change == DataChange::InBackup)
-        {
-            let noted = crate::window::upgrade_recording::record(|recording| {
+        let Some(module) = target.component.module_id() else {
+            return Ok(());
+        };
+        match self.data_change(module) {
+            DataChange::Same => Ok(()),
+            DataChange::InBackup => crate::window::upgrade_recording::record(|recording| {
                 recording.put_data_back(module)
-            });
-            if let Err(error) = noted {
-                super::presentation::log(format!("could not plan to put data back: {error}"));
-                return false;
-            }
+            }),
+            DataChange::Unknown => self.inventory.keep_new_version(),
         }
-        known
+    }
+
+    fn data_change(&self, module: &str) -> super::upgrade_backup::DataChange {
+        self.rollback
+            .data_changes
+            .get(module)
+            .copied()
+            .unwrap_or(super::upgrade_backup::DataChange::Unknown)
     }
 
     fn publish_index_once(&mut self) -> Result<(), String> {
@@ -2248,15 +2250,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         use super::upgrade_backup::DataChange;
         // Recovery, at the start of the next upgrade, tries the new version once
         // more. If that still doesn't work, the old one may come back only
-        // together with its data.
-        let updated = self.updated_data();
-        for (module, _) in updated
-            .iter()
-            .filter(|(_, change)| *change == DataChange::InBackup)
-        {
-            crate::window::upgrade_recording::record(|recording| recording.put_data_back(module))?;
-        }
-        let keep_new = updated
+        // together with its data, which was noted before the first start.
+        let keep_new = self
+            .updated_data()
             .iter()
             .any(|(_, change)| *change == DataChange::Unknown);
         self.inventory.leave_transaction_unconfirmed(keep_new)
@@ -2616,7 +2612,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        self.rollback.started.insert(target.label());
+        if self.journal_activations.contains_key(target.label()) {
+            self.note_way_back(target)?;
+            self.rollback.started.insert(target.label());
+        }
         let result = self
             .start_after_placement(target)
             .or_else(|error| self.start_failed_as_before(target, error));
@@ -2703,6 +2702,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.left_stopped.insert(module_id.into());
             return Ok("module left stopped; no restart requested".into());
         }
+        self.note_way_back(target)?;
         self.rollback.started.insert(target.label());
         let result = if let Some(control) = &self.module_control {
             // No drain limit: the module's own decides how long its running
@@ -3047,26 +3047,37 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.lines.completed(line);
     }
 
-    fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+    fn rollback_refusal(&mut self) -> Option<String> {
+        use super::upgrade_backup::DataChange;
         if self.in_place.unknown() {
             // The hand-over may still end well. Going back would start another
             // service meanwhile, so the next command finds out what happened.
-            return RollbackDecision::Declined;
+            return Some("the service may still be taking over its new version".into());
         }
-        if self.rollback.unattended {
-            return if self.prepare_rollback() {
-                RollbackDecision::Accepted
-            } else {
-                self.rollback.data_keeps_new = true;
-                RollbackDecision::Declined
-            };
+        let (module, _) = self
+            .updated_data()
+            .into_iter()
+            .find(|(_, change)| *change == DataChange::Unknown)?;
+        self.rollback.data_keeps_new = true;
+        let sentence = format!(
+            "{} keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.",
+            Component::module_display_name(module).unwrap_or(module)
+        );
+        // A run that nobody watches says it in the line of the part.
+        if !self.rollback.unattended {
+            super::messages::notice(sentence.clone());
         }
-        match env::var("CK_UPGRADE_ROLLBACK") {
-            Ok(value) if matches!(value.as_str(), "accept" | "accepted" | "yes") => {
-                self.prepare_rollback();
-                RollbackDecision::Accepted
-            }
-            _ => RollbackDecision::Declined,
+        Some(sentence)
+    }
+
+    fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+        let accepted = self.rollback.unattended
+            || env::var("CK_UPGRADE_ROLLBACK")
+                .is_ok_and(|value| matches!(value.as_str(), "accept" | "accepted" | "yes"));
+        if accepted {
+            RollbackDecision::Accepted
+        } else {
+            RollbackDecision::Declined
         }
     }
 

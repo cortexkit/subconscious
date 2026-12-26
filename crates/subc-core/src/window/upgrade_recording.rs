@@ -723,6 +723,19 @@ impl Recording {
         self.save()
     }
 
+    pub(crate) fn puts_data_back(&self, module: &str) -> bool {
+        self.metadata.put_data_back.contains(module)
+    }
+
+    /// The new version of `module` didn't start after all, so its databases stay
+    /// as they are.
+    pub(crate) fn leave_data(&mut self, module: &str) -> Result<(), String> {
+        if self.metadata.put_data_back.remove(module) {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// Put the databases of `module` back if [`put_data_back`](Self::put_data_back)
     /// asked for it. The module must be stopped, and its old program must not
     /// have started yet.

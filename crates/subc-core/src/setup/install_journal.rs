@@ -147,6 +147,14 @@ struct Seal {
     sha256: String,
 }
 
+/// The ownership record as it is once the new files stay.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NextManifest {
+    path: PathBuf,
+    contents: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "record", rename_all = "kebab-case", deny_unknown_fields)]
 enum Record {
@@ -177,8 +185,14 @@ enum Record {
         reported_build: Option<Build>,
     },
     /// The previous files must not come back, because a program among the new
-    /// ones has updated its data and nothing has a copy of it.
-    KeepNew {},
+    /// ones may have updated its data and nothing has a copy of it.
+    KeepNew {
+        /// Written before that program starts for the first time, when the
+        /// journal isn't sealed yet. Recovery seals it with this. Missing if the
+        /// seal follows at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manifest: Option<NextManifest>,
+    },
     Undo {
         phase: Undo,
     },
@@ -245,6 +259,7 @@ struct State {
     end: End,
     untrusted_seal: bool,
     keep_new: bool,
+    next_manifest: Option<NextManifest>,
     undo: Option<Undo>,
     undo_done: Vec<bool>,
     outcome: Option<Outcome>,
@@ -262,6 +277,7 @@ impl Default for State {
             end: End::Open,
             untrusted_seal: false,
             keep_new: false,
+            next_manifest: None,
             undo: None,
             undo_done: Vec::new(),
             outcome: None,
@@ -346,7 +362,10 @@ impl State {
                     .ok_or("done mark for unknown step")?;
                 *done = true;
             }
-            Record::KeepNew {} if self.undo.is_none() => self.keep_new = true,
+            Record::KeepNew { manifest } if self.undo.is_none() => {
+                self.keep_new = true;
+                self.next_manifest = manifest.or(self.next_manifest.take());
+            }
             Record::Undo { phase } if next_undo(self.undo) == Some(phase) => {
                 if self.undo.is_some() && self.undo_done.contains(&false) {
                     return Err("undo phase started before the previous phase finished".into());
@@ -778,6 +797,8 @@ impl Journal {
         self.recover_with(backend, false)
     }
 
+    /// `force_undo` is for a command that has decided about its own transaction.
+    /// Otherwise the records say whether it goes forward or back.
     fn recover_with(
         mut self,
         backend: &mut impl Recovery,
@@ -790,6 +811,22 @@ impl Journal {
         }
         if let Some(outcome) = self.state.outcome {
             return self.discard(backend, outcome).map_err(String::from);
+        }
+        // The command ended after it had started the new program and before it
+        // knew whether that works.
+        if !force_undo
+            && self.state.end == End::Open
+            && !self.state.untrusted_seal
+            && self.state.undo.is_none()
+        {
+            if let Some(next) = self.state.next_manifest.take() {
+                files::prepare(
+                    &mut self,
+                    &next.path,
+                    files::Kind::Inventory,
+                    &files::Content::Bytes(next.contents.as_bytes(), 0o644),
+                )?;
+            }
         }
         // A removal can be sealed while publishing its inventory. Until Close
         // records the commit, an interruption must still restore the modules.

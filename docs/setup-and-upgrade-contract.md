@@ -1067,17 +1067,26 @@ and version. Failed activation leaves the journal available for recovery;
 accepting rollback restores the previous files and verifies the previous live
 build before closing the transaction. If the new version was started and may have
 updated its databases, they go back to this update's copies before the previous
-version starts. A streamed run has nobody to ask. It rolls back if the databases
-are unchanged or in the backup, and otherwise keeps the new version. If the
-person doesn't approve the rest after the service has restarted, it restores the
+version starts. If they may have been updated and nothing has a copy, the new
+version stays, whoever would like to go back: nobody is asked about a rollback
+then, and one sentence says why. A streamed run has nobody to ask. It rolls back
+in every other case. If the person doesn't approve the rest after the service has restarted, it restores the
 part whose new version was placed and not started yet.
 
-An old program never starts on data that a newer one may have updated. When the
-new version of a module stays, in a streamed run or because the person declined
-the rollback, the journal records what recovery may do. If this update's backup
-has the databases, recovery restores them together with the old program. If
-nothing has a copy, recovery never restores the old program: it starts the new
-version once more, and commits the transaction whether or not that works.
+An old program never starts on data that a newer one may have updated, also
+after `ck` was cut off. Before the new version of a module runs for the first
+time, `ck` therefore writes down what recovery may do. If this update's backup
+has the databases, the update's record says so (`put_data_back`), and recovery
+restores them together with the old program. If nothing has a copy, the install
+journal says so (`keep-new`, with the ownership record that belongs to the new
+files), and recovery never restores the old program: it starts the new version
+once more, and commits the transaction whether or not that works. A journal
+without such a note, as an older `ck` wrote it, is recovered as before.
+
+A database that was missing when the backup was taken is never deleted by a
+rollback or an undo. It is moved to `aside/new-<change>/<attempt>/` in the
+update's folder under `windows/`, and that folder stays even if the rollback left
+nothing else of the update.
 
 The command prints evidence for each completed stage.
 

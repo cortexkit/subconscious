@@ -1,0 +1,373 @@
+//! An old version comes back only where it finds the data that it knows.
+
+use super::{switched_off_tests::Fixture, *};
+use crate::{
+    setup::{
+        execute_upgrade,
+        install_journal::{system::recover_with_module_control, Journal},
+        install_lock::WAIT,
+        planner::{plan_upgrade, UpgradePlan},
+        runtime::{CommandResult, CommandRunner, RuntimePaths},
+        test_exec::write_executable,
+        upgrade_backup, UpgradeOperation,
+    },
+    window::Windows,
+};
+use rusqlite::Connection;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+/// A start of the module: whether the old program ran, and the format of the
+/// data that it found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::setup) struct Start {
+    pub(in crate::setup) old: bool,
+    pub(in crate::setup) data: u32,
+}
+
+type Starts = Arc<Mutex<Vec<Start>>>;
+
+/// The service of the other fixture, which also notes each start.
+struct Watching {
+    service: Box<dyn CommandRunner>,
+    root: PathBuf,
+    starts: Starts,
+}
+
+impl CommandRunner for Watching {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+        let called: Vec<_> = args.iter().map(String::as_str).collect();
+        let restarts = called == ["module", "restart", "aft"];
+        if restarts || called == ["module", "start", "aft"] {
+            self.starts.lock().unwrap().push(Start {
+                old: fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD,
+                data: format(&self.root.join("data/cortexkit/aft/state.db")),
+            });
+        }
+        if restarts {
+            fs::write(self.root.join("aft"), "new").unwrap();
+            return Ok(CommandResult {
+                success: true,
+                ..Default::default()
+            });
+        }
+        self.service.run(program, args)
+    }
+}
+
+pub(in crate::setup) fn format(database: &Path) -> u32 {
+    Connection::open(database)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn create(database: &Path, format: u32) {
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    Connection::open(database)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA user_version = {format}; CREATE TABLE notes (value TEXT);"
+        ))
+        .unwrap();
+}
+
+fn note(database: &Path, value: &str) {
+    Connection::open(database)
+        .unwrap()
+        .execute("INSERT INTO notes VALUES (?1)", [value])
+        .unwrap();
+}
+
+fn notes(database: &Path) -> Vec<String> {
+    let database = Connection::open(database).unwrap();
+    let mut rows = database.prepare("SELECT value FROM notes").unwrap();
+    let notes = rows.query_map([], |row| row.get(0)).unwrap();
+    notes.collect::<Result<_, _>>().unwrap()
+}
+
+/// How the update keeps the data from before it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::setup) enum Keeps {
+    Backup,
+    NoBackup,
+    /// The terminal app doesn't even write down that there was an update.
+    Nothing,
+}
+
+/// A module that runs, and an update of it whose new version brings the data to
+/// format 2, makes one more database and then fails.
+pub(in crate::setup) struct World {
+    fixture: Fixture,
+    starts: Starts,
+}
+
+/// What is there after the update, or after `ck` was cut off in it.
+pub(in crate::setup) struct After {
+    root: cortexkit_test_support::ScratchDir,
+    ck: PathBuf,
+    paths: RuntimePaths,
+    starts: Starts,
+}
+
+impl World {
+    pub(in crate::setup) fn new() -> Self {
+        let mut fixture = Fixture::new("running");
+        let root = fixture.root.path().to_owned();
+        let data = root.join("data/cortexkit/aft");
+        create(&data.join("state.db"), 1);
+        note(&data.join("state.db"), "before the update");
+        create(&root.join("updated.db"), 2);
+        let backend = &mut fixture.backend;
+        write_executable(
+            &backend.executable,
+            format!(
+                r#"#!/bin/sh
+[ "$*" = "--json module restart aft" ] || exit 2
+cd '{}' || exit 1
+cp updated.db data/cortexkit/aft/state.db
+cp updated.db data/cortexkit/aft/fresh.db
+echo broken > aft
+echo '{{"schema":"ck.error/v1","code":"target_unavailable","message":"it ended"}}'
+exit 1
+"#,
+                root.display()
+            )
+            .as_bytes(),
+        );
+        backend.assets = ReleaseUpgradeAssetFetcher::from_index(
+            serde_json::from_value(json!({
+                "schema": 1, "channel": "alpha", "generated_at_ms": 0,
+                "components": {"aft": {
+                    "release": "v0.2.0", "version": "0.2.0",
+                    "stores": {"state.db": 2, "fresh.db": 1},
+                }},
+            }))
+            .unwrap(),
+        );
+        backend
+            .inventory
+            .update_owned_field(
+                "managed-binary",
+                &root.join("bin/ck-aft"),
+                "stores",
+                Some(json!({"state.db": 1})),
+            )
+            .unwrap();
+        let starts = Starts::default();
+        backend.runner = Box::new(Watching {
+            service: switched_off_tests::service(&root),
+            root,
+            starts: starts.clone(),
+        });
+        Self { fixture, starts }
+    }
+
+    fn plan(&self) -> UpgradePlan {
+        let mut observed = self.fixture.observed();
+        observed.roster = vec![self.fixture.aft];
+        let mut plan = plan_upgrade(&observed);
+        plan.operations
+            .retain(|op| !matches!(op, UpgradeOperation::DownloadAndVerify { .. }));
+        plan
+    }
+
+    pub(in crate::setup) fn update(
+        self,
+        keeps: Keeps,
+        execute: impl FnOnce(&UpgradePlan, SystemUpgradeBackend),
+    ) -> After {
+        let plan = self.plan();
+        let Fixture {
+            root, mut backend, ..
+        } = self.fixture;
+        let after = After {
+            ck: backend.executable.clone(),
+            paths: backend.runtime_paths().unwrap(),
+            starts: self.starts,
+            root,
+        };
+        let targets: Vec<_> = backend.targets.values().cloned().collect();
+        let backup = upgrade_backup::plan_backup_at(
+            after.root.path().to_owned(),
+            &backend.inventory,
+            &plan,
+            &targets,
+            &backend.assets.signed_index().index,
+            None,
+            false,
+        )
+        .unwrap();
+        backend.set_data_changes(&backup, keeps == Keeps::Backup);
+        if keeps == Keeps::Nothing {
+            execute(&plan, backend);
+        } else {
+            backup
+                .apply(None, keeps == Keeps::Backup, || execute(&plan, backend))
+                .unwrap();
+        }
+        after
+    }
+}
+
+impl After {
+    pub(in crate::setup) fn data(&self, name: &str) -> PathBuf {
+        self.root.join("data/cortexkit/aft").join(name)
+    }
+
+    pub(in crate::setup) fn starts(&self) -> Vec<Start> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    pub(in crate::setup) fn has_old_program(&self) -> bool {
+        fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD
+    }
+
+    /// The folder of the only update that was written down.
+    fn record(&self) -> Option<PathBuf> {
+        let mut folders = fs::read_dir(self.root.join("windows"))
+            .ok()?
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir());
+        let record = folders.next();
+        assert_eq!(folders.next(), None);
+        record
+    }
+
+    /// What the next command does first after this one was cut off.
+    pub(in crate::setup) fn recover(&self) {
+        if let Some(folder) = self.record() {
+            let mut metadata = crate::window::update::UpdateMetadata::read(&folder)
+                .unwrap()
+                .unwrap();
+            // The process of this test is still there. With another start time,
+            // the one that wrote the record counts as ended.
+            metadata.owner.as_mut().unwrap().start_time += 1;
+            metadata.write(&folder).unwrap();
+        }
+        let manifest = self.root.join("installer-manifest.json");
+        let _hold = InstallHold::take(&manifest, "upgrade test recovery", WAIT).unwrap();
+        let mut service = Watching {
+            service: switched_off_tests::service(self.root.path()),
+            root: self.root.path().to_owned(),
+            starts: self.starts.clone(),
+        };
+        upgrade_backup::recover(self.root.path(), || {
+            recover_with_module_control(
+                &manifest,
+                &self.ck,
+                || None,
+                &self.paths,
+                &mut service,
+                None,
+                None,
+            )
+            .map(drop)
+        })
+        .unwrap();
+        assert!(!Journal::exists(&manifest).unwrap());
+    }
+}
+
+/// The path of an app's update, which decides alone.
+fn unattended(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
+    backend.set_unattended();
+    let (result, _) = crate::setup::wizard::execute_reported(plan, backend, &mut |_| ());
+    let failure = result.unwrap_err();
+    assert_eq!(failure.stage, "restart-initiation", "{failure}");
+}
+
+#[test]
+fn the_old_version_starts_again_on_the_data_from_before_the_update() {
+    let after = World::new().update(Keeps::Backup, unattended);
+    assert!(after.has_old_program());
+    assert_eq!(after.starts(), [Start { old: true, data: 1 }]);
+    assert_eq!(notes(&after.data("state.db")), ["before the update"]);
+}
+
+/// The backup knew nothing of the database that is there now. That doesn't say
+/// who made it, so the way back keeps it, also when it ends the whole update.
+#[test]
+fn a_database_that_the_backup_did_not_find_is_set_aside_and_not_deleted() {
+    let after = World::new().update(Keeps::Backup, unattended);
+    assert!(!after.data("fresh.db").exists());
+    let record = after.record().expect("the update keeps what it set aside");
+    let kept = fs::read_dir(record.join("aside"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("1/fresh.db"))
+        .filter(|path| path.exists())
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(format(&kept[0]), 2);
+    // Nothing of that update is left to undo.
+    let windows = Windows::at(after.root.path(), None).unwrap();
+    assert!(windows.open_upgrade_updates().unwrap().is_empty());
+}
+
+#[test]
+fn without_a_copy_the_new_version_stays_and_the_person_reads_why() {
+    for keeps in [Keeps::NoBackup, Keeps::Nothing] {
+        let ((), said) = crate::setup::messages::keep(|| {
+            let after = World::new().update(keeps, |plan, mut backend| {
+                let failure = execute_upgrade(plan, &mut backend).unwrap_err();
+                let offer = failure.report.evidence.last().unwrap();
+                assert_eq!(offer.stage, "rollback-offer");
+                assert!(offer.detail.starts_with("not offered: "), "{offer}");
+                assert!(backend.kept_new_because_of_data());
+            });
+            assert!(!after.has_old_program(), "{keeps:?}");
+            assert_eq!(after.starts(), [], "{keeps:?}");
+            after.recover();
+            assert!(!after.has_old_program(), "{keeps:?}");
+            assert_eq!(
+                after.starts(),
+                [Start {
+                    old: false,
+                    data: 2
+                }],
+                "{keeps:?}"
+            );
+        });
+        let why = "Agent Foundational Toolkit keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.";
+        assert!(said.iter().any(|line| line == why), "{said:?}");
+    }
+}
+
+/// `ck` ends after the new version has changed the data and before it knows
+/// whether that version works.
+#[test]
+fn a_command_that_was_cut_off_starts_no_old_version_on_new_data() {
+    for keeps in [Keeps::Backup, Keeps::NoBackup, Keeps::Nothing] {
+        let after = World::new().update(keeps, |_, mut backend| {
+            let aft = tests::upgrade_target("ck-aft");
+            backend.create_rollback_copy(aft).unwrap();
+            backend.replace_destination(aft).unwrap();
+            backend.warm_execute(aft).unwrap();
+            backend.initiate_module_restart(aft).unwrap_err();
+        });
+        assert_eq!(format(&after.data("state.db")), 2);
+        after.recover();
+        let goes_back = keeps == Keeps::Backup;
+        assert_eq!(after.has_old_program(), goes_back, "{keeps:?}");
+        let data = if goes_back { 1 } else { 2 };
+        assert_eq!(
+            after.starts(),
+            [Start {
+                old: goes_back,
+                data
+            }],
+            "{keeps:?}"
+        );
+        // The installation records the version that is there.
+        let manifest = after.root.join("installer-manifest.json");
+        let inventory = Inventory::load_snapshot(manifest, "linux-x64").unwrap();
+        let row = inventory
+            .entry_for_path("managed-binary", &after.root.join("bin/ck-aft"))
+            .unwrap();
+        assert_eq!(
+            row["stores"]["state.db"] == json!(2),
+            !goes_back,
+            "{keeps:?}: {row}"
+        );
+    }
+}

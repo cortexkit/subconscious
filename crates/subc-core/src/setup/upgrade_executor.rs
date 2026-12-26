@@ -239,6 +239,11 @@ pub trait UpgradeExecutionBackend {
         None
     }
 
+    /// Why the old version can't come back, in words for the person. Nobody is
+    /// asked then, and the new version stays.
+    fn rollback_refusal(&mut self) -> Option<String> {
+        None
+    }
     fn rollback_decision(&mut self, target: UpgradeTarget) -> RollbackDecision;
     fn pause_rollback_prompt(&mut self) -> Result<(), String> {
         Ok(())
@@ -620,6 +625,18 @@ fn offer_rollback<B: UpgradeExecutionBackend>(
     report: &mut UpgradeExecutionReport,
     target: UpgradeTarget,
 ) {
+    if let Some(reason) = backend.rollback_refusal() {
+        let detail = match backend.leave_unconfirmed(target) {
+            Ok(()) => format!("not offered: {reason}"),
+            Err(error) => format!("could not seal unconfirmed replacement: {error}"),
+        };
+        report.evidence.push(UpgradeEvidence {
+            target,
+            stage: "rollback-offer",
+            detail,
+        });
+        return;
+    }
     let decision = backend.pause_rollback_prompt().and_then(|()| {
         let decision = backend.rollback_decision(target);
         backend.resume_rollback_prompt(decision)?;

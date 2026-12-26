@@ -177,6 +177,18 @@ impl Transaction {
         self.journal.commit(recovery)
     }
 
+    /// Decide that the previous files don't come back, before the new program
+    /// runs for the first time. Until this command commits or undoes the
+    /// transaction itself, recovery keeps the new files with `inventory`.
+    pub fn keep_new(&mut self, inventory: String) -> Result<(), String> {
+        self.journal.append(super::Record::KeepNew {
+            manifest: Some(super::NextManifest {
+                path: self.manifest.clone(),
+                contents: inventory,
+            }),
+        })
+    }
+
     /// Prepare the ownership update without publishing it. Recovery can
     /// publish it after the daemon or module proves it is running the new
     /// release; otherwise recovery restores the previous installation.
@@ -187,7 +199,8 @@ impl Transaction {
         keep_new: bool,
     ) -> Result<(), String> {
         if keep_new {
-            self.journal.append(super::Record::KeepNew {})?;
+            self.journal
+                .append(super::Record::KeepNew { manifest: None })?;
         }
         let data = inventory.serialized();
         files::prepare(
@@ -200,7 +213,7 @@ impl Transaction {
     }
 
     pub fn undo(self, recovery: &mut impl Recovery) -> Result<Outcome, String> {
-        self.recover(recovery, false)
+        self.recover(recovery, true)
     }
 
     fn recover(self, recovery: &mut impl Recovery, force_undo: bool) -> Result<Outcome, String> {

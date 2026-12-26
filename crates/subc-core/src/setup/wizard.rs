@@ -1110,6 +1110,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         self.inner.failure_rollback_target()
     }
 
+    fn rollback_refusal(&mut self) -> Option<String> {
+        self.inner.rollback_refusal()
+    }
+
     fn rollback_decision(&mut self, target: UpgradeTarget) -> RollbackDecision {
         let Some(ask) = self.ask.as_mut() else {
             return self.inner.rollback_decision(target);
@@ -1558,6 +1562,41 @@ mod tests {
                 ran.events
             );
         }
+    }
+
+    /// Going back would start the old version on data that the new one changed,
+    /// and this update has no copy of it. So the person isn't asked at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_does_not_ask_about_a_way_back_that_does_not_exist() {
+        use crate::setup::upgrade::way_back_tests::{Keeps, World};
+
+        let (after, said) = super::super::messages::keep(|| {
+            World::new().update(Keeps::Nothing, |plan, backend| {
+                let mut report = |_| ();
+                let mut ask = |question: RollbackQuestion| -> Option<RollbackChoice> {
+                    panic!("asked: {question:?}")
+                };
+                let mut reporting = Reporting {
+                    inner: backend,
+                    report: &mut report,
+                    ask: Some(&mut ask),
+                    daemon: None,
+                    versions: BTreeMap::new(),
+                    previous: BTreeMap::new(),
+                    failure: None,
+                    installed: Vec::new(),
+                };
+                super::super::execute_upgrade(plan, &mut reporting).unwrap_err();
+            })
+        });
+        assert!(!after.has_old_program());
+        assert_eq!(after.starts(), []);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("keeps its new version")),
+            "{said:?}"
+        );
     }
 
     /// The engine's ck replacement step, reached through the wizard's

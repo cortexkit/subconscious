@@ -209,9 +209,14 @@ pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result
     if !control.daemon_live()? {
         return Err(daemon_needed(step, "daemon is not running"));
     }
-    let works = control
-        .restart(module)
-        .and_then(|()| wait_verified(step, control));
+    // The command that placed it may have stopped it before that.
+    let stopped = control.intent(module).ok().flatten() == Some(Intent::Module { enabled: false });
+    let works = if stopped {
+        control.start(module)
+    } else {
+        control.restart(module)
+    }
+    .and_then(|()| wait_verified(step, control));
     if let Err(error) = works {
         crate::setup::presentation::log(format!(
             "the new version stays, because its data was updated: {error}"
@@ -545,7 +550,14 @@ pub(super) fn undo_with_store_fallback(
     {
         // The new version is stopped and the old program is back. It must not
         // start on data that the new version has updated.
-        record(|recording| recording.restore_data(module))?;
+        let mut noted = false;
+        record(|recording| {
+            noted = recording.puts_data_back(module);
+            Ok(())
+        })?;
+        if noted {
+            put_data_back(step, module, control)?;
+        }
     }
     let result = undo(step, phase, control);
     if let (
@@ -571,6 +583,27 @@ pub(super) fn undo_with_store_fallback(
         }
     }
     result
+}
+
+fn put_data_back(step: &Step, module: &str, control: &mut impl Control) -> Result<(), String> {
+    use crate::window::upgrade_recording::record;
+    let (_, before, _) = facts(step);
+    let mut runs = |live: Option<&Live>| {
+        control
+            .same_process(Some(module), live)
+            .map_err(|error| daemon_needed(step, &error))
+    };
+    if before.is_some() && runs(before)? {
+        // The old process never ended, so the new version never ran. It goes on
+        // with its data, which has more in it than the copy.
+        return record(|recording| recording.leave_data(module));
+    }
+    if !runs(None)? {
+        // A restart that was asked for earlier can start it late.
+        control.stop(Some(module))?;
+        wait_for_build(step, control, Some(module), None, "the module did not stop")?;
+    }
+    record(|recording| recording.restore_data(module))
 }
 
 fn daemon_needed(step: &Step, reason: &str) -> String {

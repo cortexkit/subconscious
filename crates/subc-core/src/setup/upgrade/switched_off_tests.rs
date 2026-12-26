@@ -13,6 +13,11 @@ const NEW: &[u8] = b"#!/bin/sh\necho 'fixture 0.2.0'\n";
 
 struct Runner(PathBuf);
 
+/// The service of a [`Fixture`] in `root`.
+pub(super) fn service(root: &Path) -> Box<dyn CommandRunner> {
+    Box::new(Runner(root.to_owned()))
+}
+
 impl CommandRunner for Runner {
     fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();

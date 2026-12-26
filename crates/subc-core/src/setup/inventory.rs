@@ -535,6 +535,18 @@ impl Inventory {
         Ok(())
     }
 
+    /// The new version of the open transaction is about to run for the first
+    /// time, and the old one couldn't use the data that it changes. A command
+    /// that finds the transaction cut off then keeps the new version.
+    pub(super) fn keep_new_version(&mut self) -> Result<(), String> {
+        self.record_upgrade_inventory()?;
+        let next = self.serialized();
+        match self.transaction() {
+            Some(transaction) => transaction.keep_new(next),
+            None => Ok(()),
+        }
+    }
+
     /// With `keep_new` recovery never puts the previous files back.
     pub(super) fn leave_transaction_unconfirmed(&mut self, keep_new: bool) -> Result<(), String> {
         self.record_upgrade_inventory()?;

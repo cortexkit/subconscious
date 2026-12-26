@@ -204,9 +204,10 @@ disposition). A `daemon_shutdown` line marks where a daemon began an announced
 shutdown. Retention: 1 MiB per file, three rotated files, 30 days
 (`crates/subc-daemon/src/terminal_journal.rs`).
 
-The journal is best-effort. If it cannot be opened the daemon keeps an
-in-memory ring and continues; a torn final line is skipped on read and the line
-boundary is repaired on the next append. `journal_write_failures` includes
+The journal is best-effort. If it cannot be opened or written the daemon keeps an
+in-memory ring and continues. A torn final line is skipped on read. The next append
+opens the file again, at most every five seconds while that fails, and ends the
+torn line first. `journal_write_failures` includes
 records dropped when the writer queue fills or filesystem writes stall.
 `supervisor.terminals` and
 `ck module terminals` merge the journal with the in-memory ring, so exits from

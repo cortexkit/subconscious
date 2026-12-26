@@ -586,6 +586,35 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_after_a_write_that_broke_off_is_kept() {
+        use crate::line_file::full_disk;
+        let dir = ScratchDir::new("terminal-journal-broken-write");
+        let path = dir.join("terminals.jsonl");
+        let journal = TerminalJournal::open(path.clone(), "daemon".into());
+        journal.append("module", &record(1));
+        journal.flush_for_test();
+        full_disk::fill(&path);
+        journal.append("module", &record(2));
+        journal.flush_for_test();
+        full_disk::free(&path);
+        journal.append("module", &record(3));
+
+        let history = journal.merge(
+            "module",
+            TerminalRing::new(TerminalRingConfig::default(), 10).snapshot(),
+        );
+        let times: Vec<_> = history.entries.iter().map(|entry| entry.at_ms).collect();
+        assert_eq!(
+            (
+                times,
+                history.journal_write_failures,
+                history.journal_skipped_lines
+            ),
+            (vec![1, 3], 1, 1)
+        );
+    }
+
+    #[test]
     fn journal_failed_append_leaves_the_ring_readable_and_reports_failure() {
         let dir = ScratchDir::new("terminal-journal-write-failure");
         let path = dir.join("terminals.jsonl");

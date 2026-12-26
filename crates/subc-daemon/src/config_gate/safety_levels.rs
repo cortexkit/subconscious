@@ -144,7 +144,6 @@ impl RuntimeOwner {
                     snapshot.bases.clone(),
                     group.edits,
                     touched,
-                    None,
                     Some(plan),
                     group.refusals,
                 )

@@ -2,9 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
+#[deprecated(
+    note = "The daemon no longer serves policy_root.set; permissions come from shared permission records now. Kept only for compatibility."
+)]
 pub const SET_OP: &str = "policy_root.set";
+#[deprecated(
+    note = "The daemon no longer serves policy_root.recover; permissions come from shared permission records now. Kept only for compatibility."
+)]
 pub const RECOVER_OP: &str = "policy_root.recover";
 
+#[deprecated(
+    note = "The daemon no longer serves policy_root.set; permissions come from shared permission records now. Kept only for compatibility."
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetPolicyRoot {
@@ -12,6 +21,9 @@ pub struct SetPolicyRoot {
     pub public_key_hex: String,
 }
 
+#[deprecated(
+    note = "The daemon no longer serves policy_root.recover; permissions come from shared permission records now. Kept only for compatibility."
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoverPolicyRoot {

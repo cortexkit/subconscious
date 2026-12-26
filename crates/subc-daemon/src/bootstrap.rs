@@ -1680,7 +1680,6 @@ async fn serve_bound_daemon(
                     },
                 )
                 .with_installation(crate::config_gate::standard::Installation::of_this_user())
-                .with_policy_root_data(daemon_config::default_data_home().join("cortexkit"))
                 .with_settings_recovery_data(daemon_config::default_data_home().join("cortexkit"))
                 .enable_project_settings()
                 .retain_writer_lock(writer_lock)

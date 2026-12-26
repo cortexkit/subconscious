@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.77.0
+
+- The agent policy root and its `policy_root.get`, `policy_root.set`, `policy_root.rotate` and `policy_root.recover` operations are removed. The service no longer advertises or serves them: a module that sends one gets `unsupported_control_frame` and a client gets `unknown_control_op`, as for any other unknown operation. Permissions come from shared permission records now, and nobody has to do anything for the removal.
+- An `agent_policy_root` member left in `subc.jsonc` is ignored like any other unknown member, with no effect and no extra approval question. Removing it from `subc.jsonc` goes through the normal settings gate like removing any other member the service does not use. Any old `policy-root/ledger.json` file in the service's `cortexkit` data folder is left alone and is never read or deleted. Approved settings stores from earlier versions that hold `policy_root_ledger` in their change sets still open, list their history and roll back.
+- `ck policy-root` is removed and no longer appears in `ck --help` or command help. Running it is refused locally as an unknown command rather than searching PATH for an external `ck-policy-root` program.
+
 ## 0.76.1
 
 - With Settings protection on, a computer without Alfonso couldn't ask about a changed setting if another settings file had been written by CortexKit itself before, for example by a change in Alfonso. `ck config apply` answered `approval_surface_unavailable`, and the plan showed a second changed file whose old and new content were the same. Such a file is no longer part of a plan.

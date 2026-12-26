@@ -42,13 +42,5 @@ pub(super) fn prepare(
     }
     let mut candidate = owner.capturer.capture_retained(&target, delivery)?;
     candidate.diagnostic.strip_daemon_authority();
-    let approved = GateSnapshot::from_store(&state.store.body()?.approved)?;
-    let root = super::policy_root::section_value(&approved);
-    if super::policy_root::section_value(&target) != root {
-        super::policy_root::patch_daemon(
-            &mut candidate,
-            super::policy_root::edit_for(root.cloned()),
-        )?;
-    }
     Ok((candidate, target))
 }

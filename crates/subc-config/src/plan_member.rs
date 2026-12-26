@@ -34,7 +34,7 @@ pub fn plan_member(name: &str) -> Option<PlanMember> {
         "fleet_records" => PlanMember::Bookkeeping,
         // The safety level before a level plan: `matches` and `nearest`, as `config.safety_levels` names them.
         "level_before" => PlanMember::Bookkeeping,
-        // Policy-root ledger checkpoint `{digest, row_count}` added after commit to stored history saying the ledger row was written; a card never sees it, but a reader of stored history does.
+        // Policy-root ledger checkpoint `{digest, row_count}` that older daemons wrote into stored `apply_plan` after commit. New plans never write it. Keep classifying it as bookkeeping so cards and readers of stored history still read those generations without treating an old member as unknown.
         "policy_root_ledger" => PlanMember::Bookkeeping,
         // What a module's update means for its settings, as `notes` of `config.show`. Only generations that the service
         // recorded itself for a release have it; a card never sees it, but a reader of stored history does.

@@ -190,7 +190,7 @@ their defaults match Balanced. No level touches `question_details` or `proxy`.
   workspace edits keep the `prompt_loosening` rule. Desktop-only plans still
   require the desktop app. Hand edits still make approval cards, and stamp,
   unstamp, rollback, recovery, capture plans and changes to program admission,
-  declarations, `subc.jsonc` or the policy root keep their normal checks.
+  declarations or `subc.jsonc` keep their normal checks.
   Changing `settings_changes` itself follows the value in force before the edit.
 - **`confirm_update_undo`** controls the local check before `ck upgrade --undo`.
   The command skips it only if the installed daemon reports a valid active
@@ -228,9 +228,8 @@ their defaults match Balanced. No level touches `question_details` or `proxy`.
   "Verify it's you" and the reviews of the service's own questions show, on this
   computer and on a paired phone. By default they name the program that asks by
   its path, without the checksum of a new program and without process numbers.
-  `true` shows both again. The audit and the logs always hold both. The
-  fingerprint of a policy trust root and the check code of a review are shown
-  either way, because you compare them.
+  `true` shows both again. The audit and the logs always hold both. The check
+  code of a review is shown either way, because you compare it with a second copy.
 
 - **`proxy`** names the proxy that CortexKit's parts take to the internet:
 
@@ -641,51 +640,20 @@ computer without that folder, about a module that setup doesn't install.
 - Rolling back a development placement removes its `development` proof.
   The restored program can still qualify independently as a signed release.
 
-### Fonso policy trust root
+### Old policy root entries
 
-A Fonso is your long-lived AI partner.
+The agent policy root and `ck policy-root` have been removed. Permissions come
+from shared permission records now, and nobody has to do anything for the change.
 
-The optional `agent_policy_root` section of `subc.jsonc` pins the public Ed25519
-key used to verify Fonso policies. It contains `key_id` (the first eight bytes
-of SHA-256 of the raw key, as lowercase hex) and `public_key_hex` (the raw
-32-byte key, as lowercase hex). A missing or invalid section means no pin, not
-an implicit trust root. Check `ck config status` for configuration problems.
+If `subc.jsonc` still has an `agent_policy_root` section, the service ignores it
+like any other member it doesn't know: it has no effect and raises no extra
+approval question. You can leave it there or remove it. Removing it from
+`subc.jsonc` goes through the normal settings gate, like removing any other
+member the service doesn't use.
 
-- `ck policy-root show` prints the current key id, fingerprint and retired ids,
-  or `no pin`.
-- `ck policy-root set --vault-key <name>` reads the named public key from the
-  vault and prepares a pin when no valid pin exists. It can replace a malformed
-  or null section, but cannot replace a valid pin or bypass the ledger checks.
-- `ck policy-root set --public-key <64 lowercase hex> --key-id <16 lowercase hex>`
-  prepares the same pin plan on a computer that only needs to verify signatures.
-  On the computer that holds the signing key, run `ck auth public-key --id <name>`
-  or `ck auth policy-root show` and read the public key and key ID at the time
-  you prepare the plan. Never copy either value from a message. The plan output
-  says the public key came from the command line, not the local vault. The
-  confirmation shows the fingerprint, not where the key came from.
-- `ck policy-root recover --body <file>` submits the recovery statement prepared
-  by the vault. Recovery retires the old key without its consent; use it only if
-  that key is lost or leaked.
-
-Check the fingerprints before running the printed `ck config apply <digest>`.
-Stamped installs use the existing configuration review; unstamped installs
-require Verify it's you on the computer for these commands. Pin moves do not require a
-restart. On an unstamped development install, hand-editing the section and
-rescanning is an operator override outside the pin-move guarantees.
-
-The daemon keeps rotated and retired ids in its owner-only
-`policy-root/ledger.json` under the absolute daemon data directory. Do not edit
-or delete the ledger. If it is deleted, restore it from backup; removing the
-section does not make a previously pinned install eligible for a fresh ledger.
-Stamped approvals record the ledger digest and row count. A ledger must retain
-that prefix to authorize a pin. Config rollback preserves the current pin.
-Stamping or recovering the store retires a known prior pin if the approved
-section replaces or removes it. A cold recovery has no trusted prior pin and
-starts its checkpoint from the readable ledger, if available.
-
-If a move is interrupted after the ledger append, the daemon refuses the old
-pin; retry the same plan, or after a restart re-submit the original statement
-and approve the new digest.
+An old `policy-root/ledger.json` file in the service's `cortexkit` data folder is
+left alone and is never read or deleted. Approved settings stores from earlier
+versions that hold `policy_root_ledger` still open, list history and roll back.
 
 ### Remove the stamp
 

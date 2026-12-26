@@ -1211,7 +1211,6 @@ impl ControlHandler {
             }
         };
         if !preview {
-            self.rescan_policy_root(config.agent_policy_root).await;
             if let Some(ledger) = &self.activity {
                 ledger.module_rescanned(&result.added, &result.removed, requester.clone());
                 ledger.config_changed(&result.added, &result.removed, &changed, requester);

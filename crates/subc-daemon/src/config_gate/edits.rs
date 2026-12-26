@@ -41,7 +41,6 @@ pub(crate) struct EditPlan {
     pub user_edits: BTreeMap<String, Vec<ConfigEdit>>,
     pub workspace_edits: BTreeMap<std::path::PathBuf, Vec<ConfigEdit>>,
     pub user_modules: BTreeSet<String>,
-    pub policy_root: Option<crate::policy_root::Change>,
     pub level_plan: Option<LevelPlan>,
     pub replaces_invalid_daemon_layer: Option<String>,
     /// The fleet records held for the settings marked `x-ck-fleet` that the
@@ -156,15 +155,12 @@ fn several_edits_of_one_file(edits: &[ConfigEdit]) -> BTreeMap<String, Vec<Confi
             .or_default()
             .push(edit.clone());
     }
-    by_module.retain(|module, edits| module != policy_root::DAEMON && edits.len() > 1);
+    by_module.retain(|module, edits| module != "subc" && edits.len() > 1);
     by_module
 }
 
-fn check_target(edit: &ConfigEdit, moves_policy_root: bool) -> Result<()> {
-    if edit.module_id == policy_root::DAEMON {
-        if moves_policy_root && edit.path == crate::policy_root::POINTER {
-            return Ok(());
-        }
+fn check_target(edit: &ConfigEdit) -> Result<()> {
+    if edit.module_id == "subc" {
         return Err(GateError::new(
             "value_invalid",
             "subc.jsonc settings cannot be edited through config.plan",
@@ -504,21 +500,7 @@ impl RuntimeOwner {
         edits: Vec<ConfigEdit>,
         touched: BTreeSet<String>,
     ) -> Result<PreparedPlan> {
-        self.prepare_edit_base_inner(base_generations, edits, touched, None, None, Vec::new())
-    }
-
-    pub(super) fn prepare_policy_root_edit(
-        &self,
-        movement: crate::policy_root::Move,
-    ) -> Result<PreparedPlan> {
-        self.prepare_edit_base_inner(
-            BTreeMap::new(),
-            Vec::new(),
-            BTreeSet::new(),
-            Some(movement),
-            None,
-            Vec::new(),
-        )
+        self.prepare_edit_base_inner(base_generations, edits, touched, None, Vec::new())
     }
 
     pub(super) fn prepare_edit_base_inner(
@@ -526,7 +508,6 @@ impl RuntimeOwner {
         base_generations: BTreeMap<String, u64>,
         mut edits: Vec<ConfigEdit>,
         touched: BTreeSet<String>,
-        movement: Option<crate::policy_root::Move>,
         level_plan: Option<LevelPlan>,
         mut refusals: Vec<ConfigPlanRefusal>,
     ) -> Result<PreparedPlan> {
@@ -564,13 +545,6 @@ impl RuntimeOwner {
         } else {
             self.edit_baseline(&mut state, Some(&user_modules))?
         };
-        let policy_root = movement
-            .map(|movement| self.check_policy_root_move(&state, &candidate, movement, unstamped))
-            .transpose()?;
-        if let Some(change) = &policy_root {
-            edits.push(policy_root::edit_for(Some(json!(&change.next))));
-        }
-        let daemon_base = policy_root.as_ref().map(|_| candidate.daemon.bytes.clone());
         let mut baseline = candidate.diagnostic.clone();
         baseline.strip_daemon_authority();
         let replaces_invalid_daemon_layer =
@@ -591,8 +565,7 @@ impl RuntimeOwner {
         let mut fleet_records = Vec::new();
         let held_fleet = state.store.loaded_fleet_settings().cloned();
         for (module, edits) in several_edits_of_one_file(&edits) {
-            let policy = policy_root.is_some();
-            if edits.iter().all(|edit| check_target(edit, policy).is_ok())
+            if edits.iter().all(|edit| check_target(edit).is_ok())
                 && take_user_edits(
                     &mut candidate,
                     held_fleet.as_ref(),
@@ -609,10 +582,7 @@ impl RuntimeOwner {
         edits.retain(|edit| !accepted.contains_key(&edit.module_id));
         for edit in edits {
             let result: Result<()> = (|| {
-                check_target(&edit, policy_root.is_some())?;
-                if edit.module_id == policy_root::DAEMON {
-                    return policy_root::patch_daemon(&mut candidate, edit.clone());
-                }
+                check_target(&edit)?;
                 take_user_edits(
                     &mut candidate,
                     held_fleet.as_ref(),
@@ -632,18 +602,11 @@ impl RuntimeOwner {
         let mut observed_handles = Vec::new();
         let user_edits = accepted.clone();
         for (module, accepted_edits) in accepted {
-            let (file, base) = if module == policy_root::DAEMON {
-                (
-                    &candidate.daemon,
-                    daemon_base.as_ref().and_then(|bytes| bytes.as_deref()),
-                )
-            } else {
-                (
-                    &candidate.modules[&module].file,
-                    crate::config_gate::fleet::layers::user_layer(&bases[&module])
-                        .and_then(|layer| layer.bytes.as_deref()),
-                )
-            };
+            let (file, base) = (
+                &candidate.modules[&module].file,
+                crate::config_gate::fleet::layers::user_layer(&bases[&module])
+                    .and_then(|layer| layer.bytes.as_deref()),
+            );
             let mut disk = match CapturedFile::open(&file.path) {
                 Ok(disk) => disk,
                 Err(error) if level_plan.is_some() => {
@@ -742,7 +705,6 @@ impl RuntimeOwner {
                 user_edits,
                 workspace_edits: BTreeMap::new(),
                 user_modules,
-                policy_root,
                 level_plan,
                 replaces_invalid_daemon_layer,
                 fleet_records,
@@ -771,7 +733,7 @@ pub(super) fn approved_file<'a>(
         .get(&super::placement::last_approved_generation(body))?
         .delivery
         .as_ref()?;
-    let layer = if module == policy_root::DAEMON {
+    let layer = if module == "subc" {
         delivery.daemon.as_ref()?
     } else {
         crate::config_gate::fleet::layers::user_layer(delivery.modules.get(module)?)?
@@ -904,16 +866,6 @@ impl RuntimeOwner {
     /// Returns generation zero only for unstamped edit plans. No approval or
     /// approved-store write takes place while files remain authoritative.
     pub(crate) fn apply_unstamped_edits(&self, digest: &Digest) -> Result<Option<u64>> {
-        self.apply_unstamped_edits_after_presence(digest, false, 0, || Ok(()))
-    }
-
-    pub(crate) fn apply_unstamped_edits_after_presence(
-        &self,
-        digest: &Digest,
-        presence: bool,
-        now_ms: u64,
-        before_write: impl FnOnce() -> Result<()>,
-    ) -> Result<Option<u64>> {
         let mut state = self.lock()?;
         let Some(plan) = state.gate.plans.get(digest) else {
             return Ok(None);
@@ -953,30 +905,11 @@ impl RuntimeOwner {
             &apply_plan,
             state.store.loaded_fleet_settings(),
         )?;
-        if let Some(change) = &edit.policy_root {
-            if !presence {
-                return Err(GateError::new(
-                    "approval_surface_unavailable",
-                    "policy root changes need you to verify it's you on this computer",
-                ));
-            }
-            if !self.unstamped_root_matches(change)? {
-                return Err(GateError::stale());
-            }
-            if edit.files.iter().any(|file| file.skipped) {
-                return Err(GateError::stale());
-            }
-            before_write()?;
-            self.publish_policy_root_ledger(change, now_ms, None, false)?;
-        }
         for file in &edit.files {
             file.write_back()?;
         }
         if edit.user_modules.contains(DAEMON_SETTINGS_MODULE) {
             self.refresh_daemon_settings(&mut state);
-        }
-        if let Some(change) = edit.policy_root {
-            self.replace_unstamped_root(Ok(Some(change.next)));
         }
         state.gate.expire_plan(digest);
         state.plan_deadlines.remove(digest);

@@ -1,12 +1,9 @@
 use super::super::{
-    components::platform_binary,
     model::Component,
-    runtime::{CommandResult, CommandRunner, SystemCommandRunner},
+    runtime::{CommandResult, CommandRunner},
 };
 use serde::Deserialize;
-use std::{fs, io, path::Path, time::Duration};
-use subc_control::policy_root::SetPolicyRoot;
-use subc_protocol::policy_root::{decode_public_key, key_id};
+use std::{path::Path, time::Duration};
 
 const LEASE_RETRIES: usize = 10;
 const LEASE_DELAY: Duration = Duration::from_secs(2);
@@ -231,9 +228,9 @@ impl Auth<'_> {
         self.run_with_retries(args).map(|(result, _)| result)
     }
 
-    pub(in crate::setup) fn retry_public_key(&mut self, id: &str) -> Result<SetPolicyRoot, String> {
+    pub(in crate::setup) fn retry_public_key(&mut self, id: &str) -> Result<String, String> {
         let result = self.retry_lease(&public_key_args(id))?;
-        public_key_result(id, result)
+        public_key_result(id, result).map(|(_, half)| half)
     }
 
     fn run_with_retries(&mut self, args: &[&str]) -> Result<(CommandResult, bool), String> {
@@ -342,33 +339,33 @@ impl Auth<'_> {
     }
 }
 
-pub fn read_managed_vault_public_key(id: &str) -> Result<SetPolicyRoot, String> {
-    // The policy root must come from this install's vault, not a binary on PATH.
-    let program = super::data_directory()?
-        .join("bin")
-        .join(platform_binary("ck-auth"));
-    match fs::metadata(&program) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err(format!("{} is not a file", program.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err("ck auth is not installed in this CortexKit install; run ck setup".into());
-        }
-        Err(error) => return Err(format!("could not inspect {}: {error}", program.display())),
-    }
-    let mut auth = Auth {
-        program: &program,
-        runner: &mut SystemCommandRunner,
-        wait: std::thread::sleep,
-    };
-    let result = auth.run(&public_key_args(id).map(str::to_owned))?;
-    public_key_result(id, result)
-}
-
 fn public_key_args(id: &str) -> [&str; 3] {
     ["public-key", "--id", id]
 }
 
-fn public_key_result(id: &str, result: CommandResult) -> Result<SetPolicyRoot, String> {
+pub(in crate::setup) fn decode_public_key_hex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+pub(in crate::setup) fn public_key_id(public_key: &[u8; 32]) -> String {
+    use sha2::{Digest, Sha256};
+
+    // First eight bytes of SHA-256 of the raw key, as lowercase hex.
+    format!("{:x}", Sha256::digest(public_key))[..16].to_owned()
+}
+
+fn public_key_result(id: &str, result: CommandResult) -> Result<(String, String), String> {
     if result.exit_code != Some(0) {
         let exit = match result.exit_code {
             Some(code) => format!("exit {code}"),
@@ -385,7 +382,7 @@ fn public_key_result(id: &str, result: CommandResult) -> Result<SetPolicyRoot, S
     parse_public_key(&result.stdout)
 }
 
-fn parse_public_key(stdout: &str) -> Result<SetPolicyRoot, String> {
+fn parse_public_key(stdout: &str) -> Result<(String, String), String> {
     let malformed = |reason: &str| format!("invalid ck auth public-key output: {reason}");
     let wrong_line = |line, reason: &str| malformed(&format!("line {line}: {reason}"));
     let mut public = None;
@@ -397,7 +394,7 @@ fn parse_public_key(stdout: &str) -> Result<SetPolicyRoot, String> {
                 return Err(wrong_line(line, "duplicate public_key_hex"));
             }
             Some(("public_key_hex", hex)) => {
-                let bytes = decode_public_key(hex).ok_or_else(|| {
+                let bytes = decode_public_key_hex(hex).ok_or_else(|| {
                     wrong_line(line, "public_key_hex must be 64 lowercase hex digits")
                 })?;
                 public = Some((hex, bytes));
@@ -411,14 +408,11 @@ fn parse_public_key(stdout: &str) -> Result<SetPolicyRoot, String> {
     }
     let (hex, bytes) = public.ok_or_else(|| malformed("missing public_key_hex line"))?;
     let (line, reported_id) = reported_id.ok_or_else(|| malformed("missing key_id line"))?;
-    let derived = key_id(&bytes);
+    let derived = public_key_id(&bytes);
     if reported_id != derived {
         return Err(wrong_line(line, "key_id does not match public_key_hex"));
     }
-    Ok(SetPolicyRoot {
-        key_id: derived,
-        public_key_hex: hex.into(),
-    })
+    Ok((derived, hex.into()))
 }
 
 pub(super) fn grant_args<'a>(
@@ -487,7 +481,7 @@ mod grant_tests {
 }
 
 #[cfg(test)]
-mod policy_root_public_key_tests {
+mod public_key_output_tests {
     use super::parse_public_key;
 
     const PUBLIC_KEY: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -500,8 +494,8 @@ mod policy_root_public_key_tests {
     #[test]
     fn reads_both_fields() {
         let key = parse_public_key(&output(PUBLIC_KEY, KEY_ID)).unwrap();
-        assert_eq!(key.public_key_hex, PUBLIC_KEY);
-        assert_eq!(key.key_id, KEY_ID);
+        assert_eq!(key.1, PUBLIC_KEY);
+        assert_eq!(key.0, KEY_ID);
     }
 
     #[test]

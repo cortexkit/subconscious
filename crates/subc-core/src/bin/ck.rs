@@ -46,6 +46,7 @@ mod config_cli;
 mod connection_choice;
 use catalog_text::catalog_readiness_text;
 use connection_choice::{discover_connection_file, fetch_supervised_roster};
+use management_route::open_management;
 pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};
@@ -55,9 +56,9 @@ mod health_cli;
 mod inline_actions;
 mod inline_views;
 mod log_tail;
+mod management_route;
 mod module_list_cli;
 mod module_status;
-mod policy_root_cli;
 mod quota_cli;
 mod refusals;
 mod response_budget;
@@ -383,10 +384,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
 
     let connected = async {
         let resolved = discover_connection_file(args.subc.as_deref())?;
-        if matches!(
-            args.command,
-            Command::Config(_) | Command::PolicyRoot(_) | Command::Safety(_)
-        ) {
+        if matches!(args.command, Command::Config(_) | Command::Safety(_)) {
             CkClient::connect_config_local(resolved).await
         } else {
             CkClient::connect(resolved).await
@@ -445,7 +443,6 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
-        Command::PolicyRoot(action) => policy_root_cli::run(&mut client, action, json_output).await,
         Command::Dashboard | Command::App(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
@@ -1091,7 +1088,6 @@ enum Command {
     Module(ModuleCommand),
     Config(config_cli::Action),
     App(app_cli::Action),
-    PolicyRoot(policy_root_cli::Action),
     Stack(stack_cli::Action),
     UpgradeRecord(ck_upgrade_cli::record::Action),
     UpgradeShow(ck_upgrade_cli::Show),
@@ -1316,7 +1312,7 @@ impl CkClient {
     }
 
     async fn route_open_management(&mut self, module_id: &str) -> Result<RouteHandle, CkError> {
-        policy_root_cli::open_management(self, module_id, "quota").await
+        open_management(self, module_id, "quota").await
     }
 
     async fn route_request_value(
@@ -4667,7 +4663,9 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
     // Built-in domains accept the dispatcher flags anywhere (`ck module list
     // --subc <file>` is long-standing usage); an external domain's tail is
     // forwarded verbatim so the ck-<domain> tool parses its own flags.
-    let tail = if is_builtin_domain(&domain) && !matches!(domain.as_str(), "doctor" | "window") {
+    let tail = if is_builtin_domain(&domain)
+        && !matches!(domain.as_str(), "doctor" | "window" | "policy-root")
+    {
         let mut positionals = Vec::new();
         let mut iter = raw_tail.into_iter();
         while let Some(arg) = iter.next() {
@@ -4740,9 +4738,11 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         "app" => app_cli::parse(tail),
         "hub" => ck_hub::parse(tail),
         "config" => config_cli::parse(tail),
-        "policy-root" => policy_root_cli::parse(tail),
         "stack" => stack_cli::parse(tail),
-        // Reject the retired domain here rather than searching PATH for ck-window.
+        // Reject retired domains here rather than searching PATH for their binaries.
+        "policy-root" => Err(CkError::Usage(
+            "unknown command 'policy-root'. Run ck --help.".into(),
+        )),
         "window" => Err(CkError::Usage(
             "unknown command 'window'. Run ck --help.".into(),
         )),

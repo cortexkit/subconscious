@@ -11,7 +11,7 @@ use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    connection_choice, discover_connection_file, format_json_output, policy_root_cli,
+    connection_choice, discover_connection_file, format_json_output, open_management,
     response_budget, terminal_safe_string, CkClient, CkError, Command, JsonOutput,
     CONTROL_RESPONSE_TIMEOUT,
 };
@@ -165,7 +165,7 @@ impl ModuleCalls for CkClient {
         method: &str,
         params: Value,
     ) -> Result<Value, CallFailure> {
-        let route = policy_root_cli::open_management(self, module, "hub")
+        let route = open_management(self, module, "hub")
             .await
             .map_err(|error| match error {
                 CkError::Rejected { .. } => CallFailure::RouteUnavailable,

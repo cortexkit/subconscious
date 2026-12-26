@@ -1114,12 +1114,12 @@ impl<'a> Offer<'a> {
 }
 
 async fn read_devices(connection: Option<&Path>) -> Option<Value> {
-    use super::super::{discover_connection_file, policy_root_cli, CkClient};
+    use super::super::{discover_connection_file, open_management, CkClient};
 
     let mut client = CkClient::connect(discover_connection_file(connection).ok()?)
         .await
         .ok()?;
-    let route = policy_root_cli::open_management(&mut client, callosum::MODULE, "setup-recovery")
+    let route = open_management(&mut client, callosum::MODULE, "setup-recovery")
         .await
         .ok()?;
     let result = client

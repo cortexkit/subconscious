@@ -1,8 +1,9 @@
 use super::*;
 use crate::config_gate::runtime::RouteSettingsRig;
 use crate::control::claims::tests::rig_with_module;
-use crate::control::policy_root::VAULT;
 use subc_protocol::scope::{ScopeKind, ScopeRecord, ScopeSelector, SCOPE_WORKDIR_CAPABILITY};
+
+const VAULT: &str = "claustrum";
 
 const MODULE: &str = RouteSettingsRig::MODULE;
 

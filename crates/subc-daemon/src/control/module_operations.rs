@@ -2365,12 +2365,13 @@ fn is_module_to_subc_op(op: &str) -> bool {
     MODULE_TO_SUBC_CONTROL_OPS.contains(&op) || MODULE_TO_SUBC_UNADVERTISED_OPS.contains(&op)
 }
 
+#[allow(deprecated)]
 pub(super) fn module_control_request_op(request: &ModuleControlRequestFromModule) -> &'static str {
     match request {
-        ModuleControlRequestFromModule::PolicyRoot(_) => subc_protocol::policy_root::GET_OP,
-        ModuleControlRequestFromModule::PolicyRootRotate(_) => {
-            subc_protocol::policy_root::ROTATE_OP
-        }
+        // These variants stay in the wire enum so old bodies still decode, but the
+        // module operation lists no longer admit them here.
+        ModuleControlRequestFromModule::PolicyRoot(_) => "policy_root.get",
+        ModuleControlRequestFromModule::PolicyRootRotate(_) => "policy_root.rotate",
         ModuleControlRequestFromModule::CatalogUpdate { .. } => MODULE_TO_SUBC_OP_CATALOG_UPDATE,
         ModuleControlRequestFromModule::CatalogUpdateRoleDeclarations { .. } => {
             MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS

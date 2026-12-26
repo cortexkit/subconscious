@@ -245,11 +245,21 @@ pub mod ops {
 // RouteOpen carries the complete route metadata, while several control operations
 // are markers; retain the direct public wire shape instead of boxing its fields.
 #[allow(clippy::large_enum_variant)]
+#[allow(deprecated)]
 pub enum ClientControlRequest {
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(subc_protocol::policy_root::GetPolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.set; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.set")]
     PolicyRootSet(policy_root::SetPolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.recover; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.recover")]
     PolicyRootRecover(policy_root::RecoverPolicyRoot),
     /// Announce a planned daemon restart. Other values, including an absent
@@ -534,11 +544,21 @@ pub enum ClientControlRequest {
 /// subc's channel-0 response body for client control RPCs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op")]
+#[allow(deprecated)]
 pub enum ClientControlResponse {
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(subc_protocol::policy_root::PolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.set; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.set")]
     PolicyRootSet(subc_protocol::policy_root::PolicyRootChange),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.recover; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.recover")]
     PolicyRootRecover(subc_protocol::policy_root::PolicyRootChange),
     #[serde(rename = "daemon.shutdown_intent")]

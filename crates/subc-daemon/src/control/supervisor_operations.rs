@@ -349,22 +349,28 @@ impl ControlHandler {
         }
         // Legacy per-process diagnostics keep their shared optional budget.
         // The cached tree and accounting export below does not spend it.
-        let mut process_resources = BTreeMap::new();
-        for module in &supervised {
-            process_resources.insert(
-                module.module_id().to_owned(),
-                crate::subtree_resources::read_process(module.clone()).await,
-            );
-        }
+        let mut process_resources: BTreeMap<_, _> = list_diagnostics::two_at_once(
+            supervised.clone(),
+            |module: crate::supervise::SupervisedModule| async move {
+                let id = module.module_id().to_owned();
+                (id, crate::subtree_resources::read_process(module).await)
+            },
+        )
+        .await
+        .into_iter()
+        .collect();
         // Image evidence uses the same optional deadline, but an exhausted
         // budget must not suppress the committed resource view.
-        let mut image_readings = BTreeMap::new();
-        for module in &supervised {
-            image_readings.insert(
-                module.module_id().to_owned(),
-                module.running_image_agreement().await,
-            );
-        }
+        let mut image_readings: BTreeMap<_, _> = list_diagnostics::two_at_once(
+            supervised.clone(),
+            |module: crate::supervise::SupervisedModule| async move {
+                let image = module.running_image_agreement().await;
+                (module.module_id().to_owned(), image)
+            },
+        )
+        .await
+        .into_iter()
+        .collect();
         let readings = self.resource_tracker.list(supervised.clone());
         let mut modules = Vec::new();
         for module in supervised {

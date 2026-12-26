@@ -3035,13 +3035,8 @@ async fn reconcile_session_reporting_refusals(
     let mut changed = state.replace_inner(inner);
     // A module can close its route while the others are opening. That event finds
     // nothing to remove if it comes before the route is part of the session.
-    let relay = subc.relay();
-    for route in state.route_handles() {
-        if route.connection_token == relay.connection_token
-            && relay.route_session(route).await.is_none()
-        {
-            changed |= state.remove_route(route);
-        }
+    for route in closed_routes(subc, state).await {
+        changed |= state.remove_route(route);
     }
     if !removed_routes.is_empty() {
         for route in &removed_routes {
@@ -3050,6 +3045,21 @@ async fn reconcile_session_reporting_refusals(
         let _ = send_route_goodbyes(subc, removed_routes).await;
     }
     Ok((changed, refusals))
+}
+
+/// The session's routes on the current connection that have closed without the
+/// session having heard of it.
+async fn closed_routes(subc: &SubcClient, state: &SessionState) -> Vec<RouteHandle> {
+    let relay = subc.relay();
+    let mut closed = Vec::new();
+    for route in state.route_handles() {
+        if route.connection_token == relay.connection_token
+            && relay.route_session(route).await.is_none()
+        {
+            closed.push(route);
+        }
+    }
+    closed
 }
 
 /// Reopens the session's provider routes when any of them was minted on a
@@ -3172,6 +3182,9 @@ async fn session_lifecycle(
     // The settings may have changed since the session read them.
     let mut settings_due = true;
     let mut catalog_due: Option<Arc<CatalogSnapshot>> = None;
+    // `events` tells only of what closed after the session subscribed to it. The
+    // first routes can be older, and a tool on a closed one would fail for good.
+    let mut routes_due = !closed_routes(&subc, &state).await.is_empty();
     let mut retry = RetryPause::new();
     loop {
         if settings_due {
@@ -3211,7 +3224,27 @@ async fn session_lifecycle(
                 }
             }
         }
-        let retry_at = if settings_due || catalog_due.is_some() {
+        if routes_due {
+            let reconciliation = {
+                let _reconcile_guard = reconcile_gate.lock().await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                reconcile_session_now(&subc, &state, &relay_session).await
+            };
+            match reconciliation {
+                Ok((changed, _refusals)) => {
+                    routes_due = false;
+                    if changed && !notify_tool_list_changed(&peer, &relay_session).await {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after its routes could not be checked: {error}");
+                }
+            }
+        }
+        let retry_at = if settings_due || catalog_due.is_some() || routes_due {
             Some(time::Instant::now() + retry.next())
         } else {
             retry.reset();
@@ -3234,25 +3267,7 @@ async fn session_lifecycle(
                         }
                     }
                     // Closed routes may be among the lost events.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let reconciliation = {
-                            let _reconcile_guard = reconcile_gate.lock().await;
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                            reconcile_session_now(&subc, &state, &relay_session).await
-                        };
-                        match reconciliation {
-                            Ok((changed, _refusals)) => {
-                                if changed && !notify_tool_list_changed(&peer, &relay_session).await {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after lagged catalog reconciliation failed: {error}");
-                            }
-                        }
-                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => routes_due = true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }

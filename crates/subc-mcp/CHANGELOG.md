@@ -23,6 +23,7 @@
 - When a module takes a question back and then asks another one, an answer to the first never counts for the second. That could happen if the module used the same number for both.
 - A tool call whose result is already there no longer comes back with a question that its module asked just before. The result could get lost when nobody answered that question.
 - A tool call that takes long no longer waits for good when the connection to the service has died without a sign. While a call is open, the gateway checks a quiet connection every 30 seconds, and a dead one ends the call with an error that says that it may have run. A call that takes long on a working connection isn't touched.
+- A module that restarts just while an app connects no longer leaves the app with tools that fail on every call.
 - Cancelling a task, or answering its question, takes effect at once even while the service takes nothing from the gateway. Before, the task could go on showing as running for good.
 - A service that takes nothing any more can't make the gateway use more and more memory: the gateway ends such a connection and opens a new one. The calls on it end with an error that says that they may have run.
 

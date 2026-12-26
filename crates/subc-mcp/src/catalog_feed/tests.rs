@@ -20,6 +20,8 @@ struct ServiceState {
     refuses_watch: bool,
     /// How many `route.open` requests get no answer.
     unanswered_opens: usize,
+    /// Whether the module closes the next route as soon as it is open.
+    closes_next_route: bool,
     /// Whether it leaves everything unread from the next frame on.
     reads_nothing: bool,
     lists: Vec<time::Instant>,
@@ -237,7 +239,14 @@ impl FakeService {
                     route_epoch: 1,
                 })
                 .unwrap();
-                control_frame(FrameType::Response, corr, body)
+                let _ = tx.send(control_frame(FrameType::Response, corr, body));
+                if std::mem::take(&mut state.closes_next_route) {
+                    let channel = state.next_channel;
+                    let goodbye =
+                        build_frame(FrameType::Goodbye, data_flags(), channel, 1, 0, Vec::new());
+                    let _ = tx.send(goodbye.unwrap());
+                }
+                return;
             }
             op => panic!("unexpected control request {op}"),
         };
@@ -759,6 +768,20 @@ async fn a_route_the_service_closed_is_opened_again_with_the_next_catalog() {
     let _ = subc.events.send(SubcEvent::RouteGoodbye { handle });
     settle().await;
     assert_eq!(session.tools().await, ["aft_read"]);
+}
+
+/// The routes of an app that a launcher started open before the session listens
+/// for closed ones. The catalog doesn't change with a route.
+#[tokio::test(start_paused = true)]
+async fn a_route_that_closes_before_the_session_listens_is_opened_again() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, _connection) = connect(&service);
+    service.state().closes_next_route = true;
+    let session = HostSession::open_for(&subc, "{}", Some("launch")).await;
+    settle().await;
+    assert_eq!(service.state().opens, 2);
+    assert_eq!(session.tools().await, ["aft_read"]);
+    session.call("aft_read", "toolu", false).await;
 }
 
 /// Both connections of a launch are bound to its instance token and count

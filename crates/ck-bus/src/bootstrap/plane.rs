@@ -328,6 +328,19 @@ pub trait BoxPlane: Send + Sync {
     /// same name with a different configuration is refused by the server and left as it
     /// is, never updated. An identical one is the server's idempotent success.
     async fn create_durable(&self, durable: &DurableConsumer) -> Result<(), PlaneError>;
+    /// Creates a module durable with the bootstrap settings and a specific start sequence.
+    async fn create_durable_at(
+        &self,
+        _durable: &DurableConsumer,
+        _from_seq: u64,
+    ) -> Result<(), PlaneError> {
+        Err(PlaneError::new(
+            "this plane cannot create a durable at a sequence",
+        ))
+    }
+    async fn stream_position(&self, _stream: &str) -> Result<StreamPosition, PlaneError> {
+        Err(PlaneError::new("this plane cannot report stream positions"))
+    }
     /// Reconciles a bootstrap-owned module durable without deleting its cursor. The
     /// broker refuses changes to immutable settings rather than resetting its ack floor.
     async fn ensure_module_durable(
@@ -389,6 +402,9 @@ pub struct DurableConsumer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerState {
     pub config: DurableConsumer,
+    pub created: String,
+    pub ack_floor_seq: u64,
+    pub start_seq: Option<u64>,
     /// The server's names for the ack and deliver policies (`explicit`, `all`, ...).
     pub ack_policy: String,
     pub deliver_policy: String,
@@ -397,6 +413,12 @@ pub struct ConsumerState {
     /// Messages delivered and not yet acknowledged, which the server will redeliver
     /// unless they are acked, terminated or exhaust `max_deliver`.
     pub num_ack_pending: u64,
+}
+
+pub struct StreamPosition {
+    pub messages: u64,
+    pub first_seq: u64,
+    pub last_seq: u64,
 }
 
 /// Connects ck-bus's own users. Each connection answers the server's nonce with the
@@ -1212,16 +1234,39 @@ impl BoxPlane for NatsBox {
     }
 
     async fn create_durable(&self, durable: &DurableConsumer) -> Result<(), PlaneError> {
-        self.jetstream
-            .create_consumer_strict_on_stream(durable_config(durable), durable.stream.as_str())
+        self.create_durable_with(durable, durable_config(durable))
             .await
-            .map(|_| ())
-            .map_err(|error| {
-                PlaneError::new(format!(
-                    "create durable {} on {}: {error}",
-                    durable.durable, durable.stream
-                ))
-            })
+    }
+
+    async fn create_durable_at(
+        &self,
+        durable: &DurableConsumer,
+        from_seq: u64,
+    ) -> Result<(), PlaneError> {
+        let mut config = durable_config(durable);
+        config.deliver_policy = jetstream::consumer::DeliverPolicy::ByStartSequence {
+            start_sequence: from_seq,
+        };
+        self.create_durable_with(durable, config).await
+    }
+
+    async fn stream_position(&self, stream: &str) -> Result<StreamPosition, PlaneError> {
+        let what = format!("stream position on {stream}");
+        let reply = self
+            .api(format!("STREAM.INFO.{stream}"), json!({}), &what)
+            .await?;
+        api_refusal(&reply, &what)?;
+        let state = &reply["state"];
+        let field = |key| {
+            state[key]
+                .as_u64()
+                .ok_or_else(|| PlaneError::new(format!("{what}: unreadable {key}")))
+        };
+        Ok(StreamPosition {
+            messages: field("messages")?,
+            first_seq: field("first_seq")?,
+            last_seq: field("last_seq")?,
+        })
     }
 
     async fn ensure_module_durable(
@@ -1229,19 +1274,16 @@ impl BoxPlane for NatsBox {
         account: &AccountNames,
         durable: &DurableConsumer,
     ) -> Result<(), PlaneError> {
+        use jetstream::consumer::DeliverPolicy;
+
         let mut config = durable_config(durable);
         let streams = account.streams();
         let room = durable.stream == streams.room;
-        if room || [&streams.event, &streams.peer, &streams.wake].contains(&&durable.stream) {
+        if room || super::module_durables::rewind::supports_stream(streams, &durable.stream) {
             if let Some(mut reply) = self
                 .consumer_info(&durable.stream, &durable.durable)
                 .await?
             {
-                // A ROOM reader may have been created to start at a given stream sequence, so it
-                // skips room posts that were already delivered before it existed. A later ck-bus
-                // can set the other readers back to a sequence, and `ck upgrade --undo` brings
-                // this one back afterwards.
-                // Reuse the immutable start policy while updating the mutable settings.
                 let existing: jetstream::consumer::pull::Config =
                     serde_json::from_value(reply["config"].take()).map_err(|error| {
                         PlaneError::new(format!(
@@ -1249,10 +1291,12 @@ impl BoxPlane for NatsBox {
                             durable.durable, durable.stream
                         ))
                     })?;
+                // ROOM may skip posts delivered before it existed. Rewound readers also
+                // have an immutable sequence start; keep it when changing mutable fields.
                 if room
                     || matches!(
                         existing.deliver_policy,
-                        jetstream::consumer::DeliverPolicy::ByStartSequence { .. }
+                        DeliverPolicy::ByStartSequence { .. }
                     )
                 {
                     config.deliver_policy = existing.deliver_policy;
@@ -1414,12 +1458,32 @@ pub fn parse_consumer_state(reply: &Value) -> Option<ConsumerState> {
         },
         ack_policy: config["ack_policy"].as_str()?.to_string(),
         deliver_policy: config["deliver_policy"].as_str()?.to_string(),
+        created: reply["created"].as_str()?.to_string(),
+        ack_floor_seq: reply["ack_floor"]["stream_seq"].as_u64()?,
+        start_seq: config["opt_start_seq"].as_u64(),
         num_pending: reply["num_pending"].as_u64()?,
         num_ack_pending: reply["num_ack_pending"].as_u64()?,
     })
 }
 
 impl NatsBox {
+    async fn create_durable_with(
+        &self,
+        durable: &DurableConsumer,
+        config: jetstream::consumer::pull::Config,
+    ) -> Result<(), PlaneError> {
+        self.jetstream
+            .create_consumer_strict_on_stream(config, durable.stream.as_str())
+            .await
+            .map(|_| ())
+            .map_err(|error| {
+                PlaneError::new(format!(
+                    "create durable {} on {}: {error}",
+                    durable.durable, durable.stream
+                ))
+            })
+    }
+
     async fn consumer_info(
         &self,
         stream: &str,

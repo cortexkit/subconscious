@@ -2,6 +2,8 @@
 
 ## 0.13.103
 
+- After a module's database is restored, the module can ask the Message Bus to send
+  it the messages it missed, as far back as the bus still has them.
 - After a home folder was put back from a backup, or while two computers used copies of one,
   the other computers took new messages from there for repeats and threw them away, for up to
   8 days or longer. Now the Message Bus counts its messages anew at every start. This helps as

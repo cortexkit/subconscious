@@ -1857,6 +1857,47 @@ The index summarizes normative requirements; where an index line and a section d
     holds no ack grant on Fonso durables and cannot release it. Prefrontal escalates to
     the operator when `pending == in_flight` (non-zero) persists past
     `max_deliver x ack_wait` (5 x 30 s on a bound durable).
+  - `ckbus.module_reader_rewind` (`module-reader-rewind/v1`) is separate from the
+    Fonso operations above. A module whose local database was restored calls it at
+    startup, **before opening its reader**, with the last sequence the database knows
+    about. It uses the daemon-attested module on an unscoped route, never an identity
+    in the request. Local agent scopes, flows, direct clients, and requests for another
+    module's readers are refused. A route relayed from another computer without a
+    scope stamp counts as the carrier's own; even that route can rewind only readers
+    owned by the carrier. Only bootstrap's local EVENT, PEER and WAKE module
+    readers are eligible; hub, Fonso and dead-letter readers are not. Omit `durable`
+    if the caller owns exactly one reader on that stream. If it owns several, the
+    refusal to an omitted `durable` lists their names.
+
+    ```json
+    {"method":"ckbus.module_reader_rewind","params":{"stream":"EVENT","after_seq":1}}
+    ```
+
+    ```json
+    {"result":{"outcome":"rewound","stream":"EVENT","durable":"m_prefrontal","previous_ack_floor":3,"from_seq":2}}
+    ```
+
+    Allow unfamiliar strings in `outcome` so future versions can add new results.
+    `rewound` starts at `after_seq + 1`; if that
+    sequence is inside the retained range but missing, JetStream reads from the
+    next message that exists. `rewound_to_oldest` starts at the oldest retained
+    sequence, which `from_seq` reports. Both recreate the reader with its bootstrap
+    filters, ack policy and limits. Bootstrap finishes an interrupted rewind before
+    making any replacement reader with the ordinary start policy.
+
+    `unknown_position` leaves the reader alone when `after_seq` exceeds the
+    stream's last sequence (for example after the stream was recreated).
+    Otherwise `not_behind` leaves it alone when `after_seq` is at or above the
+    ack floor, or nothing retained can move the reader back. Neither outcome has
+    `from_seq`. `rewound_to_oldest` and a `not_behind` caused by missing history have
+    `lost: true`; this reports only loss before the stream's oldest retained message
+    (or when none remain), not gaps inside its retained range. The reader still
+    matches only its configured subjects.
+
+    A pull already waiting on the old consumer ends with `409 Consumer Deleted`.
+    After the rewind completes, try the pull again: it uses the replacement reader
+    under the same name.
+
   Merge is prefrontal's, not a ck-bus op, and no stream-to-stream copy runs (this replaces an
   earlier copy order). A merge is decided core-side,
   in prefrontal's store, where the message bodies live: it terminalizes the source Fonso,

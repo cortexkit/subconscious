@@ -558,6 +558,13 @@ pub async fn boot(
     let durables = module_durables::planned(&names)
         .map_err(|error| Failure::stop(cause::MODULE_DURABLES_UNAVAILABLE, error))?;
     for durable in &durables {
+        if module_durables::rewind::supports_stream(names.streams(), &durable.stream) {
+            module_durables::rewind::recover(deps.store.root(), box_plane.as_ref(), durable)
+                .await
+                .map_err(|error| {
+                    Failure::retry(cause::MODULE_DURABLES_UNAVAILABLE, error.message)
+                })?;
+        }
         box_plane
             .ensure_module_durable(&names, durable)
             .await

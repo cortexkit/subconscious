@@ -43,6 +43,8 @@ mod issuance;
 #[allow(dead_code)]
 #[path = "../src/membership/mod.rs"]
 mod membership;
+#[path = "membership/module_rewind.rs"]
+mod module_rewind;
 #[allow(dead_code)]
 #[path = "../src/runtime/seams.rs"]
 mod runtime;

@@ -26,6 +26,8 @@ mod credentials;
 mod grants;
 #[allow(dead_code)]
 mod harness;
+#[path = "stream_upgrade/reader_rewind.rs"]
+mod reader_rewind;
 #[allow(dead_code)]
 #[path = "../src/runtime/seams.rs"]
 mod runtime;

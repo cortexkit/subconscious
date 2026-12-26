@@ -426,6 +426,7 @@ pub struct Issuance {
     high_water: HighWater,
     spawn: Arc<dyn LiveGenerations>,
     plane: Arc<dyn PlaneSource>,
+    rewinds: crate::bootstrap::module_durables::rewind::Rewinds,
     hub: Mutex<Option<Arc<dyn HubSource>>>,
     held: Mutex<Held>,
     /// Per-module serialization, so two concurrent requests for one module never pick
@@ -453,6 +454,7 @@ impl Issuance {
             high_water,
             spawn,
             plane,
+            rewinds: crate::bootstrap::module_durables::rewind::Rewinds::new(store_root),
             hub: Mutex::new(None),
             held: Mutex::default(),
             module_locks: Mutex::new(HashMap::new()),

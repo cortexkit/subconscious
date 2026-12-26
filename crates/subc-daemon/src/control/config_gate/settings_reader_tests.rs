@@ -1,0 +1,194 @@
+//! Slow settings requests through the real connection reader: what else the
+//! connection sends is handled while they run.
+
+use super::*;
+use subc_protocol::manifest::{Concurrency, ModuleManifest};
+use tokio::io::DuplexStream;
+
+struct Admitted;
+impl crate::config_gate::ReviewAdmission for Admitted {
+    fn check(&self, _: &crate::registry::ModuleRegistration) -> Result<(), GateError> {
+        Ok(())
+    }
+}
+
+/// Connect a client of this computer's owner to the reader of `handler`.
+fn connect(
+    handler: &ControlHandler,
+) -> (
+    DuplexStream,
+    tokio::task::JoinHandle<Result<(), crate::ConnectionError>>,
+) {
+    let router = Arc::new(crate::Router::with_control_handler(Arc::new(
+        handler.clone(),
+    )));
+    let (connection, socket, server) = crate::server::config_test_connection_loop(router);
+    let mut peers = handler.observed_peers.lock().unwrap();
+    let owner = peers[&ConnectionId::new(77)].clone();
+    peers.insert(connection, owner);
+    drop(peers);
+    (socket, server)
+}
+
+async fn send(socket: &mut DuplexStream, ty: FrameType, corr: u64) {
+    let frame = Frame::build(ty, control_flags(), 0, 0, corr, vec![]).unwrap();
+    crate::write_frame(socket, &frame).await.unwrap();
+}
+
+async fn ask(socket: &mut DuplexStream, corr: u64, body: Value) {
+    crate::write_frame(socket, &request_with_corr(body, corr))
+        .await
+        .unwrap();
+}
+
+async fn next(socket: &mut DuplexStream) -> Frame {
+    tokio::time::timeout(Duration::from_secs(10), crate::read_frame(socket))
+        .await
+        .expect("the connection must go on while a settings request runs")
+        .unwrap()
+        .unwrap()
+}
+
+/// The next frame is the answer to a Ping that is sent now.
+async fn answers_a_ping(socket: &mut DuplexStream, corr: u64) {
+    send(socket, FrameType::Ping, corr).await;
+    let frame = next(socket).await;
+    assert_eq!(
+        (frame.header.ty, frame.header.corr),
+        (FrameType::Pong, corr)
+    );
+}
+
+async fn close(
+    socket: DuplexStream,
+    server: tokio::task::JoinHandle<Result<(), crate::ConnectionError>>,
+) {
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("a running settings request must end with its connection")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_settings_watch_that_waits_for_a_broken_file_lets_other_frames_pass() {
+    let rig = SettingsRig::new();
+    rig.write(b"{");
+    let handler = handler(&rig);
+    let (mut socket, server) = connect(&handler);
+    let watch = json!({"op":"config.watch","modules":["sample-reader"]});
+
+    // The first state comes after a second look at the file, two seconds later.
+    ask(&mut socket, 91, watch.clone()).await;
+    answers_a_ping(&mut socket, 92).await;
+
+    // While it waits, the subscription counts: its number is taken, and a
+    // CANCEL ends it.
+    ask(&mut socket, 91, watch.clone()).await;
+    let duplicate = next(&mut socket).await;
+    assert_eq!(duplicate.header.ty, FrameType::Error);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&duplicate.body).unwrap()["code"],
+        "duplicate_subscription"
+    );
+    send(&mut socket, FrameType::Cancel, 91).await;
+    answers_a_ping(&mut socket, 93).await;
+    assert!(handler.config_settings_streams.lock().unwrap().is_empty());
+
+    ask(&mut socket, 94, watch).await;
+    let opened = next(&mut socket).await;
+    assert_eq!(
+        (opened.header.ty, opened.header.corr),
+        (FrameType::StreamData, 94)
+    );
+    let opened: Value = serde_json::from_slice(&opened.body).unwrap();
+    assert_eq!(opened["modules"][0]["file_error"]["code"], "value_invalid");
+    close(socket, server).await;
+    assert!(handler.config_settings_streams.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_settings_plan_that_waits_for_a_silent_module_lets_other_frames_pass() {
+    let rig = SettingsRig::new();
+    rig.stamp();
+    rig.activate();
+    rig.write(br#"{"limit":5,"credential":{"vault_ref":"sample-reference"}}"#);
+    let handler = handler(&rig).with_config_review_admission(Arc::new(Admitted));
+    let reviewer = ConnectionId::new(10);
+    handler
+        .registry
+        .register_with_control_ops(
+            ModuleManifest::builder("sample-reader", "0.1.0").build(),
+            PROTOCOL_VERSION,
+            reviewer,
+            vec!["config.review".into()],
+        )
+        .unwrap();
+    let (tx, mut to_module) = tokio::sync::mpsc::channel(8);
+    handler
+        .forwarding
+        .register_module_connection(
+            reviewer,
+            "sample-reader".into(),
+            PROTOCOL_VERSION,
+            Concurrency::ModuleManaged,
+            crate::FrameSink::new(tx),
+        )
+        .unwrap();
+    let (mut socket, server) = connect(&handler);
+
+    ask(&mut socket, 91, json!({"op":"config.plan"})).await;
+    let review = tokio::time::timeout(Duration::from_secs(10), to_module.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .frame;
+    assert_eq!(review.header.ty, FrameType::Request);
+    answers_a_ping(&mut socket, 92).await;
+
+    // The next plan of this connection waits until the first one has ended. It
+    // asks no module itself.
+    ask(&mut socket, 93, json!({"op":"config.unstamp"})).await;
+    answers_a_ping(&mut socket, 94).await;
+    assert!(to_module.try_recv().is_err());
+
+    // An apply waits, too, and one that was withdrawn meanwhile changes nothing.
+    let digest = subc_config::raw_digest(b"plan");
+    ask(
+        &mut socket,
+        95,
+        json!({"op":"config.apply","digest":digest}),
+    )
+    .await;
+    send(&mut socket, FrameType::Cancel, 95).await;
+    answers_a_ping(&mut socket, 96).await;
+
+    // A withdrawn plan gets no answer and gives its turn to the next.
+    send(&mut socket, FrameType::Cancel, 91).await;
+    let mut answers = BTreeMap::new();
+    while answers.len() < 2 {
+        let frame = next(&mut socket).await;
+        answers.insert(frame.header.corr, frame);
+    }
+    assert_eq!(answers.keys().copied().collect::<Vec<_>>(), [93, 95]);
+    assert_eq!(answers[&95].header.ty, FrameType::Error);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answers[&95].body).unwrap()["code"],
+        "approval_surface_unavailable"
+    );
+
+    // A plan that still runs ends with its connection.
+    ask(&mut socket, 97, json!({"op":"config.plan"})).await;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), to_module.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .frame;
+        if frame.header.ty == FrameType::Request {
+            break;
+        }
+    }
+    close(socket, server).await;
+}

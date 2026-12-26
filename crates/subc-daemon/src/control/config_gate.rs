@@ -72,6 +72,20 @@ pub(super) fn is_config_op(op: &str) -> bool {
     )
 }
 
+/// Whether `op` answers with a plan to review. Such a request asks modules for
+/// their review first, and that can take long.
+pub(crate) fn is_config_plan_op(op: &str) -> bool {
+    matches!(
+        op,
+        "config.plan"
+            | "config.plan_program"
+            | "config.plan_level"
+            | "config.stamp"
+            | "config.unstamp"
+            | "config.rollback"
+    )
+}
+
 pub(super) fn module_config_op(op: &str) -> Option<&'static str> {
     match op {
         "config.declare" => Some("config.declare"),
@@ -946,17 +960,8 @@ impl ControlHandler {
     pub(crate) fn config_desktop_review_request(&self, request: &Frame) -> bool {
         self.config_runtime.is_some()
             && request.header.ty == FrameType::Request
-            && serde_json::from_slice::<ControlOpProbe>(&request.body).is_ok_and(|probe| {
-                matches!(
-                    probe.op.as_str(),
-                    "config.plan"
-                        | "config.plan_program"
-                        | "config.plan_level"
-                        | "config.stamp"
-                        | "config.unstamp"
-                        | "config.rollback"
-                )
-            })
+            && serde_json::from_slice::<ControlOpProbe>(&request.body)
+                .is_ok_and(|probe| is_config_plan_op(&probe.op))
     }
 
     pub(crate) async fn config_desktop_review_response(
@@ -968,16 +973,8 @@ impl ControlHandler {
             return None;
         }
         let probe: ControlOpProbe = serde_json::from_slice(&response.body).ok()?;
-        if !matches!(
-            probe.op.as_str(),
-            "config.plan"
-                | "config.plan_program"
-                | "config.plan_level"
-                | "config.plan_get"
-                | "config.stamp"
-                | "config.unstamp"
-                | "config.rollback"
-        ) || !matches!(self.config_desktop_identity(connection).await, Ok(true))
+        if !(is_config_plan_op(&probe.op) || probe.op == "config.plan_get")
+            || !matches!(self.config_desktop_identity(connection).await, Ok(true))
         {
             return None;
         }
@@ -1086,9 +1083,7 @@ impl ControlHandler {
         }
         if let ConfigControlRequest::Watch { modules, projects } = request {
             let projects = projects == Some(true) && runtime.project_settings_enabled();
-            return self
-                .handle_config_settings_watch(ctx, frame, runtime, modules, projects)
-                .await;
+            return self.handle_config_settings_watch(ctx, frame, runtime, modules, projects);
         }
         let result = self
             .execute_config_request(ctx, &frame, runtime, request)

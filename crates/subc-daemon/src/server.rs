@@ -81,6 +81,9 @@ pub const MAX_PENDING_ROUTE_OPENS_PER_CONNECTION: usize = 8;
 /// the hundreds-of-binds fanout that serial dispatch used to suppress.
 pub(crate) const MAX_PENDING_ROUTE_BINDS_PER_TARGET: usize =
     MAX_PENDING_ROUTE_OPENS_PER_CONNECTION * 2;
+/// How many settings plans one connection can have waiting. They are made one
+/// after another, each in at most half a minute.
+const MAX_PENDING_CONFIG_PLANS_PER_CONNECTION: usize = 32;
 pub const DEFAULT_AUTH_DEADLINE: Duration = Duration::from_secs(2);
 /// The size of each of the two pools of handshake slots: one for connections
 /// over TCP, one for connections over the local endpoint.
@@ -905,8 +908,8 @@ impl ConnectionTasks {
 /// Every accepted TCP connection must complete the key-auth prelude before any
 /// envelope bytes are read by the router. Outbound frames flow through a bounded
 /// [`FrameSink`] drained by one writer task. Inbound dispatch remains serial for
-/// most frames; route opens, activity and privileged operations, and live
-/// project registry waits run in connection-owned tasks.
+/// most frames; route opens, activity and privileged operations, settings plans,
+/// and live project registry waits run in connection-owned tasks.
 pub async fn handle_connection<S>(
     stream: S,
     router: Arc<Router>,
@@ -1406,7 +1409,10 @@ where
     let mut upgrade_admission = forwarding.upgrade_admission.subscribe();
     let (phase, _live_reader) = forwarding.start_upgrade_reader(ctx.connection_id);
     close_receiver.initialize_phase(phase);
-    let mut app_confirms = HashMap::<u64, Weak<watch::Sender<bool>>>::new();
+    let mut cancels = HashMap::<u64, Weak<watch::Sender<bool>>>::new();
+    // The settings plans of this connection are made one at a time, and an apply
+    // that follows one waits until that plan is finished.
+    let settings_turn = Arc::new(tokio::sync::Mutex::new(()));
     loop {
         while let Some(result) = activity_tasks.try_join_next() {
             finish_route_open_task(result)?;
@@ -1517,7 +1523,7 @@ where
             if ownership.cancel(frame.header.corr) {
                 continue;
             }
-            if let Some(cancel) = app_confirms
+            if let Some(cancel) = cancels
                 .remove(&frame.header.corr)
                 .and_then(|entry| entry.upgrade())
             {
@@ -1564,11 +1570,37 @@ where
                 continue;
             }
         };
-        if control_dispatch == ControlDispatch::AppConfirm {
+        if matches!(
+            control_dispatch,
+            ControlDispatch::AppConfirm | ControlDispatch::ConfigPlan
+        ) {
+            cancels.retain(|_, entry| entry.strong_count() != 0);
+            // A plan can wait 30 seconds for a module's review of the new
+            // settings. The connection's other frames must not wait behind it.
+            let turn = if control_dispatch == ControlDispatch::ConfigPlan {
+                if cancels.len() >= MAX_PENDING_CONFIG_PLANS_PER_CONNECTION {
+                    let refusal = crate::control::control_error_frame(
+                        &frame,
+                        "config_busy",
+                        "Too many settings requests are waiting. Try again when one has finished.",
+                    )
+                    .map_err(ConnectionError::Router)?;
+                    if let Some(exit) =
+                        send_control_ingress_reply(&router, &ctx, &mut close_receiver, refusal)
+                            .await?
+                    {
+                        return Ok(exit);
+                    }
+                    continue;
+                }
+                Some(Arc::clone(&settings_turn))
+            } else {
+                None
+            };
             // Reserve before spawning: CANCEL can arrive before caller lookup
-            // finishes or the request enters the presence queue.
-            app_confirms.retain(|_, entry| entry.strong_count() != 0);
-            let entry = app_confirms.entry(frame.header.corr).or_default();
+            // finishes, the request enters the presence queue or a plan's turn
+            // comes.
+            let entry = cancels.entry(frame.header.corr).or_default();
             let cancel = entry.upgrade().unwrap_or_else(|| {
                 let cancel = Arc::new(watch::Sender::new(false));
                 *entry = Arc::downgrade(&cancel);
@@ -1583,7 +1615,13 @@ where
                 tokio::select! {
                     biased;
                     _ = cancelled.wait_for(|requested| *requested) => Ok(()),
-                    result = route_open_tail(&task_router, task_ctx, frame, started, first) => result,
+                    result = async {
+                        let _turn = match &turn {
+                            Some(turn) => Some(turn.lock().await),
+                            None => None,
+                        };
+                        route_open_tail(&task_router, task_ctx, frame, started, first).await
+                    } => result,
                 }
             });
             continue;
@@ -1698,18 +1736,35 @@ where
             let task_router = Arc::clone(&router);
             let task_ctx = ctx.clone();
             let started = Instant::now();
+            let turn = reservation
+                .as_ref()
+                .map(|reservation| (Arc::clone(&settings_turn), reservation.request.clone()));
             privileged_tasks.spawn(async move {
                 let _work = work;
                 // The future owns cleanup even if it is dropped before its
                 // first poll or authorization refuses before approval begins.
                 let _reservation = reservation;
+                if let Some((turn, request)) = turn {
+                    // Which plan an app has received is recorded just after it
+                    // was sent. An apply that comes at once must find that.
+                    drop(turn.lock().await);
+                    // A CANCEL can come while the apply waits. Changes that need
+                    // no approval would be made without another look at it.
+                    if let Err(error) = request.ensure_live() {
+                        let refusal = crate::control::control_error_body_frame(
+                            &frame,
+                            subc_protocol::ErrorBody::new(error.code, error.detail),
+                        )?;
+                        return task_ctx.egress.send(refusal).await;
+                    }
+                }
                 route_open_tail(&task_router, task_ctx, frame, started, first).await
             });
             continue;
         }
 
-        // Other frames still route serially, including config admission and
-        // commits. Only their live project registry work can enter the FIFO.
+        // Other frames still route serially, including config admission. Only
+        // its live project registry work can enter the FIFO.
         let route_result = tokio::select! {
             biased;
             _ = wait_for_upgrade_listener_pause(&mut upgrade_admission), if hello => {
@@ -1830,6 +1885,7 @@ enum ControlDispatch {
     AppConfirm,
     PrepareUpgrade,
     CommitUpgrade,
+    ConfigPlan,
     RouteOpen,
     Other,
 }
@@ -1851,6 +1907,7 @@ impl ControlDispatch {
             subc_control::ops::DAEMON_PREPARE_UPGRADE => Self::PrepareUpgrade,
             subc_control::ops::DAEMON_COMMIT_UPGRADE => Self::CommitUpgrade,
             subc_control::ops::ROUTE_OPEN => Self::RouteOpen,
+            op if crate::control::is_config_plan_op(op) => Self::ConfigPlan,
             _ => Self::Other,
         }
     }

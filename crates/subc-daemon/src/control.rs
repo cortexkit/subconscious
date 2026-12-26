@@ -178,6 +178,7 @@ mod config_advertisement_tests;
 mod config_gate;
 mod operator_review;
 mod permission_setup;
+pub(crate) use config_gate::is_config_plan_op;
 #[cfg(all(test, unix))]
 pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
 pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};

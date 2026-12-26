@@ -161,6 +161,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
+**Rooms are shared between your computers.** The page of Agent Coordination says that sharing is off by default. That's out of date: once your computers are in one account, each new room and its posts are copied to all of them, encrypted, over your own message hub. Boards aren't shared. A computer without a message hub can't make rooms yet.
+
 **When a Fonso proposes to retire another one.** If you approve it, that Fonso's chat is deleted as well, and the card doesn't say so yet. First save what you still need from the chat.
 
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.

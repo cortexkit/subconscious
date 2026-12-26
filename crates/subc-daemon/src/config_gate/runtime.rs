@@ -1789,7 +1789,7 @@ impl RuntimeOwner {
         drop(state);
         if active {
             // A fleet setting that waited for this module may apply now.
-            self.fleet_recheck_retrying(module);
+            self.fleet_recheck_retrying(module, &mut None);
         }
         self.notify_delivery_changed();
         Ok(())

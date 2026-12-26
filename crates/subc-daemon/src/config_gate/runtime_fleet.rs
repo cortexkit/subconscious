@@ -554,7 +554,15 @@ impl RuntimeOwner {
     /// which may never come. Edits to this computer's own settings need no
     /// check: they never change which value is kept, only how it is reported.
     /// Publishes only when a row changed. Returns whether it published.
-    pub(crate) fn fleet_recheck(&self, module: &str) -> Result<bool> {
+    ///
+    /// `fitting` goes from one module's check to the next: the rows that were
+    /// found to be within the caps. While the store holds the same rows, they
+    /// aren't counted again.
+    pub(crate) fn fleet_recheck(
+        &self,
+        module: &str,
+        fitting: &mut Option<FleetSettings>,
+    ) -> Result<bool> {
         let has_rows = {
             let turn = self.turn();
             let state = self.inner.lock().map_err(|_| {
@@ -570,17 +578,26 @@ impl RuntimeOwner {
             return Ok(false);
         }
         let (state, modules) = self.fleet_facts_locked()?;
-        let Some(held) = state.store.loaded_fleet_settings().cloned() else {
+        let Some(loaded) = state.store.loaded_fleet_settings() else {
             return Ok(false);
         };
+        let known = fitting.take().filter(|known| known == loaded);
+        let mut fits = known.is_some();
+        let held = known.unwrap_or_else(|| loaded.clone());
         // Subjects a project write in flight was checked against keep their
         // rows until it ends; its end checks the module again.
         let frozen = self.fleet_bound_writes.subjects();
-        let rows =
-            decide::recheck_module(&held, module, &modules, &takes_no_fleet_settings, &frozen);
-        if rows == held {
+        let Some(rows) = decide::recheck_module(
+            &held,
+            module,
+            &modules,
+            &takes_no_fleet_settings,
+            &frozen,
+            &mut fits,
+        ) else {
+            *fitting = fits.then_some(held);
             return Ok(false);
-        }
+        };
         self.publish_fleet_rows(state, Some(held), rows, now_ms())?;
         Ok(true)
     }
@@ -590,10 +607,10 @@ impl RuntimeOwner {
     /// [`RECHECK_ATTEMPTS`] tries, waiting longer before each. The last
     /// failure is logged; a busy store must not leave a waiting record waiting
     /// until the next declare, approval or delivery.
-    pub(crate) fn fleet_recheck_retrying(&self, module: &str) {
+    pub(crate) fn fleet_recheck_retrying(&self, module: &str, fitting: &mut Option<FleetSettings>) {
         let mut wait = std::time::Duration::from_millis(10);
         for attempt in 1..=RECHECK_ATTEMPTS {
-            match self.fleet_recheck(module) {
+            match self.fleet_recheck(module, fitting) {
                 Ok(_) => return,
                 Err(error) if error.code == "config_busy" && attempt < RECHECK_ATTEMPTS => {
                     std::thread::sleep(wait);
@@ -624,8 +641,9 @@ impl RuntimeOwner {
                 })
                 .unwrap_or_default()
         };
+        let mut fitting = None;
         for module in modules {
-            self.fleet_recheck_retrying(&module);
+            self.fleet_recheck_retrying(&module, &mut fitting);
         }
         Ok(())
     }
@@ -650,8 +668,9 @@ impl RuntimeOwner {
                     .name("fleet-recheck".into())
                     .spawn(move || {
                         if let Some(owner) = owner.upgrade() {
+                            let mut fitting = None;
                             for module in modules {
-                                owner.fleet_recheck_retrying(&module);
+                                owner.fleet_recheck_retrying(&module, &mut fitting);
                             }
                         }
                     });

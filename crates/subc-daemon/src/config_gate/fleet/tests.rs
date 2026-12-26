@@ -40,13 +40,25 @@ fn recheck_module(
     modules: &Modules,
     reserved: &dyn Fn(&str) -> bool,
 ) -> FleetSettings {
-    super::decide::recheck_module(
+    recheck_frozen(
         held,
         module,
         modules,
         reserved,
         &std::collections::BTreeSet::new(),
     )
+}
+
+/// The rows after [`super::decide::recheck_module`], changed or not.
+fn recheck_frozen(
+    held: &FleetSettings,
+    module: &str,
+    modules: &Modules,
+    reserved: &dyn Fn(&str) -> bool,
+    frozen: &std::collections::BTreeSet<String>,
+) -> FleetSettings {
+    super::decide::recheck_module(held, module, modules, reserved, frozen, &mut false)
+        .unwrap_or_else(|| held.clone())
 }
 
 fn schema() -> Schema {
@@ -2521,7 +2533,7 @@ fn fleet_deliver_leaves_frozen_subjects_as_held() {
     pending.signer_removed = true;
     assert_eq!(decision.rows.rows[&key], expected);
     // A check without a delivery leaves it as well.
-    let rows = super::decide::recheck_module(
+    let rows = recheck_frozen(
         &held,
         "spend",
         &modules(None),
@@ -2892,7 +2904,7 @@ fn fleet_caps_never_drop_a_frozen_subject() {
         .contains_key(&subject_key("spend", "/other1")));
     // A check over the byte limit trims old rows, never the frozen one.
     let checked = with_tight_bytes(4_000, || {
-        super::decide::recheck_module(&held, "spend", &modules(None), &never, &frozen)
+        recheck_frozen(&held, "spend", &modules(None), &never, &frozen)
     });
     assert!(checked.rows.contains_key(&frozen_key));
     assert!(checked.rows.len() < held.rows.len());

@@ -190,14 +190,22 @@ pub(crate) fn own_refusal(
 /// isn't known or can't be read leaves its rows untouched; rows of a module
 /// that is now reserved are dropped, leaving a tombstone. Subjects in `frozen`
 /// (a project write in flight was checked against their records) are left
-/// exactly as they are.
+/// exactly as they are. `None` when nothing changes.
+///
+/// Counting whether `held` is within the caps encodes every row. With
+/// `held_fits` the caller says that an earlier check of the same rows found
+/// that it is, and learns whether this one did.
 pub(crate) fn recheck_module(
     held: &FleetSettings,
     module: &str,
     modules: &Modules,
     reserved: &dyn Fn(&str) -> bool,
     frozen: &BTreeSet<String>,
-) -> FleetSettings {
+    held_fits: &mut bool,
+) -> Option<FleetSettings> {
+    if *held_fits && !reserved(module) && modules.get(module).is_none() {
+        return None;
+    }
     let mut rows = held.clone();
     // What the caps may roll back to: the held rows without the records this
     // check drops.
@@ -258,8 +266,11 @@ pub(crate) fn recheck_module(
             }
         }
     }
-    fit_caps(&mut rows, &kept, frozen, &BTreeSet::new(), modules);
-    rows
+    if !*held_fits || rows != *held {
+        let caps = fit_caps(&mut rows, &kept, frozen, &BTreeSet::new(), modules);
+        *held_fits = caps.fitted && rows == *held;
+    }
+    (rows != *held).then_some(rows)
 }
 
 /// An upper bound on a row's share of the serialized fleet rows: its key and
@@ -268,6 +279,8 @@ pub(crate) fn recheck_module(
 /// Settling only changes states and reasons, so the bound holds whatever
 /// state the row ends in.
 fn row_bound(key: &str, row: &FleetSettingRow) -> usize {
+    #[cfg(test)]
+    ROW_BOUNDS_FOR_TEST.with(|count| count.set(count.get() + 1));
     let widen = |row: &mut FleetSettingRow| {
         row.state = FleetRecordState::AppliedOverridden;
         let reason = row.reason.as_deref().map_or(0, str::len).max(REASON_BOUND);
@@ -293,6 +306,9 @@ thread_local! {
     /// A lower row byte limit for tests, which can't easily fill 8 MiB.
     pub(crate) static FLEET_BYTES_FOR_TEST: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// How many rows were encoded to count their size.
+    pub(crate) static ROW_BOUNDS_FOR_TEST: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// [`MAX_FLEET_BYTES`], or a test's lower limit.
@@ -312,8 +328,39 @@ pub(crate) fn encoded_bytes(rows: &FleetSettings) -> usize {
 /// What keeping the rows within the caps did.
 #[derive(Default)]
 struct Caps {
+    /// Whether the rows were within the caps as they came.
+    fitted: bool,
     /// Subjects whose new record was refused `fleet_rows_full`.
     full: BTreeSet<String>,
+}
+
+/// What the caps count, kept up to date while rows come and go.
+struct Tally {
+    /// Each row's [`row_bound`], and their sum.
+    bounds: BTreeMap<String, usize>,
+    bytes: usize,
+    by_module: BTreeMap<String, usize>,
+}
+
+impl Tally {
+    fn add(&mut self, key: &str, row: &FleetSettingRow) {
+        let bound = row_bound(key, row);
+        self.bounds.insert(key.to_owned(), bound);
+        self.bytes += bound;
+        match self.by_module.get_mut(&row.module_id) {
+            Some(count) => *count += 1,
+            None => {
+                self.by_module.insert(row.module_id.clone(), 1);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &str, row: &FleetSettingRow) {
+        self.bytes -= self.bounds.remove(key).unwrap_or_default();
+        if let Some(count) = self.by_module.get_mut(&row.module_id) {
+            *count -= 1;
+        }
+    }
 }
 
 /// Keep the final rows within the caps: [`MAX_MODULE_ROWS`] per module,
@@ -340,34 +387,32 @@ fn fit_caps(
         fleet_id: rows.fleet_id.clone(),
         ..FleetSettings::default()
     }) + MAX_TOMBSTONE_BYTES;
-    let mut bounds: BTreeMap<String, usize> = rows
-        .rows
-        .iter()
-        .map(|(key, row)| (key.clone(), row_bound(key, row)))
-        .collect();
+    let mut tally = Tally {
+        bounds: BTreeMap::new(),
+        bytes: base,
+        by_module: BTreeMap::new(),
+    };
+    for (key, row) in &rows.rows {
+        tally.add(key, row);
+    }
     let mut arrivals: Vec<String> = arrived.iter().cloned().collect();
-    let mut caps = Caps::default();
+    let mut caps = Caps {
+        fitted: true,
+        ..Caps::default()
+    };
     loop {
-        let rows_of = |module: &str| {
-            rows.rows
-                .values()
-                .filter(|row| row.module_id == module)
-                .count()
-        };
-        let crowded = rows
-            .rows
-            .values()
-            .map(|row| row.module_id.as_str())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .find(|module| rows_of(module) > MAX_MODULE_ROWS)
-            .map(str::to_owned);
-        let bytes = base + bounds.values().sum::<usize>();
+        let crowded = tally
+            .by_module
+            .iter()
+            .find(|(_, count)| **count > MAX_MODULE_ROWS)
+            .map(|(module, _)| module.clone());
+        let bytes = tally.bytes;
         let scope = match crowded {
             Some(module) => Some(module),
             None if rows.rows.len() > MAX_HELD_ROWS || bytes > max_fleet_bytes() => None,
             None => break,
         };
+        caps.fitted = false;
         if bytes > max_fleet_bytes() {
             // A pending record this call added is the first to go.
             let added = rows.rows.iter().find_map(|(key, row)| {
@@ -380,12 +425,13 @@ fn fit_caps(
             if let Some(key) = added {
                 let fleet_id = rows.fleet_id.clone();
                 let row = rows.rows.get_mut(&key).expect("found above");
+                tally.remove(&key, row);
                 let dropped = row.pending.take().expect("found above");
                 row.pending = held
                     .get(&key)
                     .filter(|held| held.container_b64url == row.container_b64url)
                     .and_then(|held| held.pending.clone());
-                bounds.insert(key.clone(), row_bound(&key, row));
+                tally.add(&key, row);
                 // Plans chain past the dropped record, and it can't come back.
                 rows.bury_rank(&fleet_id, &key, dropped.generation, &dropped.record_id);
                 continue;
@@ -415,15 +461,12 @@ fn fit_caps(
         });
         if let Some(index) = turned {
             let key = arrivals.remove(index);
-            match held.get(&key) {
-                Some(prior) => {
-                    bounds.insert(key.clone(), row_bound(&key, prior));
-                    rows.rows.insert(key.clone(), prior.clone());
-                }
-                None => {
-                    bounds.remove(&key);
-                    rows.rows.remove(&key);
-                }
+            if let Some(turned) = rows.rows.remove(&key) {
+                tally.remove(&key, &turned);
+            }
+            if let Some(prior) = held.get(&key) {
+                tally.add(&key, prior);
+                rows.rows.insert(key.clone(), prior.clone());
             }
             caps.full.insert(key);
             continue;
@@ -442,8 +485,8 @@ fn fit_caps(
         if let Some(row) = rows.rows.remove(&key) {
             let fleet_id = rows.fleet_id.clone();
             rows.bury(&fleet_id, &key, &row);
+            tally.remove(&key, &row);
         }
-        bounds.remove(&key);
     }
     caps
 }

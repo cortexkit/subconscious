@@ -8,6 +8,7 @@
 - An app's tool calls go on while it opens Settings or while a plan of changes is made. They waited for at least two seconds while a settings file had an error, and for up to 30 seconds for a module that didn't answer.
 - After Settings protection went on, the service could try to take over the settings files of projects again and again without a pause, for up to five minutes, while its approved settings couldn't be read. It now waits five seconds after each try that failed.
 - With Settings protection on, all modules start sooner. Each start checked the signature of every release list on the computer; now each list is checked once for all of them. The files are still read at each start, so a change counts at once.
+- Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
 
 ## 0.75.4
 

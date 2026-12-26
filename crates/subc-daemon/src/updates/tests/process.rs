@@ -694,6 +694,8 @@ async fn an_update_that_ended_after_the_last_check_is_followed_by_one_check_at_o
         fs::write(file, lines.map(|line| format!("{line}\n")).concat()).unwrap();
     };
 
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+
     // The last check saw what this update left behind.
     run("20261226T183000Z-0001", 1_000);
     let reply = wire_refresh(&handler, &ctx).await;
@@ -719,6 +721,8 @@ async fn an_update_that_ended_after_the_last_check_is_followed_by_one_check_at_o
     wire_refresh(&handler, &ctx).await;
     settle().await;
     assert_eq!(fixture.starts(), 2);
+    // A clean-up would stand in the way of an undo of that update.
+    assert_eq!(fixture.clean_ups(), 1);
     checks.shutdown().await;
 }
 

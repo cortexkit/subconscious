@@ -259,7 +259,7 @@ impl Updates {
             // The check may take a while. What `ck` wrote down shows at once.
             self.refresh_records(&mut observations, &report_file).await;
             // This check comes after every update that those records know.
-            self.state.lock().unwrap().check_now = false;
+            let follows_update = std::mem::take(&mut self.state.lock().unwrap().check_now);
             let Some(result) = run_check(self.ck(), &connection_file, &mut stopped).await else {
                 return;
             };
@@ -278,6 +278,11 @@ impl Updates {
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
             save_report(status, &report_file).await;
+            // Right after an update nothing is old enough to go, and a clean-up
+            // would only stand in the way of `ck upgrade --undo`.
+            if follows_update {
+                continue;
+            }
             // Whatever the check found, and also when it failed.
             if run_clean_up(self.ck(), &mut stopped).await.is_none() {
                 return;

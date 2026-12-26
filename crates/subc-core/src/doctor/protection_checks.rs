@@ -93,7 +93,7 @@ mod tests {
                 "Second.".into(),
                 "Third.".into()
             ])),
-            "Settings protection is off. First. Second. Turn it on in Alfonso: Settings, Settings protection."
+            "Settings protection is off. First. Second. There is 1 more. Turn it on in Alfonso: Settings, Settings protection."
         );
         let proxy = subc_daemon::proxy_setting::UNCONFIRMED;
         assert_eq!(

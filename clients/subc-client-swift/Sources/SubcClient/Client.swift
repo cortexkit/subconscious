@@ -555,7 +555,9 @@ public final class SubcClient {
 
     /// Drive one broca session turn end-to-end using dedicated command and
     /// subscribe handles. Returns at the end of the run that answers `prompt`;
-    /// `onEvent` also gets the events of other runs after `fromCursor`.
+    /// `onEvent` also gets the events of other runs after `fromCursor`. If the
+    /// session's event stream ends before that run, this throws a `SubcError`:
+    /// the text so far isn't the whole answer. The same `sendId` continues it.
     public func runSessionTurn(
         moduleId: String,
         projectRoot: String,
@@ -671,6 +673,7 @@ public final class SubcClient {
         var endedRuns: Set<String> = []
         // What the caller has already when the history is read a second time.
         var alreadyReported: SubscribeCursor?
+        var readsWholeHistory = fromCursor == nil
         func turnEnded() -> Bool {
             switch turn {
             case .run(let id, _)?: endedRuns.contains(id)
@@ -680,6 +683,27 @@ public final class SubcClient {
         }
 
         var lastCursor: SubscribeCursor? = fromCursor
+        func readHistoryFromStart() throws {
+            readsWholeHistory = true
+            alreadyReported = lastCursor
+            inFlight.remove(subscribeKey)
+            if !subscriptionEnded {
+                try cancel(route: subscribeRoute, corr: subscribeCorr, admissionClass: admissionClass)
+            }
+            subscriptionEnded = false
+            subscribeBody = try JSONSerialization.data(withJSONObject: [
+                "method": "session.subscribe",
+                "params": ["from": "start"],
+            ])
+            subscribeCorr = try allocateCorr()
+            subscribeCorrForCleanup = subscribeCorr
+            subscribeKey = InFlightKey(channel: subscribeRoute.channel, epoch: subscribeRoute.epoch, corr: subscribeCorr)
+            subscribeKeyForCleanup = subscribeKey
+            inFlight.insert(subscribeKey)
+            try beginRouteRequest(route: subscribeRoute, corr: subscribeCorr, body: subscribeBody, admissionClass: admissionClass, subscription: true)
+        }
+        let endedEarly = SubcError(message:
+            "The session's event stream ended before the run finished, so the answer is incomplete. Send the prompt again with the same sendId to get the rest.")
         while true {
             let frame = try nextIngressFrame()
             let frameHandle = (frame.header.channel, frame.header.epoch)
@@ -716,23 +740,13 @@ public final class SubcClient {
                 let reply = try SessionSendReply(body: frame.body)
                 turn = reply
                 if turnEnded() { return lastCursor }
-                if case .run(_, finished: true) = reply, fromCursor != nil {
+                if case .run(_, finished: true) = reply, !readsWholeHistory {
                     // A resent prompt's run can have ended before the cursor, and
                     // the stream doesn't say when it has caught up. Read the
                     // history from its start, where the end is certain to come.
-                    alreadyReported = lastCursor
-                    inFlight.remove(subscribeKey)
-                    try cancel(route: subscribeRoute, corr: subscribeCorr, admissionClass: admissionClass)
-                    subscribeBody = try JSONSerialization.data(withJSONObject: [
-                        "method": "session.subscribe",
-                        "params": ["from": "start"],
-                    ])
-                    subscribeCorr = try allocateCorr()
-                    subscribeCorrForCleanup = subscribeCorr
-                    subscribeKey = InFlightKey(channel: subscribeRoute.channel, epoch: subscribeRoute.epoch, corr: subscribeCorr)
-                    subscribeKeyForCleanup = subscribeKey
-                    inFlight.insert(subscribeKey)
-                    try beginRouteRequest(route: subscribeRoute, corr: subscribeCorr, body: subscribeBody, admissionClass: admissionClass, subscription: true)
+                    try readHistoryFromStart()
+                } else if subscriptionEnded {
+                    throw endedEarly
                 }
                 continue
             }
@@ -752,14 +766,23 @@ public final class SubcClient {
                         if let submission = event.submissionId { runBySubmission[submission] = run }
                     }
                     // Older histories have ends without a run id.
-                    if event.type == "run_finished", let run = event.runId ?? startedRun {
-                        endedRuns.insert(run)
-                        if turnEnded() { return lastCursor }
+                    if event.type == "run_finished" {
+                        if let run = event.runId ?? startedRun {
+                            endedRuns.insert(run)
+                            if turnEnded() { return lastCursor }
+                        } else if !readsWholeHistory {
+                            // This run started before the cursor. Its start in
+                            // the history says which run it is.
+                            try readHistoryFromStart()
+                        }
                     }
                 }
             case .streamEnd:
                 subscriptionEnded = true
-                return lastCursor
+                inFlight.remove(subscribeKey)
+                // Until the reply is there, the run can be one whose end has
+                // come already, or the prompt can have been refused.
+                if turn != nil { throw endedEarly }
             case .error:
                 if try retryBusy(frame, route: subscribeRoute, retry: &subscribeRetry) {
                     inFlight.remove(subscribeKey)

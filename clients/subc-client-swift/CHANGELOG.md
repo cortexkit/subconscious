@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `SubcClient.runSessionTurn` throws a `SubcError` when the session's event stream ends before the run has finished. Before, it returned as if the answer were complete. A prompt that is sent again with its `sendId` while its run is still going now also returns when the session's history doesn't name the run that ended.
 - `SubcClient.runSessionTurn` returns at the end of the run that answers its prompt. Before, it could return at the end of an older run or of another client's, and the app showed that answer as the new one. `SessionEvent.runId` is now also set on `run_finished`.
 - `SubcClient` calls with a timeout switch the socket between blocking and nonblocking once per call instead of for every read and write.
 - `SubcError.routeOpenMayRetry` is now `false` when the service says that the target won't come back, for example because a module doesn't offer what was asked for. The new `SubcError.expectedBack` has the service's own verdict, or nil when it gave none.

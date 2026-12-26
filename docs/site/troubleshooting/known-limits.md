@@ -5,11 +5,15 @@ description: What this version of CortexKit can't do yet, and what to do instead
 
 This page lists what the current version can't do yet or gets wrong, and what helps meanwhile. Most of it goes away with an update. Type the commands in a terminal, on the computer that the entry is about.
 
+Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso, the desktop app, and a **harness** is the program it works in, such as Claude Code, OpenCode or CortexKit's own Model Runner.
+
 ## If you already use our plugins
 
 **The Agent Foundational Toolkit's plugin in OpenCode or Pi.** Update it after Setup: run `npx @cortexkit/aft@latest doctor --fix`. A plugin older than 0.65 refuses edits and commands as soon as CortexKit is installed, because both use the same data.
 
 **Setup says "Safety level Balanced: failed".** This happens when your settings file from a plugin has an entry that CortexKit doesn't accept, such as a typing mistake, `{env:…}` or `{file:…}`. Everything is installed and works. `ck config status` names the file and the entry. Correct it or take it out, then run `ck safety set balanced` and turn on Settings protection in Alfonso, under *Settings*, *Settings protection*.
+
+**One wrong entry in `aft.jsonc`.** The Agent Foundational Toolkit then uses its standard settings with the strictest limits, not your own. Fonsos go on working, but their commands can do less than you allowed. This happens mostly with the plugin's file, which can hold old names. Run `ck doctor`: it names the entry. `ck doctor --fix` renames the old ones. Then restart it: `ck module restart aft`.
 
 **Settings protection beside the Magic Context plugin.** Setup doesn't turn it on by itself then. Turn it on in Alfonso, under *Settings*, *Settings protection*.
 
@@ -19,7 +23,15 @@ This page lists what the current version can't do yet or gets wrong, and what he
 
 **Claude Code or Antigravity that your company manages.** If your company manages Claude Code or Antigravity on your computer, through a Windows policy, a macOS profile or a settings file, don't use that program in CortexKit yet. Your chats could go to the company's own address or proxy instead of the account that you chose.
 
+**A mistake in a project's settings file, with Settings protection off.** If a project's `magic-context.jsonc` can't be read, Context and Memory Manager uses your general settings for that project after its next start. If you had switched memory off for this project, it's on again until the file is right. After you edit such a file, run `ck config status`: it names a file with a mistake. With Settings protection on, the last version that you approved goes on counting.
+
+**Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
+
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+
+**A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
+
+**Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
@@ -44,6 +56,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **When your own spending limit stops the history summary.** If the model for summaries costs money and your limit is reached, a chat says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
+**Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
+
 **A spending limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it ends a voice call only after the call's first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
 
 **The part of a plan that you keep for your own chats.** It counts for all your accounts of that plan together, not for each one. Background work can still use it on one account while another has room. If one of the accounts has bought credit, nothing is kept.
@@ -59,6 +73,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again in Alfonso or with `ck auth login`, or unlock the vault with `ck auth unlock`, then run `ck doctor` once more. Undo only if a problem is left.
 
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
+
+**Work that runs during an update on Windows.** An update or restart of the CortexKit service ends the tool calls that are running at that moment. The Fonso notices and can try again.
+
+**Updating on Linux from cron, or after `su` or `sudo -u`.** `ck upgrade` can say there that the new version runs at the next start, although CortexKit is running. Run `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
@@ -107,7 +125,9 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there.
+**Rooms are shared between your computers.** The page of Agent Coordination says that sharing is off by default. That's out of date: once your computers are in one account, each new room and its posts are copied to all of them, encrypted, over your own message hub. Boards aren't shared. A computer without a message hub can't make rooms yet.
+
+**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there. Wake that computer, or sign in on the other one with an account or key of its own.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
@@ -119,17 +139,25 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Fonsos that run on Pi, and Windows.** You can't bring such a Fonso to a Windows computer yet. CortexKit refuses the move, and nothing is lost.
 
+**A Fonso in Claude Code or Pi whose program is newer than CortexKit knows.** It can't move to another computer, even if both have the same version. This version knows Claude Code up to 2.1.358 and Pi up to 1.11.0, and Claude Code updates itself. Update CortexKit first.
+
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
 
-**A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet.
+**A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
 **Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
 
+**A message sent while AI Model Routing restarts.** During an update, for example, a message that starts in those seconds in OpenCode, Pi or Claude Code can go out on another of your sign-ins than the one you chose. Your account rules and a spending limit don't count for that one answer. The same can happen to a side question in a chat that hasn't run since Third-Party Harnesses was updated.
+
+**When your only sign-in for a provider has ended.** A Fonso on one of its models, on Model Runner, then gets no new messages. The notice speaks of `open_failed` and an API key, but what's missing is the sign-in. Sign in again under *Sign-ins & keys* in Alfonso. A message that you typed yourself you then send again. Everything else that waits arrives by itself within half an hour.
+
 **A chat that waits for a sign-in can stay that way after you signed in again.** This happens only when a provider refuses your sign-in in the middle of a reply. The chat goes on saying "Waiting for you to sign in" and takes no new messages. Nothing is lost. If you have a second account or key for the same model, restarting CortexKit lets the chat go on with that one. Otherwise it goes on after an update.
+
+**A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.
 
 **A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends, or you say something on a call, while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command, or say it once more.
 
@@ -141,25 +169,43 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
 
+**Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
+
+**Updating Claude Code, Antigravity and OpenCode that CortexKit installed for you.** They don't update by themselves yet. Run `ck harness install claude-code` again, or the same with `antigravity` or `opencode`.
+
+**An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
+
+**A Pi chat doesn't start on a very busy computer.** It has ten seconds to do so. Try again when the computer has less to do.
+
+## Archiving and retiring a Fonso
+
+**Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
+
+**When a Fonso proposes to retire another one.** If you approve it, that Fonso's chat is deleted as well, and the card doesn't say so yet. First save what you still need from the chat.
+
+## Automations, plugins and GitHub
+
 **Reminders while your computer is off.** A reminder that falls due while your computer is asleep or off comes when you open it again. If the computer stays off for many hours after that time, the reminder can be lost without a message. For an important one, tell your Fonso: "Keep this reminder for a week after its time." Automations that run regularly aren't affected.
 
 **Approval cards for plugins.** A card for a plugin's action waits five minutes for your answer. After that it expires, and nothing has run. If you come later, ask the Fonso to try again.
 
 **Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
 
-**Two commands in the guide of Service Connections need more than it says.** Use `ck roles take watch.github --reason "this computer should watch"`, and `ck auth github-app create --agent <id of your Fonso>`. For repositories of an organization, add `--org <its name>` to the second one.
-
-**Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
-
-**New releases on GitHub.** CortexKit's GitHub app doesn't bring notices about them yet, although the guide says so. For those, add a GitHub key as well.
-
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
+**Two commands in the guide of Service Connections need more than it says.** Use `ck roles take watch.github --reason "this computer should watch"`, and `ck auth github-app create --agent <id of your Fonso>`. For repositories of an organization, add `--org <its name>` to the second one.
+
+**New releases on GitHub.** CortexKit's GitHub app doesn't bring notices about them yet, although the guide of Service Connections says so. For those, add a GitHub key as well.
+
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
+
+**A reminder or watch that you removed can come back without asking you.** That happens if its Fonso sets it up again with other words or another interval. So tell the Fonso, too, that you don't want it any more. Automations that a Fonso wrote itself come back only with your approval.
 
 ## Backup and restore
 
 **Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
+
+**`ck doctor` tells you to restore a part from Backup and Restore.** That isn't possible in this version. Leave the part's folder as it is and send us a report with `ck doctor --issue`. For two parts you can help yourself. Approvals: run `ck module stop cingulate`, move `store.db` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), and `store.db-wal` and `store.db-shm`, too, if they are there. Then run `ck module start cingulate`. Approvals starts with an empty database. The permissions that you've given stay; open requests and the history are gone. Until you've answered the next request, Agent Coordination may say that permission requests are being handled slowly. That goes away by itself. AI Model Routing: the same steps, with `striatum` in place of `cingulate`. Your settings and sign-ins stay, the record of past work is gone, and running chats can move to another account once.
 
 **Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
 
@@ -190,5 +236,7 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Commands on your build servers, on Windows.** The settings page of the Agent Foundational Toolkit says that this isn't for your system, but it works. To turn it on, add `"remote_exec": {"enabled": true}` to `aft.jsonc` in CortexKit's config folder.
 
 **Downloading the search models later.** If you download them while a project is open, the model that puts the best results first isn't used in that project until the Agent Foundational Toolkit starts again. Run `ck module restart aft` once after the download.
+
+**Speech-to-text on your own computer can leave out parts of a recording.** No CortexKit app uses these models yet, so this concerns you only if you download one and use it from your own program. `parakeet-tdt-0.6b-v3` can miss parts when several people speak or the loudness changes, `qwen3-asr-1.7b` in recordings of more than a few minutes, and sometimes in shorter ones with uneven loudness. Nothing says that text is missing. Short recordings of one voice are fine. Cut longer ones at pauses before you send them. The next version repairs both.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

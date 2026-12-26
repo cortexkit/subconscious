@@ -264,7 +264,7 @@ the state. On the local computer's row, with the state `unknown`, it says why th
 computer isn't connected to its hub, if the Message Bus gave the reason. On another
 computer's row (since 0.25.41) it says that the two must be paired again, with the
 command: that computer was removed from the account and came back. On any row with the
-state `needs_attention` (since 0.25.47), it says that this computer and the others
+state `needs_attention` (since 0.25.48), it says that this computer and the others
 changed their shared lists separately after a common beginning. Nothing is lost then,
 but this version can't join them again. `ck` says so when `entorhinal_state` is `fenced`
 and the computer is connected to another hub than the one its records are from. Any other
@@ -436,7 +436,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
 | `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. |
-| `lists_parted` | Since `ck` 0.25.47. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
+| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |

@@ -26,7 +26,7 @@ CortexKit runs as an ordinary program in your user account and serves your own c
 
 ## What it does not protect
 
-**Other programs running as you.** Every program that runs under your account can do what you can: read your files, including the service's key, and look into other programs you run. CortexKit can't defend against them. That includes agents. If you run an agent you don't trust, run it under a separate user account; it then can't connect to your service or modules.
+**Other programs running as you.** Every program that runs under your account can do what you can: read your files, including the service's key, and look into other programs you run. CortexKit can't defend against them. On a Mac, such a program can also start one of CortexKit's programs by itself and use what you allowed that one in System Settings, such as your screen or your microphone. All of this includes agents. If you run an agent you don't trust, run it under a separate user account; it then can't connect to your service or modules.
 
 **Prompts answered by such a program.** An approval stops an action nobody meant to take. It doesn't stop a program running as you that can also answer or hide the prompt.
 

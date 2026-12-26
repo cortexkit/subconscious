@@ -67,7 +67,7 @@ The [`ck doctor` reference](https://docs.cortexkit.io/using-ck/reference/doctor)
 
 ## Read logs
 
-To see recent log lines from every module and the service, run:
+To see which log files there are, how large they are and when something was last written to them, run:
 
 ```sh
 ck module logs

@@ -562,7 +562,7 @@ their existing admission checks; a `project_id` selects settings, not caller aut
 They are answered on a connection whose owner the service observed, which is any
 local connection of the same account. A module can also send `config.status`,
 `config.modules`, `config.schema`, `config.show` and `config.watch` on the channel
-that it inherited at its start, from the service of core 0.25.47 on. Older ones answer
+that it inherited at its start, from the service of core 0.25.48 on. Older ones answer
 `owner_required` there; a module that has to work with them opens a connection of its
 own for these questions. Every other `config.*` operation of this kind stays refused on
 that channel.
@@ -1966,9 +1966,10 @@ goes on with the rest. `view.waiting_modules` names each such module:
 - Applying the plan changes nothing about these files. The content approved last
   stays in force, also if the module starts before the plan is applied. The change
   keeps waiting, and the next plan has it once the module runs.
-- If nothing else changed, the view has `"nothing_to_approve": true`. The service
-  then keeps no plan: `config.apply` of its digest answers `plan_unknown` and asks
-  nobody.
+- If nothing else changed, the view has `"nothing_to_approve": true`. From service
+  0.75.7 that also holds without `waiting_modules`, when files were written again
+  with the same content. The service then keeps no plan: `config.apply` of its
+  digest answers `plan_unknown` and asks nobody.
 - A module that runs and refuses the change, answers too late or gives an answer
   that can't be used still stops the whole plan, with `module_review_refused`,
   `config_review_timeout`, `module_review_invalid` or `module_review_unavailable`.

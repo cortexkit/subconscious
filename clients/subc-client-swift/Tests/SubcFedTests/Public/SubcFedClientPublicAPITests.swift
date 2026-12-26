@@ -513,7 +513,7 @@ final class SubcFedClientPublicAPITests: XCTestCase {
     // unsatisfiable, which is how the working feature was dead code until
     // this arm existed.
     func testCGNATDialRequiresMeshMembershipEvidence() throws {
-        let target = IPv4Address("100.80.194.111")!
+        let target = IPv4Address("100.64.10.20")!
 
         // No CGNAT interface in the snapshot: refused, same as always.
         let rfc1918Only = try FedPublicTestSupport.observedHomeLAN()

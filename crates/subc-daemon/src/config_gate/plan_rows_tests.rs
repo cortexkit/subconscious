@@ -265,6 +265,37 @@ fn config_plan_rows_layer_files_expose_raw_changes_without_duplicate_field_rows(
     }
 }
 
+/// Editors save by putting a new file in the place of the old one, and after a
+/// restart macOS can give the same disk another number.
+#[test]
+fn config_plan_of_files_written_again_has_nothing_to_approve() {
+    let rig = rig();
+    layer(&rig, b"{}");
+    let owner = rig.owner("written-again");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    activate(&owner, 1);
+    let service_file = rig.path.join("subc.jsonc");
+    for path in [&rig.path.join("cortexkit/a.jsonc"), &service_file] {
+        let copy = rig.path.join("copy");
+        std::fs::copy(path, &copy).unwrap();
+        std::fs::rename(copy, path).unwrap();
+        let view = plan(&owner, PlanKind::Change);
+        assert!(view.nothing_to_approve, "{}", path.display());
+        assert_snapshot_differences_have_rows(&view, "written again");
+        // The service keeps no plan that nobody can be asked about.
+        let error = owner
+            .begin_approval(&view.digest, &Rig::facts())
+            .unwrap_err();
+        assert_eq!(error.code, "plan_unknown");
+    }
+    // Other bytes count, also where both sides of the row look the same.
+    let mut bytes = std::fs::read(&service_file).unwrap();
+    bytes.extend_from_slice(b"\n// mine\n");
+    std::fs::write(&service_file, bytes).unwrap();
+    assert!(!plan(&owner, PlanKind::Change).nothing_to_approve);
+}
+
 fn assert_snapshot_differences_have_rows(view: &ConfigPlanView, case: &str) {
     let changeset = &view.plan.changeset;
     let previous = changeset.apply_plan["previous"].as_object().unwrap();

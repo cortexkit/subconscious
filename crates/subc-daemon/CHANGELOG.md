@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.75.7
+## 0.75.8
 
 - When Alfonso can't start on Linux because a package is missing, `ck app open` says so and how to learn which one. It said to open Alfonso once more.
 - When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.
@@ -41,6 +41,10 @@
 - The activity history goes on by itself after an entry couldn't be written, for example because the disk was full for a moment. Before, nothing was recorded any more until the service was restarted, `ck activity` and the apps got an error even for the old entries, and an approval by a click in Alfonso asked for "Verify it's you" each time. The old entries now stay readable while nothing can be written.
 - When the exit of a module couldn't be written completely, `ck module terminals` and Doctor also missed the next exit. Now only the one is missing, and it's counted.
 - While one of these two files can't be written, the service's log names the first lost entry and later says how many there were, instead of one line for each.
+
+## 0.75.7
+
+- With Settings protection on, settings files that hold exactly what was approved no longer count as a change when only their place on the disk is another one. On a Mac this happens after a restart, because macOS can give the same disk another number, and in every editor that saves by writing a new file. `config.plan` answers `nothing_to_approve` then. It made a plan that only Alfonso's review could approve, so Setup stopped although nothing had changed.
 
 ## 0.75.6
 

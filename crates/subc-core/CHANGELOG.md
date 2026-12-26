@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.47
+## 0.25.48
 
 - A settings file that CortexKit doesn't accept no longer keeps the safety level from being set for the other modules, for example the file of a plugin that is older than CortexKit. `ck setup` and `ck safety set` apply the level, name the module that isn't included, its file and the setting, and say what to do. Setup then goes on to Settings protection instead of ending with "Not finished". `ck safety set --json` lists such modules in `safety_level_left_out`. If nothing at all can be changed because of the file, the level still counts as failed, and the file is named, too.
 - `ck config status`, `ck config show`, `ck safety` and `ck config protect on` say the same sentence about a settings file that CortexKit doesn't accept, such as "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc." Before, they showed the module's id with the setting's internal path, and `ck safety` once for each setting of the module.
@@ -49,7 +49,12 @@
 - `ck setup --uninstall` names the folder where downloaded models stay and shows its size if it can read it within two seconds.
 - On Windows, when you press Ctrl-C while `ck` runs a module command, `ck` waits for the command to finish and returns its exit code. The prompt came back before the command finished writing, and scripts saw a crash code instead.
 - `ck` without arguments checks for updates again if the last check has a date in the future, because the computer's clock was ahead then. It said for up to eight days that everything is up to date.
-- Windows: after `ck upgrade --undo`, the older `ck` can update again also if a program of a part still ran while its update ended. The note about that program's old copy, which waits in `installer.retired`, was written in a way that only the newer `ck` can read, and the older one refused each `ck upgrade` and `ck setup`. The undo now deletes such leftovers first, and what is still in use stays with a note that `ck` 0.25.45 and 0.25.46 can read.
+- Windows: after `ck upgrade --undo`, the older `ck` can update again also if a program of a part still ran while its update ended. The note about that program's old copy, which waits in `installer.retired`, was written in a way that only the newer `ck` can read, and the older one refused each `ck upgrade` and `ck setup`. The undo now deletes such leftovers first, and what is still in use stays with a note that `ck` 0.25.45 to 0.25.47 can read.
+
+## 0.25.47
+
+- On a Mac, `ck setup` installs CortexKit again after `ck setup --uninstall` and a restart of the computer. It stopped with "Other changes to CortexKit's settings are waiting, too" and removed everything that it had just installed.
+- When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
 
 ## 0.25.46
 

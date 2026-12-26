@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Calls and answers with much content cost less memory and processor time.
+
 ## 0.12.2
 
 - With `cache_tools_list` off, the adapter no longer keeps the pages of a server's tools list. Before, a server that names new pages on each listing made it use more and more memory.

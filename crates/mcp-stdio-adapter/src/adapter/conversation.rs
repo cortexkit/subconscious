@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -418,8 +419,8 @@ impl Conversation {
                 Some(reply) = replies.recv() => Line::Notice(reply),
                 else => return None,
             };
-            let (id, message) = match line {
-                Line::Notice(message) => (None, message),
+            let (id, json) = match line {
+                Line::Notice(message) => (None, serde_json::to_vec(&message)),
                 Line::Request { id } => {
                     let unsent = self
                         .talk()
@@ -428,10 +429,14 @@ impl Conversation {
                         .and_then(|call| call.unsent.take());
                     // Without one, its caller stopped waiting before it was sent.
                     let Some(payload) = unsent else { continue };
-                    (Some(id), child_request(&payload, id))
+                    let request = ChildRequest {
+                        payload: &payload,
+                        id,
+                    };
+                    (Some(id), serde_json::to_vec(&request))
                 }
             };
-            if write_json_line(&mut stdin, &message).await.is_err() {
+            if write_json_line(&mut stdin, json).await.is_err() {
                 return id;
             }
         }
@@ -498,8 +503,11 @@ impl Drop for RunningCall {
     }
 }
 
-async fn write_json_line(stdin: &mut ChildStdin, value: &Value) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+async fn write_json_line(
+    stdin: &mut ChildStdin,
+    json: serde_json::Result<Vec<u8>>,
+) -> std::io::Result<()> {
+    let mut bytes = json.map_err(std::io::Error::other)?;
     bytes.push(b'\n');
     stdin.write_all(&bytes).await?;
     stdin.flush().await
@@ -533,14 +541,29 @@ async fn read_frame(
     }
 }
 
-fn child_request(payload: &Value, id: u64) -> Value {
-    let mut request = payload.clone();
-    let object = request
-        .as_object_mut()
-        .expect("validated route payload is an object");
-    object.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
-    object.insert("id".to_string(), Value::from(id));
-    request
+/// A call's `payload` as the JSON-RPC request `id` of a child. The payload is
+/// only borrowed: it can be large, and may have to go to another child.
+struct ChildRequest<'a> {
+    payload: &'a Value,
+    id: u64,
+}
+
+impl Serialize for ChildRequest<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let payload = self
+            .payload
+            .as_object()
+            .expect("validated route payload is an object");
+        let mut request = serializer.serialize_map(None)?;
+        request.serialize_entry("jsonrpc", "2.0")?;
+        request.serialize_entry("id", &self.id)?;
+        for (name, value) in payload {
+            if name != "jsonrpc" && name != "id" {
+                request.serialize_entry(name, value)?;
+            }
+        }
+        request.end()
+    }
 }
 
 #[cfg(test)]

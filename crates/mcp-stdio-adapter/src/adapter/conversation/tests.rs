@@ -6,7 +6,7 @@ use std::{
 
 use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 
-use super::{read_frame, OutputEnd};
+use super::{read_frame, ChildRequest, OutputEnd};
 
 /// Output that comes in pieces of at most `piece` bytes. Counts how often the
 /// reader looked for more.
@@ -85,6 +85,28 @@ async fn lines_end_where_they_should_however_the_output_is_cut() {
             );
         }
     }
+}
+
+#[test]
+fn a_request_to_a_child_has_the_adapters_id_and_all_else_of_its_caller() {
+    let payload = serde_json::json!({
+        "jsonrpc": "1.0",
+        "id": "of the caller",
+        "method": "tools/call",
+        "params": {"name": "run", "arguments": {"id": 3, "jsonrpc": null}},
+        "extra": [1, null],
+    });
+    let request = ChildRequest {
+        payload: &payload,
+        id: 7,
+    };
+    let written = serde_json::to_string(&request).unwrap();
+    assert_eq!(written.matches(r#""jsonrpc":"2.0""#).count(), 1);
+    let mut expected = payload.clone();
+    expected["jsonrpc"] = "2.0".into();
+    expected["id"] = 7.into();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(written, expected);
 }
 
 #[cfg(unix)]

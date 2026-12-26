@@ -29,6 +29,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
+**A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
+
 **Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.

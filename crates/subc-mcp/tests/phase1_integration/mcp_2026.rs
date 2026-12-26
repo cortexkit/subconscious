@@ -958,26 +958,32 @@ async fn mcp_2026_a_withdrawn_question_makes_room_for_the_next_one_of_its_task()
     harness.provider.wait_reverse_error(971).await;
     poll_task_until(&harness, &task_id, TaskStatus::Working).await;
 
-    // One that is withdrawn at once never gets to the host.
+    // One that is withdrawn at once may show for a moment.
     harness
         .provider
-        .send_reverse_request(route, 972, question.clone())
+        .send_reverse_request(route, 972, question)
         .await;
     harness.provider.withdraw_reverse_request(route, 972).await;
     harness.provider.wait_reverse_error(972).await;
     harness
         .provider
-        .send_reverse_request(route, 973, question)
+        .send_reverse_request(
+            route,
+            973,
+            form_elicitation_body("next", Some(forward.header.corr)),
+        )
         .await;
-    let asked = loop {
-        let task = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
-        // 972 may have been there for a moment.
-        sleep(Duration::from_millis(50)).await;
-        let again = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
-        if input_keys(&task) == input_keys(&again) {
-            break input_keys(&again);
+    let asked = timeout(READ_TIMEOUT, async {
+        loop {
+            let task = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
+            if format!("{:?}", task.task.payload).contains("approve next") {
+                break input_keys(&task);
+            }
+            sleep(Duration::from_millis(20)).await;
         }
-    };
+    })
+    .await
+    .expect("the host should be asked the next question");
     assert_eq!(asked.len(), 1);
     assert_ne!(asked, withdrawn);
 

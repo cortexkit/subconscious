@@ -86,3 +86,33 @@ async fn lines_end_where_they_should_however_the_output_is_cut() {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_given_up_before_it_was_sent_lets_go_of_its_request() {
+    use std::{process::Stdio, sync::Arc, time::Duration};
+
+    use super::{CallEnd, Conversation, Room};
+
+    let process = tokio::process::Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    // Nobody serves the queues, as while a write to the child is stuck.
+    let (child, _queues) = Conversation::new(
+        process,
+        Arc::new(Room::new(1)),
+        Duration::from_secs(5),
+        1024,
+    );
+    let payload = Arc::new(serde_json::json!({"method": "tools/call"}));
+    for _ in 0..3 {
+        let call = child.begin(&payload).unwrap();
+        assert_eq!(Arc::strong_count(&payload), 2);
+        assert_eq!(call.give_up().await, Err(CallEnd::GivenUp { sent: false }));
+        assert_eq!(Arc::strong_count(&payload), 1);
+    }
+}

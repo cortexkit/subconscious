@@ -80,13 +80,21 @@ struct Talk {
 }
 
 struct Running {
-    /// Set before the first byte is written.
-    sent: bool,
+    /// The request until its first byte is about to be written. It waits here
+    /// and not in the queue, so a call that is given up lets go of it even
+    /// while the child reads nothing.
+    unsent: Option<Arc<Value>>,
     end: oneshot::Sender<Result<Value, CallEnd>>,
 }
 
+impl Running {
+    fn sent(&self) -> bool {
+        self.unsent.is_none()
+    }
+}
+
 enum Line {
-    Request { id: u64, payload: Arc<Value> },
+    Request { id: u64 },
     Notice(Value),
 }
 
@@ -153,13 +161,10 @@ impl Conversation {
             return None;
         }
         let id = talk.take_id();
-        let request = Line::Request {
-            id,
-            payload: Arc::clone(payload),
-        };
-        self.lines.send(request).ok()?;
+        self.lines.send(Line::Request { id }).ok()?;
         let (end, ended) = oneshot::channel();
-        talk.running.insert(id, Running { sent: false, end });
+        let unsent = Some(Arc::clone(payload));
+        talk.running.insert(id, Running { unsent, end });
         Some(RunningCall {
             child: Arc::clone(self),
             id,
@@ -173,7 +178,7 @@ impl Conversation {
         let mut talk = self.talk();
         let call = talk.running.remove(&id)?;
         // A child must not be asked to cancel `initialize`.
-        if call.sent && talk.initialized_at.is_some() && !talk.gone {
+        if call.sent() && talk.initialized_at.is_some() && !talk.gone {
             let _ = self.lines.send(Line::Notice(json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
@@ -188,7 +193,7 @@ impl Conversation {
             }
         }
         self.after_a_call(&mut talk);
-        Some(call.sent)
+        Some(call.sent())
     }
 
     /// Hands an answer to the call that waits for it.
@@ -203,7 +208,7 @@ impl Conversation {
     /// Whether an answer with this id can be one. A child may still answer a
     /// call that was given up, and could name an id it was never sent.
     fn waits_for(&self, id: u64) -> bool {
-        self.talk().running.get(&id).is_some_and(|call| call.sent)
+        self.talk().running.get(&id).is_some_and(Running::sent)
     }
 
     /// The child is gone: ends every call that still runs on it.
@@ -211,7 +216,7 @@ impl Conversation {
         let mut talk = self.talk();
         talk.gone = true;
         for (_, call) in std::mem::take(&mut talk.running) {
-            let end = if call.sent { end } else { CallEnd::NotSent };
+            let end = if call.sent() { end } else { CallEnd::NotSent };
             let _ = call.end.send(Err(end));
         }
         self.after_a_call(&mut talk);
@@ -268,7 +273,7 @@ impl Conversation {
         talk.retired = true;
         let (sent, unsent): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut talk.running)
             .into_iter()
-            .partition(|(_, call)| call.sent);
+            .partition(|(_, call)| call.sent());
         talk.running = sent;
         for (_, call) in unsent {
             let _ = call.end.send(Err(CallEnd::NotSent));
@@ -415,12 +420,14 @@ impl Conversation {
             };
             let (id, message) = match line {
                 Line::Notice(message) => (None, message),
-                Line::Request { id, payload } => {
-                    match self.talk().running.get_mut(&id) {
-                        Some(call) => call.sent = true,
-                        // Its caller stopped waiting before it was sent.
-                        None => continue,
-                    }
+                Line::Request { id } => {
+                    let unsent = self
+                        .talk()
+                        .running
+                        .get_mut(&id)
+                        .and_then(|call| call.unsent.take());
+                    // Without one, its caller stopped waiting before it was sent.
+                    let Some(payload) = unsent else { continue };
                     (Some(id), child_request(&payload, id))
                 }
             };

@@ -4,6 +4,7 @@
 
 - With `cache_tools_list` off, the adapter no longer keeps the pages of a server's tools list. Before, a server that names new pages on each listing made it use more and more memory.
 - Large answers of a local server cost less processor time, and small answers behind them come sooner.
+- A call that is cancelled before the server got it frees its memory at once. Before, its request stayed in memory as long as the server read nothing.
 
 ## 0.12.1
 

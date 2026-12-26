@@ -31,6 +31,7 @@ mod root_io;
 pub mod runtime;
 mod safety_asked;
 mod safety_texts;
+mod setting_list;
 pub(crate) mod settings_fingerprint;
 mod snapshot;
 pub mod standard;

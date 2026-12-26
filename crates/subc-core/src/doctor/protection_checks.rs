@@ -19,13 +19,14 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
             WAITING,
             Severity::Warning,
             format!(
-                "{} for your approval. Approve or undo {} in Alfonso: Settings, Settings protection.",
+                "{} for your approval. Approve {} in Alfonso (Settings, Settings protection) or with ck config apply. If this computer can't ask you about the whole change, {}.",
                 if waiting == 1 {
                     "1 change to CortexKit's settings waits".to_owned()
                 } else {
                     format!("{waiting} changes to CortexKit's settings wait")
                 },
                 if waiting == 1 { "it" } else { "them" },
+                subc_control::config::WITHOUT_A_QUESTION_HERE,
             ),
             None,
             Vec::new(),
@@ -112,7 +113,7 @@ mod tests {
     fn doctor_counts_the_changes_that_wait() {
         assert_eq!(
             summary(Standing::On { waiting: 1 }),
-            "1 change to CortexKit's settings waits for your approval. Approve or undo it in Alfonso: Settings, Settings protection."
+            "1 change to CortexKit's settings waits for your approval. Approve it in Alfonso (Settings, Settings protection) or with ck config apply. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert."
         );
         assert!(summary(Standing::On { waiting: 3 }).starts_with("3 changes"));
     }

@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use serde_json::Value;
 use subc_config::{FieldChange, RecordedValue};
-use subc_control::config::ConfigPlanView;
+use subc_control::config::{ConfigPlanView, WITHOUT_A_QUESTION_HERE};
 
 use super::{left_out_text, status::name, terminal_safe_string};
 
@@ -85,7 +85,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     let digest = view.digest.as_str();
     let _ = write!(
         text,
-        "\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n"
+        "\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}.\nEvery detail: ck config plan --json\n"
     );
     Some(text)
 }
@@ -136,7 +136,7 @@ mod tests {
         let file = file.display();
         assert_eq!(
             text(&reply).unwrap(),
-            format!("Your approval would change this:\n  a, {file}\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nEvery detail: ck config plan --json\n")
+            format!("Your approval would change this:\n  a, {file}\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert.\nEvery detail: ck config plan --json\n")
         );
     }
 

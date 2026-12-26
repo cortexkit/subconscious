@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use serde_json::Value;
-use subc_control::config::ConfigStatus;
+use subc_control::config::{ConfigStatus, WITHOUT_A_QUESTION_HERE};
 use subc_daemon::{config_gate::settings_file_problem, cortexkit_modules::display_name};
 
 use super::{super::safety_cli::plain_text, terminal_safe_string};
@@ -92,13 +92,13 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
     if settings {
         line(
             text,
-            "Changed settings files. Look at them in Alfonso: Settings, Settings protection.",
+            &format!("Changed settings files. Look at the change in Alfonso (Settings, Settings protection) or with ck config plan, and approve it there or with ck config apply <digest>. If this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}."),
         );
     }
     if !projects.is_empty() {
         line(
             text,
-            "Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>:",
+            &format!("Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}."),
         );
         for file in projects {
             line(text, &format!("  {}: {}", name(&file.module_id), file.path));
@@ -221,7 +221,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             shown,
-            "Settings protection is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings protection is on, and the program file isn't the approved one.\n  Changed settings files. Look at them in Alfonso: Settings, Settings protection.\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings protection is on, and the program file isn't the approved one.\n  Changed settings files. Look at the change in Alfonso (Settings, Settings protection) or with ck config plan, and approve it there or with ck config apply <digest>. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert.\n\nEvery detail: ck config status --json\n"
         );
     }
 
@@ -235,7 +235,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             shown,
-            "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>:\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert.\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
         );
     }
 

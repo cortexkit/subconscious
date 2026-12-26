@@ -1393,7 +1393,15 @@ review unless the entire change fits the Verify it's you prompt. A small plan mu
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use Verify it's you alone. Rollback, declaration changes and program changes are
+use Verify it's you alone. On Linux, the question can also hold up to ten changes of one module's
+settings file or of `subc.jsonc`, one on each line with the setting's path, the old
+and the new value, if the whole text stays under 1,500 characters. Each line follows
+the rules for a single change. In `subc.jsonc` only `port`, `drain_timeout_ms`,
+`route_bind_relay_timeout_ms`, `activity` and `log` count, and in a module's entry
+`enabled`, `health`, `log`, `restart` and its timeouts; every other change there needs
+the review. The list is never shortened: if one change can't be shown, nothing is
+asked, and the message of the refusal says what helps. On macOS and Windows, one
+question holds one change. Rollback, declaration changes and program changes are
 never small. An unstamp and a plan with `module_set` have questions of their own. So
 has a plan that changes only `proxy` in `daemon.jsonc`, address and exceptions
 together: "Use the proxy http://proxy.example:8080 for CortexKit's connections (not
@@ -2904,7 +2912,9 @@ Except for `approve_review` (below), presence refusals include daemon-origin err
 `operator_declined` with `detail.reason: "person"`, `"not_authenticated"` after a
 wrong password on Linux, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
-the same caller. `operator_presence_unavailable` carries an open
+the same caller. Only `person` counts as a decline. Every operation that asks
+the person shares this count, and each of its `backoff` refusals has
+`detail.retry_after_ms`. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
 `provider_stuck`, `unsupported_platform`,
 [`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown

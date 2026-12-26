@@ -485,7 +485,7 @@ impl crate::operator_confirm::OperatorProvider for Declines {
 
 /// A released Alfonso that the service opened applies stricter settings without
 /// a question, as on macOS and Windows. For anybody else, a test build included,
-/// this change needs a review on a paired phone, which this computer has not.
+/// a person has to confirm the question that names every changed setting.
 #[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
 #[tokio::test]
 async fn config_apply_takes_a_tightening_only_from_a_released_alfonso_on_linux() {
@@ -551,10 +551,10 @@ async fn config_apply_takes_a_tightening_only_from_a_released_alfonso_on_linux()
             .await
             .unwrap();
         let reply: Value = serde_json::from_slice(&replies[0].body).unwrap();
-        let refused = (!trusted).then(|| json!("approval_surface_unavailable"));
+        let refused = (!trusted).then(|| json!("approval_declined"));
         assert_eq!(reply.get("code"), refused.as_ref(), "{case}: {reply}");
         let asked = provider.0.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(asked, 0, "{case}: {reply}");
+        assert_eq!(asked, usize::from(!trusted), "{case}: {reply}");
     }
 }
 

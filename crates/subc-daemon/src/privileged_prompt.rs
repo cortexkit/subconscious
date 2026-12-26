@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 use subc_protocol::operator_review::{OperatorReview, OperatorReviewEntry, OperatorReviewSection};
 
 const SUMMARY_LIMIT: usize = 200;
+/// The most that a question with a list of changes may hold. A terminal still
+/// shows that at once.
+const LIST_LIMIT: usize = 1500;
 const TARGET_LIMIT: usize = 64;
 const UNIDENTIFIED_PROGRAM: &str = "a program that CortexKit can't identify";
 
@@ -409,6 +412,41 @@ pub(crate) fn gate_question(
         plain_request(plain.unwrap_or(description), caller, home_folders())?
     };
     Some(Question { shown, record })
+}
+
+/// A question about several changes, one on each line under `title`, or `None` if
+/// it isn't shorter than [`LIST_LIMIT`]. The caller has checked every line with
+/// [`gate_prompt_text`]. As in [`gate_question`], `details` never decides whether
+/// it fits.
+pub(crate) fn gate_list_question(
+    title: &str,
+    lines: &[String],
+    caller: &CallerIdentity,
+    details: bool,
+) -> Option<Question> {
+    let text = |details: bool, line_break: &str| {
+        let requester = match caller.pid().zip(caller.executable()) {
+            Some((pid, path)) if details => {
+                let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
+                format!("process {pid} ({path})")
+            }
+            Some((_, path)) => shown_path(path, home_folders(), SUMMARY_LIMIT),
+            None if details => "an unidentified local process".into(),
+            None => UNIDENTIFIED_PROGRAM.into(),
+        };
+        format!(
+            "{title}{line_break}{}{line_break}Requested by: {requester}",
+            lines.join(line_break)
+        )
+    };
+    let fits = [true, false]
+        .iter()
+        .all(|details| text(*details, "\n").chars().count() < LIST_LIMIT);
+    fits.then(|| Question {
+        shown: text(details, "\n"),
+        // The audit writes one line for each question.
+        record: text(true, " | "),
+    })
 }
 
 /// Gate descriptions must survive the legacy sanitizer and target limit intact.

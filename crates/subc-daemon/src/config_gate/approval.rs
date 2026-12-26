@@ -1,11 +1,11 @@
 use crate::caller_identity::CallerIdentity;
-use crate::privileged_prompt::{gate_prompt_text, gate_question, Question};
-use subc_config::{Digest, RecordedValue};
+use crate::privileged_prompt::{gate_question, Question};
+use subc_config::Digest;
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
 use super::{
-    daemon_settings, proxy_change, proxy_change::ProxyChange, runtime::module_set, ConfigGate,
-    GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result,
+    daemon_settings, proxy_change, proxy_change::ProxyChange, runtime::module_set, setting_list,
+    ConfigGate, GateError, GateSnapshot, InputKey, PendingPlan, PlanKind, Result,
 };
 
 /// The question before Settings protection goes off.
@@ -226,6 +226,19 @@ fn unavailable() -> GateError {
         "required trusted review surface is unavailable",
     )
 }
+/// For changed settings that the question of this computer can't hold.
+fn needs_a_review(plan: &PendingPlan) -> GateError {
+    // Only settings files can be put back, not the file with the programs.
+    let ways = if plan.changed.contains(&InputKey::Daemon) {
+        "approve it in Alfonso or on a paired phone, change fewer settings at a time, or change subc.jsonc back"
+    } else {
+        subc_control::config::WITHOUT_A_QUESTION_HERE
+    };
+    GateError::new(
+        "approval_surface_unavailable",
+        format!("This computer can't ask you about this change. You can {ways}."),
+    )
+}
 fn declined() -> GateError {
     GateError::new("approval_declined", "approval was declined or unanswered")
 }
@@ -357,6 +370,16 @@ impl PendingPlan {
         }
     }
 
+    /// Whether a question without the review can be about this plan at all.
+    pub(super) fn only_settings(&self) -> bool {
+        let changes = &self.view.plan.changeset;
+        self.kind == PlanKind::Change
+            && !self.desktop_only()
+            && changes.affected_projects.is_empty()
+            && changes.apply_plan["review"].is_null()
+            && changes.apply_plan["replaces_invalid_layer"].is_null()
+    }
+
     fn small_question(
         &self,
         proxy: Option<&ProxyChange>,
@@ -366,15 +389,13 @@ impl PendingPlan {
         if self.kind == PlanKind::Unstamp {
             return gate_question(TURN_OFF, None, &[], caller, details);
         }
+        if !self.only_settings() {
+            return None;
+        }
         let changes = &self.view.plan.changeset;
-        if self.kind != PlanKind::Change
-            || self.desktop_only()
-            || proxy.is_none() && changes.fields.len() != 1
+        if proxy.is_none() && changes.fields.len() != 1
             || !changes.policy_changes.is_empty()
             || !changes.launch_manifests.is_empty()
-            || !changes.affected_projects.is_empty()
-            || !changes.apply_plan["review"].is_null()
-            || !changes.apply_plan["replaces_invalid_layer"].is_null()
             || self.changed.len() != 1
             || self
                 .changed
@@ -400,31 +421,11 @@ impl PendingPlan {
         if field.project_id.is_some() || !field.reasons.is_empty() {
             return None;
         }
-        let scalar = |value: &RecordedValue| match value {
-            RecordedValue::Value { value }
-                if value.is_boolean() || value.is_number() || value.is_string() =>
-            {
-                // Inspect the original string too: JSON escaping would otherwise
-                // hide a sanitizer substitution behind printable backslashes.
-                if let Some(text) = value.as_str() {
-                    gate_prompt_text(text, &[], &CallerIdentity::default())?;
-                }
-                serde_json::to_string(value).ok()
-            }
-            _ => None,
-        };
-        let old = scalar(&field.old)?;
-        let new = scalar(&field.new)?;
-        let effect = serde_json::to_value(field.apply).ok()?;
-        let old_source = serde_json::to_value(field.old_source).ok()?;
-        let new_source = serde_json::to_value(field.new_source).ok()?;
         let description = format!(
-            "Set {} {} from {old} ({}) to {new} ({}); {}",
+            "Set {} {} {}",
             field.module_id,
             field.path,
-            old_source.as_str()?,
-            new_source.as_str()?,
-            effect.as_str()?
+            setting_list::field_change(field)?
         );
         // The values are what the person decides about, so they are shown even
         // if one is a checksum.
@@ -657,7 +658,18 @@ impl ConfigGate {
         } else if plan.desktop_only() {
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
-            .then(|| plan.small_question(proxy.as_ref(), &facts.caller, details))
+            .then(|| {
+                plan.small_question(proxy.as_ref(), &facts.caller, details)
+                    .or_else(|| {
+                        // Where nobody can be asked, the phone still can be.
+                        (setting_list::SHOWS_A_LIST
+                            && facts.os_prompt_available
+                            && plan.only_settings()
+                            && !plan.recovery)
+                            .then(|| plan.list_question(&facts.caller, details))
+                            .flatten()
+                    })
+            })
             .flatten()
         {
             if !facts.os_prompt_available {
@@ -677,7 +689,13 @@ impl ConfigGate {
                 .as_ref()
                 // Turning protection off is a decision at this computer.
                 .filter(|phone| !plan.recovery && plan.kind != PlanKind::Unstamp && phone.trusted())
-                .ok_or_else(unavailable)?;
+                .ok_or_else(|| {
+                    if plan.kind == PlanKind::Change && !plan.recovery {
+                        needs_a_review(plan)
+                    } else {
+                        unavailable()
+                    }
+                })?;
             let mut request = Box::new(super::plan_texts::consent_request(&plan.view)?);
             // A program that applies its own plan waits for the answer, so only
             // the service's own cards have no end.

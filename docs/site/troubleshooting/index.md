@@ -127,7 +127,7 @@ ck setup
 
 If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove the computer's old entry with `ck account devices list` and `ck account devices remove`.
 
-**Setup stops at the Credential Vault.** If a login in your vault needs signing in again, `ck setup` can stop after the recovery key with "The Credential Vault did not report healthy". Run `ck setup` once more, and it goes on. For the same reason, `ck doctor` may advise you to undo an update because the Credential Vault was unhealthy. If another line says that a login needs signing in again, don't undo the update: sign in again.
+**`ck doctor` advises undoing a good update.** If a login in your vault needs signing in again, `ck doctor` may say that the Credential Vault was unhealthy after an update, and advise you to undo it. If another line says that a login needs signing in again, don't undo the update: sign in again.
 
 **A chat from OpenCode whose folder has moved.** If the folder of a chat was renamed or moved since, put it back under its old name before you bring in the chat, or leave that chat out for now. In another folder it can't start yet, and the import says "Couldn't start it."
 
@@ -144,6 +144,10 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Another place for your data or settings folder.** If only your shell sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, `ck` and the CortexKit service look in different folders, and setup doesn't finish. On Linux, set the variable for your whole session, for example in a file in `~/.config/environment.d/`, and log in again before you install. On macOS, install and use `ck` without these variables.
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+
+**Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
+
+**Fonsos that type into your apps on Windows.** On a slow or very busy computer, text that a Fonso types into an app can come out wrong. The Fonso notices and says so. Check the text before you use it. And while Task Manager is open, a Fonso can read and press in other apps, but not type into them. Close Task Manager first.
 
 **The first minutes after sleep.** With more than one computer, messages between them can take up to six minutes to arrive after one of them wakes from sleep. The next version needs only a few seconds.
 

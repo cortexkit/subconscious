@@ -88,29 +88,25 @@ mod tests {
         let root = cortexkit_test_support::ScratchDir::new("download-watch");
         let file = root.join("part.zip");
         let mut seen = Vec::new();
-        let short = Duration::from_millis(1);
-        thread::scope(|scope| {
-            let download = scope.spawn(|| {
-                let wait = || thread::sleep(Duration::from_millis(400));
-                fs::write(&file, "half").unwrap();
-                wait();
-                // The next try begins anew.
-                fs::write(&file, "").unwrap();
-                wait();
-                fs::write(&file, "the whole file").unwrap();
-                thread::sleep(Duration::from_millis(100));
-            });
-            let noticed = Duration::from_millis(200);
-            follow_for(
-                &file,
-                noticed,
-                short,
-                || download.is_finished(),
-                &mut |it| {
-                    seen.push(it);
-                },
-            );
-        });
+        let done = std::cell::Cell::new(false);
+        fs::write(&file, "half").unwrap();
+        // Each step waits for what was seen, not for a time that a busy computer misses.
+        follow_for(
+            &file,
+            Duration::from_millis(50),
+            Duration::from_millis(1),
+            || done.get(),
+            &mut |it| {
+                seen.push(it);
+                match seen.len() {
+                    // The next try begins anew.
+                    2 => fs::write(&file, "").unwrap(),
+                    4 => fs::write(&file, "the whole file").unwrap(),
+                    5 => done.set(true),
+                    _ => {}
+                }
+            },
+        );
         assert_eq!(
             seen,
             [

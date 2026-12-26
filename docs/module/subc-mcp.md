@@ -80,7 +80,7 @@ Delete its entry from the file. To only switch it off, add `"disabled": true`. N
 ## Features
 
 - When a module restarts, a call that hasn't reached it waits for up to 90 seconds and then goes through.
-- When CortexKit itself restarts, for example during an update, your apps stay connected. A call that wasn't sent waits for up to a minute. If CortexKit still doesn't answer then, the agent is told so. A call that was already running may have done its work, so it isn't repeated, and the agent is told to check. The next message to CortexKit tries again.
+- When CortexKit itself restarts, for example during an update, your apps stay connected. A call that wasn't sent waits for up to a minute. If CortexKit still doesn't answer then, the agent is told so. A call that was already running may have done its work, so it isn't repeated, and the agent is told to check. The next message to CortexKit tries again. The helper that the app starts does this. So an app that was open during the update that brought it has to reconnect once by itself; from then on that isn't needed.
 - Tasks that a tool runs for an app, and questions that a tool asks you, end with such a restart if the gateway restarts too.
 - A result may have at most 65,536 bytes of text. A longer one is dropped, and the agent is told to ask for less.
 - If an app has trouble with a long list of tools, the gateway can offer a search instead; see `/surface_mode`.

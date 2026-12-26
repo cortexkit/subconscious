@@ -2,9 +2,9 @@
 
 ## 0.2.60
 
-- An app stays connected when CortexKit or its gateway restarts. Before, the app lost all of CortexKit's tools until you connected it again. Now the program that the app starts opens a new connection by itself, and the app reads its tools again. A call that was running gets an error that says that CortexKit restarted and that the call may have run; it isn't repeated. Questions and tasks that were open end.
+- An app stays connected when CortexKit or its gateway restarts. Before, the app lost all of CortexKit's tools until you connected it again. Now the program that the app starts opens a new connection by itself, and the app reads its tools again. A call that was running gets an error that says that CortexKit restarted and that the call may have run; it isn't repeated. Questions and tasks that were open end. The helper that the app starts does this, so an app that is open while this version is installed still has to reconnect once by itself; after that it no longer has to.
 - A tool call that hasn't been sent waits up to a minute while CortexKit restarts, and then says that CortexKit doesn't answer, and what to do. Before, it gave up after 10 seconds and told the agent to stop using CortexKit's tools until somebody starts it.
-- Right after a restart, a call to a tool whose module is still starting waits for it, too. It no longer fails as an unknown tool.
+- Right after a restart, a call to a tool whose module is still starting waits for it, too, within the same minute. It no longer fails as an unknown tool.
 - An app that starts while CortexKit restarts is told to try again once later. It is told to stop only if the gateway hasn't run on this computer since it started.
 - On Windows, the gateway protects its threads from other programs of the same account, as the CortexKit service does.
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.

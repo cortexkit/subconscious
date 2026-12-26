@@ -182,6 +182,7 @@ What a module must do:
 | Setting | Rust (`subc-client-rs`) | TypeScript (`@cortexkit/subc-client`) |
 |---|---|---|
 | Route-open retry deadline | 90 s, `DEFAULT_ROUTE_RETRY_DEADLINE`, consumer.rs:52 | 90 s, `ROUTE_OPEN_RETRY_DEADLINE_MS`, client.ts:86 |
+| Time without a connection to the service, for a call that wasn't sent | 60 s, `SERVICE_WAIT`, consumer/service_wait.rs | 60 s, `MANAGED_RECONNECT_WAIT_MS`, client.ts |
 | Opens in flight per connection | 8, `MAX_ROUTE_OPENS_IN_FLIGHT`, consumer.rs:59 | 8, `MAX_ROUTE_OPENS_IN_FLIGHT`, client.ts:93 |
 | Default call timeout | 30 s, `DEFAULT_CALL_TIMEOUT`, consumer.rs:44 | 30 s, `DEFAULT_REQUEST_TIMEOUT_MS`, client.ts:51, for the response wait only |
 
@@ -193,11 +194,21 @@ deadline when it comes first (rule 0.1). Rust takes `(now + route_retry_deadline
 30 s default call timeout caps the retries, and a caller that wants to ride out a restart raises
 both. TypeScript takes the minimum of the retry deadline and `timeoutMs` when the call sets one
 (client.ts:1339-1343). A call without `timeoutMs` has no overall deadline: it may retry the open
-for the full 90 s, and the 30 s default then bounds only the wait for the response. That is
+for the full 90 s (60 s if there is no connection), and the 30 s default then bounds only the wait for the response. That is
 consistent with rule 0.1, since the caller set no deadline, but it differs from Rust. A TypeScript
 caller that needs a bound sets `timeoutMs`. Retry delays are jittered so routes
 refused together do not retry in step. The in-flight limit matches the daemon's per-connection
 limit, so the SDK queues opens locally instead of having the daemon refuse them.
+
+A caller that chooses its own reconnect backoff gets that instead of the 60 s.
+
+The MCP gateway gives a tool call 60 s in total until it is sent (`SERVICE_WAIT`,
+`crates/subc-mcp/src/restart_wait.rs`), counted from when the call reaches the gateway. Waiting
+for the connection, for a tool whose module isn't listed yet, and for further attempts all take
+from it. Only a refusal by the provider over a live connection starts another wait, of 90 s
+(`DEFAULT_OUTAGE_WAIT`, main.rs). The helper that an AI app starts has 60 s of its own
+(`crates/subc-mcp/src/app_pipe.rs`): a call that waited there for the gateway gets the gateway's
+60 s on top.
 
 
 ## 2. Where timeouts must nest

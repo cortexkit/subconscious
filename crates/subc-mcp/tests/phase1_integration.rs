@@ -2468,6 +2468,11 @@ async fn mcp_tools_call_cancel_sends_route_cancel() {
         .await
         .unwrap();
     let request_id = handle.id.clone();
+    // A call that is cancelled before it is sent never reaches the module.
+    wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
+        event["kind"] == "request_received"
+    })
+    .await;
     peer.notify_cancelled(CancelledNotificationParam::new(
         Some(request_id),
         Some("test cancellation".to_owned()),
@@ -2489,15 +2494,10 @@ async fn mcp_tools_call_cancel_sends_route_cancel() {
         ),
     }
 
-    let cancel = wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
-        event.get("kind") == Some(&Value::String("cancel".to_owned()))
-            && event.get("claimed") == Some(&Value::Bool(true))
+    wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
+        event["kind"] == "cancel" && event["claimed"] == true
     })
     .await;
-    assert_eq!(
-        cancel.get("kind"),
-        Some(&Value::String("cancel".to_owned()))
-    );
 
     harness.shutdown().await;
 }

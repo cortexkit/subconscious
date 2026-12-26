@@ -39,7 +39,7 @@ use provider_routes::{
     RouteOpening, PROVIDER_OPEN_WAIT,
 };
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
-use restart_wait::{unsent_attempt, RelayNotSent, NO_ANSWER_MESSAGE};
+use restart_wait::{unsent_attempt, CallContext, RelayNotSent, NO_ANSWER_MESSAGE};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -4073,7 +4073,7 @@ impl ServerHandler for SubcMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        self.prepare_call(&context).await?;
+        let context = self.begin_call(context).await?;
         let tool_name = request.name.to_string();
         let outcome = if self.relay_session.is_inline_host() && request.request_state.is_some() {
             self.resume_held_call(request, &context).await
@@ -4451,7 +4451,7 @@ impl SubcMcpServer {
     async fn call_search_mode_tool(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         match request.name.as_ref() {
             TOOLS_SEARCH_NAME => self
@@ -4475,11 +4475,11 @@ impl SubcMcpServer {
     async fn handle_tools_invoke(
         &self,
         arguments: Option<JsonObject>,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let args: ToolsInvokeArgs = parse_tool_arguments(TOOLS_INVOKE_NAME, arguments)?;
         let lookup = BindingLookup::Private(args.name.clone());
-        let Some(binding) = self.find_binding(&lookup, &context).await else {
+        let Some(binding) = self.find_binding(&lookup, &context).await? else {
             return Err(unknown_tool_error(&args.name));
         };
         self.dispatch_bound_tool(lookup, binding, args.arguments, context)
@@ -4489,10 +4489,10 @@ impl SubcMcpServer {
     async fn call_tool_over_route(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let lookup = BindingLookup::Direct(request.name.to_string());
-        let Some(binding) = self.find_binding(&lookup, &context).await else {
+        let Some(binding) = self.find_binding(&lookup, &context).await? else {
             return Err(unknown_tool_error(&request.name));
         };
         self.dispatch_bound_tool(
@@ -4509,7 +4509,7 @@ impl SubcMcpServer {
         lookup: BindingLookup,
         binding: ToolBinding,
         arguments: JsonObject,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         match binding {
             ToolBinding::AckOnly { acks } => {
@@ -4537,7 +4537,7 @@ impl SubcMcpServer {
         lookup: BindingLookup,
         binding: ForwardBinding,
         mut arguments: JsonObject,
-        context: RequestContext<RoleServer>,
+        mut context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         if mutation_replay_protected_tool(&binding.bare_tool_name) {
             arguments.insert(
@@ -4568,10 +4568,11 @@ impl SubcMcpServer {
                 ))
             }
         };
-        let deadline = time::Instant::now() + self.outage_wait.budget;
+        context.until = time::Instant::now() + self.outage_wait.budget;
         let mut delay = self.outage_wait.initial_delay;
         loop {
-            let Some(pause) = outage_pause(&refusal, time::Instant::now(), deadline, delay) else {
+            let Some(pause) = outage_pause(&refusal, time::Instant::now(), context.until, delay)
+            else {
                 tracing::info!(
                     "tool call to '{module_id}' not sent: the module is unavailable ({})",
                     refusal.code
@@ -4712,14 +4713,10 @@ impl SubcMcpServer {
         &self,
         binding: &ForwardBinding,
         arguments: JsonObject,
-        context: &RequestContext<RoleServer>,
+        context: &CallContext,
         retrying: bool,
     ) -> std::result::Result<std::result::Result<CallAttempt, RelayNotSent>, ErrorData> {
-        let route_use = match self
-            .conversation
-            .use_route_for_call(binding, claude_code_tool_use_id(&context.meta))
-            .await
-        {
+        let route_use = match self.route_for_attempt(binding, context, retrying).await? {
             Ok(route_use) => route_use,
             Err(ConversationRouteRefusal::RouteOpenRefused(refusal)) => {
                 return Ok(Ok(CallAttempt::NothingSent(refusal)))
@@ -4753,7 +4750,7 @@ impl SubcMcpServer {
         // Keep the proof policy of the connection that carried this attempt,
         // even if the relay reconnects while the call is held or becomes a task.
         let daemon_origin_trusted = connection.link.origin_trusted;
-        let frames = match self.subc.request_route_frames(route, frame).await {
+        let frames = match context.send(&self.subc, route, frame, retrying).await {
             Ok(frames) => frames,
             Err(error)
                 if retrying && matches!(error.downcast_ref(), Some(RelayNotSent::RouteClosed)) =>

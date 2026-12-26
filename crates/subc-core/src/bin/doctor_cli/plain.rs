@@ -490,6 +490,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(finding.summary.trim_end_matches('.')),
         (Layer::Service, "service.not_loaded") => start("The stack's background service isn't installed in the service manager", "ck stack start"),
         (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
+        (Layer::Service, "service.unknown") if text("hint").is_some() => P::say("Couldn't tell whether the stack's background service is running").hint(text("hint")),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
         (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
         (Layer::Service, "service.operator_prompt" | "service.program_protection") => {

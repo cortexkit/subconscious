@@ -145,7 +145,8 @@ pub(in crate::setup) fn place(
         )?;
         let mut runner = crate::setup::runtime::SystemCommandRunner;
         let lifecycle = if manages_runtime {
-            crate::setup::protected::Decision::read(root, platform, &paths, &mut runner).lifecycle()
+            crate::setup::protected::Decision::read(root, platform, &paths, &mut runner)?
+                .lifecycle()
         } else {
             Default::default()
         };

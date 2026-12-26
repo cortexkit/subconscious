@@ -15,6 +15,7 @@ use subc_transport::{
 };
 
 mod lifecycle;
+pub(crate) mod user_manager;
 mod windows_task;
 pub(crate) use lifecycle::wait_for_service_ready;
 pub(super) use lifecycle::{connected_daemon, pause_after_look};
@@ -288,6 +289,9 @@ fn system_command(program: &str) -> Command {
     // otherwise come in the language of the account.
     if matches!(program, "systemctl" | "loginctl" | "launchctl") {
         command.env("LC_ALL", "C");
+    }
+    if matches!(program, "systemctl" | "loginctl") {
+        user_manager::find_for(&mut command);
     }
     command
 }

@@ -1003,6 +1003,21 @@ fn assert_no_undo_launch(trace: &Path) {
     );
 }
 
+/// Without an answer from the service manager, nobody knows whether the service
+/// runs, also when a marker says that the person stopped it once.
+#[cfg(unix)]
+fn assert_not_asked(output: &std::process::Output) {
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "This computer didn't say whether CortexKit is running, so nothing was changed."
+        ) && said.contains("try again"),
+        "{said}"
+    );
+    assert!(!said.contains("Done."), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn protected_cli_upgrade_installs_with_unavailable_authorization_daemon() {
@@ -1042,9 +1057,16 @@ fn protected_cli_upgrade_installs_with_unavailable_authorization_daemon() {
                 .env_remove("CK_TEST_UPGRADE_INITIAL_RUNNING")
                 .output()
                 .unwrap();
-        assert_exit(&upgraded, 0);
-        assert!(text(&upgraded.stdout).contains("The new version runs at the next ck stack start."));
-        assert_ne!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        if manager == "failed" {
+            assert_not_asked(&upgraded);
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        } else {
+            assert_exit(&upgraded, 0);
+            assert!(
+                text(&upgraded.stdout).contains("The new version runs at the next ck stack start.")
+            );
+            assert_ne!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        }
         assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
         assert_no_undo_launch(&trace);
     }
@@ -1067,7 +1089,8 @@ fn protected_upgrade_undo_restores_files_without_waking_the_stack() {
             &upgrade_backup::run(&fixture, &index, &["--backup"], 2 << 30),
             0,
         );
-        assert_ne!(before, fs::read(root.join("bin/ck-auth")).unwrap());
+        let updated = fs::read(root.join("bin/ck-auth")).unwrap();
+        assert_ne!(before, updated);
         let marker = root.join("stack-stopped");
         fs::write(&marker, "person's marker").unwrap();
         fs::remove_file(&fixture.connection_file).unwrap();
@@ -1082,9 +1105,16 @@ fn protected_upgrade_undo_restores_files_without_waking_the_stack() {
                 .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK")
                 .output()
                 .unwrap();
-        assert_exit(&undone, 0);
-        assert!(text(&undone.stdout).contains("The new version runs at the next ck stack start."));
-        assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        if manager == "failed" {
+            assert_not_asked(&undone);
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), updated);
+        } else {
+            assert_exit(&undone, 0);
+            assert!(
+                text(&undone.stdout).contains("The new version runs at the next ck stack start.")
+            );
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        }
         assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
         assert_no_undo_launch(&trace);
     }
@@ -1352,10 +1382,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     "CK_TEST_PROTECTED_LOGIN",
                     if native { "on" } else { "unknown" },
                 )
-                .env(
-                    "CK_TEST_PROTECTED_MANAGER",
-                    if native { "known" } else { "failed" },
-                )
+                .env("CK_TEST_PROTECTED_MANAGER", "known")
                 .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK");
             (marker, trace)
         });

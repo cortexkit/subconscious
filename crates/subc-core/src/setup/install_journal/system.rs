@@ -317,11 +317,11 @@ pub(in crate::setup) fn recover_with_module_control(
             let root = manifest
                 .parent()
                 .ok_or("installer manifest has no parent")?;
-            decision
-                .unwrap_or_else(|| {
-                    crate::setup::protected::Decision::read(root, platform, paths, runner)
-                })
-                .lifecycle()
+            match decision {
+                Some(decision) => decision,
+                None => crate::setup::protected::Decision::read(root, platform, paths, runner)?,
+            }
+            .lifecycle()
         } else {
             Lifecycle::Normal
         };

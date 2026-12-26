@@ -237,6 +237,8 @@ impl StackStatus {
         // Nobody stopped the service, so starting it again would only fail again.
         let summary = match &self.port_in_use {
             Some(reason) if self.stopped_by_person == Some(false) => reason,
+            // Asking again would only get the same answer.
+            _ if self.manager_error.is_some() => crate::setup::runtime::user_manager::help(),
             _ => self.summary(),
         };
         lines.push(summary.into());

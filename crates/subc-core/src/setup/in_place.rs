@@ -214,7 +214,7 @@ pub(crate) fn why_not_back(
         &super::PlatformObservation::current().to_string(),
     )?;
     let runner = &mut runtime::SystemCommandRunner;
-    let lifecycle = super::protected::Decision::read(&root, platform, &paths, runner).lifecycle();
+    let lifecycle = super::protected::Decision::read(&root, platform, &paths, runner)?.lifecycle();
     let stays = definition_stays(platform, lifecycle, &paths, &inventory, runner)?;
     Ok((!stays).then(|| "the service manager needs another definition of the service".into()))
 }

@@ -320,7 +320,7 @@ pub(super) fn authorize_upgrade_under_hold(
         platform,
         &paths,
         &mut super::runtime::SystemCommandRunner,
-    );
+    )?;
     let control = super::ModuleControl::new(connection, "ck upgrade")?;
     control.watch_prompts(prompts);
     control.preflight(&paths, platform, decision)?;

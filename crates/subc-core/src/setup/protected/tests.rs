@@ -89,15 +89,9 @@ fn protected_starters_never_start_from_authorization_through_registration() {
             RuntimePlatform::Macos,
             RuntimePlatform::Windows,
         ] {
-            for (marker, login, manager_fails) in [
-                (true, On, false),
-                (true, Off, false),
-                (true, Unknown, false),
-                (true, On, true), // A failed manager query makes stopped_by_person unknown even with a marker.
-                (false, Off, true),
-            ] {
+            for (marker, login) in [(true, On), (true, Off), (true, Unknown), (false, Off)] {
                 for readable in [true, false] {
-                    check_trace(starter, platform, marker, login, manager_fails, readable);
+                    check_trace(starter, platform, marker, login, readable);
                 }
             }
         }
@@ -109,7 +103,6 @@ fn check_trace(
     platform: RuntimePlatform,
     marker: bool,
     login: State,
-    manager_fails: bool,
     readable: bool,
 ) {
     let root = ScratchDir::new("protected-starter");
@@ -134,11 +127,11 @@ fn check_trace(
         platform,
         definition: paths.definition.clone(),
         login,
-        manager_fails,
+        manager_fails: false,
         trace: Vec::new(),
         task: None,
     };
-    let decision = Decision::read(&root, platform, &paths, &mut runner);
+    let decision = Decision::read(&root, platform, &paths, &mut runner).unwrap();
     let connection = root.join("not-listening.json");
     let control = crate::setup::ModuleControl::new(Some(&connection), "ck upgrade").unwrap();
     let mut declined_to_start = false;
@@ -151,7 +144,7 @@ fn check_trace(
         .unwrap();
     assert!(
         declined_to_start,
-        "{starter:?} {platform:?} {marker} {login:?} {manager_fails} {readable}"
+        "{starter:?} {platform:?} {marker} {login:?} {readable}"
     );
     let lifecycle = decision.lifecycle();
     let old = files::digest(&paths.definition).unwrap();
@@ -230,6 +223,47 @@ fn check_trace(
             "unexpected task creation: {:?}",
             runner.trace
         );
+    }
+}
+
+/// `ck upgrade` in cron or after `su - name` replaced the programs of modules that
+/// ran on, and said that the person had stopped CortexKit.
+#[test]
+fn a_question_that_the_service_manager_does_not_answer_is_no_stop_by_the_person() {
+    for platform in [
+        RuntimePlatform::Linux,
+        RuntimePlatform::Macos,
+        RuntimePlatform::Windows,
+    ] {
+        for marker in [false, true] {
+            for login in [On, Off, Unknown] {
+                let root = ScratchDir::new("unanswered-manager");
+                let paths = RuntimePaths {
+                    definition: root.join("service"),
+                    daemon: root.join("daemon"),
+                    config_store_root: root.join("store"),
+                };
+                fs::write(&paths.definition, TASK).unwrap();
+                if marker {
+                    fs::write(root.join(stack::STOPPED_MARKER), "").unwrap();
+                }
+                let mut runner = Manager {
+                    platform,
+                    definition: paths.definition.clone(),
+                    login,
+                    manager_fails: true,
+                    trace: Vec::new(),
+                    task: None,
+                };
+                let refusal = Decision::read(&root, platform, &paths, &mut runner).unwrap_err();
+                assert!(
+                    refusal.contains("nothing was changed")
+                        && refusal.ends_with(runtime::user_manager::help()),
+                    "{refusal}"
+                );
+                assert!(!refusal.contains("fixture manager query failed"));
+            }
+        }
     }
 }
 

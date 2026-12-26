@@ -770,7 +770,8 @@ fn cut_off_at(before: Before, keeps: Keeps, ends: Ends, points: usize) -> After 
             crate::setup::runtime::RuntimePlatform::current(),
             &paths,
             &mut *backend.runner,
-        );
+        )
+        .unwrap();
         backend.set_lifecycle_decision(decision);
         assert!(backend.person_stopped());
     }

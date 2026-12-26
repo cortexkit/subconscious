@@ -83,7 +83,7 @@ pub(crate) fn classify_service_and_daemon(
         }
     };
     if let Some((id, severity, summary)) = service {
-        findings.push(Finding::new(
+        let mut finding = Finding::new(
             id,
             Layer::Service,
             severity,
@@ -92,7 +92,11 @@ pub(crate) fn classify_service_and_daemon(
                 "manager": state, "marker": marker, "recorded_pid": recorded_pid,
                 "message": (id == "service.unknown").then_some(&summary),
             }),
-        ));
+        );
+        if manager_error.is_some() {
+            finding.evidence["hint"] = crate::setup::runtime::user_manager::help().into();
+        }
+        findings.push(finding);
     }
 
     if !describe.answered {

@@ -2816,7 +2816,7 @@ fn setup_authorization_preflight(
             })?;
             let runner = &mut SystemCommandRunner;
             let decision =
-                super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner);
+                super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner)?;
             if decision.person_stopped() {
                 return Err(
                     "The CortexKit service will be started by the confirmed setup plan.".into(),

@@ -402,11 +402,15 @@ struct PendingPlan {
 
 impl PendingPlan {
     /// Whether a person would find nothing in the plan. A file that was saved
-    /// again with the same content is a changed input, and a settings file even
-    /// has a row then, but it's no change.
+    /// again with the same content is a changed input and has a row, but it's no
+    /// change. After a restart, macOS can also give the same disk another number,
+    /// and then every file looks like that.
     /// Comparing the values is a second safeguard: a file with another value
-    /// always has a changed field or a row whose two sides differ, too.
-    fn changes_nothing(&self, approved: &GateSnapshot) -> bool {
+    /// always has a changed field or a row whose two sides differ, too. The row of
+    /// `subc.jsonc` shows no vault references, so its two sides can be equal when
+    /// the file isn't. `same_service_file` says whether its bytes are the approved
+    /// ones.
+    fn changes_nothing(&self, approved: &GateSnapshot, same_service_file: bool) -> bool {
         let changes = &self.view.plan.changeset;
         let same_settings = |key: &InputKey| {
             matches!(key, InputKey::Daemon | InputKey::Layer { .. })
@@ -416,10 +420,11 @@ impl PendingPlan {
         self.changed.iter().all(same_settings)
             && changes.fields.is_empty()
             && changes.affected_projects.is_empty()
-            && changes
-                .policy_changes
-                .iter()
-                .all(|row| row["kind"] == "layer_file" && row["old"] == row["new"])
+            && changes.policy_changes.iter().all(|row| {
+                row["old"] == row["new"]
+                    && (row["kind"] == "layer_file"
+                        || same_service_file && row["path"] == "subc.jsonc")
+            })
             && changes.launch_manifests.is_empty()
     }
 

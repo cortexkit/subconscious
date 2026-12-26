@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.102
+
+- The bus also starts when a later version of it has set a module's reader back, so
+  `ck upgrade --undo` can bring this version back.
+
 ## 0.13.101
 
 - While the Credential Vault is locked, the bus says that it waits for it, instead of "Not

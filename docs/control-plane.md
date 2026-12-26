@@ -1915,9 +1915,10 @@ goes on with the rest. `view.waiting_modules` names each such module:
 - Applying the plan changes nothing about these files. The content approved last
   stays in force, also if the module starts before the plan is applied. The change
   keeps waiting, and the next plan has it once the module runs.
-- If nothing else changed, the view has `"nothing_to_approve": true`. The service
-  then keeps no plan: `config.apply` of its digest answers `plan_unknown` and asks
-  nobody.
+- If nothing else changed, the view has `"nothing_to_approve": true`. From service
+  0.75.7 that also holds without `waiting_modules`, when files were written again
+  with the same content. The service then keeps no plan: `config.apply` of its
+  digest answers `plan_unknown` and asks nobody.
 - A module that runs and refuses the change, answers too late or gives an answer
   that can't be used still stops the whole plan, with `module_review_refused`,
   `config_review_timeout`, `module_review_invalid` or `module_review_unavailable`.

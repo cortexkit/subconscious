@@ -314,7 +314,7 @@ final class NetworkDialFactoryTests: XCTestCase {
             throw FedFailure.disconnected
         })
         let candidate = FedPeerCandidate.publicDirect(
-            try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841)
+            try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841)
         )
         do {
             _ = try await factory.dial(candidate: candidate, context: try makeContext(role: .responder))
@@ -333,11 +333,11 @@ final class NetworkDialFactoryTests: XCTestCase {
             throw FedFailure.disconnected
         })
         let candidate = FedPeerCandidate.publicDirect(
-            try FedPublicDirectCandidate(candidateID: "pub-1", host: "79.152.99.84", port: 7841)
+            try FedPublicDirectCandidate(candidateID: "pub-1", host: "93.184.215.14", port: 7841)
         )
         _ = try? await factory.dial(candidate: candidate, context: try makeContext(role: .initiator))
         let endpoint = await recorded.endpoint
-        XCTAssertEqual(endpoint?.host, "79.152.99.84")
+        XCTAssertEqual(endpoint?.host, "93.184.215.14")
         XCTAssertEqual(endpoint?.port, 7841)
     }
 

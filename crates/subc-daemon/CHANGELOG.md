@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.7
+
+- With Settings protection on, settings files that hold exactly what was approved no longer count as a change when only their place on the disk is another one. On a Mac this happens after a restart, because macOS can give the same disk another number, and in every editor that saves by writing a new file. `config.plan` answers `nothing_to_approve` then. It made a plan that only Alfonso's review could approve, so Setup stopped although nothing had changed.
+
 ## 0.75.6
 
 - On Windows, the service could end by itself at the second or a later "Verify it's you" (`subc-presence` 0.2.14).

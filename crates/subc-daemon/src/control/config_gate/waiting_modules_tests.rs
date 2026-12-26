@@ -195,10 +195,10 @@ async fn config_waiting_module_alone_leaves_nothing_to_approve_and_nobody_is_ask
     assert_eq!(after, before);
     assert_eq!(pending(&fixture).await, 1);
 
-    // Without any change it's an ordinary empty plan.
+    // Written again with the approved content, the file waits for nobody.
     change(&fixture, "b", "{}");
     let view = plan(&fixture).await;
-    assert!(view.waiting_modules.is_empty() && !view.nothing_to_approve);
+    assert!(view.waiting_modules.is_empty() && view.nothing_to_approve);
     fixture.stop().await;
 }
 

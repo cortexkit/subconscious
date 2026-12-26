@@ -29,6 +29,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
+**A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
+
 **Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
@@ -49,6 +51,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 ## Money
 
 **A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
+
+**A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
 
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
@@ -120,6 +124,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Correcting a memory after a move to another computer.** Each computer numbers its memories itself, and a chat remembers the numbers of the computer that it came from. If you ask a moved Fonso to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first.
 
 **A move to another computer that was stopped halfway.** If the Fonso had been on that computer before, every later move there can end with "Model Runner has newer data", although that isn't so. Your Fonso goes on where it is, and moves to other computers still work. An update repairs it, also where it has already happened.
+
+**Letting a computer add your other computers later.** `ck callosum remote-pair allow <computer> --class computer` also takes back the permission to add phones and Alfonso, if you had given it. To keep it, name all three: `--classes phone,app,computer`. What was added before stays paired.
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
@@ -203,7 +209,7 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
 
-**`ck doctor` tells you to restore a part from Backup and Restore.** That isn't possible in this version. Leave the part's folder as it is and send us a report with `ck doctor --issue`. For two parts you can help yourself. Approvals: run `ck module stop cingulate`, move `store.db` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), and `store.db-wal` and `store.db-shm`, too, if they are there. Then run `ck module start cingulate`. Approvals starts with an empty database. The permissions that you've given stay; open requests and the history are gone. AI Model Routing: the same steps, with `striatum` in place of `cingulate`. Your settings and sign-ins stay, the record of past work is gone, and running chats can move to another account once.
+**`ck doctor` tells you to restore a part from Backup and Restore.** That isn't possible in this version. Leave the part's folder as it is and send us a report with `ck doctor --issue`. For two parts you can help yourself. Approvals: run `ck module stop cingulate`, move `store.db` out of `~/.local/share/cortexkit/cingulate` (on Windows `%LOCALAPPDATA%\cortexkit\cingulate`), and `store.db-wal` and `store.db-shm`, too, if they are there. Then run `ck module start cingulate`. Approvals starts with an empty database. The permissions that you've given stay; open requests and the history are gone. Until you've answered the next request, Agent Coordination may say that permission requests are being handled slowly. That goes away by itself. AI Model Routing: the same steps, with `striatum` in place of `cingulate`. Your settings and sign-ins stay, the record of past work is gone, and running chats can move to another account once.
 
 **Restoring a single file with special characters in its name.** Backup and Restore can't restore one file by itself if its name contains `[`, `]`, `*`, `?` or `#`, such as `[id].tsx`. Restore its folder to a separate place and take the file from there.
 
@@ -234,5 +240,7 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Commands on your build servers, on Windows.** The settings page of the Agent Foundational Toolkit says that this isn't for your system, but it works. To turn it on, add `"remote_exec": {"enabled": true}` to `aft.jsonc` in CortexKit's config folder.
 
 **Downloading the search models later.** If you download them while a project is open, the model that puts the best results first isn't used in that project until the Agent Foundational Toolkit starts again. Run `ck module restart aft` once after the download.
+
+**Speech-to-text on your own computer can leave out parts of a recording.** No CortexKit app uses these models yet, so this concerns you only if you download one and use it from your own program. `parakeet-tdt-0.6b-v3` can miss parts when several people speak or the loudness changes, `qwen3-asr-1.7b` in recordings of more than a few minutes, and sometimes in shorter ones with uneven loudness. Nothing says that text is missing. Short recordings of one voice are fine. Cut longer ones at pauses before you send them. The next version repairs both.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

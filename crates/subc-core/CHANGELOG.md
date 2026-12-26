@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.47
+
+- On a Mac, `ck setup` installs CortexKit again after `ck setup --uninstall` and a restart of the computer. It stopped with "Other changes to CortexKit's settings are waiting, too" and removed everything that it had just installed.
+- When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
+
 ## 0.25.46
 
 - `ck setup` installs CortexKit again after `ck setup --uninstall` when Settings protection was on. It stopped with "failed to spawn module … ck-mcp-stdio-adapter" and installed nothing.

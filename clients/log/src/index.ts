@@ -981,27 +981,44 @@ class LoggerImpl implements Logger {
   }
 }
 
+function isPositiveNumber(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
+}
+
+function isWholeDays(value: number): boolean {
+  return Number.isInteger(value) && value >= 0;
+}
+
 function positiveNumber(label: string, value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
+  if (!isPositiveNumber(value)) {
     throw new Error(`${label} must be a positive number`);
   }
   return value;
 }
 
 function wholeDays(label: string, value: number): number {
-  if (!Number.isInteger(value) || value < 0) {
+  if (!isWholeDays(value)) {
     throw new Error(`${label} must be a non-negative whole number of days`);
   }
   return value;
 }
 
-// An unparseable environment value is ignored rather than fatal: a logger that
+const reportedEnvValues = new Set<string>();
+
+// An unusable environment value is ignored rather than fatal: a logger that
 // refuses to start over a stray knob is worse than one on the defaults.
-function envNumber(name: string): number | undefined {
+function envNumber(name: string, usable: (value: number) => boolean, fallback: number): number {
   const raw = process.env[name]?.trim();
-  if (raw === undefined || raw === "") return undefined;
+  if (raw === undefined || raw === "") return fallback;
   const value = Number(raw);
-  return Number.isFinite(value) ? value : undefined;
+  if (usable(value)) return value;
+  // A process can create many loggers; one line for each value is enough.
+  const setting = `${name}=${JSON.stringify(raw)}`;
+  if (!reportedEnvValues.has(setting)) {
+    reportedEnvValues.add(setting);
+    reportStderr(`@cortexkit/log: unusable ${setting}; using ${fallback}`);
+  }
+  return fallback;
 }
 
 /**
@@ -1020,11 +1037,11 @@ export function createLogger(config: LogConfig): Logger {
   const logsDir = config.logsDir ?? path.join(moduleDataDir(config.moduleId), "logs");
   const maxAgeDays = wholeDays(
     "maxAgeDays",
-    config.maxAgeDays ?? envNumber("CK_LOG_MAX_AGE_DAYS") ?? DEFAULT_MAX_AGE_DAYS,
+    config.maxAgeDays ?? envNumber("CK_LOG_MAX_AGE_DAYS", isWholeDays, DEFAULT_MAX_AGE_DAYS),
   );
   const alarmSegmentMb = positiveNumber(
     "alarmSegmentMb",
-    config.alarmSegmentMb ?? envNumber("CK_LOG_ALARM_SEGMENT_MB") ?? DEFAULT_ALARM_SEGMENT_MB,
+    config.alarmSegmentMb ?? envNumber("CK_LOG_ALARM_SEGMENT_MB", isPositiveNumber, DEFAULT_ALARM_SEGMENT_MB),
   );
 
   const sink = new SegmentSink({

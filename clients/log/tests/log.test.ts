@@ -429,6 +429,48 @@ describe("retention", () => {
     }
   });
 
+  test("an out-of-range number in the environment is reported once and the default is used", async () => {
+    for (const [name, value, fallback] of [
+      ["CK_LOG_MAX_AGE_DAYS", "-1", 14],
+      ["CK_LOG_MAX_AGE_DAYS", "1.5", 14],
+      ["CK_LOG_ALARM_SEGMENT_MB", "0", 256],
+    ] as const) {
+      const logsDir = temporaryDirectory();
+      fs.writeFileSync(path.join(logsDir, "test-module.2026-08-01.log"), "older than the default window\n");
+      const previous = process.env[name];
+      process.env[name] = value;
+      try {
+        const loggers: Logger[] = [];
+        const captured = captureStderr(() => {
+          for (let index = 0; index < 2; index += 1) loggers.push(createLogger(configFor(logsDir)));
+          loggers[0]!.info("still logging");
+        });
+        for (const logger of loggers) await logger.close();
+        check(
+          "warnings",
+          captured.output.split("\n").filter((line) => line.includes(name)),
+          [`@cortexkit/log: unusable ${name}="${value}"; using ${fallback}`],
+        );
+        check("oversize alarm", captured.output.includes("segment oversized"), false);
+        check("survivors", fs.readdirSync(logsDir), [`test-module.${FIXED_DAY}.log`]);
+        check(
+          "the message is written",
+          fs.readFileSync(path.join(logsDir, `test-module.${FIXED_DAY}.log`), "utf8").includes("still logging"),
+          true,
+        );
+      } finally {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      }
+    }
+  });
+
+  test("an out-of-range number from code still throws", () => {
+    for (const config of [{ maxAgeDays: -1 }, { maxAgeDays: 1.5 }, { alarmSegmentMb: 0 }]) {
+      expect(() => createLogger(configFor(temporaryDirectory(), config))).toThrow();
+    }
+  });
+
   test("an oversized segment is reported once and never truncated", async () => {
     const logsDir = temporaryDirectory();
     const logger = createLogger(configFor(logsDir, { alarmSegmentMb: 1 / 1024 }));

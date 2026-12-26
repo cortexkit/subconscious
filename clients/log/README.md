@@ -122,6 +122,10 @@ interface LogConfig {
 }
 ```
 
+An environment value that isn't usable, such as `CK_LOG_MAX_AGE_DAYS=-1`, is
+reported once on stderr and the default applies. There is no value for "never".
+The same number passed in the config throws.
+
 `forPlugin(moduleId, harness)` is that config with `harness=` bound. A module
 MUST NOT log prompt text, message bodies, or credential payloads at any level;
 the built-in credential redactor is the backstop, not the policy. It covers

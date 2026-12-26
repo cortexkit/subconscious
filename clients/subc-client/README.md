@@ -181,7 +181,9 @@ routes with the same method families and otherwise matching options are closed.
 
 A call's `timeoutMs` covers opening the route and the one resend after a refusal
 too. When the time has run out before the request is sent, the call ends with
-kind `not_sent` and code `request_deadline`.
+kind `not_sent`. Decide by the kind, not by the code: the code is
+`request_deadline`, or that of the last refusal such as `module_reloading`, or
+absent when the call was still waiting for a free place to open its route.
 
 ### Tool provider calls
 

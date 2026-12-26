@@ -1338,6 +1338,7 @@ export class SubcClient {
     for (;;) {
       const routeHandle = await this.cachedRouteHandle(moduleId, opts, reconnect);
       if (reconnect.waited && opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
+    let bytes: Uint8Array | undefined;
       // Opening the route spends the call's time too. The request gets what is left.
       let requestOpts = opts;
       if (reconnect.callDeadline !== undefined) {
@@ -1345,9 +1346,16 @@ export class SubcClient {
         if (remaining < MIN_REQUEST_BUDGET_MS) throw this.notSentCallError("the call deadline passed before the request was sent",
           new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
         requestOpts = { ...opts, timeoutMs: remaining };
+      // Before the remaining time is measured, because a large body takes time too.
+      // A resend uses the same bytes.
+      try {
+        bytes ??= opts.binary ? requireBinaryBody(body) : body instanceof Uint8Array ? body : this.encode(body);
+      } catch (error) {
+        throw this.terminalCallError("managed call failed", error);
+      }
       }
       try {
-        return await this.managedRequest(routeHandle, body, requestOpts);
+        return await this.managedRequest(routeHandle, bytes, requestOpts);
       } catch (err) {
         if (!(err instanceof SubcCallError)) throw this.terminalCallError("managed call failed", err);
         // unknown_channel is the daemon ROUTER refusing an unrouted channel — the
@@ -1971,9 +1979,8 @@ export class SubcClient {
     setImmediate(arbitrate);
   }
 
-  private async managedRequest(handle: RouteHandle, body: unknown, opts: ManagedCallOptions): Promise<unknown> {
+  private async managedRequest(handle: RouteHandle, bytes: Uint8Array, opts: ManagedCallOptions): Promise<unknown> {
     const binary = opts.binary ?? false;
-    const bytes = binary ? requireBinaryBody(body) : body instanceof Uint8Array ? body : this.encode(body);
     const priority = opts.priority ?? Priority.Interactive;
     const admission = opts.admissionClass ?? AdmissionClass.Normal;
     try {

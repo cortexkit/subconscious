@@ -4,6 +4,8 @@
 
 - Setting the computer's clock no longer ends a healthy connection at the moment
   a call runs into its time limit.
+- A call whose time runs out while its content is being prepared is no longer
+  sent. It ends with kind `not_sent` and can be repeated.
 
 ## 0.31.0
 

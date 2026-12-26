@@ -153,6 +153,8 @@ interface FakeDaemonOptions {
   onHeldData?: (reply: () => Promise<void>) => void;
   // Ask this during the given data request of a connection, the first by default.
   reverseRequest?: { body: Uint8Array; corr: bigint; atDataRequest?: number };
+  // Grant this request window with every route.open.
+  requestWindow?: number;
 }
 
 interface FakeDaemon {
@@ -2143,6 +2145,45 @@ describe("tool provider calls", () => {
     }
   });
 
+  for (const requestWindow of [undefined, 1]) {
+    const route = requestWindow === undefined ? "a route" : "a route with a request window";
+    test(`on ${route}, a call whose body takes the rest of its time to encode isn't sent`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, requestWindow });
+      writeConnectionFile(connFile, daemon.port);
+      const clock = { now: 0 };
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: () => clock.now });
+      try {
+        const params = { toJSON: () => { clock.now += 1_000; return { n: 1 }; } };
+        expect(await rejectionOf(client.call("m", "mutate", params, { timeoutMs: 1_000 }))).toMatchObject({
+          kind: "not_sent", code: "request_deadline",
+        });
+        expect(stats.routeOpens).toBe(1);
+        expect(stats.dataRequests).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    test(`on ${route}, a resend uses the bytes of the first send`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, requestWindow, dataMode: "unknown-channel-once" });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        let encoded = 0;
+        const params = { toJSON: () => { encoded += 1; return { n: encoded }; } };
+        expect(await client.call<unknown>("m", "mutate", params)).toEqual({ method: "mutate", params: { n: 1 } });
+        expect(stats.dataBodies).toEqual([{ method: "mutate", params: { n: 1 } }, { method: "mutate", params: { n: 1 } }]);
+        expect(encoded).toBe(1);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
   test("an in-flight channel-0 request suspends conviction: silence is self-explained", async () => {
     // The daemon works on catalog.list inside its connection loop. A probe Ping
     // sent behind it sits unread — silence explained by OUR OWN control op, not by a dead
@@ -3276,7 +3317,10 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
           } else {
             await writeFrame(
               socket,
-              responseFrame(frame, { op: "route.open", route_channel: routeChannel++, route_epoch: 1 }),
+              responseFrame(frame, {
+                op: "route.open", route_channel: routeChannel++, route_epoch: 1,
+                ...(options.requestWindow === undefined ? {} : { request_window: options.requestWindow }),
+              }),
               deadline,
             );
           }

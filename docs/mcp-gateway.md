@@ -226,8 +226,10 @@ capability, and shims without a valid instance token use the attach route, as
 before.
 
 **Bounds and lifetime.** One MCP connection holds at most 32 conversation
-routes; a call that would need another is refused with a tool error naming the
-limit, and existing conversations keep their routes. A route the daemon closes
+routes. When a call needs another, the facade closes the one that has been idle
+longest and has no call or question open; that conversation's next call opens a
+new one. Only when all 32 are in use is the call refused, with a tool error
+naming the limit. A route the daemon closes
 (its provider went away) is forgotten, and that conversation's next call opens a
 new one. Routes minted on a relay connection that has since been replaced are
 dropped the same way. When the MCP connection ends, every conversation route is

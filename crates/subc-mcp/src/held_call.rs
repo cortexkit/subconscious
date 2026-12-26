@@ -14,7 +14,7 @@
 //! The module never notices the difference: its reverse request is answered
 //! under its own corr, exactly as the relay answers it for older hosts.
 
-use super::*;
+use super::{conversation_routes::RouteUse, *};
 use tokio::sync::oneshot;
 
 /// Key under which a module's question appears in `inputRequests`. A held
@@ -211,6 +211,8 @@ pub(super) struct HeldCall {
     pub(super) daemon_origin_trusted: bool,
     pub(super) frames: HeldFrames,
     pub(super) input: HeldInput,
+    /// Keeps the call's route open for as long as the call is held.
+    pub(super) route_use: Option<RouteUse>,
 }
 
 impl HeldCall {
@@ -235,6 +237,7 @@ impl HeldCall {
                 stashed: None,
             },
             input: HeldInput(input),
+            route_use: None,
         }
     }
 }

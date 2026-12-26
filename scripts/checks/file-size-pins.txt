@@ -2,4 +2,4 @@
 # Raising a pin breaks the rule and needs a maintainer's explicit approval in review.
 crates/subc-client-rs/src/consumer.rs 7250 Rust client consumer; split by responsibility when next worked in
 crates/subc-core/src/bin/ck.rs 6304 Main command-line entry point; split commands into modules
-crates/subc-mcp/src/main.rs 6616 MCP server entry point; split by operation
+crates/subc-mcp/src/main.rs 6505 MCP server entry point; split by operation

@@ -3,6 +3,7 @@
 mod catalog_feed;
 mod connecting;
 mod connection_publish;
+mod conversation_routes;
 mod doctor;
 mod held_call;
 mod managed_settings;
@@ -18,6 +19,7 @@ mod tasks;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
 use connecting::{connect_authenticated, connect_to_daemon, ConnectionService, DaemonLink};
+use conversation_routes::ConversationRoute;
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
 use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
@@ -154,9 +156,9 @@ const CLAUDE_CODE_TOOL_USE_ID_META_KEY: &str = "claudecode/toolUseId";
 /// about reaches it on the provider wire; this leaves margin over that.
 const CONVERSATION_RESOLVE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Most conversation-bound routes one MCP connection may hold open. Each
-/// distinct (module, conversation, scope selector) tuple costs one route; a
-/// call that would need one more is refused with a tool error rather than
-/// evicting a route a running subagent may still be using.
+/// distinct (module, conversation, scope selector) tuple costs one route. A
+/// call that would need one more takes the place of the route that has been
+/// idle longest, and is refused with a tool error when all are in use.
 const MAX_CONVERSATION_ROUTES: usize = 32;
 /// Longest a tool call waits, in total, for its provider module to come back
 /// after a refusal that proves the call never reached it and that the daemon
@@ -4045,8 +4047,8 @@ type ConversationRouteKey = (String, String, String);
 /// string of the agent that made it, and sent on a route bound to exactly
 /// that string. Those routes are opened on first use with the attach identity
 /// except for the session. A gateway-supplied scope selector is forwarded,
-/// and the route is reused only while that selector is unchanged. All routes
-/// close with the MCP connection.
+/// and the route is reused only while that selector is unchanged. A route
+/// closes to make room for another one, or with the MCP connection.
 struct ConversationRouter {
     subc: SubcClient,
     /// The attach bind identity. Conversation routes copy it and replace only
@@ -4063,7 +4065,7 @@ struct ConversationRouter {
     resolve_timeout: Duration,
     route_limit: usize,
     /// `None` once the MCP connection has ended and the routes were closed.
-    routes: std::sync::Mutex<Option<HashMap<ConversationRouteKey, RouteHandle>>>,
+    routes: std::sync::Mutex<Option<HashMap<ConversationRouteKey, ConversationRoute>>>,
     /// Serializes route opens, so two concurrent first calls for the same
     /// conversation open one route rather than two.
     open_gate: Mutex<()>,
@@ -4088,15 +4090,6 @@ impl ConversationRouter {
             routes: std::sync::Mutex::new(Some(HashMap::new())),
             open_gate: Mutex::new(()),
         }
-    }
-
-    fn lock_routes(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Option<HashMap<ConversationRouteKey, RouteHandle>>> {
-        self.routes.lock().unwrap_or_else(|poisoned| {
-            tracing::warn!("recovering from poisoned conversation route lock");
-            poisoned.into_inner()
-        })
     }
 
     /// The route a call to `binding`'s tool goes out on.
@@ -4167,112 +4160,6 @@ impl ConversationRouter {
                 PromptRouteFailure::Malformed => ConversationRouteRefusal::GatewayReplyMalformed,
             })?;
         parse_conversation_resolve_reply(reply)
-    }
-
-    /// The route bound to `session` and `scope` for `module_id`, opened if missing.
-    async fn route_for_session(
-        &self,
-        module_id: &str,
-        session: String,
-        scope: Option<ScopeSelector>,
-    ) -> std::result::Result<RouteHandle, ConversationRouteRefusal> {
-        // A new epoch or selector must never reuse a route bound to an old one.
-        let scope_key = serde_json::to_string(&scope)
-            .map_err(|_| ConversationRouteRefusal::GatewayReplyMalformed)?;
-        let key = (module_id.to_owned(), session, scope_key);
-        if let Some(route) = self.live_route(&key)? {
-            return Ok(route);
-        }
-        let _open_guard = self.open_gate.lock().await;
-        if let Some(route) = self.live_route(&key)? {
-            return Ok(route);
-        }
-        {
-            let routes = self.lock_routes();
-            let routes = routes.as_ref().ok_or(ConversationRouteRefusal::Closed)?;
-            if routes.len() >= self.route_limit {
-                return Err(ConversationRouteRefusal::RouteLimit(self.route_limit));
-            }
-        }
-
-        let mut identity = self.identity.clone();
-        identity.session = key.1.clone();
-        let route = open_provider_route(
-            &self.subc,
-            module_id,
-            &identity,
-            self.relay_session.consumer_capabilities(),
-            Arc::clone(&self.relay_session),
-            scope,
-        )
-        .await
-        .map_err(|error| {
-            tracing::debug!(target: "conversation",
-                "failed to open a conversation route to '{module_id}': {error}"
-            );
-            match error.downcast_ref::<RouteOpenRefused>() {
-                Some(refusal) => {
-                    ConversationRouteRefusal::RouteOpenRefused(refusal.outage_refusal())
-                }
-                None => ConversationRouteRefusal::RouteOpenFailed(error.to_string()),
-            }
-        })?;
-
-        let closed = {
-            let mut routes = self.lock_routes();
-            match routes.as_mut() {
-                Some(routes) => {
-                    routes.insert(key, route);
-                    false
-                }
-                None => true,
-            }
-        };
-        if closed {
-            // The connection ended while this route was opening: close it
-            // here, since the disconnect already closed the ones it knew of.
-            self.subc.relay().drop_route(route).await;
-            let _ = send_route_goodbye(&self.subc, route).await;
-            return Err(ConversationRouteRefusal::Closed);
-        }
-        Ok(route)
-    }
-
-    /// The open route for `key`, if any. Routes minted on an earlier relay
-    /// connection closed with it and are forgotten here.
-    fn live_route(
-        &self,
-        key: &ConversationRouteKey,
-    ) -> std::result::Result<Option<RouteHandle>, ConversationRouteRefusal> {
-        let live_token = self.subc.connection_token();
-        let mut routes = self.lock_routes();
-        let routes = routes.as_mut().ok_or(ConversationRouteRefusal::Closed)?;
-        routes.retain(|_, handle| handle.connection_token == live_token);
-        Ok(routes.get(key).copied())
-    }
-
-    /// Forgets a route the daemon closed (its provider went away), so the
-    /// next call for that conversation opens a fresh one.
-    fn forget_route(&self, handle: RouteHandle) {
-        if let Some(routes) = self.lock_routes().as_mut() {
-            routes.retain(|_, route| *route != handle);
-        }
-    }
-
-    /// Marks the router closed and returns its routes on the live relay
-    /// connection, for the caller to send GOODBYE on. Routes on an earlier
-    /// connection closed with it and are not returned.
-    fn close(&self) -> Vec<RouteHandle> {
-        let live_token = self.subc.connection_token();
-        let mut routes = self
-            .lock_routes()
-            .take()
-            .unwrap_or_default()
-            .into_values()
-            .filter(|handle| handle.connection_token == live_token)
-            .collect::<Vec<_>>();
-        routes.sort_unstable_by_key(|handle| (handle.channel, handle.epoch));
-        routes
     }
 }
 
@@ -5186,12 +5073,12 @@ impl SubcMcpServer {
         context: &RequestContext<RoleServer>,
         retrying: bool,
     ) -> std::result::Result<CallAttempt, ErrorData> {
-        let route = match self
+        let route_use = match self
             .conversation
-            .route_for_call(binding, claude_code_tool_use_id(&context.meta))
+            .use_route_for_call(binding, claude_code_tool_use_id(&context.meta))
             .await
         {
-            Ok(route) => route,
+            Ok(route_use) => route_use,
             Err(ConversationRouteRefusal::RouteOpenRefused(refusal)) => {
                 return Ok(CallAttempt::NothingSent(refusal))
             }
@@ -5201,6 +5088,7 @@ impl SubcMcpServer {
                 ))
             }
         };
+        let route = route_use.handle;
         let progress_token = context.meta.get_progress_token();
         let body = route_tool_call_request(
             binding.bare_tool_name.clone(),
@@ -5229,7 +5117,7 @@ impl SubcMcpServer {
             .request_route_frames(route, frame)
             .await
             .map_err(relay_error_to_mcp)?;
-        let held = HeldCall::new(
+        let mut held = HeldCall::new(
             route,
             corr,
             (binding.module_id.clone(), binding.bare_tool_name.clone()),
@@ -5238,6 +5126,7 @@ impl SubcMcpServer {
             frames,
             input,
         );
+        held.route_use = Some(route_use);
         self.await_held_call(held, context, true).await
     }
 
@@ -9362,6 +9251,65 @@ mod tests {
             Ok(head)
         );
         assert_eq!(daemon.events().len(), 2, "only two routes were opened");
+    }
+
+    /// A new conversation takes the place of the one that has been idle
+    /// longest. A route with an open call or question keeps its place, and when
+    /// all have one, the call is refused.
+    #[tokio::test]
+    async fn a_new_conversation_replaces_the_one_idle_longest() {
+        let sessions = ["a", "b", "a", "c", "a", "d", "d", "d"];
+        let resolver = Arc::new(MockPromptRouteClient::new(
+            sessions.map(|session| Ok(serde_json::json!({ "session": session }))),
+        ));
+        let (mut router, daemon) =
+            conversation_router_with(resolver, Some(TEST_INSTANCE_TOKEN)).await;
+        router.route_limit = 2;
+        let router = Arc::new(router);
+        let binding = forward_binding(&router, true);
+        let next_call = || async {
+            // The clock moves on between two calls.
+            time::sleep(Duration::from_millis(2)).await;
+            router
+                .use_route_for_call(&binding, ToolUseIdMeta::Present("toolu"))
+                .await
+        };
+
+        let first = next_call().await.unwrap().handle;
+        let second = next_call().await.unwrap().handle;
+        assert_eq!(next_call().await.unwrap().handle, first);
+        let third = next_call().await.expect("'b' has no open call");
+        let events = daemon.wait_for_events(4).await;
+        assert_eq!(
+            events[2..],
+            [
+                FakeDaemonEvent::Goodbye {
+                    channel: second.channel
+                },
+                FakeDaemonEvent::RouteOpen {
+                    target: magic_context_target(),
+                    identity: BindIdentity::new("mcp:claude-code".to_owned(), "c".to_owned()),
+                    channel: third.handle.channel,
+                },
+            ]
+        );
+
+        let limit = ConversationRouteRefusal::RouteLimit(2);
+        let first = next_call().await.expect("'a' kept its route");
+        assert_eq!(next_call().await.unwrap_err(), limit);
+        let relay = router.subc.relay();
+        let question = (third.handle.channel, third.handle.epoch, 901);
+        relay
+            .admit_pending(question, &router.relay_session, None)
+            .await
+            .unwrap();
+        drop(third);
+        assert_eq!(next_call().await.unwrap_err(), limit);
+        relay
+            .settle_host_answer(question, Err(ServiceError::TransportClosed))
+            .await;
+        let fourth = next_call().await.expect("'c' has nothing open any more");
+        assert_ne!(fourth.handle, first.handle);
     }
 
     /// Closing the router hands back every conversation route for GOODBYE,

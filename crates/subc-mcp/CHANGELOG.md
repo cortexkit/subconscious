@@ -6,6 +6,7 @@
 - Cancelling one tool call no longer takes back the questions that other tool calls of the same module are asking.
 - When a module stops while it asks something, the question leaves the screen.
 - An answer that is too large to pass on now ends the question with an error. Before, the module went on waiting.
+- A long session can start any number of subagents. After 32 of them, the tools that belong to a conversation refused every new one until the app reconnected. Now the conversation that has been idle longest makes room.
 
 ## 0.2.59
 

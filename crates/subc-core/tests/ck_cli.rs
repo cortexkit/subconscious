@@ -2248,10 +2248,11 @@ impl SetupFixture {
                         "subc-mcp": {
                             "program": bin.join(platform_binary("ck-subc-mcp")),
                             "args": ["module"],
+                            "registration_channel": true,
                             "reserved": true,
                         },
-                        "aft": {"program": bin.join(platform_binary("ck-aft"))},
-                        "claustrum": installed_claustrum_entry(&bin),
+                        "aft": installed_entry(&bin, "ck-aft"),
+                        "claustrum": installed_entry(&bin, "ck-claustrum"),
                         "ckbus": {"program": bin.join(platform_binary("ck-bus")), "args": [],
                             "env": bus_env(&nats), "registration_channel": true, "reserved": true, "enabled": true},
                         "nats-server": {"program": bin.join(platform_binary("ck-nats-server")),
@@ -2259,7 +2260,7 @@ impl SetupFixture {
                             "protocol": "subc", "health": {"cadence_ms": 30000, "deadline_ms": 5000},
                             "registration_channel": true, "reserved": true, "enabled": true},
                         "nats-hub": fixture_hub_entry(&bin, &cortexkit),
-                        "insula": {"program": bin.join(platform_binary("ck-insula"))},
+                        "insula": installed_entry(&bin, "ck-insula"),
                     },
                 }))
                 .unwrap(),
@@ -2490,9 +2491,10 @@ fn assert_setup_maintenance_summary(output: &Output) {
 const UPGRADE_MAINTENANCE_PREFIX: &str = "Message hub: nothing changed\nAllow the message bus to use its keys\nMessage bus keys: nothing changed\n";
 
 /// Default setup leaves key-store selection to the vault on every platform.
-fn installed_claustrum_entry(bin: &Path) -> Value {
+fn installed_entry(bin: &Path, program: &str) -> Value {
     json!({
-        "program": bin.join(platform_binary("ck-claustrum")),
+        "program": bin.join(platform_binary(program)),
+        "registration_channel": true,
         "reserved": true,
     })
 }
@@ -3843,6 +3845,27 @@ fn setup_rerun_applies_the_missing_core_gateway_entry() {
     );
     assert_eq!(written["modules"]["aft"], config["modules"]["aft"]);
     assert_eq!(*index.requests.lock().unwrap(), vec!["/index.json"]);
+}
+
+/// An earlier version wrote only the program. Settings protection needs the other lines.
+#[test]
+fn setup_rerun_completes_an_entry_of_an_earlier_version() {
+    let fixture = SetupFixture::installed("ck-setup-complete-entry");
+    let path = fixture.config_home.join("cortexkit/subc.jsonc");
+    let current: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut earlier = current.clone();
+    let entry = earlier["modules"]["aft"].as_object_mut().unwrap();
+    entry.retain(|name, _| name == "program");
+    fs::write(&path, serde_json::to_vec_pretty(&earlier).unwrap()).unwrap();
+    #[cfg(unix)]
+    set_setup_managed_modes(&fixture);
+    let index = serve_signed_index(|base| setup_index(base, None));
+
+    let output = fixture.command(&index, &["setup"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("Done."), "{output:?}");
+    let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, current);
 }
 
 #[test]

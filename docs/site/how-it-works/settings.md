@@ -41,7 +41,7 @@ stored record, the values and their sources are still shown.
 
 ## How settings are checked
 
-Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the module's name and, when it can, the setting at fault. To see the current state, including any file problems:
+Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the file and, when it can, the setting at fault. For example, it doesn't fill in `{env:…}` or `{file:…}`. To see the current state, including any file problems:
 
 ```sh
 ck config status

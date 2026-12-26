@@ -34,6 +34,7 @@
 - A page of a module's log neither repeats lines nor leaves some out when the log is rotated while the page is read. The service reads the page again, and when the log doesn't keep still, or somebody cut the log file short, an older page answers `log_cursor_stale`.
 - An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). When a change came about without such a message, `others` says so. The names are for display: what a person approves is as before. A name says who wrote these bytes, as far as the service was told, and isn't a proof: who undoes an agent's change by hand and makes the same one again gets the agent's name. Once a change is approved or put back, its names are forgotten. The service keeps the last 64 notes for each file and about 1 MB for all together in memory, and knows no name after a restart.
 - When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.
+- The reason why Settings protection needs a review names the setting and the file that CortexKit doesn't accept in a plain sentence: "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc."
 
 ## 0.75.6
 

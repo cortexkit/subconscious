@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_json::Value;
 use subc_config::{Layer, LayerValue, Schema, ValidationContext};
 use subc_control::config::{
-    ConfigDifference, ConfigProgramOrigin, ConfigSafetyLevelEntry, SafetyLevel,
+    ConfigDifference, ConfigFileError, ConfigProgramOrigin, ConfigSafetyLevelEntry, SafetyLevel,
 };
 
 use super::release_rule::{genuine, kept_lists};
@@ -25,6 +25,7 @@ use super::*;
 use crate::config_gate::{
     capture::{capture_known_program, parse_layer, CapturedFile, CapturedModule},
     daemon_settings::DAEMON_SETTINGS_MODULE,
+    file_problem::{module_name, settings_file_problem},
     project_registry::{RegistryScope, RootSettings},
     proxy_change,
     standard::{self, codes, Installation, StandardModule},
@@ -74,10 +75,7 @@ fn differs(code: &str, found: Found<'_>, message: String) -> ConfigDifference {
 
 /// The module's name for a person.
 fn name(module: &str) -> String {
-    if module == DAEMON_SETTINGS_MODULE {
-        return crate::cortexkit_modules::SERVICE_DISPLAY_NAME.to_owned();
-    }
-    standard::plain_name(module).to_owned()
+    module_name(module).to_owned()
 }
 
 impl RuntimeOwner {
@@ -325,39 +323,37 @@ impl RuntimeOwner {
         captured: &CapturedConfiguration,
         rows: &mut Vec<ConfigDifference>,
     ) {
-        let refused = |module: &str, setting: &str, reason: &str, file: &Path| {
+        let refused = |module: &str, setting: &str, code: &str, reason: &str| {
+            let file = self.settings_path(module);
+            let mut error = ConfigFileError::new(code, reason);
+            error.path = Some(file.to_string_lossy().into_owned());
+            error.pointer = Some(setting.to_owned()).filter(|setting| !setting.is_empty());
             differs(
                 codes::SETTINGS_FILE_REFUSED,
                 Found {
                     module: Some(module),
-                    file: Some(file),
-                    setting: Some(setting).filter(|setting| !setting.is_empty()),
+                    file: Some(&file),
+                    setting: error.pointer.as_deref(),
                     ..Found::default()
                 },
-                format!(
-                    "{} doesn't accept its settings file: {}.",
-                    name(module),
-                    reason.trim_end_matches('.')
-                ),
+                settings_file_problem(module, &error),
             )
         };
         for skipped in &captured.stamp_skipped {
-            let file = self.settings_path(&skipped.module_id);
             rows.push(refused(
                 &skipped.module_id,
                 &skipped.path,
+                &skipped.code,
                 &skipped.message,
-                &file,
             ));
         }
         if let Some(error) = &captured.daemon_file_error {
-            let file = self.settings_path(DAEMON_SETTINGS_MODULE);
             let setting = error.settings_pointer().unwrap_or_default();
             rows.push(refused(
                 DAEMON_SETTINGS_MODULE,
                 setting,
+                &error.code,
                 &error.detail,
-                &file,
             ));
         }
     }

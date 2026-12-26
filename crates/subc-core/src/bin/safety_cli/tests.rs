@@ -406,7 +406,7 @@ fn safety_display_uses_matched_levels_and_escapes_all_untrusted_text() {
     let shown = shown.into_inner().join("\n");
     assert!(shown.contains("Settings protection: on"));
     assert!(shown.contains("still runs the previous value"));
-    assert!(shown.contains(r"invalid_file: bad\u202E\u000Akey"));
+    assert!(shown.contains(r"CortexKit can't read the settings file of other: bad\u202E\u000Akey."));
     assert!(!shown.contains('\u{202e}'));
 }
 

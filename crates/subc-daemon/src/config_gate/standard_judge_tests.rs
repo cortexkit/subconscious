@@ -685,6 +685,18 @@ fn a_changed_setting_needs_the_review() {
         &owner,
         &[(codes::SETTINGS_FILE_REFUSED, aft, Some("/unknown"))],
     );
+    let file = computer.settings_path("aft");
+    assert_eq!(
+        plan(&owner, PlanKind::Stamp).not_standard[0].message,
+        format!(
+            "CortexKit doesn't accept `unknown` in {}.",
+            crate::privileged_prompt::path_from_home(
+                &file,
+                crate::privileged_prompt::home_folders()
+            )
+            .display()
+        )
+    );
     computer.write_settings("aft", "{");
     let view = plan(&owner, PlanKind::Stamp);
     assert_eq!(view.not_standard[0].code, codes::SETTINGS_FILE_REFUSED);

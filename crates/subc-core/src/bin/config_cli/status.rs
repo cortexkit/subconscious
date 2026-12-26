@@ -4,9 +4,9 @@ use std::fmt::Write;
 
 use serde_json::Value;
 use subc_control::config::ConfigStatus;
-use subc_daemon::cortexkit_modules::display_name;
+use subc_daemon::{config_gate::settings_file_problem, cortexkit_modules::display_name};
 
-use super::terminal_safe_string;
+use super::{super::safety_cli::plain_text, terminal_safe_string};
 
 /// `None` when the reply isn't one this version can read; the caller then
 /// prints it as it is.
@@ -42,9 +42,12 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     if !status.file_errors.is_empty() {
         text.push_str("\nSettings files with a problem:\n");
         for row in &status.file_errors {
-            line(
-                &mut text,
-                &format!("{}: {}", name(&row.module_id), row.error.message),
+            let problem = settings_file_problem(&row.module_id, &row.error);
+            let _ = writeln!(
+                text,
+                "  {}: {}",
+                terminal_safe_string(&name(&row.module_id)),
+                plain_text(&problem)
             );
         }
     }
@@ -250,11 +253,26 @@ mod tests {
         assert!(shown.contains("Settings files with a problem:"), "{shown}");
         assert!(
             shown.contains(
-                "demo-module-xy: /providers/google stands twice; keep one of the two (second on line 7)"
+                "demo-module-xy: CortexKit can't read /config/cortexkit/demo-module-xy.jsonc: /providers/google stands twice; keep one of the two (second on line 7).\n"
             ),
             "{shown}"
         );
         assert!(!shown.contains("unique keys and lossless"), "{shown}");
+    }
+
+    /// Also "…" reaches the person, which isn't ASCII.
+    #[test]
+    fn config_status_names_the_refused_setting_and_its_file() {
+        let shown = text(&reply(|status| {
+            status["file_errors"] = json!([{"module_id": "aft", "code": "value_invalid",
+                "message": "aft: /semantic/api_key: {env:…} and {file:…} aren't filled in",
+                "pointer": "/semantic/api_key", "path": "/srv/cortexkit/aft.jsonc"}]);
+        }))
+        .unwrap();
+        assert!(
+            shown.contains("\n  Agent Foundational Toolkit (aft): CortexKit doesn't accept `semantic.api_key` in /srv/cortexkit/aft.jsonc, because it doesn't fill in {env:…} or {file:…}.\n"),
+            "{shown}"
+        );
     }
 
     #[test]

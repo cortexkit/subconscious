@@ -1114,3 +1114,28 @@ async fn safety_lost_reply_counts_beside_a_left_out_module() {
         assert_eq!((outcome.reason, outcome.changed), (reason, Some(true)));
     }
 }
+
+#[test]
+fn safety_names_a_refused_settings_file_once_for_all_its_settings() {
+    let entries = ["/a", "/b", "/c"].map(refused_setting);
+    let status = Levels::new(
+        entries
+            .into_iter()
+            .map(|entry| serde_json::from_value(entry).unwrap())
+            .collect(),
+        false,
+        None,
+        None,
+        vec![],
+    );
+    let shown = RefCell::new(Vec::new());
+    text::status(&status, &|line| shown.borrow_mut().push(line.to_owned()));
+    assert_eq!(
+        shown.into_inner(),
+        [
+            "Safety level: Custom",
+            "Settings protection: off",
+            "  CortexKit doesn't accept `format_on_edits` in /srv/cortexkit/aft.jsonc.",
+        ]
+    );
+}

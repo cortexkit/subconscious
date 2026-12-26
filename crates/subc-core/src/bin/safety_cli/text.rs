@@ -8,6 +8,7 @@ use serde_json::Value;
 use subc_config::{safety_line_forbidden, RecordedValue};
 use subc_control::config::ConfigSafetyLevelText;
 use subc_core::setup::Component;
+use subc_daemon::config_gate::settings_file_problem;
 
 use super::{CkError, ConfigPlanView, Levels, SafetyLevel};
 
@@ -206,6 +207,7 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
     } else {
         "Settings protection: off"
     });
+    let mut refused_files = BTreeSet::new();
     for entry in &status.entries {
         let name = inline(&entry.display_name);
         let path = inline(&entry.path);
@@ -223,15 +225,11 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
             }
         }
         if let Some(error) = &entry.file_error {
-            let where_ = error
-                .path
-                .as_ref()
-                .map_or_else(String::new, |path| format!(" in {}", inline(path)));
-            print(&format!(
-                "  {name} {path}: {}{where_}: {}",
-                inline(&error.code),
-                inline(&error.message)
-            ));
+            // Each setting of the module carries the error of its one file.
+            if refused_files.insert(&entry.module_id) {
+                let problem = settings_file_problem(&entry.module_id, error);
+                print(&format!("  {}", plain(&problem)));
+            }
         }
         if entry.delivery_pending {
             print(&format!(

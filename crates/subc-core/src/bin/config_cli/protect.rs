@@ -145,7 +145,7 @@ fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkEr
                 .into_iter()
                 .flatten()
                 .filter_map(|row| row["message"].as_str())
-                .map(terminal_safe_string)
+                .map(super::super::safety_cli::plain_text)
                 .collect();
             if !reasons.is_empty() {
                 text = format!("{text} {}", first_two(&reasons));
@@ -205,6 +205,13 @@ mod tests {
             review.contains("First. Second. There is 1 more. Turn it on in Alfonso"),
             "{review}"
         );
+        let file = "CortexKit doesn't accept `key` in ~/aft.jsonc, because it doesn't fill in {env:…} or {file:…}.";
+        let refused = text(
+            "stamp_needs_review",
+            true,
+            json!({"not_standard": [{"message": file}]}),
+        );
+        assert!(refused.contains(file), "{refused}");
         assert!(text("person_only", false, Value::Null).starts_with("Only a person"));
         assert_eq!(
             text("something_new", false, Value::Null),

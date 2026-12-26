@@ -23,7 +23,7 @@
 {"phase":"install","schema":"ck.setup.event/v1","seq":23,"text":"Installing.","type":"phase"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"installing","total_bytes":null,"type":"part"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
-{"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"failed","text":"The new version doesn't run, and the old one can't use the data any more because it was updated. Start the update again. If that doesn't help, send us the log.","type":"part"}
+{"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"failed","text":"The new version is installed, but it doesn't run yet, and the old one can't use the data any more. Run ck doctor to see why and what you can do.","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":27,"state":"skipped","text":"not updated","type":"part"}
 {"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":28,"state":"skipped","text":"not updated","type":"part"}
 {"code":"partly_updated","detail":"ck-mc: no healthy answer in 180 seconds","retry":true,"schema":"ck.setup.event/v1","sentence":"The new version of Context and Memory Manager doesn't work. CortexKit is updated. Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":29,"type":"error"}

@@ -89,6 +89,9 @@ pub(super) enum Failure {
         /// Its data was updated already, so the old version can't use it.
         data_updated: bool,
     },
+    /// The service didn't say whether its new version took over. The next update
+    /// finds out.
+    Unknown,
 }
 
 impl Failure {
@@ -98,8 +101,9 @@ impl Failure {
             Self::Untouched => "not updated; the old version runs",
             Self::NotApproved => "not approved; the old version runs",
             Self::PutBack => "The new version didn't work here, so the old version runs again.",
-            Self::KeptNew { data_updated: true } => "The new version doesn't run, and the old one can't use the data any more because it was updated. Start the update again. If that doesn't help, send us the log.",
-            Self::KeptNew { data_updated: false } => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
+            Self::KeptNew { data_updated: true } => "The new version is installed, but it doesn't run yet, and the old one can't use the data any more. Run ck doctor to see why and what you can do.",
+            Self::KeptNew { data_updated: false } => "The new version is installed, but it isn't running properly yet. Run ck doctor to see why and what you can do.",
+            Self::Unknown => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
         }
     }
 }
@@ -499,7 +503,7 @@ impl Recorder {
             }
         }
         self.name_not_running();
-        let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. }));
+        let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. } | Failure::Unknown));
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
             let advice = proxy::explained(detail)
                 .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
@@ -571,6 +575,8 @@ fn failure_of(failure: &UpgradeExecutionFailure, backend: &SystemUpgradeBackend)
         Failure::NotApproved
     } else if stage("rollback").is_some_and(|step| !step.detail.starts_with("failed: ")) {
         Failure::PutBack
+    } else if backend.is_left_open() {
+        Failure::Unknown
     } else if stage("rollback").or(stage("rollback-offer")).is_some() {
         Failure::KeptNew {
             data_updated: backend.kept_new_because_of_data(),

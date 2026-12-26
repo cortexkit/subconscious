@@ -27,8 +27,8 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `locked-two-prompts.jsonl` | A computer that asks before a part stops. The person is asked again after the service has restarted. |
 | `locked-second-no.jsonl` | The same, and the person says no the second time. |
 | `part-put-back.jsonl` | A new version didn't work, so the old one runs again. |
-| `part-kept-data-updated.jsonl` | A new version doesn't run, and the old one can't use the updated data. |
-| `part-kept-unproved.jsonl` | A new version stays, but it didn't prove that it works. |
+| `part-kept-data-updated.jsonl` | A new version stays although it doesn't run, because the old one can't use the updated data. |
+| `part-kept-unproved.jsonl` | A new version stays although it doesn't run properly. |
 | `download-failed.jsonl` | Nothing was changed. |
 | `up-to-date.jsonl` | There was nothing to update. |
 | `not-approved.jsonl` | The person said no or didn't answer. This is no error. |

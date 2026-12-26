@@ -1402,10 +1402,8 @@ the rest goes on with its old version, and no part stays stopped.
 A part that doesn't work after its update goes back to its old version if that
 can still run: its databases are unchanged, or this run's backup has them and
 they go back too. Otherwise the new version stays, and the part's `text` says
-that it doesn't run. The next answer of the dry run is then `recovery_needed`,
-although this run ended normally. The next run starts the new version once more.
-If it still doesn't work, it stays all the same and the run goes on, so that a
-repaired release can replace it.
+that it doesn't run and what helps. The part counts as updated: the next run goes
+on with the others, and a repaired release replaces it.
 
 | `error` code | Meaning |
 |---|---|

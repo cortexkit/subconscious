@@ -78,7 +78,6 @@ impl State {
     fn begin(&mut self) {
         self.phase = Phase::Running;
         self.check_again = false;
-        self.check_now = false;
         self.read_records = false;
         if !self.status.refreshing {
             self.publish(UpdatesStatus::new(self.status.report.clone(), true));

@@ -239,7 +239,7 @@ public final class SubcClient {
             try authenticateClient(transport, conn)
             let client = connected(transport: transport, timeout: options.timeout)
             try transport.checkOperationDeadline()
-            transport.endOperation()
+            try transport.endOperation()
             ready = true
             return client
         } catch is SocketDeadlineElapsed {
@@ -266,10 +266,13 @@ public final class SubcClient {
     private func withDeadline<T>(_ operation: BudgetedOperation, _ run: () throws -> T) throws -> T {
         guard let timeout, let socket = transport as? POSIXTransport else { return try run() }
         socket.beginOperation(until: socketDeadline(after: timeout))
-        defer { socket.endOperation() }
+        // After a failure, its own error is the one to report.
+        defer { try? socket.endOperation() }
         do {
             try socket.checkOperationDeadline()
-            return try run()
+            let result = try run()
+            try socket.endOperation()
+            return result
         } catch is SocketDeadlineElapsed {
             let wroteBytes = socket.wroteDuringOperation
             close()

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `SubcClient` calls with a timeout switch the socket between blocking and nonblocking once per call instead of for every read and write.
 - `SubcError.routeOpenMayRetry` is now `false` when the service says that the target won't come back, for example because a module doesn't offer what was asked for. The new `SubcError.expectedBack` has the service's own verdict, or nil when it gave none.
 - The SQLite state store keeps text with a NUL character inside as it is. Before, it stored only the part before the NUL, for example of an identifier given to `acknowledgeReenrollment(enrollmentID:)`.
 - Connections to the computer are now also protected against somebody who records them today and breaks today's key exchange with a quantum computer later. If the computer offers it, both sides do a second key exchange (ML-KEM-768) inside the encrypted session and mix it into the keys. It applies to ordinary, relayed and share sessions. It needs iOS 26 or macOS 26, a build with Swift 6.2 or later, and a computer that offers it; otherwise sessions work as before. Apps don't have to change anything. New members: `SubcFedClient.hasQuantumSafeLink` (also on `FedSessionEngine`, `FedShareSessionReport` and `FedShareUploadReport`) says whether a session has it, `FedHelloPolicy.quantumSafeLink` switches it off (on by default), and `SubcFedClient.setConnectTimeHandler(_:)` reports how long each connection takes until its first answered call, as `FedConnectTime`.

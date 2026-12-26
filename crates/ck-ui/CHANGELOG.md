@@ -6,6 +6,7 @@
 - The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.
 - Credit that remains in one unit and is limited in another, for example dollars and credits, shows both units. The limit was shown in the unit of the rest, so 20 credits read as $20.
 - A module that is slow to answer when the app starts no longer holds up the others.
+- After an older version of the service ran for a while, two entries of the Activity list can have the same number. The app could leave one of them out. It now shows both.
 
 ## 0.9.56
 

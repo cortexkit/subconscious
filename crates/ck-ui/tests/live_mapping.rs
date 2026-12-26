@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use ck_ui::live::map::{self, CpuTracker};
 use ck_ui::live::{action_progress, assemble, LiveProcess, State};
 use ck_ui::model::{
-    ActionKind, ActionPhase, ActivityLog, ActivityRowKind, Fault, LogLevel, ProcessEvent,
-    ProcessEventKind, Status,
+    ActionKind, ActionPhase, ActivityKey, ActivityLog, ActivityRowKind, Fault, LogLevel,
+    ProcessEvent, ProcessEventKind, Status,
 };
 use ck_ui::time::Timestamp;
 use serde_json::{json, Value};
@@ -1885,6 +1885,78 @@ fn when_history_ends_before_a_loaded_entry_a_label_separates_the_ranges() {
     assert_eq!(gap.row, ActivityRowKind::Gap);
     assert_eq!(gap.what, "Entries here are no longer kept");
     assert_eq!((l.rows[199].seq, l.rows[201].seq), (Some(301), Some(100)));
+}
+
+/// An older service version can give seqs out again. Both entries show, whether they come
+/// with the newest page, with an older one, or after one of them was dropped.
+#[test]
+fn entries_of_two_daemons_with_one_seq_both_show() {
+    let of = |incarnation: &str, seq: u64| {
+        let at_ms = NOW as u64 + seq * 1_000;
+        let mut e = lifecycle(seq, at_ms, "directed", "broca", json!({}));
+        e.daemon_incarnation = incarnation.into();
+        e
+    };
+    let loaded = |s: &State| -> Vec<(u64, String)> {
+        let entries = s.ledger.entries.iter();
+        entries
+            .map(|e| (e.seq, e.daemon_incarnation.clone()))
+            .collect()
+    };
+    let mut s = State::empty("This computer");
+    first_page(&mut s, page(vec![of("i", 12), of("i", 11)], Some(11)));
+    let newest = [
+        ("i", 13),
+        ("again", 12),
+        ("i", 12),
+        ("again", 11),
+        ("i", 11),
+    ];
+    let newest = newest.map(|(incarnation, seq)| of(incarnation, seq)).into();
+    let mut refill = s.ledger.begin_refill(true);
+    assert_eq!(
+        s.record_refill_page(&mut refill, page(newest, Some(11)), now()),
+        None
+    );
+    s.record_older_page(page(vec![of("i", 10), of("again", 10)], None), now());
+    let expected = [
+        (13, "i"),
+        (12, "again"),
+        (12, "i"),
+        (11, "again"),
+        (11, "i"),
+        (10, "again"),
+        (10, "i"),
+    ];
+    assert_eq!(loaded(&s), expected.map(|(seq, i)| (seq, i.to_owned())));
+
+    // 2,000 rows stay loaded, and the last of them is one of two with seq 2. The next page
+    // has to bring the other one again.
+    let mut s = State::empty("This computer");
+    let mut all: Vec<WireActivity> = (1..=2_001).rev().map(|seq| of("i", seq)).collect();
+    all.push(of("again", 2));
+    first_page(&mut s, page(all, None));
+    assert_eq!(loaded(&s).last(), Some(&(2, "again".to_owned())));
+    s.set_activity_view(None, true);
+    assert_eq!(s.take_older_wanted(), Some(3));
+    let older = vec![of("again", 2), of("i", 2), of("i", 1)];
+    s.set_activity_view(
+        Some(ActivityKey::Entry {
+            incarnation: "again".into(),
+            seq: 2,
+        }),
+        false,
+    );
+    s.record_older_page(page(older, None), now());
+    let loaded = loaded(&s);
+    assert_eq!(
+        loaded[loaded.len() - 3..],
+        [
+            (2, "again".to_owned()),
+            (2, "i".to_owned()),
+            (1, "i".to_owned())
+        ]
+    );
 }
 
 #[test]

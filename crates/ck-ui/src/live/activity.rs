@@ -13,7 +13,9 @@
 //! Merging is by each entry's identity, (daemon incarnation, seq), so an
 //! entry read twice (a page that overlaps the feed, a replay after a
 //! resubscribe) shows once. Seq is one order across daemon incarnations:
-//! a restarted daemon numbers on from the highest seq it kept.
+//! a restarted daemon numbers on from the highest seq it could read. An
+//! older version that couldn't read the newest entries has given their
+//! seqs out again, so two entries can have the same one.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -119,6 +121,11 @@ impl ActivityLedger {
         self.entries.last().map(|e| e.seq)
     }
 
+    /// Whether an entry with this seq is loaded, of any daemon incarnation.
+    fn has_seq(&self, seq: u64) -> bool {
+        self.entries.binary_search_by(|e| seq.cmp(&e.seq)).is_ok()
+    }
+
     /// Starts a refill from the top: the newest page, then older ones until
     /// they reach what is loaded.
     pub fn begin_refill(&self, take_head: bool) -> Refill {
@@ -144,8 +151,12 @@ impl ActivityLedger {
         };
         for e in page.entries {
             // Below the loaded top the loaded range already says what is
-            // kept; adding there could fill a gap the label marks.
+            // kept; adding there could fill a gap the label marks. Only
+            // another incarnation's entry with a loaded seq is still missing.
             if refill.stop_at.is_some_and(|stop| e.seq <= stop) {
+                if self.has_seq(e.seq) {
+                    self.insert(e);
+                }
                 continue;
             }
             refill.lowest = Some(refill.lowest.map_or(e.seq, |l| l.min(e.seq)));
@@ -170,11 +181,8 @@ impl ActivityLedger {
 
     /// Merges an older page, read with the previous reply's cursor.
     fn older_page(&mut self, page: ActivityQueryResponse) {
-        let floor = self.oldest_seq();
         for e in page.entries {
-            if floor.is_none_or(|f| e.seq < f) {
-                self.insert(e);
-            }
+            self.insert(e);
         }
         self.older = page.cursor.map_or(Older::Exhausted, Older::From);
     }
@@ -204,7 +212,8 @@ impl ActivityLedger {
         let mut ledger_rows = Vec::new();
         let mut start = 0;
         for (i, e) in self.entries.iter().enumerate() {
-            if self.gaps.contains(&e.seq) && i + 1 < self.entries.len() {
+            let ends_seq = self.entries.get(i + 1).is_some_and(|n| n.seq != e.seq);
+            if self.gaps.contains(&e.seq) && ends_seq {
                 ledger_rows.extend(map::ledger_rows(&self.entries[start..=i], names));
                 ledger_rows.push(map::gap_row(
                     e.seq,
@@ -261,14 +270,24 @@ impl ActivityLedger {
         let gone: HashSet<&ActivityKey> = dropped
             .flat_map(|r| std::iter::once(&r.key).chain(r.partner.as_ref()))
             .collect();
-        self.entries.retain(|e| !gone.contains(&map::entry_key(e)));
+        let mut gone_seqs = HashSet::new();
+        self.entries.retain(|e| {
+            let keep = !gone.contains(&map::entry_key(e));
+            if !keep {
+                gone_seqs.insert(e.seq);
+            }
+            keep
+        });
         let dropped_newest = lo > 0;
         if dropped_newest {
             self.newest_dropped = true;
         }
         if lo + CAP < n {
             if let Some(oldest) = self.oldest_seq() {
-                self.older = Older::From(oldest);
+                // The next page starts below its cursor, so it has to include
+                // the oldest loaded seq if another entry with it was dropped.
+                let split = gone_seqs.contains(&oldest);
+                self.older = Older::From(oldest + u64::from(split));
             }
         }
         // A label marks the place between two loaded ranges; one with no

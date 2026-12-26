@@ -8,6 +8,7 @@
 - An app that doesn't read its messages no longer holds up the tool calls of the other apps when a module asks it something.
 - When a module takes back a question that it asked during a task, the task goes on and the module can ask the next one. Before, the next question was refused until somebody answered the old one. An app that already shows the old question can't take it off the screen, but its answer no longer counts for the next one.
 - A module that takes long to start no longer keeps the tool calls to other modules from getting a connection.
+- Many small messages, such as the progress of a tool call, cost the gateway less processor time.
 - When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
 
 ## 0.2.60

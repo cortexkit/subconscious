@@ -307,7 +307,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::DuplexStream;
+    use std::{
+        sync::atomic::AtomicUsize,
+        task::{Context, Poll},
+    };
+    use tokio::io::{DuplexStream, ReadBuf};
+
+    /// Counts the reads that got something.
+    struct CountsReads(DuplexStream, Arc<AtomicUsize>);
+
+    impl AsyncRead for CountsReads {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<stdio::Result<()>> {
+            let filled = buf.filled().len();
+            let read = Pin::new(&mut self.0).poll_read(cx, buf);
+            if buf.filled().len() > filled {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+            read
+        }
+    }
 
     /// Plays the service. It reads everything, sends what the test gives it
     /// and, if `answers_ping`, a Pong for every Ping.
@@ -665,5 +687,46 @@ mod tests {
         for mut replies in accepted {
             assert!(replies.recv().await.unwrap().gateway_outcome_unknown);
         }
+    }
+
+    #[tokio::test]
+    async fn frames_that_arrive_together_are_read_together() {
+        let (gateway, mut service) = tokio_io::duplex(1 << 16);
+        let mut frames = Vec::new();
+        for progress in 0..50 {
+            let body = format!(r#"{{"progress":{progress}}}"#).into_bytes();
+            let frame = build_frame(FrameType::Push, data_flags(), 7, 1, 1, body).unwrap();
+            write_frame(&mut frames, &frame).await.unwrap();
+        }
+        // The last frame arrives in two parts.
+        let (first, last) = frames.split_at(frames.len() - 5);
+        service.write_all(first).await.unwrap();
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (events, _) = broadcast::channel(SUBC_EVENT_BUFFER);
+        let (connection, reader) = SubcConnection::start_on(
+            CountsReads(gateway, Arc::clone(&reads)),
+            tokio_io::sink(),
+            DaemonLink::default(),
+            events.clone(),
+            None,
+        );
+        let subc = SubcClient::with_connection(connection, events);
+        let route = install(&subc, 7).await;
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        assert_eq!(call.header.corr, 1);
+        let mut replies = subc.request_route_frames(route, call).await.unwrap();
+
+        for expected in 0..50 {
+            if expected == 49 {
+                service.write_all(last).await.unwrap();
+            }
+            let progress = replies.recv().await.unwrap();
+            let progress: RouteToolProgress = serde_json::from_slice(&progress.body).unwrap();
+            assert_eq!(progress.progress, f64::from(expected));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        drop(service);
+        reader.await.unwrap();
     }
 }

@@ -1480,14 +1480,14 @@ impl SubcConnection {
             None => ReverseRelay::new(tx.clone(), connection_token),
         });
 
-        let shutdown = relay.shutdown.subscribe();
-        let writer = tokio::spawn(subc_writer_loop(write_half, rx, shutdown));
+        let writer = subc_writer_loop(write_half, rx, relay.shutdown.subscribe());
         let reader = tokio::spawn(subc_reader_loop_until_closed(
-            read_half,
+            // A frame is read in up to three pieces, and many come at a time.
+            tokio_io::BufReader::new(read_half),
             Arc::clone(&closed),
             events,
             Arc::clone(&relay),
-            writer,
+            tokio::spawn(writer),
         ));
 
         (

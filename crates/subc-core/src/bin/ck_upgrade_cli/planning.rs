@@ -142,7 +142,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             diagnostics.push(format!("Module catalog: {error}"));
             Vec::new()
         });
-    let discovery = setup::with_upgrade_output(out.json(), || {
+    let discovery = UpdateRun::with_installer_output(request.run, out.json(), || {
         let mut lock = None;
         let authorization = if read_only {
             None

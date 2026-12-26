@@ -1143,7 +1143,7 @@ async fn apply_command(
             if let Some(run) = run.filter(|_| use_backup) {
                 run.phase(Phase::Backup);
             }
-            let execution = setup::with_upgrade_output(json, || {
+            let execution = UpdateRun::with_installer_output(run, json, || {
                 backup_plan.apply(connection_path.as_deref(), use_backup, || {
                     let mut record = |event| {
                         if let Some(recorder) = &mut recorder {

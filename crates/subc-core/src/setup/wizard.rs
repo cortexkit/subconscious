@@ -399,7 +399,9 @@ impl SetupUpgradeService {
             // The update works without its file.
             Ok(None) | Err(_) => None,
         };
-        let outcome = self.run_recorded(report, ask, run.as_ref());
+        let outcome = UpdateRun::with_log(run.as_ref(), || {
+            self.run_recorded(report, ask, run.as_ref())
+        });
         if let Some(run) = run.filter(|run| !run.has_ended()) {
             run.stop_unfinished(outcome.error.as_deref());
         }
@@ -1168,19 +1170,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_upgrade_keeps_retired_journal_messages_with_its_warnings() {
+    fn app_upgrade_logs_retired_files_without_warning_the_person() {
+        use super::super::update_run::{Begin, UpdateRun};
+        let root = cortexkit_test_support::ScratchDir::new("retired-files-log");
+        let Begin::Started(run) = UpdateRun::begin(root.path()).unwrap() else {
+            panic!("the first update starts");
+        };
         let outcome = keep_installer_messages(|| {
-            super::super::install_journal::retired::report_busy(std::path::Path::new(
-                "staged/previous",
-            ));
-            UpgradeOutcome {
-                warnings: vec!["backend warning".into()],
-                ..UpgradeOutcome::default()
-            }
+            UpdateRun::with_log(Some(&run), || {
+                super::super::install_journal::retired::report_busy(std::path::Path::new(
+                    "staged/previous",
+                ));
+                UpgradeOutcome {
+                    warnings: vec!["backend warning".into()],
+                    ..UpgradeOutcome::default()
+                }
+            })
         });
-        assert_eq!(outcome.warnings.len(), 2, "{:?}", outcome.warnings);
-        assert!(outcome.warnings[0].contains("staged/previous is still in use"));
-        assert_eq!(outcome.warnings[1], "backend warning");
+        assert_eq!(outcome.warnings, ["backend warning"]);
+        let log =
+            std::fs::read_to_string(root.join("logs").join(format!("{}.log", run.id()))).unwrap();
+        assert!(log.contains("staged/previous is still in use"), "{log}");
     }
 
     /// The updates page says it before it looks for updates, and pressing its button

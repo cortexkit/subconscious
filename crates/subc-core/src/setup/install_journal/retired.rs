@@ -139,7 +139,7 @@ fn publish(contents: &[u8], target: &Path) -> Result<(), String> {
 }
 
 pub(in crate::setup) fn report_busy(file: &Path) {
-    crate::setup::messages::warning(format!("{} is still in use and will be removed automatically once the program exits on the next applying installer run", file.display()));
+    crate::setup::messages::log_only(format!("{} is still in use and will be removed automatically once the program exits on the next applying installer run", file.display()));
 }
 
 /// Delete what earlier transactions had to leave behind. The caller holds the

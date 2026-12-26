@@ -4,6 +4,27 @@ use std::cell::RefCell;
 
 thread_local! {
     static KEPT: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    static UPDATE_LOG: RefCell<Option<super::update_run::UpdateRun>> = const { RefCell::new(None) };
+}
+
+pub(super) fn with_update_log<T>(log: &super::update_run::UpdateRun, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<super::update_run::UpdateRun>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UPDATE_LOG.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(UPDATE_LOG.replace(Some(log.clone())));
+    run()
+}
+
+/// A detail that doesn't call for action goes to the log, never to the person.
+pub(super) fn log_only(line: String) {
+    if let Some(run) = UPDATE_LOG.with(|slot| slot.borrow().clone()) {
+        run.log(&line);
+    } else {
+        super::presentation::log(line);
+    }
 }
 
 pub(super) fn keep<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {

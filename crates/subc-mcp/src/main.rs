@@ -2845,11 +2845,11 @@ impl SessionState {
         self.read_inner().routes.clone()
     }
 
-    /// Takes a closed route out of the session. Returns whether tools went with it.
+    /// Takes a closed route and its tools out of the session. Returns whether
+    /// the advertised tools have changed.
     fn remove_route(&self, handle: RouteHandle) -> bool {
         // Every session hears of every closed route, and most are another's.
-        let ours = self.read_inner().routes.values().any(|r| *r == handle);
-        if !ours {
+        if !self.route_handles().contains(&handle) {
             return false;
         }
         let mut inner = self.write_inner();

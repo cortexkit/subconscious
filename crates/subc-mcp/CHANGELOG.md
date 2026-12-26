@@ -3,7 +3,7 @@
 ## Unreleased
 
 - A tool call no longer hangs when its module closes the connection just as the call goes out. It ends with an error that says it was not sent, and a retry uses a new connection.
-- A question to you now always leaves the screen with the tool call that asked it, also when several calls are cancelled at once, when the call simply ends, or when the question arrives a moment after the call was cancelled.
+- When a tool call ends, the questions that its module asked you for it leave the screen. Some stayed when several calls were cancelled at once, when the call ended without a cancel, or when a question arrived just after its call was cancelled.
 - The gateway also notices a dead connection to the service while it has something to send itself, and it no longer takes a busy service for a dead one.
 - An app that doesn't read its messages no longer holds up the tool calls of the other apps when a module asks it something.
 - When a module takes back a question that it asked during a task, the task goes on and the module can ask the next one. Before, the next question was refused until somebody answered the old one. An app that already shows the old question can't take it off the screen, but its answer no longer counts for the next one.

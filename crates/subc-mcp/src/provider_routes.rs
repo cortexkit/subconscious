@@ -46,8 +46,8 @@ impl SubcClient {
     /// token of the connection that carried it: the route it opens exists
     /// only on that connection.
     /// `frame` makes the request for the connection that carries it, because
-    /// what proves the gateway there depends on the connection. With a `slot`,
-    /// that is the connection the slot is on.
+    /// how the gateway proves who it is depends on the connection. With a
+    /// `slot`, the request goes out on the slot's connection.
     pub(super) async fn request_route_open(
         &self,
         frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,

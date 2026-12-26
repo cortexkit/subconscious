@@ -133,7 +133,8 @@ repeated call. The module sees no difference.
   action.
 - One question per call at a time; a second while the first is outstanding
   is answered with an Error frame.
-- A question that the module withdraws (rule 9) makes room for its next one.
+- A question that the module withdraws with a `Cancel` (section 1, rule 9)
+  makes room for its next one.
   If the host has it already, it can't be taken back there; the host's answer
   then goes nowhere. Each question of a call has its own key in
   `inputRequests`, so a late answer is never taken for another question's.

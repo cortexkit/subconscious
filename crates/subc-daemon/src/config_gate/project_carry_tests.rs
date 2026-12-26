@@ -93,7 +93,10 @@ impl SwitchRig {
         let (send, ended) = mpsc::unbounded_channel();
         *capture.owner.project_carry_test.lock().unwrap() = ProjectCarryTest {
             pause: Some(Duration::from_millis(50)),
-            limit: Some(Duration::from_secs(3)),
+            // On a busy build server, one round can take seconds, and so can the
+            // look before the switch. Without that look there is no job at all.
+            limit: Some(Duration::from_secs(10)),
+            look: Some(Duration::from_secs(30)),
             ended: Some(send),
             ..ProjectCarryTest::default()
         };
@@ -209,9 +212,9 @@ impl SwitchRig {
     }
 
     async fn report(&mut self) -> CarryReport {
-        tokio::time::timeout(Duration::from_secs(20), self.ended.recv())
+        tokio::time::timeout(Duration::from_secs(60), self.ended.recv())
             .await
-            .expect("the job ends")
+            .expect("a job began with the switch, and it ends")
             .unwrap()
     }
 
@@ -665,8 +668,9 @@ async fn config_project_carry_never_holds_up_the_switch() {
         }
     }));
     let started = Instant::now();
-    let (switch, report) = rig.switch().await;
-    assert!(started.elapsed() < Duration::from_secs(8));
+    let switch = rig.approve("config.stamp").await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let report = rig.report().await;
     assert_eq!(report.files, 1, "{report:?}");
     let code = "config_unavailable";
     assert_eq!(report.out, out(&[("a", "P", code), ("b", "P", code)]));

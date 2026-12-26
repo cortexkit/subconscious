@@ -370,7 +370,8 @@ only delays the mirror.
   checkpoint's own incarnation's, reads on until the repeats end, and logs
   `ckbus.activity.numbers_repeated`. Some of them can be duplicates. It finds the running
   daemon's entries wherever they are, and others if the repeats reach the page with the
-  checkpoint. Nothing in a reply points to repeats that lie further down.
+  checkpoint. A query reply
+  doesn't tell that later pages repeat numbers, so recovery can miss those.
 
 ## Reading from the desktop
 

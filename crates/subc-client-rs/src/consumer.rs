@@ -90,6 +90,7 @@ mod activity_consumer_tests;
 mod cancellation;
 mod error;
 pub use error::{ConsumerError, ReconnectError};
+mod handlers_key;
 mod identity;
 mod liveness_ping;
 use identity::activity_read_body;
@@ -192,6 +193,7 @@ struct ReverseRequestRegistryState {
     handlers: HashMap<String, ReverseRequestHandler>,
     declared_families: Option<BTreeSet<String>>,
     consumer_capabilities: BTreeSet<String>,
+    used_to_open: bool,
 }
 
 /// Handler registry prepared before route.open. It carries the reverse-request
@@ -550,6 +552,8 @@ pub struct CloseRouteOptions {
     pub consumer_identity: Option<ConsumerIdentity>,
     /// Reverse-request handlers plus extra capability strings added through
     /// [`Self::with_consumer_capability`]. Together, they identify the route being closed.
+    /// The registry given to the call, or a clone, closes that call's route. A registry
+    /// that never opened a route closes those opened with the same names.
     pub reverse_requests: ReverseRequestRegistry,
     /// The role versions the route being closed was opened with (see
     /// [`CallOptions::role_versions`]); part of the route's identity.
@@ -630,6 +634,11 @@ pub struct CallOptions {
     /// [`Self::with_consumer_capability`]. For example, `tool-result/v1` declares
     /// tool-provider content-result support. These declarations are unverified
     /// and grant nothing; both sets are merged and omitted when empty.
+    ///
+    /// A registry with handlers has routes of its own, so that its handlers
+    /// answer what the module asks there. Give one registry, or clones of it, to
+    /// the calls that should share a route: a new one for each call opens a new
+    /// route each time. Close the route when you are done with it.
     pub reverse_requests: ReverseRequestRegistry,
     /// The versions of provider roles this consumer speaks on the route, role
     /// name to version (`{"tool-provider": "v1"}`), sent on `route.open` and
@@ -732,6 +741,8 @@ pub struct SubscribeOptions {
     /// [`Self::with_consumer_capability`]. For example, `tool-result/v1` declares
     /// tool-provider content-result support. These declarations are unverified
     /// and grant nothing; both sets are merged and omitted when empty.
+    /// A registry with handlers has routes of its own; see
+    /// [`CallOptions::reverse_requests`].
     pub reverse_requests: ReverseRequestRegistry,
     /// The role versions declared on the subscription's route; see
     /// [`CallOptions::role_versions`].
@@ -2380,7 +2391,8 @@ impl SubcConsumer {
         )
         .with_role_versions(role_versions.as_ref())
         .with_scope(opts.scope.as_ref())
-        .with_expect_target(pin);
+        .with_expect_target(pin)
+        .with_handlers(&opts.reverse_requests);
 
         let route_open = RouteOpenParams {
             target: &target,
@@ -2580,7 +2592,7 @@ impl SubcConsumer {
 
     /// Open a held-open subscription on a managed route.
     ///
-    /// This opens or reuses the same `(target, identity, consumer_identity, consumer_capabilities, role_versions, scope)` route as
+    /// This opens or reuses the same `(target, identity, consumer_identity, consumer_capabilities, role_versions, scope, handlers)` route as
     /// [`SubcConsumer::call`], sends one Request that the provider keeps open, and
     /// returns a [`Subscription`] whose event receiver yields each matching
     /// `StreamData` payload. The request holds one route flow-control permit until
@@ -2618,7 +2630,8 @@ impl SubcConsumer {
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref())
-        .with_scope(opts.scope.as_ref());
+        .with_scope(opts.scope.as_ref())
+        .with_handlers(&opts.reverse_requests);
 
         let route_open = RouteOpenParams {
             target: &target,
@@ -2742,8 +2755,11 @@ impl SubcConsumer {
         )
         .with_role_versions(route_open_role_versions(opts.role_versions.as_ref()).as_ref())
         .with_scope(opts.scope.as_ref())
-        .with_expect_target(pin);
-        self.shared.close_route(&key, &opts).await;
+        .with_expect_target(pin)
+        .with_handlers(&opts.reverse_requests);
+        let keys = self.shared.routes_to_close(&key, &opts.reverse_requests);
+        futures_util::future::join_all(keys.iter().map(|key| self.shared.close_route(key, &opts)))
+            .await;
     }
 
     /// Close exactly this route handle. A stale connection token fails locally and emits no frame.
@@ -5692,6 +5708,7 @@ struct RouteKey {
     /// of it) is never reused for another, nor for an unscoped caller.
     scope: Option<ScopeKey>,
     expect_target: Option<RouteTargetPin>,
+    handlers: Option<handlers_key::HandlersKey>,
 }
 
 impl RouteKey {
@@ -5710,6 +5727,7 @@ impl RouteKey {
             role_versions: None,
             scope: None,
             expect_target: None,
+            handlers: None,
         }
     }
 
@@ -6891,6 +6909,7 @@ async fn writer_loop<W>(
 
 fn route_open_consumer_capabilities(opts: &CallOptions) -> Option<Vec<String>> {
     opts.reverse_requests.seal();
+    opts.reverse_requests.mark_used_to_open();
     let mut capabilities = opts.reverse_requests.capabilities();
     capabilities.extend(opts.consumer_capabilities());
     capabilities.sort();
@@ -7285,6 +7304,7 @@ mod tests {
     mod busy_refusals_tests;
     mod not_sent_tests;
     mod reader_buffer_tests;
+    mod reverse_handler_tests;
     mod route_close_tests;
     mod route_deadline_tests;
     mod target_pin_tests;

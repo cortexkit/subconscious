@@ -61,7 +61,8 @@ impl SubcConsumer {
         )
         .with_role_versions(role_versions.as_ref())
         .with_scope(opts.scope.as_ref())
-        .with_expect_target(pin);
+        .with_expect_target(pin)
+        .with_handlers(&opts.reverse_requests);
         let params = RouteOpenParams {
             target: &target,
             identity: &identity,

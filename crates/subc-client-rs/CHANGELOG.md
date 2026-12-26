@@ -5,6 +5,7 @@
 - Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
 - Many small messages cost less processor time: a connection reads those that arrive together at once, not each in two or three parts.
 - A call or subscription with a body over 64 MiB fails at once and names the size. Before, it opened new routes in a loop until its time was up.
+- A module's question is answered by the handlers of the call it belongs to. Before, calls with different `ReverseRequestRegistry` values shared a route when their handlers had the same names, and the first call's handlers answered for all. Give one registry, or clones of it, to the calls that should share a route, and close the route when you are done with it: a new registry for each call opens a new route each time.
 
 ## 0.52.32
 

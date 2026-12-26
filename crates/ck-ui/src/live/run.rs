@@ -2,6 +2,7 @@
 //! source, the request handler and the action monitor.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +14,7 @@ use subc_client_rs::{
     CallOptions, CloseRouteOptions, ConnectionState, ConsumerOptions, RouteHandle,
     SpawnStreamError, SubcConsumer, SubscribeOptions, Subscription,
 };
-use subc_control::ActivityEntry as WireActivity;
+use subc_control::{ActivityEntry as WireActivity, TerminalHistory};
 use subc_protocol::{BindIdentity, RouteTarget};
 use subc_transport::connection_file;
 use tokio::sync::{mpsc, watch, Notify};
@@ -26,7 +27,8 @@ use super::map;
 use super::pairing::{self, CallFailure, WatchStream};
 use super::schedule::{self, Gate, Source, Sources};
 use super::{
-    assemble, every, modules, Connection, DaemonService, HostFacts, LiveOptions, LiveProcess, State,
+    assemble, every, modules, reassemble, Connection, DaemonService, HostFacts, LiveOptions,
+    LiveProcess, State,
 };
 use crate::app::Request;
 use crate::model::{
@@ -80,13 +82,31 @@ struct Conn {
 }
 
 impl Shared {
-    /// Changes the state and sends the snapshot it now describes.
+    /// Changes the state and sends the snapshot it now describes, with every
+    /// panel built again. For what no source read, such as an action.
     fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let result = f(&mut st);
         // A source poll must not publish an older snapshot over an action result.
         self.tx.send_replace(assemble(&st, Timestamp::system_now()));
         result
+    }
+
+    /// Changes what `source` read and builds only the panels it feeds again.
+    /// `f` may change nothing else, or the snapshot misses it.
+    fn update_from<T>(&self, source: Source, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let result = f(&mut st);
+        // Under the state's lock, like `update`, so the two keep their order.
+        let change = reassemble(&st, &self.tx.borrow(), source, now());
+        self.tx.send_modify(change);
+        result
+    }
+
+    /// Changes what no panel shows, so no snapshot is sent.
+    fn note<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut st)
     }
 
     fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
@@ -312,9 +332,11 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                     Ok(list) => {
                         sh.raw("supervisor.list", json_text(&list.modules));
                         if seeded {
-                            sh.update(|s| s.record_supervisor_list(list, now()));
+                            sh.update_from(Source::Roster, |s| {
+                                s.record_supervisor_list(list, now())
+                            });
                         } else {
-                            sh.update(|s| {
+                            sh.update_from(Source::Roster, |s| {
                                 let at = now();
                                 s.record_cpu(&list.modules, at);
                                 s.resources
@@ -327,7 +349,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                     }
                     Err(e) => {
                         sh.raw("supervisor.list", control_error(&e));
-                        sh.update(|s| s.roster.fail(control_fault(&e)));
+                        sh.update_from(Source::Roster, |s| s.roster.fail(control_fault(&e)));
                     }
                 }
                 tokio::time::sleep(secs(every::ROSTER)).await;
@@ -346,14 +368,14 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                         .map(|p| p.to_string_lossy().into_owned()),
                     &d.capabilities,
                 );
-                sh.update(|s| {
+                sh.update_from(Source::Describe, |s| {
                     s.settings = reading;
                     s.describe.set(d, now());
                 })
             }
             Err(e) => {
                 sh.raw("server.describe", control_error(&e));
-                sh.update(|s| s.describe.fail(control_fault(&e)))
+                sh.update_from(Source::Describe, |s| s.describe.fail(control_fault(&e)))
             }
         }
     );
@@ -363,11 +385,11 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
         |sh, c| match c.consumer.supervisor_routes(None).await {
             Ok(r) => {
                 sh.raw("supervisor.routes", json_text(&r));
-                sh.update(|s| s.routes.set(r, now()))
+                sh.update_from(Source::Routes, |s| s.routes.set(r, now()))
             }
             Err(e) => {
                 sh.raw("supervisor.routes", control_error(&e));
-                sh.update(|s| s.routes.fail(control_fault(&e)))
+                sh.update_from(Source::Routes, |s| s.routes.fail(control_fault(&e)))
             }
         }
     );
@@ -384,7 +406,9 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
         let sh = Arc::clone(shared);
         let apply = move |source: Source, module: &'static str, reply: Result<Value, Fault>| {
             let mut good = false;
-            sh.update(|s| good = s.record_poll_reply(source, module, reply, now()));
+            sh.update_from(source, |s| {
+                good = s.record_poll_reply(source, module, reply, now())
+            });
             if good && source == Source::Identity {
                 sh.identity_ready.notify_one();
             }
@@ -422,7 +446,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                                 .await;
                         continue;
                     }
-                    Some(mapped) => sh.update(|s| match mapped {
+                    Some(mapped) => sh.update_from(Source::Places, |s| match mapped {
                         Ok(p) => s.places.set(p, now()),
                         Err(e) => s.places.fail(e),
                     }),
@@ -445,14 +469,14 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
             loop {
                 gate.until_wanted(Source::Health).await;
                 match c.consumer.supervisor_health().await {
-                    Ok(h) => sh.update(|s| {
+                    Ok(h) => sh.update_from(Source::Health, |s| {
                         sh.raw("supervisor.health", json_text(&h.modules));
                         s.health.set(h.modules, now());
                         record_build_sample(s);
                     }),
                     Err(e) => {
                         sh.raw("supervisor.health", control_error(&e));
-                        sh.update(|s| s.health.fail(control_fault(&e)))
+                        sh.update_from(Source::Health, |s| s.health.fail(control_fault(&e)))
                     }
                 }
                 let busy = sh.read(|s| !s.actions.is_empty());
@@ -471,11 +495,11 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                 match c.consumer.supervisor_provenance(None).await {
                     Ok(p) => {
                         sh.raw("supervisor.provenance", json_text(&p.modules));
-                        sh.update(|s| s.provenance.set(p, now()))
+                        sh.update_from(Source::Provenance, |s| s.provenance.set(p, now()))
                     }
                     Err(e) => {
                         sh.raw("supervisor.provenance", control_error(&e));
-                        sh.update(|s| s.provenance.fail(control_fault(&e)))
+                        sh.update_from(Source::Provenance, |s| s.provenance.fail(control_fault(&e)))
                     }
                 }
                 let _ = tokio::time::timeout(secs(every::PROVENANCE), sh.provenance_due.notified())
@@ -528,7 +552,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                     match c.consumer.supervisor_health_probe(module.clone()).await {
                         Ok(p) => {
                             sh.raw("supervisor.health_probe", format!("{p:?}"));
-                            sh.update(|s| record_probe(s, module, p));
+                            sh.update_from(Source::Health, |s| record_probe(s, module, p));
                         }
                         Err(e) => {
                             sh.raw("supervisor.health_probe", control_error(&e));
@@ -556,7 +580,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                                 &format!("supervisor.health_probe {module}"),
                                 format!("{p:?}"),
                             );
-                            sh.update(|s| record_probe(s, module, p));
+                            sh.update_from(Source::Health, |s| record_probe(s, module, p));
                         }
                         Err(e) => {
                             sh.raw(
@@ -566,7 +590,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                             // A failed attempt counts as a probe for timing, so
                             // the module isn't asked again before the interval
                             // is up; its last good metrics stay.
-                            sh.update(|s| {
+                            sh.update_from(Source::Health, |s| {
                                 s.probes
                                     .entry(module)
                                     .and_modify(|p| p.at = now())
@@ -595,14 +619,7 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
                 .map(|e| e.module_id.clone())
                 .collect()
         });
-        for id in ids {
-            if let Ok(history) = c.consumer.supervisor_terminals(id.clone()).await {
-                let events = map::terminal_events(&id, &history);
-                sh.update(|s| {
-                    s.terminals.insert(id, events);
-                });
-            }
-        }
+        read_terminals(&sh, ids, |id| c.consumer.supervisor_terminals(id)).await;
     });
     {
         let (sh, c) = (Arc::clone(shared), conn.clone());
@@ -625,6 +642,26 @@ fn sources(shared: &Arc<Shared>, conn: &Conn) -> Vec<JoinHandle<()>> {
         ));
     }
     tasks
+}
+
+/// One round of reading the modules' retained exits with `read`, shown
+/// together when the last module has answered. A module that gives no answer
+/// keeps the exits it had.
+async fn read_terminals<F, Fut, E>(shared: &Shared, ids: Vec<String>, read: F)
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<TerminalHistory, E>>,
+{
+    let mut round = Vec::new();
+    for id in ids {
+        if let Ok(history) = read(id.clone()).await {
+            let events = map::terminal_events(&id, &history);
+            round.push((id, events));
+        }
+    }
+    if !round.is_empty() {
+        shared.update_from(Source::Terminals, |s| s.terminals.extend(round));
+    }
 }
 
 fn record_probe(s: &mut State, module: String, p: subc_client_rs::HealthProbeResponse) {
@@ -661,14 +698,14 @@ async fn open_log(
     match opened {
         Some(Ok(opened)) => {
             let lines = map::merged_log_lines(&opened.lines);
-            sh.update(|s| {
+            sh.update_from(Source::Log, |s| {
                 s.log.set((module.clone(), lines), now());
                 s.log_source = "{module}'s log files, captured stderr and service lines".into();
             });
             Some((module, opened.follow))
         }
         Some(Err(e)) => {
-            sh.update(|s| {
+            sh.update_from(Source::Log, |s| {
                 s.log = super::Part::default();
                 s.log.fail(e);
             });
@@ -682,12 +719,12 @@ async fn open_log(
             {
                 Ok(t) => {
                     let lines = map::log_lines(&t.tail.entries);
-                    sh.update(|s| {
+                    sh.update_from(Source::Log, |s| {
                         s.log.set((module, lines), now());
                         s.log_source = "{module}'s stderr, as the service keeps it".into();
                     });
                 }
-                Err(e) => sh.update(|s| {
+                Err(e) => sh.update_from(Source::Log, |s| {
                     s.log = super::Part::default();
                     s.log.fail(control_fault(&e));
                 }),
@@ -710,13 +747,13 @@ async fn follow_log(
     })
     .await;
     let Ok((follow, new)) = polled else {
-        sh.update(|s| s.log.fail("the log reader stopped"));
+        sh.update_from(Source::Log, |s| s.log.fail("the log reader stopped"));
         return None;
     };
     match new {
         Ok(new) => {
             let new = map::merged_log_lines(&new);
-            sh.update(|s| {
+            sh.update_from(Source::Log, |s| {
                 if let Some((m, lines)) = s.log.value.as_mut() {
                     if *m == module {
                         lines.extend(new);
@@ -728,7 +765,7 @@ async fn follow_log(
                 s.log.error = None;
             });
         }
-        Err(e) => sh.update(|s| s.log.fail(e)),
+        Err(e) => sh.update_from(Source::Log, |s| s.log.fail(e)),
     }
     Some((module, follow))
 }
@@ -899,12 +936,13 @@ fn module_error(module: &str, e: &CallError) -> Fault {
 /// connection, never ran the code after its last await.
 struct MarkClosedOnDrop {
     shared: Arc<Shared>,
+    source: Source,
     close: fn(&mut State),
 }
 
 impl Drop for MarkClosedOnDrop {
     fn drop(&mut self) {
-        self.shared.update(self.close);
+        self.shared.update_from(self.source, self.close);
     }
 }
 
@@ -914,6 +952,7 @@ impl Drop for MarkClosedOnDrop {
 async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
     let _closed = MarkClosedOnDrop {
         shared: Arc::clone(&shared),
+        source: Source::SpawnFeed,
         close: |s| s.spawn_open = false,
     };
     let mut cursor = None;
@@ -921,7 +960,7 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
         if cursor.is_none() {
             match conn.consumer.spawn_snapshot().await {
                 Ok(snap) => {
-                    shared.update(|s| {
+                    shared.update_from(Source::SpawnFeed, |s| {
                         s.processes = snap
                             .live
                             .iter()
@@ -943,7 +982,7 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
                     cursor = Some(snap.cursor);
                 }
                 Err(e) => {
-                    shared.update(|s| s.spawn_feed.fail(control_fault(&e)));
+                    shared.update_from(Source::SpawnFeed, |s| s.spawn_feed.fail(control_fault(&e)));
                     tokio::time::sleep(secs(2.0)).await;
                     continue;
                 }
@@ -952,14 +991,14 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
         let mut sub = match conn.consumer.spawn_subscribe(cursor.clone()).await {
             Ok(sub) => sub,
             Err(e) => {
-                shared.update(|s| s.spawn_feed.fail(control_fault(&e)));
+                shared.update_from(Source::SpawnFeed, |s| s.spawn_feed.fail(control_fault(&e)));
                 tokio::time::sleep(secs(2.0)).await;
                 continue;
             }
         };
         // The subscription opening counts as hearing from the feed: an open
         // feed has nothing to report until something happens.
-        shared.update(|s| {
+        shared.update_from(Source::SpawnFeed, |s| {
             s.spawn_open = true;
             s.spawn_feed.at = now();
             s.spawn_feed.error = None;
@@ -968,7 +1007,7 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
             match sub.next().await {
                 Ok(Some(ev)) => {
                     cursor = Some(ev.cursor.clone());
-                    shared.update(|s| {
+                    shared.update_from(Source::SpawnFeed, |s| {
                         on_spawn_event(s, &ev, now());
                         s.spawn_feed.set((), now());
                     });
@@ -983,7 +1022,7 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
                     break;
                 }
                 Err(e) => {
-                    shared.update(|s| {
+                    shared.update_from(Source::SpawnFeed, |s| {
                         s.spawn_open = false;
                         s.spawn_feed.fail(e.to_string());
                     });
@@ -992,7 +1031,7 @@ async fn spawn_feed(shared: Arc<Shared>, conn: Conn) {
                 }
             }
         }
-        shared.update(|s| s.spawn_open = false);
+        shared.update_from(Source::SpawnFeed, |s| s.spawn_open = false);
     }
 }
 
@@ -1054,13 +1093,14 @@ pub(super) fn on_spawn_event(s: &mut State, ev: &subc_control::SpawnEvent, at: T
 async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
     let _closed = MarkClosedOnDrop {
         shared: Arc::clone(&shared),
+        source: Source::Activity,
         close: |s| s.ledger.open = false,
     };
     let mut refill = shared.read(|s| s.ledger.head.is_none());
     loop {
         if refill {
             if let Err(e) = refill_top(&shared, &*ledger, true).await {
-                shared.update(|s| s.activity.fail(e));
+                shared.update_from(Source::Activity, |s| s.activity.fail(e));
                 tokio::time::sleep(secs(5.0)).await;
                 return;
             }
@@ -1073,7 +1113,7 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
                 continue;
             }
             Err(FeedEnd::Failed(e)) => {
-                shared.update(|s| s.activity.fail(e));
+                shared.update_from(Source::Activity, |s| s.activity.fail(e));
                 tokio::time::sleep(secs(5.0)).await;
                 return;
             }
@@ -1082,22 +1122,24 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
                 return;
             }
         };
-        shared.update(|s| s.record_feed_open(now()));
+        shared.update_from(Source::Activity, |s| s.record_feed_open(now()));
         refill = false;
         let end = loop {
             tokio::select! {
                 next = feed.next() => match next {
-                    Ok(entry) => shared.update(|s| s.record_live_activity(entry, now())),
+                    Ok(entry) => shared.update_from(Source::Activity, |s| {
+                        s.record_live_activity(entry, now())
+                    }),
                     Err(end) => break end,
                 },
                 _ = shared.activity_due.notified() => {
                     if let Err(e) = serve_activity_view(&shared, &*ledger).await {
-                        shared.update(|s| s.activity.fail(e));
+                        shared.update_from(Source::Activity, |s| s.activity.fail(e));
                     }
                 }
             }
         };
-        shared.update(|s| s.ledger.open = false);
+        shared.update_from(Source::Activity, |s| s.ledger.open = false);
         match end {
             FeedEnd::Lagged => {}
             FeedEnd::CursorRefused => refill = true,
@@ -1106,7 +1148,7 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
                 return;
             }
             FeedEnd::Failed(e) => {
-                shared.update(|s| s.activity.fail(e));
+                shared.update_from(Source::Activity, |s| s.activity.fail(e));
                 tokio::time::sleep(secs(2.0)).await;
                 return;
             }
@@ -1128,7 +1170,9 @@ async fn refill_top(
     loop {
         let page = ledger.query(cursor).await?;
         let mut next = None;
-        shared.update(|s| next = s.record_refill_page(&mut refill, page, now()));
+        shared.update_from(Source::Activity, |s| {
+            next = s.record_refill_page(&mut refill, page, now())
+        });
         match next {
             Some(c) => cursor = Some(c),
             None => return Ok(()),
@@ -1143,11 +1187,9 @@ async fn serve_activity_view(shared: &Shared, ledger: &dyn LedgerSource) -> Resu
     if shared.read(State::top_refill_wanted) {
         refill_top(shared, ledger, false).await?;
     }
-    let mut older = None;
-    shared.update(|s| older = s.take_older_wanted());
-    if let Some(cursor) = older {
+    if let Some(cursor) = shared.note(State::take_older_wanted) {
         let page = ledger.query(Some(cursor)).await?;
-        shared.update(|s| s.record_older_page(page, now()));
+        shared.update_from(Source::Activity, |s| s.record_older_page(page, now()));
     }
     Ok(())
 }
@@ -1233,7 +1275,7 @@ async fn host_facts(shared: Arc<Shared>, mut gate: Gate) {
         })
         .await;
         if let Ok(facts) = read {
-            shared.update(|s| s.host.set(facts, now()));
+            shared.update_from(Source::Host, |s| s.host.set(facts, now()));
         }
     }
 }
@@ -1251,7 +1293,9 @@ async fn handle_requests(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Re
         let sink = Arc::clone(&shared);
         pairing::Pairing::new(
             Arc::new(DaemonCallosum(Arc::clone(&shared))),
-            Arc::new(move |event| sink.update(|s| s.record_pairing(event))),
+            Arc::new(move |event| {
+                sink.update_from(Source::PairingWatch, |s| s.record_pairing(event))
+            }),
             now,
         )
     };
@@ -1259,7 +1303,9 @@ async fn handle_requests(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Re
         let sink = Arc::clone(&shared);
         super::computer::Computer::new(
             Arc::new(DaemonCallosum(Arc::clone(&shared))),
-            Arc::new(move |event| sink.update(|s| s.record_computer(event))),
+            Arc::new(move |event| {
+                sink.update_from(Source::PairingWatch, |s| s.record_computer(event))
+            }),
         )
     };
     // Where a running upgrade's rollback question waits for its answer.
@@ -1308,12 +1354,12 @@ async fn handle_requests(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Re
                 // Away from Activity the ledger is read from the top, as
                 // Home and Modules show it.
                 if showing.tab != crate::model::Tab::Activity {
-                    shared.update(|s| s.ledger.anchor = None);
+                    shared.note(|s| s.ledger.anchor = None);
                     shared.activity_due.notify_one();
                 }
             }
             Request::ActivityView { anchor, older } => {
-                shared.update(|s| s.set_activity_view(anchor, older));
+                shared.note(|s| s.set_activity_view(anchor, older));
                 shared.activity_due.notify_one();
             }
             Request::WatchLog(module) => {
@@ -1397,7 +1443,7 @@ async fn check_updates(shared: Arc<Shared>) {
                 )
             });
     shared.raw("updates", diagnostics.join("\n"));
-    shared.update(|s| {
+    shared.update_from(Source::UpgradeCheck, |s| {
         s.upgrade.check = Some(crate::upgrade::Checked { at: now(), result });
     });
 }
@@ -1422,7 +1468,7 @@ fn start_upgrade(
         return;
     };
     let mut started = false;
-    shared.update(|s| {
+    shared.update_from(Source::UpgradeCheck, |s| {
         if s.upgrade.running() {
             return;
         }
@@ -1445,7 +1491,7 @@ fn start_upgrade(
         let outcome = tokio::task::spawn_blocking(move || {
             service.run(
                 &mut |event| {
-                    reporter.update(|s| {
+                    reporter.update_from(Source::UpgradeCheck, |s| {
                         if let Some(run) = &mut s.upgrade.run {
                             run.record(event);
                         }
@@ -1460,7 +1506,7 @@ fn start_upgrade(
             error: Some(format!("the upgrade stopped: {e}")),
             warnings: Vec::new(),
         });
-        shared.update(|s| {
+        shared.update_from(Source::UpgradeCheck, |s| {
             if let Some(run) = &mut s.upgrade.run {
                 run.outcome = Some((now(), outcome));
             }
@@ -1481,7 +1527,7 @@ fn ask_rollback(
     let (sender, answers) = std::sync::mpsc::channel();
     let choice = if asks.send(sender).is_ok() {
         let shown = question.clone();
-        shared.update(|s| {
+        shared.update_from(Source::UpgradeCheck, |s| {
             if let Some(run) = &mut s.upgrade.run {
                 run.rollback = Some(Rollback {
                     question: shown,
@@ -1493,7 +1539,7 @@ fn ask_rollback(
     } else {
         None
     };
-    shared.update(|s| {
+    shared.update_from(Source::UpgradeCheck, |s| {
         if let Some(run) = &mut s.upgrade.run {
             run.rollback = Some(Rollback {
                 question,
@@ -1634,7 +1680,7 @@ async fn read_groups(shared: Arc<Shared>) {
         }
         None => Err(Fault::sentence("service unreachable · retrying")),
     };
-    shared.update(|s| {
+    shared.update_from(Source::Devices, |s| {
         s.record_module_reply(Source::Devices, reply, now());
     });
 }
@@ -1966,6 +2012,10 @@ impl super::actions::ActionSource for AppAction {
 #[cfg(test)]
 #[path = "activity_session_tests.rs"]
 mod activity_session_tests;
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod update_tests;
 
 #[cfg(test)]
 mod tests {

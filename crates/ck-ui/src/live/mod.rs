@@ -5,9 +5,10 @@
 //! connection file, then `SUBC_CONNECTION_FILE`, then the default
 //! locations) and runs every source as its own task at its own refresh
 //! rate. Each source writes its latest reply (or its error) into [`State`];
-//! after every write the whole [`Snapshot`] is rebuilt by [`assemble`], a
-//! pure function, and sent on the watch channel the app reads. The app never
-//! waits on the network.
+//! after every write the panels of the [`Snapshot`] that the source feeds are
+//! built again and sent on the watch channel the app reads. What comes from
+//! no source (an action, a new connection) builds the whole snapshot again,
+//! with the pure function [`assemble`]. The app never waits on the network.
 //!
 //! When the connection fails or drops, the snapshot switches to the
 //! daemon-down screen and the layer tries again every two seconds.
@@ -35,10 +36,10 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app::Request;
 use crate::model::{
-    ActionKind, ActionPhase, ActionResult, ActivityEntry, AgentSources, Agents, Approvals, Backups,
-    BuildServer, Daemon, DaemonDown, DaemonRunning, Devices, Fault, FaultKind, Host, LogLine,
-    LogView, Module, ModuleAction, PaletteCommand, Panel, ProcessEvent, ProcessEventKind, Provider,
-    Snapshot, Status, Usage,
+    ActionKind, ActionPhase, ActionResult, ActivityEntry, ActivityLog, AgentSources, Agents,
+    Approvals, Backups, BuildServer, Daemon, DaemonDown, DaemonRunning, Devices, Fault, FaultKind,
+    Host, LogLine, LogView, Module, ModuleAction, PaletteCommand, Panel, ProcessEvent,
+    ProcessEventKind, Provider, Snapshot, Status, Usage,
 };
 use crate::time::{Timestamp, UtcOffset};
 
@@ -899,38 +900,161 @@ impl State {
 
 /// The snapshot the sources' latest readings describe, as of `now`.
 pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
-    let host = state.host.panel(
+    let modules = modules_panel(state);
+    let names = agent_names(state);
+    let activity = activity_panel(state, &names);
+    Snapshot {
+        resource_rows: state.resources.rows(),
+        host: host_panel(state),
+        daemon: daemon_panel(state, now),
+        commands: palette_commands(&modules.data),
+        modules,
+        build_server: build_server_panel(state),
+        backups: backups_panel(state),
+        usage: usage_panel(state),
+        activity_log: activity_log_panel(state, &names),
+        process_events: process_events_panel(state, &activity.data),
+        activity,
+        agents: agents_panel(state, now),
+        devices: devices_panel(state),
+        approvals: Panel::new(now, Approvals { waiting: None }),
+        log_view: log_view(state),
+        last_result: state.last_result.clone(),
+        stop_completions: state.stop_completions.clone(),
+        serves: crate::model::Serves::LIVE,
+        pairing: state.pairing.iter().cloned().collect(),
+        computer: state.computer.iter().cloned().collect(),
+        previews: state.previews.iter().cloned().collect(),
+        applies: state.applies.iter().cloned().collect(),
+        daemon_connection: state.daemon_connection,
+        settings: state.settings.clone(),
+        upgrade: state.upgrade.clone(),
+    }
+}
+
+/// What a reading of `source` alone changes in `shown`, the snapshot made
+/// before it: the panels that source feeds, built again. Every other panel
+/// stays as it is, so [`assemble`] would give the same snapshot. The panels
+/// are built here, before the returned change runs, so whoever draws `shown`
+/// waits only for them to be put in place.
+fn reassemble(
+    state: &State,
+    shown: &Snapshot,
+    source: Source,
+    now: Timestamp,
+) -> impl FnOnce(&mut Snapshot) {
+    use Source::*;
+    fn put<T>(shown: &mut T, built: Option<T>) {
+        if let Some(built) = built {
+            *shown = built;
+        }
+    }
+    let feeds = |sources: &[Source]| sources.contains(&source);
+
+    let resource_rows = feeds(&[Roster]).then(|| state.resources.rows());
+    let host = feeds(&[Host, Describe]).then(|| host_panel(state));
+    let daemon = feeds(&[Provenance, Describe]).then(|| daemon_panel(state, now));
+    // A module's log is in its row as well as in the log view.
+    let modules =
+        feeds(&[Roster, Health, SpawnFeed, Provenance, Routes, Log]).then(|| modules_panel(state));
+    let commands = modules.as_ref().map(|m| palette_commands(&m.data));
+    let build_server = feeds(&[Roster, Health]).then(|| build_server_panel(state));
+    let backups = feeds(&[Roster, Health]).then(|| backups_panel(state));
+    let usage = feeds(&[Roster, Health, Usage]).then(|| usage_panel(state));
+    let log_view = feeds(&[Log]).then(|| log_view(state));
+    // How long a Fonso has been idle is worked out from `now`, and the roster
+    // is the one source that is read every few seconds on every screen.
+    let agents =
+        feeds(&[Identity, Residence, Places, Counts, Roster]).then(|| agents_panel(state, now));
+    let devices = feeds(&[Devices]).then(|| devices_panel(state));
+
+    // Home lists ledger entries only; the other two add the processes' exits.
+    let home = feeds(&[Activity, Identity]);
+    let with_exits = home || feeds(&[SpawnFeed, Terminals]);
+    let names = if with_exits {
+        agent_names(state)
+    } else {
+        HashMap::new()
+    };
+    let activity = home.then(|| activity_panel(state, &names));
+    let activity_log = with_exits.then(|| activity_log_panel(state, &names));
+    let process_events = with_exits
+        .then(|| process_events_panel(state, &activity.as_ref().unwrap_or(&shown.activity).data));
+
+    let settings = feeds(&[Describe]).then(|| state.settings.clone());
+    let pairing = feeds(&[PairingWatch]).then(|| state.pairing.iter().cloned().collect());
+    let computer = feeds(&[PairingWatch]).then(|| state.computer.iter().cloned().collect());
+    let upgrade = feeds(&[UpgradeCheck]).then(|| state.upgrade.clone());
+
+    move |shown: &mut Snapshot| {
+        put(&mut shown.resource_rows, resource_rows);
+        put(&mut shown.host, host);
+        put(&mut shown.daemon, daemon);
+        put(&mut shown.modules, modules);
+        put(&mut shown.commands, commands);
+        put(&mut shown.build_server, build_server);
+        put(&mut shown.backups, backups);
+        put(&mut shown.usage, usage);
+        put(&mut shown.log_view, log_view);
+        put(&mut shown.agents, agents);
+        put(&mut shown.devices, devices);
+        put(&mut shown.activity, activity);
+        put(&mut shown.activity_log, activity_log);
+        put(&mut shown.process_events, process_events);
+        put(&mut shown.settings, settings);
+        put(&mut shown.pairing, pairing);
+        put(&mut shown.computer, computer);
+        put(&mut shown.upgrade, upgrade);
+        // No source reads these yet, so they are as old as the snapshot.
+        shown.approvals.received_at = now;
+    }
+}
+
+fn host_panel(state: &State) -> Panel<Host> {
+    state.host.panel(
         Some(every::HOST),
         |h| host_view(state, h),
         host_view(state, &HostFacts::default()),
-    );
-    let daemon = daemon_panel(state, now);
-    let modules = state.roster.panel(
+    )
+}
+
+fn modules_panel(state: &State) -> Panel<Vec<Module>> {
+    state.roster.panel(
         Some(every::ROSTER),
         |r| r.iter().map(|e| module_view(state, e)).collect(),
         Vec::new(),
-    );
-    let commands = palette_commands(&modules.data);
+    )
+}
 
-    let health_metrics = |id: &str| state.metrics_of(id);
+fn build_server_panel(state: &State) -> Panel<BuildServer> {
     let mut build_server = module_backed(state, modules::BUILD_SERVER, Some(every::HEALTH), || {
-        map::build_server(health_metrics(modules::BUILD_SERVER), &state.build_samples)
-    });
-    build_server.data.installed = state.in_roster(modules::BUILD_SERVER);
-    let backups = module_backed(state, modules::BACKUPS, Some(every::HEALTH), || {
-        map::backups(
-            health_metrics(modules::BACKUPS),
-            state.detail_of(modules::BACKUPS),
+        map::build_server(
+            state.metrics_of(modules::BUILD_SERVER),
+            &state.build_samples,
         )
     });
+    build_server.data.installed = state.in_roster(modules::BUILD_SERVER);
+    build_server
+}
+
+fn backups_panel(state: &State) -> Panel<Backups> {
+    module_backed(state, modules::BACKUPS, Some(every::HEALTH), || {
+        map::backups(
+            state.metrics_of(modules::BACKUPS),
+            state.detail_of(modules::BACKUPS),
+        )
+    })
+}
+
+fn usage_panel(state: &State) -> Panel<Usage> {
     let (models_priced, models_checked_at) = map::models(
-        health_metrics(modules::MODELS),
+        state.metrics_of(modules::MODELS),
         state
             .health_of(modules::MODELS)
             .and_then(|h| h.last_probe_ms)
             .map(|ms| Timestamp::from_unix_millis(ms as i64)),
     );
-    let models_counted = map::model_count(health_metrics(modules::MODELS));
+    let models_counted = map::model_count(state.metrics_of(modules::MODELS));
     let mut usage = state.usage.panel(
         Some(every::USAGE),
         |p| Usage {
@@ -950,35 +1074,48 @@ pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
         usage.error = Some(format!("{} isn't installed", modules::USAGE));
         usage.error_kind = FaultKind::Sentence;
     }
+    usage
+}
 
-    let names = state
+/// The Fonsos' names by id, for the activity lists.
+fn agent_names(state: &State) -> HashMap<String, String> {
+    state
         .identities
         .value
         .as_deref()
         .map(map::agent_names)
-        .unwrap_or_default();
-    let activity = feed_panel(
-        &state.activity,
-        state.ledger.open,
-        state.home_activity(&names),
-        Vec::new(),
-    );
-    let activity_log = feed_panel(
-        &state.activity,
-        state.ledger.open,
-        state.activity_log(&names),
-        crate::model::ActivityLog::default(),
-    );
-    let terminal_exits: Vec<ProcessEvent> = state.terminals.values().flatten().cloned().collect();
-    let process_events = {
-        let events = starts_and_exits(&state.process_events, &activity.data, &terminal_exits);
-        if state.spawn_feed.value.is_some() {
-            feed_panel(&state.spawn_feed, state.spawn_open, events, Vec::new())
-        } else {
-            feed_panel(&state.activity, state.ledger.open, events, Vec::new())
-        }
-    };
+        .unwrap_or_default()
+}
 
+fn activity_panel(state: &State, names: &HashMap<String, String>) -> Panel<Vec<ActivityEntry>> {
+    feed_panel(
+        &state.activity,
+        state.ledger.open,
+        state.home_activity(names),
+        Vec::new(),
+    )
+}
+
+fn activity_log_panel(state: &State, names: &HashMap<String, String>) -> Panel<ActivityLog> {
+    feed_panel(
+        &state.activity,
+        state.ledger.open,
+        state.activity_log(names),
+        ActivityLog::default(),
+    )
+}
+
+fn process_events_panel(state: &State, activity: &[ActivityEntry]) -> Panel<Vec<ProcessEvent>> {
+    let terminal_exits: Vec<ProcessEvent> = state.terminals.values().flatten().cloned().collect();
+    let events = starts_and_exits(&state.process_events, activity, &terminal_exits);
+    if state.spawn_feed.value.is_some() {
+        feed_panel(&state.spawn_feed, state.spawn_open, events, Vec::new())
+    } else {
+        feed_panel(&state.activity, state.ledger.open, events, Vec::new())
+    }
+}
+
+fn agents_panel(state: &State, now: Timestamp) -> Panel<Agents> {
     let mut agents = state.identities.panel(
         Some(every::AGENTS),
         |ids| {
@@ -1009,10 +1146,18 @@ pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
         places: state.places.panel(Some(every::PLACES), |_| (), ()),
         counts: state.counts.panel(Some(every::COUNTS), |_| (), ()),
     };
-    let devices = state
+    agents
+}
+
+fn devices_panel(state: &State) -> Panel<Devices> {
+    state
         .devices
-        .panel(Some(every::DEVICES), Devices::clone, Devices::default());
-    let log_view = state.focus.as_ref().map(|id| {
+        .panel(Some(every::DEVICES), Devices::clone, Devices::default())
+}
+
+/// The log of the module in focus, when one is.
+fn log_view(state: &State) -> Option<Panel<LogView>> {
+    state.focus.as_ref().map(|id| {
         let mut p = state.log.panel(
             Some(every::LOG),
             |(m, lines)| LogView {
@@ -1037,35 +1182,7 @@ pub fn assemble(state: &State, now: Timestamp) -> Snapshot {
             );
         }
         p
-    });
-
-    Snapshot {
-        resource_rows: state.resources.rows(),
-        host,
-        daemon,
-        modules,
-        build_server,
-        backups,
-        usage,
-        activity,
-        activity_log,
-        process_events,
-        agents,
-        devices,
-        approvals: Panel::new(now, Approvals { waiting: None }),
-        commands,
-        log_view,
-        last_result: state.last_result.clone(),
-        stop_completions: state.stop_completions.clone(),
-        serves: crate::model::Serves::LIVE,
-        pairing: state.pairing.iter().cloned().collect(),
-        computer: state.computer.iter().cloned().collect(),
-        previews: state.previews.iter().cloned().collect(),
-        applies: state.applies.iter().cloned().collect(),
-        daemon_connection: state.daemon_connection,
-        settings: state.settings.clone(),
-        upgrade: state.upgrade.clone(),
-    }
+    })
 }
 
 /// The palette's commands: the app's own (each tab, the keys page, the

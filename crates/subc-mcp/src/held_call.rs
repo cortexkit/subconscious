@@ -85,13 +85,7 @@ impl Drop for InputWaiterGuard {
             runtime.spawn(async move {
                 for key in stranded {
                     relay
-                        .settle_with_error(
-                            key,
-                            ErrorData::internal_error(
-                                "the tool call ended before the MCP host answered this question",
-                                None,
-                            ),
-                        )
+                        .settle_with_error(key, ErrorData::internal_error(CALL_ENDED, None))
                         .await;
                 }
             });
@@ -449,16 +443,7 @@ async fn expire_held_call(mut held: Box<HeldCall>, subc: &SubcClient) {
 }
 
 async fn cancel_held_call(held: &HeldCall, subc: &SubcClient) {
-    if let Ok(frame) = subc.build_route_frame(
-        FrameType::Cancel,
-        data_flags(),
-        held.route,
-        held.corr,
-        Vec::new(),
-    ) {
-        let _ = subc.send_route_frame(held.route, frame).await;
-    }
-    subc.abandon_request(held.route, held.corr).await;
+    let _ = send_module_cancel(subc, held.route, held.corr).await;
 }
 
 impl ReverseRelay {

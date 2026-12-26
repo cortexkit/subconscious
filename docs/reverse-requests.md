@@ -150,9 +150,11 @@ An unanswered question is declined to the module after the relay TTL, and
 the task keeps running.
 
 Hosts that sent `initialize` (2025-11-25 and older) keep the server→client
-relay above. For them `in_reply_to` only decides which question goes when a
-tools/call is cancelled: the ones that name it. A question that names no call
-is withdrawn once no other call is waiting on the route.
+relay above. For them `in_reply_to` decides which questions go when a
+tools/call ends, whether it was answered or cancelled: the ones that name it.
+If the call it names has already ended, the module gets an Error frame. A
+question that names no call is withdrawn once no call is waiting on the route
+any more. If none was waiting when the module asked, it stays open.
 
 ### 5.2 Fail-closed relay boundary
 

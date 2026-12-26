@@ -446,7 +446,6 @@ async fn drive_task(
                 if let Err(error) = send_module_cancel(&subc, held.route, held.corr).await {
                     tracing::warn!("could not send the cancel for MCP task {task_id}: {error}");
                 }
-                subc.abandon_request(held.route, held.corr).await;
                 // An error means the session ended and nobody reads the task.
                 if changed.is_ok() {
                     tasks.set_state(&task_id, TaskState::Cancelled);

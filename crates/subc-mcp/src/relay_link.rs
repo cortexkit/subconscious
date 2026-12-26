@@ -60,9 +60,9 @@ impl SubcConnection {
     /// Registers `frame`'s reply queue and queues the frame for the writer,
     /// which has to have room for it before `deadline`.
     ///
-    /// Fails with [`RelayNotSent`] when this connection has already ended, its
-    /// writer is gone or the queue stayed full: in all cases the frame never
-    /// left this process.
+    /// Fails with [`RelayNotSent`] when this connection or the frame's route has
+    /// already ended, the writer is gone or the queue stayed full: in all cases
+    /// the frame never left this process.
     pub(super) async fn register_and_send(
         &self,
         frame: SubcFrame,
@@ -96,6 +96,11 @@ impl SubcConnection {
             let mut pending = self.pending.lock().await;
             if self.is_closed() {
                 return Err(not_sent(closed.to_owned()));
+            }
+            // Its route can have ended while the request waited for a place, and
+            // took only the requests along that were registered.
+            if key.0 != 0 && !self.relay.is_open(key.0, key.1).await {
+                return Err(Box::new(RelayNotSent::RouteClosed));
             }
             if pending.insert(key, pending_request).is_some() {
                 return Err(other_error(format!(
@@ -177,7 +182,7 @@ pub(super) async fn await_terminal(
         Ok(result) => result,
         Err(_elapsed) => {
             if !retain_late_route_open {
-                connection.pending.lock().await.remove(&key);
+                connection.relay.end_call(key, CALL_ENDED).await;
             }
             drop(slow_request);
             connection.probe();
@@ -286,6 +291,36 @@ mod tests {
         let corr = subc.next_corr().unwrap();
         subc.build_route_frame(FrameType::Request, data_flags(), route, corr, body)
             .unwrap()
+    }
+
+    /// An open route to a module, as `route.open` leaves it.
+    async fn install(subc: &SubcClient, channel: u16) -> RouteHandle {
+        let route = subc.route_handle(channel, 1);
+        let session = Arc::new(RelaySession::new("session".to_owned()));
+        subc.relay().install_route(route, session).await.unwrap();
+        route
+    }
+
+    /// Sends calls until the socket and the queue take no more. The service
+    /// must not be reading.
+    async fn fill_the_queue(
+        subc: &SubcClient,
+        route: RouteHandle,
+    ) -> Vec<mpsc::Receiver<SubcReply>> {
+        let connection = subc.connection();
+        let mut accepted = Vec::new();
+        loop {
+            while connection.tx.capacity() > 0 {
+                assert!(accepted.len() < 1000, "the queue never fills up");
+                let call = tool_call(subc, route, vec![b' '; 4096]);
+                accepted.push(subc.request_route_frames(route, call).await.unwrap());
+            }
+            // The writer takes what still fits in the socket.
+            time::sleep(Duration::from_millis(1)).await;
+            if connection.tx.capacity() == 0 {
+                return accepted;
+            }
+        }
     }
 
     async fn after_the_window() {
@@ -397,7 +432,7 @@ mod tests {
             None,
         );
         let subc = SubcClient::with_connection(connection, events);
-        let route = subc.route_handle(7, 1);
+        let route = install(&subc, 7).await;
         let call = tool_call(&subc, route, b"{}".to_vec());
         let mut replies = subc.request_route_frames(route, call).await.unwrap();
 
@@ -414,25 +449,17 @@ mod tests {
         // The service never reads: the socket fills up first, then the queue.
         let (subc, _service) = test_support::connect();
         let connection = subc.connection();
-        let route = subc.route_handle(7, 1);
-        let mut accepted = Vec::new();
-        let refused = loop {
-            assert!(accepted.len() < 1000, "the queue never fills up");
-            let started = time::Instant::now();
-            let call = tool_call(&subc, route, vec![b' '; 4096]);
-            match subc.request_route_frames(route, call).await {
-                Ok(replies) => accepted.push(replies),
-                Err(error) => {
-                    let waited = started.elapsed();
-                    let tick = Duration::from_millis(10);
-                    assert!(
-                        (SUBC_RESPONSE_TIMEOUT..SUBC_RESPONSE_TIMEOUT + tick).contains(&waited),
-                        "{waited:?}"
-                    );
-                    break error;
-                }
-            }
-        };
+        let route = install(&subc, 7).await;
+        let accepted = fill_the_queue(&subc, route).await;
+        let started = time::Instant::now();
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        let refused = subc.request_route_frames(route, call).await.unwrap_err();
+        let waited = started.elapsed();
+        let tick = Duration::from_millis(10);
+        assert!(
+            (SUBC_RESPONSE_TIMEOUT..SUBC_RESPONSE_TIMEOUT + tick).contains(&waited),
+            "{waited:?}"
+        );
         assert!(refused.is::<RelayNotSent>(), "{refused}");
         assert_eq!(connection.pending.lock().await.len(), accepted.len());
 
@@ -441,5 +468,42 @@ mod tests {
         for mut replies in accepted {
             assert!(replies.recv().await.unwrap().gateway_outcome_unknown);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_whose_route_closes_while_it_waits_for_room_is_not_sent() {
+        let (subc, mut service) = test_support::connect();
+        let connection = subc.connection();
+        let route = install(&subc, 7).await;
+        let other = install(&subc, 8).await;
+        let accepted = fill_the_queue(&subc, other).await;
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        let corr = call.header.corr;
+        let waiting = tokio::spawn({
+            let subc = subc.clone();
+            async move { subc.request_route_frames(route, call).await }
+        });
+
+        let goodbye = build_frame(FrameType::Goodbye, data_flags(), 7, 1, 0, Vec::new());
+        write_frame(&mut service, &goodbye.unwrap()).await.unwrap();
+        time::sleep(Duration::from_millis(1)).await;
+        assert!(subc.relay().route_session(route).await.is_none());
+        assert!(!waiting.is_finished());
+
+        let (_answers, mut received) = play(service, true);
+        let refused = waiting.await.unwrap().unwrap_err();
+        assert!(
+            matches!(refused.downcast_ref(), Some(RelayNotSent::RouteClosed)),
+            "{refused}"
+        );
+        assert_eq!(
+            relay_error_to_mcp(refused).data.unwrap()["send_outcome"],
+            "not_sent"
+        );
+        time::sleep(Duration::from_millis(1)).await;
+        while let Ok(frame) = received.try_recv() {
+            assert_ne!(frame.header.corr, corr, "sent on a route that is gone");
+        }
+        assert_eq!(connection.pending.lock().await.len(), accepted.len());
     }
 }

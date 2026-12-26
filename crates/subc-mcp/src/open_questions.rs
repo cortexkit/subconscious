@@ -1,7 +1,12 @@
-//! How a question that a module asked the host ends: with the host's answer,
-//! with the end of the call it belongs to, or with the end of its route.
+//! How a question that a module asked the host begins and ends: with the
+//! host's answer, with the end of the call it belongs to, or with the end of
+//! its route.
 
 use super::*;
+
+/// What a module hears about a question whose call has ended.
+pub(super) const CALL_ENDED: &str =
+    "the tool call ended before the MCP host answered this question";
 
 impl PendingRelayEntry {
     /// Takes the question off the host's screen. The host is told from a task
@@ -50,59 +55,130 @@ impl ReverseRelay {
         }
     }
 
-    /// Forgets a route that has ended, with the questions asked on it. Nobody
-    /// is left to answer, so only the host hears of it.
-    pub(super) async fn drop_route(&self, handle: RouteHandle) {
-        if handle.connection_token != self.connection_token {
-            return;
-        }
-        self.routes.lock().await.remove(&handle);
-        {
-            let mut live_epochs = self.live_epochs.lock().await;
-            if live_epochs.get(&handle.channel) == Some(&handle.epoch) {
-                live_epochs.remove(&handle.channel);
+    /// Admits a question of the module on `key`'s route, bounded per MCP
+    /// session. Returns when it was admitted, or `None` when it goes no further:
+    /// it is already open or its route has ended, or the module is answered with
+    /// an Error frame here because the session is at its cap or the call that
+    /// the question names has ended.
+    pub(super) async fn admit_pending(
+        &self,
+        key: PendingKey,
+        session: &RelaySession,
+        in_reply_to: Option<u64>,
+    ) -> Option<time::Instant> {
+        let on_route = |call: &PendingKey| (call.0, call.1) == (key.0, key.1);
+        let refusal = {
+            let calls = self.calls.lock().await;
+            if !self.is_open(key.0, key.1).await {
+                return None;
             }
-        }
-        let entries = self
-            .remove_pending_where(|key, _| (key.0, key.1) == (handle.channel, handle.epoch))
-            .await;
-        for (_, entry) in entries {
-            entry.withdraw_from_host("the module that asked is no longer connected");
-        }
+            let mut pending = self.pending.lock().await;
+            if pending.contains_key(&key) {
+                return None;
+            }
+            let session_pending = pending
+                .values()
+                .filter(|entry| entry.session_id == session.id())
+                .count();
+            if in_reply_to.is_some_and(|call| !calls.contains_key(&(key.0, key.1, call))) {
+                "the tool call this question belongs to has ended"
+            } else if session_pending >= self.max_pending_per_session {
+                "too many pending reverse MCP requests for this MCP session"
+            } else {
+                let mut entry = PendingRelayEntry::new(session.id().to_owned());
+                entry.in_reply_to = in_reply_to;
+                entry.asked_in_call = calls.keys().any(on_route);
+                let created_at = entry.created_at;
+                pending.insert(key, entry);
+                return Some(created_at);
+            }
+        };
+        self.send_reverse_error(
+            self.route_handle(key.0, key.1),
+            key.2,
+            ErrorData::internal_error(refusal, None),
+        )
+        .await;
+        None
     }
 
-    /// Withdraws the questions of the cancelled call `corr`. All calls of a
-    /// session to one module share a route. So a question that doesn't name
-    /// its call stays open while another call runs on the route: it may be
-    /// that one's.
-    pub(super) async fn withdraw_call_questions(
-        &self,
-        handle: RouteHandle,
-        corr: u64,
-        calls: &Mutex<HashMap<PendingKey, PendingRequest>>,
-        message: &'static str,
-    ) {
+    /// Forgets a route that the gateway closes; see `end_route`.
+    pub(super) async fn drop_route(&self, handle: RouteHandle) {
+        self.end_route(handle, "subc route closed by the gateway")
+            .await;
+    }
+
+    /// Forgets a route that has ended. The calls on it are settled with
+    /// `message`. Nobody is left to hear the answers to its questions, so of
+    /// their end only the host is told.
+    pub(super) async fn end_route(&self, handle: RouteHandle, message: &str) {
         if handle.connection_token != self.connection_token {
             return;
         }
         let on_route = |key: &PendingKey| (key.0, key.1) == (handle.channel, handle.epoch);
-        let others_running = calls
-            .lock()
-            .await
-            .keys()
-            .any(|key| on_route(key) && key.2 != corr);
-        let entries = self
-            .remove_pending_where(|key, entry| {
-                on_route(key)
-                    && match entry.in_reply_to {
-                        Some(call) => call == corr,
-                        None => !others_running,
-                    }
-            })
-            .await;
-        for (key, entry) in entries {
+        let (calls, questions) = {
+            let mut calls = self.calls.lock().await;
+            self.routes.lock().await.remove(&handle);
+            {
+                let mut live_epochs = self.live_epochs.lock().await;
+                if live_epochs.get(&handle.channel) == Some(&handle.epoch) {
+                    live_epochs.remove(&handle.channel);
+                }
+            }
+            (
+                take_where(&mut calls, |key, _| on_route(key)),
+                self.remove_pending_where(|key, _| on_route(key)).await,
+            )
+        };
+        for (key, call) in calls {
+            settle_route_closed(&call.reply, key, message);
+        }
+        for (_, question) in questions {
+            question.withdraw_from_host("the module that asked is no longer connected");
+        }
+    }
+
+    /// Takes the call `key` off the list, whether it was answered, cancelled or
+    /// given up, and withdraws the questions that belonged only to it with
+    /// `message`. All calls of a session to one module share a route. So a
+    /// question that doesn't name its call stays open while another call runs
+    /// on the route: it may be that one's.
+    pub(super) async fn end_call(
+        &self,
+        key: PendingKey,
+        message: &'static str,
+    ) -> Option<PendingRequest> {
+        let on_route = |other: &PendingKey| (other.0, other.1) == (key.0, key.1);
+        let (call, questions) = {
+            let mut calls = self.calls.lock().await;
+            let call = calls.remove(&key)?;
+            // The service itself, on channel 0, asks no questions.
+            if key.0 == 0 {
+                return Some(call);
+            }
+            let questions = self
+                .remove_pending_where(|question, entry| {
+                    on_route(question)
+                        && match entry.in_reply_to {
+                            Some(asked_by) => asked_by == key.2,
+                            None => entry.asked_in_call && !calls.keys().any(on_route),
+                        }
+                })
+                .await;
+            (call, questions)
+        };
+        for (key, entry) in questions {
             self.withdraw_question(key, entry, message).await;
         }
+        Some(call)
+    }
+
+    pub(super) async fn remove_pending_where(
+        &self,
+        wanted: impl FnMut(&PendingKey, &PendingRelayEntry) -> bool,
+    ) -> Vec<(PendingKey, PendingRelayEntry)> {
+        let mut pending = self.pending.lock().await;
+        take_where(&mut pending, wanted)
     }
 
     /// Withdraws the question `corr` for the module that asked it. The number
@@ -130,6 +206,42 @@ impl ReverseRelay {
             ErrorData::internal_error(message.to_owned(), None),
         )
         .await;
+    }
+}
+
+fn take_where<T>(
+    entries: &mut HashMap<PendingKey, T>,
+    mut wanted: impl FnMut(&PendingKey, &T) -> bool,
+) -> Vec<(PendingKey, T)> {
+    let keys = entries
+        .iter()
+        .filter_map(|(key, entry)| wanted(key, entry).then_some(*key))
+        .collect::<Vec<_>>();
+    keys.into_iter()
+        .filter_map(|key| entries.remove(&key).map(|entry| (key, entry)))
+        .collect()
+}
+
+/// Queues the terminal Error a call receives when its route ends.
+fn settle_route_closed(reply: &PendingTx, (channel, epoch, corr): PendingKey, message: &str) {
+    let body = serde_json::to_vec(&ErrorBody {
+        // Pending requests have already been dispatched. A provider closing
+        // its route cannot establish that a mutating request never executed.
+        code: "route_closed".to_owned(),
+        message: message.to_owned(),
+        detail: Some(
+            serde_json::json!({"send_outcome":"outcome_unknown", "request_dispatched":true}),
+        ),
+    })
+    .unwrap_or_default();
+    match build_frame(FrameType::Error, data_flags(), channel, epoch, corr, body) {
+        // Terminal, so it may take the queue's reserved slot; never waits.
+        Ok(frame) => {
+            let _ = deliver_reply(reply, SubcReply::outcome_unknown(frame), true);
+        }
+        Err(error) => {
+            tracing::error!(target: "route", "failed to build route closed error: {error}");
+        }
     }
 }
 
@@ -177,33 +289,62 @@ mod tests {
         Ok(serde_json::from_value(serde_json::json!({ "action": "accept" })).unwrap())
     }
 
-    #[tokio::test]
-    async fn cancelling_a_call_leaves_the_questions_of_other_calls_open() {
+    /// A module's route with two running calls. The frames that sent them have
+    /// been read.
+    async fn two_calls() -> (SubcClient, DuplexStream, Arc<RelaySession>, [u64; 2]) {
         let (subc, mut service) = connect();
-        let relay = subc.relay();
         let route = subc.route_handle(7, 1);
         let session = Arc::new(RelaySession::new("host".to_owned()));
-        relay
+        subc.relay()
             .install_route(route, Arc::clone(&session))
             .await
             .unwrap();
-        let (first, _first_replies) = call(&subc, route).await;
-        let (second, _second_replies) = call(&subc, route).await;
+        // A call counts as running until it is answered, also if nobody waits for it.
+        let (first, _) = call(&subc, route).await;
+        let (second, _) = call(&subc, route).await;
+        next_frames(&mut service, 2).await;
+        (subc, service, session, [first, second])
+    }
+
+    async fn ask(
+        subc: &SubcClient,
+        session: &RelaySession,
+        question: u64,
+        in_reply_to: Option<u64>,
+    ) -> bool {
+        let relay = subc.relay();
+        relay
+            .admit_pending((7, 1, question), session, in_reply_to)
+            .await
+            .is_some()
+    }
+
+    async fn answer_call(service: &mut DuplexStream, call: u64) {
+        let answer = build_frame(
+            FrameType::Response,
+            data_flags(),
+            7,
+            1,
+            call,
+            br#"{"content":[]}"#.to_vec(),
+        );
+        write_frame(service, &answer.unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_call_leaves_the_questions_of_other_calls_open() {
+        let (subc, mut service, session, [first, second]) = two_calls().await;
+        let relay = subc.relay();
+        let route = subc.route_handle(7, 1);
         for (question, in_reply_to) in [(901, Some(first)), (902, Some(second)), (903, None)] {
-            relay
-                .admit_pending((7, 1, question), &session, in_reply_to)
-                .await
-                .unwrap();
+            assert!(ask(&subc, &session, question, in_reply_to).await);
         }
 
         send_module_cancel(&subc, route, second).await.unwrap();
-        subc.abandon_request(route, second).await;
         relay.settle_host_answer((7, 1, 901), accepted()).await;
         assert_eq!(
-            next_frames(&mut service, 5).await,
+            next_frames(&mut service, 3).await,
             [
-                (FrameType::Request, first),
-                (FrameType::Request, second),
                 (FrameType::Error, 902),
                 (FrameType::Cancel, second),
                 (FrameType::Response, 901),
@@ -217,6 +358,68 @@ mod tests {
             [(FrameType::Error, 903), (FrameType::Cancel, first)]
         );
         assert!(relay.pending.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unnamed_question_ends_with_the_last_call_that_may_have_asked_it() {
+        let (subc, mut service, session, [first, second]) = two_calls().await;
+        let route = subc.route_handle(7, 1);
+        assert!(ask(&subc, &session, 901, None).await);
+
+        send_module_cancel(&subc, route, first).await.unwrap();
+        answer_call(&mut service, second).await;
+        assert_eq!(
+            next_frames(&mut service, 2).await,
+            [(FrameType::Cancel, first), (FrameType::Error, 901)]
+        );
+
+        // A module may also ask while it handles no call at all. The end of a
+        // later call says nothing about that question.
+        assert!(ask(&subc, &session, 902, None).await);
+        let (third, _) = call(&subc, route).await;
+        send_module_cancel(&subc, route, third).await.unwrap();
+        assert_eq!(
+            next_frames(&mut service, 2).await,
+            [(FrameType::Request, third), (FrameType::Cancel, third)]
+        );
+        let relay = subc.relay();
+        assert!(relay.pending.lock().await.contains_key(&(7, 1, 902)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn of_two_calls_cancelled_together_one_takes_the_unnamed_question_along() {
+        for _ in 0..100 {
+            let (subc, mut service, session, calls) = two_calls().await;
+            let route = subc.route_handle(7, 1);
+            assert!(ask(&subc, &session, 901, None).await);
+            let start = Arc::new(tokio::sync::Barrier::new(2));
+            let cancels = calls.map(|call| {
+                let (subc, start) = (subc.clone(), Arc::clone(&start));
+                tokio::spawn(async move {
+                    start.wait().await;
+                    send_module_cancel(&subc, route, call).await.unwrap();
+                })
+            });
+            for cancel in cancels {
+                cancel.await.unwrap();
+            }
+            let frames = next_frames(&mut service, 3).await;
+            assert!(frames.contains(&(FrameType::Error, 901)), "{frames:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_that_arrives_after_its_call_has_ended_is_refused() {
+        let (subc, mut service, session, [first, second]) = two_calls().await;
+        let route = subc.route_handle(7, 1);
+        send_module_cancel(&subc, route, first).await.unwrap();
+        assert!(!ask(&subc, &session, 901, Some(first)).await);
+        assert!(ask(&subc, &session, 902, Some(second)).await);
+        assert_eq!(
+            next_frames(&mut service, 2).await,
+            [(FrameType::Cancel, first), (FrameType::Error, 901)]
+        );
+        assert!(!subc.relay().pending.lock().await.contains_key(&(7, 1, 901)));
     }
 
     /// Both sides number their requests from 1, so the withdrawn question and
@@ -277,7 +480,11 @@ mod tests {
     async fn an_answer_too_large_for_a_frame_ends_the_question_with_an_error() {
         let (tx, mut rx) = mpsc::channel(4);
         let relay = ReverseRelay::new(tx, 1);
-        let session = RelaySession::new("host".to_owned());
+        let session = Arc::new(RelaySession::new("host".to_owned()));
+        relay
+            .install_route(relay.route_handle(7, 1), Arc::clone(&session))
+            .await
+            .unwrap();
         let too_large = serde_json::json!({ "unknown": "x".repeat(MAX_FRAME_BODY_LEN as usize) });
         for question in [901, 902] {
             relay

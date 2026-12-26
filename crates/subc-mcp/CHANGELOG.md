@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A tool call no longer hangs when its module closes the connection just as the call goes out. It ends with an error that says it was not sent, and a retry uses a new connection.
+- A question to you now always leaves the screen with the tool call that asked it, also when several calls are cancelled at once, when the call simply ends, or when the question arrives a moment after the call was cancelled.
 - When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
 
 ## 0.2.60

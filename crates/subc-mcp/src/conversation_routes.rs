@@ -77,11 +77,11 @@ impl ConversationRouter {
         let scope_key = serde_json::to_string(&scope)
             .map_err(|_| ConversationRouteRefusal::GatewayReplyMalformed)?;
         let key = (module_id.to_owned(), session, scope_key);
-        if let Some(route) = self.live_route(&key)? {
+        if let Some(route) = self.open_route(&key).await? {
             return Ok(route);
         }
         let _open_guard = self.open_gate.lock().await;
-        if let Some(route) = self.live_route(&key)? {
+        if let Some(route) = self.open_route(&key).await? {
             return Ok(route);
         }
         self.make_room().await?;
@@ -170,7 +170,23 @@ impl ConversationRouter {
         let _ = send_route_goodbye(&self.subc, route).await;
     }
 
-    /// The open route for `key`, if any, counted as in use from here on.
+    /// The route of `live_route`, if its module hasn't closed it. That can
+    /// happen right after it opened, before `forget_route` could find it here.
+    async fn open_route(
+        &self,
+        key: &ConversationRouteKey,
+    ) -> std::result::Result<Option<RouteHandle>, ConversationRouteRefusal> {
+        let Some(route) = self.live_route(key)? else {
+            return Ok(None);
+        };
+        if self.subc.relay().route_session(route).await.is_some() {
+            return Ok(Some(route));
+        }
+        self.forget_route(route);
+        Ok(None)
+    }
+
+    /// The remembered route for `key`, if any, counted as in use from here on.
     /// Routes minted on an earlier relay connection closed with it and are
     /// forgotten here.
     fn live_route(
@@ -211,5 +227,55 @@ impl ConversationRouter {
             .collect::<Vec<_>>();
         routes.sort_unstable_by_key(|handle| (handle.channel, handle.epoch));
         routes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_route_its_module_closed_at_once_is_not_used_again() {
+        let (subc, mut service) = test_support::connect();
+        // Closes the first route right behind the answer that opened it.
+        let service = tokio::spawn(async move {
+            for channel in [10, 11] {
+                let open = read_frame(&mut service).await.unwrap().unwrap();
+                let opened = ClientControlResponse::RouteOpen {
+                    request_window: None,
+                    watch_window: None,
+                    route_channel: channel,
+                    route_epoch: 1,
+                };
+                let opened = build_frame(
+                    FrameType::Response,
+                    control_flags(),
+                    0,
+                    0,
+                    open.header.corr,
+                    serde_json::to_vec(&opened).unwrap(),
+                );
+                write_frame(&mut service, &opened.unwrap()).await.unwrap();
+                if channel == 10 {
+                    let goodbye =
+                        build_frame(FrameType::Goodbye, data_flags(), 10, 1, 0, Vec::new());
+                    write_frame(&mut service, &goodbye.unwrap()).await.unwrap();
+                }
+            }
+            service
+        });
+        let identity = BindIdentity::new(DEFAULT_HARNESS.to_owned(), "launch".to_owned());
+        let session = Arc::new(RelaySession::new("host".to_owned()));
+        let resolver =
+            SubcPromptRouteClient::new(subc.clone(), identity.clone(), Arc::clone(&session));
+        let router = ConversationRouter::new(subc, identity, session, None, Arc::new(resolver));
+        let route = || router.route_for_session("mc", "conversation".to_owned(), None);
+
+        let closed = route().await.unwrap();
+        time::sleep(Duration::from_millis(1)).await;
+        let next = route().await.unwrap();
+        assert_eq!((closed.channel, next.channel), (10, 11));
+        assert_eq!(route().await.unwrap(), next);
+        service.await.unwrap();
     }
 }

@@ -30,6 +30,7 @@ use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
     TOOLS_SEARCH_NAME,
 };
+use open_questions::CALL_ENDED;
 use provider_routes::{open_provider_routes, provider_open_slots};
 use relay_link::{await_terminal, subc_writer_loop, Liveness};
 use session_scope::{LocalSessionScope, ScopeOwner};
@@ -692,6 +693,9 @@ struct PendingRelayEntry {
     session_id: String,
     /// The call that the question belongs to, if the module named it.
     in_reply_to: Option<u64>,
+    /// Whether a call was running on the route when the module asked. If the
+    /// module named none, the question may belong to any of them.
+    asked_in_call: bool,
     created_at: time::Instant,
     cancel: Option<RelayCancelHandle>,
     task: Option<JoinHandle<()>>,
@@ -702,6 +706,7 @@ impl PendingRelayEntry {
         Self {
             session_id,
             in_reply_to: None,
+            asked_in_call: false,
             created_at: time::Instant::now(),
             cancel: None,
             task: None,
@@ -745,6 +750,11 @@ impl AckOnlyAckMetrics {
 struct ReverseRelay {
     tx: mpsc::Sender<SubcFrame>,
     connection_token: u64,
+    /// The gateway's own requests that wait for an answer. This lock decides
+    /// whether a route, a call on it and a question of that call still exist:
+    /// whoever ends a route or a call, or adds a call or a question, holds it
+    /// from the check to the change. It is taken before the locks below.
+    calls: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     routes: Arc<Mutex<HashMap<RouteHandle, Arc<RelaySession>>>>,
     live_epochs: Arc<Mutex<HashMap<u16, u32>>>,
     pending: Arc<Mutex<HashMap<PendingKey, PendingRelayEntry>>>,
@@ -759,6 +769,7 @@ impl ReverseRelay {
         Self {
             tx,
             connection_token,
+            calls: Arc::default(),
             routes: Arc::new(Mutex::new(HashMap::new())),
             live_epochs: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -774,15 +785,11 @@ impl ReverseRelay {
     /// shared so health metrics and ack-only bindings carry over.
     fn successor(&self, tx: mpsc::Sender<SubcFrame>, connection_token: u64) -> Self {
         Self {
-            tx,
-            connection_token,
-            routes: Arc::new(Mutex::new(HashMap::new())),
-            live_epochs: Arc::new(Mutex::new(HashMap::new())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
             stale_epoch_drops: Arc::clone(&self.stale_epoch_drops),
             ack_only_acks: Arc::clone(&self.ack_only_acks),
             ttl: self.ttl,
             max_pending_per_session: self.max_pending_per_session,
+            ..Self::new(tx, connection_token)
         }
     }
 
@@ -857,8 +864,12 @@ impl ReverseRelay {
         self.routes.lock().await.get(&handle).cloned()
     }
 
+    async fn is_open(&self, channel: u16, epoch: u32) -> bool {
+        self.live_epochs.lock().await.get(&channel) == Some(&epoch)
+    }
+
     async fn validate_ingress(&self, channel: u16, epoch: u32, frame_type: FrameType) -> bool {
-        let valid = self.live_epochs.lock().await.get(&channel) == Some(&epoch);
+        let valid = self.is_open(channel, epoch).await;
         if !valid {
             self.stale_epoch_drops.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(target: "route",
@@ -998,44 +1009,6 @@ impl ReverseRelay {
         }
     }
 
-    /// Admits a reverse request into the pending table, bounded per MCP
-    /// session. Returns when it was admitted, or `None` when the same request
-    /// is already pending (it is ignored) or the session is at its cap (the
-    /// module is answered with an Error frame here).
-    async fn admit_pending(
-        &self,
-        key: PendingKey,
-        session: &RelaySession,
-        in_reply_to: Option<u64>,
-    ) -> Option<time::Instant> {
-        let mut pending = self.pending.lock().await;
-        if pending.contains_key(&key) {
-            return None;
-        }
-        let session_pending = pending
-            .values()
-            .filter(|entry| entry.session_id == session.id())
-            .count();
-        if session_pending >= self.max_pending_per_session {
-            drop(pending);
-            self.send_reverse_error(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(
-                    "too many pending reverse MCP requests for this MCP session",
-                    None,
-                ),
-            )
-            .await;
-            return None;
-        }
-        let mut entry = PendingRelayEntry::new(session.id().to_owned());
-        entry.in_reply_to = in_reply_to;
-        let created_at = entry.created_at;
-        pending.insert(key, entry);
-        Some(created_at)
-    }
-
     /// The reverse-request relay for a host on MCP 2026-07-28 or later. That
     /// revision forbids server-to-client requests, so nothing is sent to the
     /// host from here: the module's question is handed to the tools/call it
@@ -1156,23 +1129,6 @@ impl ReverseRelay {
 
     async fn remove_pending_for_current_task(&self, key: PendingKey) -> Option<PendingRelayEntry> {
         self.pending.lock().await.remove(&key)
-    }
-
-    async fn remove_pending_where<F>(
-        &self,
-        mut predicate: F,
-    ) -> Vec<(PendingKey, PendingRelayEntry)>
-    where
-        F: FnMut(&PendingKey, &PendingRelayEntry) -> bool,
-    {
-        let mut pending = self.pending.lock().await;
-        let keys = pending
-            .iter()
-            .filter_map(|(key, entry)| predicate(key, entry).then_some(*key))
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| pending.remove(&key).map(|entry| (key, entry)))
-            .collect()
     }
 
     fn build_reverse_response(
@@ -1529,6 +1485,7 @@ struct DesiredTool {
 /// (channel, epoch) pairs this connection's daemon session handed out.
 struct SubcConnection {
     tx: mpsc::Sender<SubcFrame>,
+    /// The relay's `calls`.
     pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     /// Set by the reader, while holding the `pending` lock, when the
     /// connection ends. A request registers under that same lock and is
@@ -1572,7 +1529,6 @@ impl SubcConnection {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let (tx, rx) = mpsc::channel(128);
-        let pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let connection_token = checked_increment(&NEXT_CONNECTION_TOKEN)
             .expect("subc connection token space exhausted");
@@ -1586,7 +1542,6 @@ impl SubcConnection {
         let writer = tokio::spawn(subc_writer_loop(write_half, rx, shutdown_rx));
         let reader = tokio::spawn(subc_reader_loop_until_closed(
             read_half,
-            Arc::clone(&pending),
             Arc::clone(&closed),
             events,
             Arc::clone(&relay),
@@ -1597,7 +1552,7 @@ impl SubcConnection {
         (
             Arc::new(Self {
                 tx,
-                pending,
+                pending: Arc::clone(&relay.calls),
                 closed,
                 relay,
                 connection_token,
@@ -1631,6 +1586,8 @@ struct RelayOutage {
 #[derive(Debug)]
 enum RelayNotSent {
     Transient(String),
+    /// The module or the gateway closed the route before the request left.
+    RouteClosed,
     Unavailable,
 }
 
@@ -1638,6 +1595,9 @@ impl std::fmt::Display for RelayNotSent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transient(reason) => write!(f, "subc request not sent: {reason}"),
+            Self::RouteClosed => {
+                f.write_str("subc request not sent: the route closed before the request was sent")
+            }
             Self::Unavailable => f.write_str(DAEMON_UNAVAILABLE_MESSAGE),
         }
     }
@@ -1894,11 +1854,8 @@ impl SubcClient {
         let Ok(connection) = self.connection_for_route(handle) else {
             return;
         };
-        connection
-            .pending
-            .lock()
-            .await
-            .remove(&(handle.channel, handle.epoch, corr));
+        let key = (handle.channel, handle.epoch, corr);
+        connection.relay.end_call(key, CALL_ENDED).await;
     }
 
     async fn request(&self, frame: SubcFrame, wait: Duration) -> Result<SubcFrame> {
@@ -3133,7 +3090,17 @@ async fn reconcile_session_reporting_refusals(
             return Err(error);
         }
     };
-    let changed = state.replace_inner(inner);
+    let mut changed = state.replace_inner(inner);
+    // A module can close its route while the others are opening. That event finds
+    // nothing to remove if it comes before the route is part of the session.
+    let relay = subc.relay();
+    for route in state.route_handles() {
+        if route.connection_token == relay.connection_token
+            && relay.route_session(route).await.is_none()
+        {
+            changed |= state.remove_route(route);
+        }
+    }
     if !removed_routes.is_empty() {
         for route in &removed_routes {
             subc.relay().drop_route(*route).await;
@@ -5003,11 +4970,15 @@ impl SubcMcpServer {
             .map_err(relay_error_to_mcp)?
             .link
             .origin_trusted;
-        let frames = self
-            .subc
-            .request_route_frames(route, frame)
-            .await
-            .map_err(relay_error_to_mcp)?;
+        let frames = match self.subc.request_route_frames(route, frame).await {
+            Ok(frames) => frames,
+            Err(error)
+                if retrying && matches!(error.downcast_ref(), Some(RelayNotSent::RouteClosed)) =>
+            {
+                return Ok(CallAttempt::RouteGone)
+            }
+            Err(error) => return Err(relay_error_to_mcp(error)),
+        };
         let mut held = HeldCall::new(
             route,
             corr,
@@ -5042,9 +5013,9 @@ impl SubcMcpServer {
             let event = next_held_event(&mut held, context.ct.cancelled(), promote_at).await;
             let frame = match event {
                 HeldCallEvent::Cancelled => {
-                    let cancel_result = self.send_route_cancel(route, corr).await;
-                    self.subc.abandon_request(route, corr).await;
-                    cancel_result.map_err(mcp_internal_error)?;
+                    send_module_cancel(&self.subc, route, corr)
+                        .await
+                        .map_err(mcp_internal_error)?;
                     return Err(tool_call_cancelled_error());
                 }
                 HeldCallEvent::Input(ask) if promote_at.is_some() => {
@@ -5062,9 +5033,9 @@ impl SubcMcpServer {
                 if let Err(err) =
                     forward_progress(context, progress_token.clone(), &frame.body).await
                 {
-                    let cancel_result = self.send_route_cancel(route, corr).await;
-                    self.subc.abandon_request(route, corr).await;
-                    cancel_result.map_err(mcp_internal_error)?;
+                    send_module_cancel(&self.subc, route, corr)
+                        .await
+                        .map_err(mcp_internal_error)?;
                     return Err(err);
                 }
                 continue;
@@ -5122,21 +5093,17 @@ impl SubcMcpServer {
             eligible,
         ))
     }
-
-    async fn send_route_cancel(&self, route: RouteHandle, corr: u64) -> Result<()> {
-        send_module_cancel(&self.subc, route, corr).await
-    }
 }
 
 /// What the module hears when the host cancels a tool call it sent: the
 /// call's questions still out are withdrawn and the request gets a
-/// Cancel frame. The caller stops listening for the request afterwards.
+/// Cancel frame. From here on nobody listens for the request.
 async fn send_module_cancel(subc: &SubcClient, route: RouteHandle, corr: u64) -> Result<()> {
     let connection = subc.connection_for_route(route)?;
-    let message = "enclosing route request was cancelled";
+    let key = (route.channel, route.epoch, corr);
     connection
         .relay
-        .withdraw_call_questions(route, corr, &connection.pending, message)
+        .end_call(key, "enclosing route request was cancelled")
         .await;
     let frame = subc.build_route_frame(FrameType::Cancel, data_flags(), route, corr, Vec::new())?;
     subc.send_route_frame(route, frame).await
@@ -5373,7 +5340,8 @@ enum CallAttempt {
     NothingSent(OutageRefusal),
     /// A retried attempt went out on a route the daemon had already closed
     /// (`unknown_channel` or `stale_route_epoch`, answered before the
-    /// daemon's router forwards anything).
+    /// daemon's router forwards anything), or was not sent because the
+    /// gateway already knew.
     RouteGone,
 }
 
@@ -5619,7 +5587,6 @@ async fn send_route_goodbyes(subc: &SubcClient, routes: Vec<RouteHandle>) -> Res
 #[cfg(test)]
 async fn subc_reader_loop<R>(
     read_half: R,
-    pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
 ) where
@@ -5627,7 +5594,6 @@ async fn subc_reader_loop<R>(
 {
     subc_reader_loop_until_closed(
         read_half,
-        pending,
         Arc::new(AtomicBool::new(false)),
         events,
         relay,
@@ -5642,7 +5608,6 @@ async fn subc_reader_loop<R>(
 /// it settles whatever is outstanding.
 async fn subc_reader_loop_until_closed<R>(
     mut read_half: R,
-    pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
@@ -5687,8 +5652,8 @@ async fn subc_reader_loop_until_closed<R>(
 
                 let route = relay.route_handle(frame.header.channel, frame.header.epoch);
                 if frame.header.ty == FrameType::Goodbye && frame.header.channel != 0 {
-                    relay.drop_route(route).await;
-                    fail_pending_on_route(&pending, route, "subc route closed by provider GOODBYE")
+                    relay
+                        .end_route(route, "subc route closed by provider GOODBYE")
                         .await;
                     let _ = events.send(SubcEvent::RouteGoodbye { handle: route });
                     continue;
@@ -5702,9 +5667,9 @@ async fn subc_reader_loop_until_closed<R>(
                 let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
                 let terminal = is_terminal_frame_type(frame.header.ty);
                 let reply = if terminal {
-                    pending.lock().await.remove(&key)
+                    relay.end_call(key, CALL_ENDED).await
                 } else {
-                    pending.lock().await.get(&key).cloned()
+                    relay.calls.lock().await.get(&key).cloned()
                 };
                 if let Some(reply) = reply {
                     let mut opened = None;
@@ -5743,11 +5708,11 @@ async fn subc_reader_loop_until_closed<R>(
                                     .send_reverse_frame(FrameType::Goodbye, handle, 0, Vec::new())
                                     .await;
                             } else if !terminal {
-                                pending.lock().await.remove(&key);
+                                relay.end_call(key, CALL_ENDED).await;
                             }
                         }
                         ReplyDelivery::Overflowed => {
-                            pending.lock().await.remove(&key);
+                            relay.end_call(key, CALL_ENDED).await;
                             fail_overflowed_request(&reply.reply, key);
                             if key.0 != 0 {
                                 relay
@@ -5782,9 +5747,9 @@ async fn subc_reader_loop_until_closed<R>(
     // closed under the same lock that registration takes means no request can
     // slip in after this drain and wait for an answer that cannot come.
     let outstanding = {
-        let mut pending = pending.lock().await;
+        let mut calls = relay.calls.lock().await;
         closed.store(true, Ordering::Release);
-        pending.drain().collect::<Vec<_>>()
+        calls.drain().collect::<Vec<_>>()
     };
     for ((channel, epoch, corr), request) in outstanding {
         settle_connection_lost(&request.reply, channel, epoch, corr);
@@ -5811,53 +5776,6 @@ fn settle_connection_lost(reply: &PendingTx, channel: u16, epoch: u32, corr: u64
         Err(error) => {
             tracing::error!("failed to build subc connection-lost error: {error}");
         }
-    }
-}
-
-async fn fail_pending_on_route(
-    pending: &Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
-    route: RouteHandle,
-    message: &str,
-) {
-    let replies = {
-        let mut pending = pending.lock().await;
-        let keys = pending
-            .keys()
-            .filter_map(|(channel, epoch, corr)| {
-                (*channel == route.channel && *epoch == route.epoch)
-                    .then_some((*channel, *epoch, *corr))
-            })
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| pending.remove(&key).map(|reply| (key, reply)))
-            .collect::<Vec<_>>()
-    };
-
-    for ((channel, epoch, corr), reply) in replies {
-        let body = match serde_json::to_vec(&ErrorBody {
-            // Pending requests have already been dispatched. A provider closing
-            // its route cannot establish that a mutating request never executed.
-            code: "route_closed".to_owned(),
-            message: message.to_owned(),
-            detail: Some(
-                serde_json::json!({"send_outcome":"outcome_unknown", "request_dispatched":true}),
-            ),
-        }) {
-            Ok(body) => body,
-            Err(error) => {
-                tracing::error!(target: "route", "failed to encode route GOODBYE error: {error}");
-                Vec::new()
-            }
-        };
-        let frame = match build_frame(FrameType::Error, data_flags(), channel, epoch, corr, body) {
-            Ok(frame) => frame,
-            Err(error) => {
-                tracing::error!(target: "route", "failed to build route GOODBYE error: {error}");
-                continue;
-            }
-        };
-        // Terminal, so it may take the queue's reserved slot; never waits.
-        let _ = deliver_reply(&reply.reply, SubcReply::outcome_unknown(frame), true);
     }
 }
 
@@ -7246,14 +7164,17 @@ mod tests {
             connection_token: 1,
         };
         let (tx, mut rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        let pending = Arc::new(Mutex::new(HashMap::from([(
+        let relay = ReverseRelay::new(mpsc::channel(1).0, 1);
+        let session = Arc::new(RelaySession::new("host".to_owned()));
+        relay.install_route(route, session).await.unwrap();
+        relay.calls.lock().await.insert(
             (7, 2, 44),
             PendingRequest {
                 reply: tx,
                 route_session: None,
             },
-        )])));
-        fail_pending_on_route(&pending, route, "provider ended").await;
+        );
+        relay.end_route(route, "provider ended").await;
         let frame = rx.recv().await.unwrap();
         let error = frame
             .tool_call_answer(false, false, "provider", "tool")
@@ -7262,7 +7183,7 @@ mod tests {
         assert_eq!(data["subc_code"], "route_closed");
         assert_eq!(data["send_outcome"], "outcome_unknown");
         assert_eq!(data["request_dispatched"], true);
-        assert!(pending.lock().await.is_empty());
+        assert!(relay.calls.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -7822,30 +7743,23 @@ mod tests {
     #[tokio::test]
     async fn reader_drops_stale_epoch_before_dispatch_or_lifecycle_callbacks() {
         let (mut server, client) = tokio::io::duplex(4096);
-        let pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let (outbound_tx, _outbound_rx) = mpsc::channel(4);
+        let relay = Arc::new(ReverseRelay::new(outbound_tx, 91));
         let (reply_tx, mut reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        pending.lock().await.insert(
+        relay.calls.lock().await.insert(
             (7, 2, 44),
             PendingRequest {
                 reply: reply_tx,
                 route_session: None,
             },
         );
-        let (outbound_tx, _outbound_rx) = mpsc::channel(4);
-        let relay = Arc::new(ReverseRelay::new(outbound_tx, 91));
         let current = relay.route_handle(7, 2);
         relay
             .install_route(current, Arc::new(RelaySession::new("e2".to_owned())))
             .await
             .unwrap();
         let (events, mut events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-        let reader = tokio::spawn(subc_reader_loop(
-            client,
-            Arc::clone(&pending),
-            events,
-            Arc::clone(&relay),
-        ));
+        let reader = tokio::spawn(subc_reader_loop(client, events, Arc::clone(&relay)));
 
         let stale_response = build_frame(
             FrameType::Response,
@@ -7867,7 +7781,7 @@ mod tests {
             reply_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        assert!(pending.lock().await.contains_key(&(7, 2, 44)));
+        assert!(relay.calls.lock().await.contains_key(&(7, 2, 44)));
         assert!(matches!(
             events_rx.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
@@ -7962,10 +7876,10 @@ mod tests {
     #[tokio::test]
     async fn client_ignores_unknown_channel_zero_push() {
         let (mut server, client) = tokio::io::duplex(4096);
-        let pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = mpsc::channel(1);
+        let relay = Arc::new(ReverseRelay::new(tx, 1));
         let (reply_tx, mut reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        pending.lock().await.insert(
+        relay.calls.lock().await.insert(
             (0, 0, 42),
             PendingRequest {
                 reply: reply_tx,
@@ -7973,13 +7887,8 @@ mod tests {
             },
         );
 
-        let reader_pending = Arc::clone(&pending);
-        let reader = tokio::spawn(async move {
-            let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-            let (tx, _rx) = mpsc::channel(1);
-            let relay = Arc::new(ReverseRelay::new(tx, 1));
-            subc_reader_loop(client, reader_pending, events, relay).await;
-        });
+        let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
+        let reader = tokio::spawn(subc_reader_loop(client, events, Arc::clone(&relay)));
 
         let push = build_frame(
             FrameType::Push,
@@ -7995,7 +7904,7 @@ mod tests {
 
         time::sleep(Duration::from_millis(25)).await;
         assert!(
-            pending.lock().await.contains_key(&(0, 0, 42)),
+            relay.calls.lock().await.contains_key(&(0, 0, 42)),
             "unknown channel-0 Push must not satisfy a pending request"
         );
 

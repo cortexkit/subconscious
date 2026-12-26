@@ -138,7 +138,8 @@ async fn a_list_measures_the_image_of_every_module_with_the_same_program() {
     .await
     .expect("both modules must run the program");
 
-    // Two reads at once meet most of the time, not every time.
+    // If a list read both at once, one would find the shared lock taken most of
+    // the time, but not every time.
     for _ in 0..20 {
         let list = list_with_time(&handler).await;
         for module in list["modules"].as_array().unwrap() {

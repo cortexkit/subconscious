@@ -3066,8 +3066,8 @@ fn group_by_recipient(
     reason: RouteCloseReason,
 ) -> Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> {
     let mut groups: Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> = Vec::new();
-    // A connection hears the reason itself, the one that older readers
-    // understand, or each of them for different routes.
+    // A client says for each route whether it understands the reason itself.
+    // Its other routes are named with an older reason, in a group of their own.
     let mut index = HashMap::<(ConnectionId, bool), usize>::new();
     for route in routes {
         let recipient_reason =

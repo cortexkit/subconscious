@@ -1,6 +1,7 @@
 //! Running modules whose program the daemon doesn't recognise.
 
 use super::*;
+use cortexkit_release_index::kept;
 use subc_control::{CatalogEntry, CatalogOrigin, CatalogState};
 
 const ID: &str = "module.not_recognized";
@@ -38,6 +39,18 @@ impl Case {
     }
 
     fn host(self, name: &str) -> Fixture {
+        let host = self.host_without_a_list(name);
+        let root = host.data.join("release-index");
+        let list = kept::stage_generation(&root, b"{}", "signature").unwrap();
+        let current = kept::current_path(&root);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(list, current).unwrap();
+        #[cfg(windows)]
+        fs::write(current, list.to_str().unwrap()).unwrap();
+        host
+    }
+
+    fn host_without_a_list(self, name: &str) -> Fixture {
         let mut host = Fixture::new(name);
         host.set_daemon(FakeDaemon {
             modules: vec![self.row],
@@ -168,6 +181,15 @@ fn doctor_placement_ordinary_computer_names_setup() {
     assert_eq!(row.owner, "insula");
     assert_eq!(result.exit_code, 0, "a warning never fails the doctor");
     assert_eq!(ids(&result).into_iter().filter(|id| *id == ID).count(), 1);
+}
+
+/// Right after an update from a version that kept no list, every program is
+/// unknown to the service until it has loaded its first one.
+#[test]
+fn doctor_placement_before_the_first_release_list_is_silent() {
+    let host = Case::new().host_without_a_list("doctor-placement-no-list");
+    fs::create_dir_all(host.data.join("release-index")).unwrap();
+    assert!(!ids(&execute(host)).contains(&ID));
 }
 
 /// The JSON document carries the hashes in `evidence`, never in the sentence.

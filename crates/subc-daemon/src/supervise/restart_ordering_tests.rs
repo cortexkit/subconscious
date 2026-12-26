@@ -1237,14 +1237,15 @@ mod accepting_drain {
             body(&next(&mut rig.module_rx).await)["op"],
             "module.draining"
         );
-        let upgrade = handle.check_upgrade().map_err(|busy| format!("{busy:?}"));
-        assert_eq!(upgrade, Err("ModuleLifecycle".to_owned()));
 
         assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
         // This one changes nothing about the module that stops.
         write_config(None);
         let rescanned = answer(rescan.clone()).await;
         assert_eq!(rescanned["enabled_changes"], json!([OTHER]), "{rescanned}");
+        // The service itself isn't replaced now, though no operation has the lock.
+        let upgrade = handle.check_upgrade().map_err(|busy| format!("{busy:?}"));
+        assert_eq!(upgrade, Err("ModuleLifecycle".to_owned()));
 
         // These two do, so they wait for the end of the stop.
         let start = ask(enable(ID, true));

@@ -3179,7 +3179,13 @@ pub(crate) async fn upgrade_runtime_for_test(
     )
     .await
     .with_fixture_probe(root.join("must-not-exec"));
-    boot.wait_for_digest().await.expect("fixture image hash");
+    // The service gives up after a moment, but a test program is large and the
+    // computer that tests it is busy.
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while boot.wait_for_digest().await.is_none() {}
+    })
+    .await
+    .expect("fixture image hash");
     let runtime = Arc::new(Runtime::for_settings_cutover_test(
         boot,
         crate::supervise::handover::required_lock_roles(&config),

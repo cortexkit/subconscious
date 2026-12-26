@@ -13,7 +13,7 @@ This page lists what the current version can't do yet or gets wrong, and what he
 
 ## Privacy and safety
 
-**Claude Code that your company manages.** If your company manages Claude Code on your computer through a Windows policy or a macOS profile, don't use Claude Code in CortexKit yet. Such a policy can send your chats to the company's own address instead of the account that you chose.
+**Claude Code or Antigravity that your company manages.** If your company manages Claude Code or Antigravity on your computer, through a Windows policy, a macOS profile or a settings file, don't use that program in CortexKit yet. Your chats could go to the company's own address or proxy instead of the account that you chose.
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 

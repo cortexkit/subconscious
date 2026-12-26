@@ -1327,7 +1327,47 @@ impl SetupBackend {
                 println!("proposed configuration diff:\n{}", change.render_diff());
             }
         }
+        // A preview doesn't ask the service whether protection is on.
+        for change in self.entry_completions(plan, request) {
+            println!(
+                "proposed configuration diff, if Settings protection is off:\n{}",
+                change.render_diff()
+            );
+        }
         Ok(())
+    }
+
+    /// What [`Self::complete_module_entries`] would write after this plan, besides
+    /// the entries that the plan itself configures.
+    fn entry_completions(
+        &self,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+    ) -> Vec<config::ConfigChange> {
+        if request.uninstall || request.choose || plan.checks_program_files() {
+            return Vec::new();
+        }
+        let changes = || -> Result<Vec<_>, String> {
+            let mut changes = Vec::new();
+            for (component, module, program) in self.incomplete_module_entries()? {
+                if plan
+                    .operations
+                    .contains(&SetupOperation::ConfigureComponent { component })
+                {
+                    continue;
+                }
+                changes.extend(config::plan_registration_channel(
+                    &self.paths.config_path,
+                    module,
+                    &program,
+                )?);
+            }
+            Ok(changes)
+        };
+        changes().unwrap_or_else(|error| {
+            super::presentation::log(&error);
+            Vec::new()
+        })
     }
 
     pub fn apply_plan(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
@@ -1472,9 +1512,30 @@ impl SetupBackend {
     /// protection doesn't go on by itself before every module has them.
     /// Returns whether anything was missing.
     fn complete_module_entries(&mut self) -> Result<bool, String> {
+        let incomplete = self.incomplete_module_entries()?;
+        // A line that is written while protection is on waits for the person's approval.
+        if incomplete.is_empty()
+            || self.module_control.as_ref().is_some_and(|control| {
+                control.protection() == Some(super::settings_protection::Protection::On)
+            })
+        {
+            return Ok(false);
+        }
+        for (_, module, program) in incomplete {
+            if let Some(change) =
+                config::plan_registration_channel(&self.paths.config_path, module, &program)?
+            {
+                config::apply_recorded(&change, &mut self.inventory)?;
+                println!("  {}", config::only_our_program(module));
+            }
+        }
+        Ok(true)
+    }
+
+    fn incomplete_module_entries(&self) -> Result<Vec<(Component, &'static str, PathBuf)>, String> {
         let mut incomplete = Vec::new();
         let Some((_, document)) = config::read_registration_config(&self.paths.config_path)? else {
-            return Ok(false);
+            return Ok(incomplete);
         };
         for component in Component::ALL {
             let Some((module, program)) = component
@@ -1487,26 +1548,10 @@ impl SetupBackend {
             if config::missing_registration_channel(&document, module, &program)
                 && components::is_installed(component, &self.paths.binary_home, &self.inventory)
             {
-                incomplete.push((module, program));
+                incomplete.push((component, module, program));
             }
         }
-        // A line that is written while protection is on waits for the person's approval.
-        if incomplete.is_empty()
-            || self.module_control.as_ref().is_some_and(|control| {
-                control.protection() == Some(super::settings_protection::Protection::On)
-            })
-        {
-            return Ok(false);
-        }
-        for (module, program) in incomplete {
-            if let Some(change) =
-                config::plan_registration_channel(&self.paths.config_path, module, &program)?
-            {
-                config::apply_recorded(&change, &mut self.inventory)?;
-                println!("  {}", config::only_our_program(module));
-            }
-        }
-        Ok(true)
+        Ok(incomplete)
     }
 
     fn finish_apply(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
@@ -3932,8 +3977,39 @@ mod tests {
             expected["modules"]["aft"][line] = Value::Bool(true);
         }
 
+        // The preview shows the same change and writes nothing.
+        let request = SetupRequest::install(vec![]);
+        let mut plan = SetupPlan {
+            operations: Vec::new(),
+            outcomes: Vec::new(),
+            validation: Vec::new(),
+            permission_repair: false,
+        };
+        let preview = backend.entry_completions(&plan, &request);
+        let [change] = preview.as_slice() else {
+            panic!("one entry is incomplete: {preview:?}");
+        };
+        assert!(change.render_diff().contains("\"reserved\": true"));
+        assert_eq!(
+            fs::read_to_string(&backend.paths.config_path).unwrap(),
+            before
+        );
+        plan.operations = vec![SetupOperation::ConfigureComponent {
+            component: Component::Aft,
+        }];
+        assert!(
+            backend.entry_completions(&plan, &request).is_empty(),
+            "the plan's own diff has these lines"
+        );
+        plan.operations.clear();
+
         assert!(backend.complete_module_entries().unwrap());
         assert_eq!(read(&backend.paths.config_path), expected);
+        assert_eq!(
+            fs::read_to_string(&backend.paths.config_path).unwrap(),
+            change.after
+        );
+        assert!(backend.entry_completions(&plan, &request).is_empty());
         assert!(!backend.complete_module_entries().unwrap());
         assert_eq!(read(&backend.paths.config_path), expected);
     }

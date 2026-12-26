@@ -97,6 +97,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
 
+**A chat that waits for a sign-in can stay that way after you signed in again.** This happens only when a provider refuses your sign-in in the middle of a reply. The chat goes on saying "Waiting for you to sign in" and takes no new messages. Nothing is lost. If you have a second account or key for the same model, restarting CortexKit lets the chat go on with that one. Otherwise it goes on after an update.
+
 **A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends, or you say something on a call, while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command, or say it once more.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.

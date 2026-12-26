@@ -142,7 +142,9 @@ An unanswered question is declined to the module after the relay TTL, and
 the task keeps running.
 
 Hosts that sent `initialize` (2025-11-25 and older) keep the server→client
-relay above; `in_reply_to` changes nothing for them.
+relay above. For them `in_reply_to` only decides which question goes when a
+tools/call is cancelled: the ones that name it. A question that names no call
+is withdrawn once no other call is waiting on the route.
 
 ### 5.2 Fail-closed relay boundary
 
@@ -163,7 +165,7 @@ Before the MCP host completes `initialize`, or when it has not declared the requ
   second host prompt, the original resolves normally.
 - shim death mid-ask: pending relay settles as Error; aft resolves; no leak.
 - Cancel of the enclosing forward call mid-ask: entry removed, host prompt
-  cancelled, module receives Error.
+  cancelled, module receives Error. Questions of other calls stay open.
 - bounded pending: the N+1th concurrent ask on one session answers Error.
 - TTL expiry: an unanswered entry past TTL is dropped + rmcp request
   cancelled, without disturbing other pending relays.

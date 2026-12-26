@@ -8,6 +8,7 @@ mod held_call;
 mod managed_settings;
 mod manifest;
 mod meta_tools;
+mod open_questions;
 mod outage_output;
 mod prompts;
 mod result_size;
@@ -645,8 +646,8 @@ struct ReverseMcpRequest {
     params: Option<serde_json::Value>,
     /// The corr of the module's forward request on the same route that this
     /// question belongs to (the daemon rewrites only channel and epoch, so it
-    /// is the corr the gateway sent). Optional: only a 2026-07-28 host needs
-    /// it, to show the question under the right tool call.
+    /// is the corr the gateway sent). Optional: it shows the question under the
+    /// right tool call and lets a cancelled call take only its own along.
     #[serde(default)]
     in_reply_to: Option<u64>,
 }
@@ -680,6 +681,8 @@ struct PendingRequest {
 
 struct PendingRelayEntry {
     session_id: String,
+    /// The call that the question belongs to, if the module named it.
+    in_reply_to: Option<u64>,
     created_at: time::Instant,
     cancel: Option<RelayCancelHandle>,
     task: Option<JoinHandle<()>>,
@@ -689,6 +692,7 @@ impl PendingRelayEntry {
     fn new(session_id: String) -> Self {
         Self {
             session_id,
+            in_reply_to: None,
             created_at: time::Instant::now(),
             cancel: None,
             task: None,
@@ -925,7 +929,7 @@ impl ReverseRelay {
             }
         };
 
-        let Some(created_at) = self.admit_pending(key, &session).await else {
+        let Some(created_at) = self.admit_pending(key, &session, request.in_reply_to).await else {
             return;
         };
 
@@ -993,6 +997,7 @@ impl ReverseRelay {
         &self,
         key: PendingKey,
         session: &RelaySession,
+        in_reply_to: Option<u64>,
     ) -> Option<time::Instant> {
         let mut pending = self.pending.lock().await;
         if pending.contains_key(&key) {
@@ -1015,7 +1020,8 @@ impl ReverseRelay {
             .await;
             return None;
         }
-        let entry = PendingRelayEntry::new(session.id().to_owned());
+        let mut entry = PendingRelayEntry::new(session.id().to_owned());
+        entry.in_reply_to = in_reply_to;
         let created_at = entry.created_at;
         pending.insert(key, entry);
         Some(created_at)
@@ -1072,7 +1078,7 @@ impl ReverseRelay {
                 return;
             }
         };
-        let Some(asked_at) = self.admit_pending(key, session).await else {
+        let Some(asked_at) = self.admit_pending(key, session, in_reply_to).await else {
             return;
         };
         let ask = InputAsk {
@@ -1099,26 +1105,6 @@ impl ReverseRelay {
             }
         };
         self.settle_pending_frame(key, frame).await;
-    }
-
-    async fn settle_pending_frame(&self, key: PendingKey, frame: Option<SubcFrame>) {
-        let Some(frame) = frame else {
-            return;
-        };
-        // Wait for writer capacity without blocking pending-request inspection.
-        // Ownership removal and enqueue are atomic with respect to teardown:
-        // fail_session either owns the request or sees its terminal frame queued.
-        let permit = match self.tx.reserve().await {
-            Ok(permit) => permit,
-            Err(error) => {
-                tracing::error!(target: "relay", "failed to reserve reverse relay frame: {error}");
-                return;
-            }
-        };
-        let mut pending = self.pending.lock().await;
-        if pending.remove(&key).is_some() {
-            permit.send(frame);
-        }
     }
 
     async fn expire_pending(&self, key: PendingKey) {
@@ -1150,65 +1136,12 @@ impl ReverseRelay {
         }
     }
 
-    async fn drop_route(&self, handle: RouteHandle) {
-        if handle.connection_token != self.connection_token {
-            return;
-        }
-        self.routes.lock().await.remove(&handle);
-        {
-            let mut live_epochs = self.live_epochs.lock().await;
-            if live_epochs.get(&handle.channel) == Some(&handle.epoch) {
-                live_epochs.remove(&handle.channel);
-            }
-        }
-        let entries = self
-            .remove_pending_where(|(channel, epoch, _), _| {
-                *channel == handle.channel && *epoch == handle.epoch
-            })
-            .await;
-        for (_, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-        }
-    }
-
-    async fn cancel_route_prompts(&self, handle: RouteHandle, message: &'static str) {
-        if handle.connection_token != self.connection_token {
-            return;
-        }
-        let entries = self
-            .remove_pending_where(|(channel, epoch, _), _| {
-                *channel == handle.channel && *epoch == handle.epoch
-            })
-            .await;
-        for (key, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel(message).await;
-            }
-            self.send_reverse_error(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(message.to_owned(), None),
-            )
-            .await;
-        }
-    }
-
     async fn clear_all(&self) {
         self.routes.lock().await.clear();
         self.live_epochs.lock().await.clear();
         let entries = self.remove_pending_where(|_, _| true).await;
-        for (_, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel("subc connection closed").await;
-            }
+        for (_, entry) in entries {
+            entry.withdraw_from_host("subc connection closed");
         }
     }
 
@@ -5415,13 +5348,15 @@ impl SubcMcpServer {
     }
 }
 
-/// What the module hears when the host cancels a tool call it sent: its
-/// questions still out on the route are withdrawn and the request gets a
+/// What the module hears when the host cancels a tool call it sent: the
+/// call's questions still out are withdrawn and the request gets a
 /// Cancel frame. The caller stops listening for the request afterwards.
 async fn send_module_cancel(subc: &SubcClient, route: RouteHandle, corr: u64) -> Result<()> {
-    subc.validate_handle(route)?;
-    subc.relay()
-        .cancel_route_prompts(route, "enclosing route request was cancelled")
+    let connection = subc.connection_for_route(route)?;
+    let message = "enclosing route request was cancelled";
+    connection
+        .relay
+        .withdraw_call_questions(route, corr, &connection.pending, message)
         .await;
     let frame = subc.build_route_frame(FrameType::Cancel, data_flags(), route, corr, Vec::new())?;
     subc.send_route_frame(route, frame).await
@@ -5991,10 +5926,7 @@ async fn subc_reader_loop_until_closed<R>(
 
                 if frame.header.ty == FrameType::Cancel && frame.header.channel != 0 {
                     relay
-                        .cancel_route_prompts(
-                            route,
-                            "provider cancelled the enclosing route request",
-                        )
+                        .handle_module_cancel(route, frame.header.corr, &pending)
                         .await;
                 }
 
@@ -7097,7 +7029,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(relay
-                .admit_pending((channel, 1, 5), &session)
+                .admit_pending((channel, 1, 5), &session, None)
                 .await
                 .is_some());
             sessions.push(session);

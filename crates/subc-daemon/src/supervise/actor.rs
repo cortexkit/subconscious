@@ -79,6 +79,8 @@ pub(super) enum SupervisorCommand {
         reset_budget: bool,
         requester: Option<Principal>,
         enabled: bool,
+        /// A stop after which the module comes back with another program.
+        for_update: bool,
         reply: oneshot::Sender<Result<bool, SuperviseError>>,
     },
     UpdateConfiguration {
@@ -279,11 +281,15 @@ pub(super) async fn supervise_loop(
                 );
             }
         }
+        let hosts_wait = runtime.hosts_wait_for_update
+            && lock_snapshot(&snapshot).is_ok_and(|state| state.state == ModuleState::Disabled);
         if child.is_none()
             && (runtime.child_roster.is_closed()
-                || pending_respawn.is_none()
-                || !lock_snapshot(&snapshot)
-                    .is_ok_and(|state| state.enabled && state.state == ModuleState::Restarting))
+                || !hosts_wait
+                    && (pending_respawn.is_none()
+                        || !lock_snapshot(&snapshot).is_ok_and(|state| {
+                            state.enabled && state.state == ModuleState::Restarting
+                        })))
         {
             if runtime.child_roster.is_closed() {
                 containment::note_end_reason(
@@ -1852,29 +1858,36 @@ pub(super) async fn handle_supervisor_command(
             requester,
             reply,
             reset_budget,
+            for_update,
         } => {
             let previous_requester = runtime.start_requester.clone();
+            let for_update = for_update && !enabled;
+            runtime.hosts_wait_for_update = for_update;
             if enabled {
                 runtime.start_requester = requester.clone();
-            } else {
+            } else if !for_update {
                 containment::note_end_reason(
                     &runtime.child_roster.containment,
                     ContainerEndReason::Disable,
                 );
             }
-            let result = set_child_enabled_with_budget_policy(
-                spec,
-                runtime,
-                registry,
-                process_liveness,
-                snapshot,
-                child,
-                enabled,
-                &runtime.failure_context(false),
-                reset_budget,
-            )
-            .await;
-            if !enabled {
+            let result = if for_update {
+                stop_child_for_update(spec, runtime, registry, snapshot, child).await
+            } else {
+                set_child_enabled_with_budget_policy(
+                    spec,
+                    runtime,
+                    registry,
+                    process_liveness,
+                    snapshot,
+                    child,
+                    enabled,
+                    &runtime.failure_context(false),
+                    reset_budget,
+                )
+                .await
+            };
+            if !enabled && !for_update {
                 containment::terminate(&runtime.child_roster.containment).await;
             }
             if matches!(result, Ok(true)) {

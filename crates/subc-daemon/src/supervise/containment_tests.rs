@@ -278,6 +278,46 @@ async fn carried_operator_restart_keeps_holder_and_pin_across_two_generations() 
     fixture.module.stop().await.unwrap();
 }
 
+/// The program of a module that carries hosts is replaced while it is stopped.
+/// Its hosts live on as in a restart, and end only with an ordinary stop.
+#[tokio::test]
+async fn carried_stop_for_update_keeps_holder_and_starts_nothing_until_asked() {
+    let fixture = Fixture::new("carried-for-update", 3, Duration::ZERO).await;
+    let generation = fixture.module.status().unwrap().spawn_generation;
+    let (applied, _) = fixture
+        .module
+        .stop_for_update(Duration::from_secs(600), None)
+        .await
+        .unwrap();
+    assert!(applied);
+    sleep(Duration::from_millis(200)).await;
+    let down = fixture.module.status().unwrap();
+    assert_eq!(down.state, ModuleState::Disabled);
+    assert!(!down.enabled && !down.process_alive);
+    assert_eq!(down.spawn_generation, generation);
+    assert!(fixture.holder.alive());
+    fixture.pin_waitable();
+
+    assert!(fixture.module.set_enabled(true).await.unwrap());
+    fixture
+        .status(|status| {
+            status.state == ModuleState::Running && status.spawn_generation > generation
+        })
+        .await;
+    assert!(fixture.holder.alive());
+    fixture.pin_waitable();
+
+    // Down for an update again, and this time the person stops it for good.
+    fixture
+        .module
+        .stop_for_update(Duration::from_secs(600), None)
+        .await
+        .unwrap();
+    assert!(fixture.holder.alive());
+    fixture.module.set_enabled(false).await.unwrap();
+    fixture.holder.gone().await;
+}
+
 #[tokio::test]
 async fn carried_crash_restart_keeps_holder() {
     let fixture = Fixture::new("carried-crash", 3, Duration::from_millis(5)).await;

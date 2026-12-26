@@ -127,8 +127,9 @@ fn schedule_expiry(inner: Weak<SupervisedModuleInner>, hold: UpdateHold) {
 }
 
 impl SupervisedModule {
-    /// Stops the module exactly as `set_enabled(false)` does, after opening an
-    /// update window of `within`. Returns whether the stop changed anything
+    /// Stops the module after opening an update window of `within`. Its work,
+    /// its clients and the hosts it carries are treated as in a restart, but
+    /// only a request starts it again. Returns whether the stop changed anything
     /// and the window's deadline in Unix milliseconds. The window is recorded
     /// even when the module was already stopped; a failed stop ends it.
     pub(crate) async fn stop_for_update(
@@ -140,7 +141,7 @@ impl SupervisedModule {
         // module stops already counts it as coming back.
         let hold = self.inner.update_hold.open(within);
         schedule_expiry(Arc::downgrade(&self.inner), hold);
-        match self.send_set_enabled(false, requester, true).await {
+        match self.send_set_enabled(false, requester, true, true).await {
             Ok(applied) => Ok((applied, hold.until_ms)),
             Err(err) => {
                 self.inner.update_hold.clear_generation(hold.generation);

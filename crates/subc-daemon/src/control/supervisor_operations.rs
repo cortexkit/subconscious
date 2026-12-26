@@ -1414,9 +1414,9 @@ impl ControlHandler {
         )?])
     }
 
-    /// `supervisor.stop_for_update`: the stop `supervisor.set_enabled` with
-    /// `enabled: false` performs, plus an update window during which route.open
-    /// refusals report the module as coming back.
+    /// `supervisor.stop_for_update`: the first half of a restart, after which
+    /// the module stays down until it is started, plus an update window during
+    /// which route.open refusals report the module as coming back.
     pub(super) async fn handle_supervisor_stop_for_update(
         &self,
         frame: Frame,

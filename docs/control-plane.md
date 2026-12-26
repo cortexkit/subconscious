@@ -125,7 +125,7 @@ so over a second, client connection. Test:
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
-| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module exactly as `supervisor.set_enabled` with `enabled: false` does, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
+| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
 | `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. A module that can't be changed or started doesn't stop the others: every other change is applied, and `rescan_failed` then names each module that failed and why. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
@@ -3073,9 +3073,18 @@ keep their code and `detail.state` and carry `expected_back: true`,
 `reason: "updating"` and `until_ms`, the window's end in Unix milliseconds, for
 example `{"code": "target_unavailable", "detail": {"state": "disabled",
 "expected_back": true, "reason": "updating", "until_ms": 1800000600000}}`.
-Clients keep retrying as for any other `expected_back: true`. Once the module is
-started the refusals stop; if the window ends first, the module stays stopped and
-its refusals report `expected_back: false` without `reason` or `until_ms`.
+Clients keep retrying as for any other `expected_back: true`.
+
+The stop itself looks like the first half of a restart. `module.draining`,
+`route.closing` and `route.closed` have the reason `restart`, `route.closed` has
+`terminal: false`, and a module that declares `accepting-drain/v1` gets its long
+limit to finish running work. Hosts that the module carries over a restart live
+on. An older service used the reason `disable` with `terminal: true` here, gave
+running work 30 seconds, and ended the hosts.
+
+Nothing but a request starts the module again. Once it is started the refusals
+stop; if the window ends first, the module stays stopped and its refusals report
+`expected_back: false` without `reason` or `until_ms`.
 Samples are in `vectors/stop-for-update-v1`.
 
 These details accompany supervised-but-unregistered `module_warming` and

@@ -1079,6 +1079,83 @@ mod accepting_drain {
         assert!(!module.status().unwrap().process_alive);
     }
 
+    /// An update stops the module to replace its program. Running work and
+    /// clients see a restart, but the module stays down until it is started.
+    #[tokio::test]
+    async fn a_stop_for_an_update_drains_like_a_restart_and_starts_nothing() {
+        let mut rig = Rig::new(true).await;
+        let home = cortexkit_test_support::ScratchDir::new("accepting-drain-for-update");
+        let spec = ModuleSpec {
+            module_id: ID.into(),
+            ..serving_spec(home.path(), ModuleProtocol::Subc)
+        };
+        let policy = RestartPolicy::new(3, Duration::ZERO);
+        let supervisor = Supervisor::new_for_test(rig.registry.clone(), policy)
+            .with_forwarding(rig.forwarding.clone());
+        let module = supervisor
+            .supervise_configured_with_health(spec, true, HealthConfig::default(), None, policy)
+            .unwrap();
+        let before = running_child(&module, 1).await;
+        let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
+        let (channel, _) = rig.bind(2).await;
+        let stop = tokio::spawn({
+            let module = module.clone();
+            async move {
+                module
+                    .stop_for_update(Duration::from_secs(1800), None)
+                    .await
+            }
+        });
+        let notice = next(&mut rig.module_rx).await;
+        assert_eq!(body(&notice)["op"], "module.draining");
+        assert_eq!(body(&notice)["reason"], "restart");
+        assert_eq!(body(&notice)["accepting"], true);
+        assert_eq!(limit_ms(&notice), 600_000);
+        rig.ready(&rig.module, 3).await;
+        assert_eq!(
+            next(&mut rig.module_rx).await.header.ty,
+            FrameType::Response
+        );
+        for op in ["route.closing", "route.closed"] {
+            let push = body(&next(&mut rig.client_rx).await);
+            assert_eq!(push["op"], op, "{push}");
+            assert_eq!(push["reason"], "restart", "{push}");
+            assert_eq!(push["channels"], json!([channel]), "{push}");
+            if op == "route.closed" {
+                assert_eq!(push["terminal"], false, "{push}");
+            }
+        }
+        rig.forwarding
+            .cleanup_connection(rig.module.connection_id)
+            .unwrap();
+        rig.registry
+            .deregister_connection(rig.module.connection_id)
+            .unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let (applied, _) = timeout(Duration::from_secs(10), stop)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(applied);
+
+        // The backoff is zero, so a start that anything asked for would have
+        // come by now.
+        sleep(Duration::from_millis(200)).await;
+        let down = module.status().unwrap();
+        assert_eq!(down.state, ModuleState::Disabled);
+        assert!(!down.enabled && !down.process_alive);
+        assert_eq!(down.spawn_generation, before.spawn_generation);
+        assert!(matches!(
+            module.restart(None).await,
+            Err(SuperviseError::Disabled { .. })
+        ));
+
+        assert!(module.set_enabled(true).await.unwrap());
+        running_child(&module, before.spawn_generation + 1).await;
+        module.stop().await.unwrap();
+    }
+
     #[tokio::test]
     async fn accepting_drain_ready_restarts_the_supervised_child() {
         let mut rig = Rig::new(true).await;

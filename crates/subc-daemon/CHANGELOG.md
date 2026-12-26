@@ -13,6 +13,7 @@
 - With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
 - On Linux, the list of modules says again for each of them whether it runs the program file on disk, which `ck upgrade` asks for after a restart. The service compared two modules at a time, and one of the two then often had no answer yet.
 - No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
+- `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started.
 
 ## 0.75.4
 

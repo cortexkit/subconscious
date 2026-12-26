@@ -103,7 +103,7 @@ impl SupervisedModule {
         reset_budget: bool,
     ) -> Result<bool, SuperviseError> {
         let applied = self
-            .send_set_enabled(enabled, requester, reset_budget)
+            .send_set_enabled(enabled, requester, reset_budget, false)
             .await?;
         self.end_update_hold();
         Ok(applied)
@@ -114,6 +114,7 @@ impl SupervisedModule {
         enabled: bool,
         requester: Option<Principal>,
         reset_budget: bool,
+        for_update: bool,
     ) -> Result<bool, SuperviseError> {
         if !enabled {
             self.inner.self_restart.forget();
@@ -125,6 +126,7 @@ impl SupervisedModule {
                 requester,
                 enabled,
                 reset_budget,
+                for_update,
                 reply: reply_tx,
             })
             .await
@@ -633,4 +635,69 @@ pub(super) async fn set_child_enabled_with_budget_policy(
         debug!(module_id = %spec.module_id, "supervised module disabled");
         Ok(true)
     }
+}
+
+/// Stop the module because its program is about to be replaced. Everybody is
+/// treated as in a restart: running work gets the module's own drain limit,
+/// clients are told that it comes back, and the hosts it carries live on. The
+/// second half of a restart is left out: only a request starts it again.
+pub(super) async fn stop_child_for_update(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    registry: &Registry,
+    snapshot: &SharedSnapshot,
+    child: &mut Option<SupervisedChild>,
+) -> Result<bool, SuperviseError> {
+    if !lock_snapshot(snapshot)?.enabled {
+        return Ok(false);
+    }
+    update_snapshot(snapshot, Some(&spec.module_id), |state| {
+        state.config_hold_parked = false;
+        state.config_hold_daemon_initiated = false;
+        state.config_hold_approval = None;
+    })?;
+    let stop_notice = begin_forwarding_drain_if_configured(
+        spec,
+        runtime,
+        registry,
+        snapshot,
+        None,
+        RouteCloseReason::Restart,
+    )
+    .await?;
+    if stop_notice == StopNotice::DaemonShutdown {
+        return Err(SuperviseError::CommandClosed {
+            module_id: spec.module_id.clone(),
+        });
+    }
+    // `Restarting` below keeps the carried hosts. For a process that this
+    // service took over from an earlier one, it would also allow a new start.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(guard) = child.as_mut().and_then(|child| child.roster_guard.as_mut()) {
+        guard.stop_adoption_without_replacement();
+    }
+    let stopped = drain_optional_child(
+        &spec.module_id,
+        spec.protocol,
+        stop_notice,
+        registry,
+        runtime.forwarding.as_deref(),
+        snapshot,
+        &runtime.terminal_ring,
+        &runtime.spawn_events,
+        child,
+        runtime.plain_drain_timeout(),
+        ModuleState::Restarting,
+        Some(false),
+        &runtime.failure_context(false),
+    )
+    .await;
+    update_snapshot(snapshot, Some(&spec.module_id), |state| {
+        if state.state == ModuleState::Restarting {
+            state.state = ModuleState::Disabled;
+        }
+    })?;
+    stopped?;
+    debug!(module_id = %spec.module_id, "supervised module stopped for an update");
+    Ok(true)
 }

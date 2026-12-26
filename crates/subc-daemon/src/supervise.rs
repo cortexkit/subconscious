@@ -123,7 +123,7 @@ use restart::finish_reload_child;
 use restart::reload_child;
 use restart::restart_child_with_budget_policy;
 use restart::set_child_enabled;
-use restart::set_child_enabled_with_budget_policy;
+use restart::{set_child_enabled_with_budget_policy, stop_child_for_update};
 #[cfg(test)]
 use restart::ReloadExitRecordGate;
 
@@ -896,6 +896,9 @@ struct SupervisorRuntimeConfig {
     recovery_is_daemon: bool,
     start_requester: Option<Principal>,
     pending_activity_restart: bool,
+    /// The module was stopped for an update. Hosts that it keeps over a restart
+    /// live on while it is down, because it comes back.
+    hosts_wait_for_update: bool,
     /// The restart this module asked for itself, shared with its handle.
     self_restart: Arc<self_restart::Slot>,
     /// Set only in a swap's own copy: the module's words for the swap it

@@ -66,9 +66,10 @@ ck module stop aft --for-update --within 5m  # the same, telling callers to wait
 ck module start aft                    # enable and start in the running daemon only
 ```
 
-`--for-update` stops the module the same way, but while it is down callers that
-try to reach it are told it is coming back, so they wait instead of treating it
-as gone. The window is 10 minutes unless `--within` names another, and at most 30
+`--for-update` stops the module as a restart does, so it can finish long work
+first and open connections are told that it comes back. While it is down, callers
+that try to reach it are told the same, so they wait instead of treating it as
+gone. The window is 10 minutes unless `--within` names another, and at most 30
 minutes. `ck module start` ends it. If the module is not started in time it stays
 stopped, callers are told it is gone, and the daemon log has a warning naming it.
 The window does not survive a daemon restart. `ck module list` and `ck health`

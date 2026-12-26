@@ -200,6 +200,32 @@ fn vault_takes_a_key(
     matches!(last.as_deref(), Some("ok" | "degraded"))
 }
 
+/// The vault's word for its health, or `None` while it waits for its password.
+fn open_vault_health(report: &Value) -> Option<&str> {
+    if report["metrics"]["locked"] == "password_needed" {
+        return None;
+    }
+    report["status"].as_str()
+}
+
+/// Whether the vault works again after its restart. It says for some seconds that
+/// it has a problem while it starts. A problem that stays, for example a login
+/// that has to be renewed, doesn't keep Setup from going on: the vault works.
+fn works_again(
+    mut health: impl FnMut() -> Option<String>,
+    elapsed: impl Fn() -> Duration,
+    mut pause: impl FnMut(),
+) -> bool {
+    loop {
+        match health().as_deref() {
+            Some("ok") => return true,
+            Some("degraded") if elapsed() >= PROBLEM_STAYS => return true,
+            _ if elapsed() >= HEALTH_TIMEOUT => return false,
+            _ => pause(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Summary {
     Created,
@@ -476,6 +502,7 @@ fn refusal_message(code: i32) -> Option<&'static str> {
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+const PROBLEM_STAYS: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(super) struct Offer<'a> {
@@ -662,16 +689,16 @@ impl<'a> Offer<'a> {
         bounded(Duration::from_secs(5), read_devices(self.connection)).flatten()
     }
 
-    fn healthy(&self, timeout: Duration) -> bool {
-        self.health(timeout).as_deref() == Some("ok")
+    /// The vault's own word for its health.
+    fn health(&self, timeout: Duration) -> Option<String> {
+        let report = self.health_report(timeout)?;
+        Some(report.get("status")?.as_str()?.to_owned())
     }
 
-    /// The vault's own word for its health: `ck health` reports a problem with its
-    /// exit code, too.
-    fn health(&self, timeout: Duration) -> Option<String> {
+    /// `ck health` reports a problem with its exit code, too.
+    fn health_report(&self, timeout: Duration) -> Option<Value> {
         let output = self.output(&["--json", "health", "claustrum"], timeout)?;
-        let report: Value = serde_json::from_slice(&output.stdout).ok()?;
-        Some(report.get("status")?.as_str()?.to_owned())
+        serde_json::from_slice(&output.stdout).ok()
     }
 
     fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
@@ -913,14 +940,14 @@ impl<'a> Offer<'a> {
     }
 
     fn wait_healthy(&self) -> Result<(), String> {
-        let deadline = std::time::Instant::now() + HEALTH_TIMEOUT;
-        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-            if self.healthy(remaining) {
-                return Ok(());
-            }
-            std::thread::sleep(
-                POLL_INTERVAL.min(deadline.saturating_duration_since(std::time::Instant::now())),
-            );
+        let start = std::time::Instant::now();
+        let works = works_again(
+            || open_vault_health(&self.health_report(STATUS_TIMEOUT)?).map(str::to_owned),
+            || start.elapsed(),
+            || std::thread::sleep(POLL_INTERVAL),
+        );
+        if works {
+            return Ok(());
         }
         Err("The Credential Vault did not report healthy within 60 seconds. Run \"ck health claustrum\" to check it.".into())
     }

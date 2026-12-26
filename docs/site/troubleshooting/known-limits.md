@@ -13,6 +13,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Setup says "Safety level Balanced: failed".** This happens when your settings file from a plugin has an entry that CortexKit doesn't accept, such as a typing mistake, `{env:…}` or `{file:…}`. Everything is installed and works. `ck config status` names the file and the entry. Correct it or take it out, then run `ck safety set balanced` and turn on Settings protection in Alfonso, under *Settings*, *Settings protection*.
 
+**One wrong entry in `aft.jsonc`.** The Agent Foundational Toolkit then uses its standard settings with the strictest limits, not your own. Fonsos go on working, but their commands can do less than you allowed. This happens mostly with the plugin's file, which can hold old names. Run `ck doctor`: it names the entry. `ck doctor --fix` renames the old ones. Then restart it: `ck module restart aft`.
+
 **Settings protection beside the Magic Context plugin.** Setup doesn't turn it on by itself then. Turn it on in Alfonso, under *Settings*, *Settings protection*.
 
 **The Magic Context plugin in OpenCode, Pi or Oh My Pi, on macOS and Linux.** CortexKit leaves the plugin's settings file as it is, and the plugin works as before. Until an update, CortexKit's own part, Context and Memory Manager, uses its standard settings there, and Alfonso shows no settings for it.
@@ -146,6 +148,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
 **Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
+
+**A message sent while AI Model Routing restarts.** During an update, for example, a message that starts in those seconds in OpenCode, Pi or Claude Code can go out on another of your sign-ins than the one you chose. Your account rules and a spending limit don't count for that one answer. The same can happen to a side question in a chat that hasn't run since Third-Party Harnesses was updated.
 
 **When your only sign-in for a provider has ended.** A Fonso on one of its models, on Model Runner, then gets no new messages. The notice speaks of `open_failed` and an API key, but what's missing is the sign-in. Sign in again under *Sign-ins & keys* in Alfonso. A message that you typed yourself you then send again. Everything else that waits arrives by itself within half an hour.
 

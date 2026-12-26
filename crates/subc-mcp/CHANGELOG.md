@@ -2,6 +2,9 @@
 
 ## 0.2.60
 
+- A tool call that hasn't been sent waits up to a minute while CortexKit restarts, and then says that CortexKit doesn't answer, and what to do. Before, it gave up after 10 seconds and told the agent to stop using CortexKit's tools until somebody starts it.
+- Right after a restart, a call to a tool whose module is still starting waits for it, too. It no longer fails as an unknown tool.
+- An app that starts while CortexKit restarts is told to try again once later. It is told to stop only if the gateway hasn't run on this computer since it started.
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
 - Cancelling one tool call no longer takes back the questions that other tool calls of the same module are asking.
 - A module that takes back one of its questions no longer ends an unrelated tool call that happens to have the same number, or takes its other questions along.

@@ -74,6 +74,11 @@ impl CatalogFeed {
         })
     }
 
+    /// The newest catalog, while a session is subscribed and one was fetched.
+    pub(super) fn latest(&self) -> Option<Arc<CatalogSnapshot>> {
+        self.latest.borrow().clone()
+    }
+
     fn publish(&self, catalog: Arc<CatalogSnapshot>) {
         self.latest.send_if_modified(|latest| {
             let newer = latest
@@ -139,7 +144,7 @@ impl SubcClient {
     }
 
     /// The current connection once it is open, however long that takes.
-    async fn open_connection(&self) -> Arc<SubcConnection> {
+    pub(super) async fn open_connection(&self) -> Arc<SubcConnection> {
         let mut updates = self.current.subscribe();
         loop {
             let connection = Arc::clone(&updates.borrow_and_update());

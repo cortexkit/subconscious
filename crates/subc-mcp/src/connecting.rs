@@ -14,25 +14,36 @@ pub(super) struct DaemonLink {
 
 #[derive(Clone, Copy)]
 pub(super) enum ConnectionService {
+    /// The gateway, for a shim that starts.
     Gateway,
+    /// The service, for the gateway. The service started the gateway, so when
+    /// it is away, it restarts: nobody has stopped it.
     Daemon,
 }
 
 impl ConnectionService {
-    fn unavailable_message(self) -> &'static str {
-        match self {
-            Self::Gateway => GATEWAY_UNAVAILABLE_MESSAGE,
-            Self::Daemon => DAEMON_UNAVAILABLE_MESSAGE,
-        }
+    /// What to tell when there is no connection file. The gateway leaves its
+    /// file behind when it ends, so without one it hasn't run here, at least
+    /// since the computer started.
+    fn no_file(self) -> String {
+        self.diagnostic(GATEWAY_UNAVAILABLE_MESSAGE)
     }
 
-    fn unavailable_diagnostic(self) -> String {
-        let message = self.unavailable_message();
-        if matches!(self, Self::Gateway) {
-            // Shim hosts may only surface stderr, not the gateway's log file.
-            eprintln!("subc-mcp: {message}");
+    /// What to tell when nobody listens at the address in the file. That is the
+    /// same during a restart as after a person stopped the service.
+    fn refused(self) -> String {
+        self.diagnostic(GATEWAY_NO_ANSWER_MESSAGE)
+    }
+
+    fn diagnostic(self, gateway_message: &str) -> String {
+        match self {
+            Self::Gateway => {
+                // Shim hosts may only surface stderr, not the gateway's log file.
+                eprintln!("subc-mcp: {gateway_message}");
+                format!("{gateway_message} ")
+            }
+            Self::Daemon => format!("{NO_ANSWER_MESSAGE} "),
         }
-        format!("{message} ")
     }
 }
 
@@ -73,7 +84,7 @@ async fn connect_authenticated_with_origin(
 ) -> Result<(TcpStream, bool)> {
     let conn = connection_file::read_for_client(connection_file_path).map_err(|source| {
         let recovery = if matches!(&source, connection_file::ConnectionFileError::Io { source, .. } if source.kind() == stdio::ErrorKind::NotFound) {
-            service.unavailable_diagnostic()
+            service.no_file()
         } else {
             String::new()
         };
@@ -105,7 +116,7 @@ async fn connect_authenticated_with_origin(
         .await
         .map_err(|source| {
             let recovery = if source.kind() == stdio::ErrorKind::ConnectionRefused {
-                service.unavailable_diagnostic()
+                service.refused()
             } else {
                 String::new()
             };

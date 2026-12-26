@@ -11,12 +11,16 @@ use settings::{compose_gateway_config, parse_managed_config};
 use std::sync::atomic::AtomicUsize;
 use tokio::io::DuplexStream;
 
+mod restart_wait;
+
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 struct ServiceState {
     generation: u64,
     modules: Vec<CatalogEntry>,
+    /// What the service says about whether all modules are listed.
+    complete: Option<bool>,
     refuses_watch: bool,
     /// How many `route.open` requests get no answer.
     unanswered_opens: usize,
@@ -204,12 +208,9 @@ impl FakeService {
         let reply = match request["op"].as_str().unwrap() {
             "catalog.list" => {
                 state.lists.push(time::Instant::now());
-                let body = serde_json::to_vec(&ClientControlResponse::CatalogList {
-                    generation: state.generation,
-                    modules: state.modules.clone(),
-                    subc_ops: vec![],
-                })
-                .unwrap();
+                let list = CatalogListReply::new(state.generation, state.modules.clone(), vec![])
+                    .with_catalog_complete(state.complete);
+                let body = serde_json::to_vec(&list).unwrap();
                 control_frame(FrameType::Response, corr, body)
             }
             "catalog.watch" => {

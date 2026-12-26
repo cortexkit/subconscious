@@ -14,6 +14,7 @@ mod outage_output;
 mod prompts;
 mod provider_routes;
 mod relay_link;
+mod restart_wait;
 mod result_size;
 mod session_scope;
 mod settings;
@@ -36,6 +37,7 @@ use provider_routes::{
     RouteOpening, PROVIDER_OPEN_WAIT,
 };
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
+use restart_wait::{unsent_attempt, RelayNotSent, NO_ANSWER_MESSAGE};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -83,7 +85,9 @@ use rmcp::{
     RoleServer, ServerHandler,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, ConsumerIdentity};
+use subc_control::{
+    CatalogEntry, CatalogListReply, ClientControlRequest, ClientControlResponse, ConsumerIdentity,
+};
 use subc_protocol::{
     manifest::{ExecutionMode, ProviderRole, Tool as ManifestTool},
     scope::ScopeSelector,
@@ -132,8 +136,8 @@ const SUBC_CONNECTION_LOST_CODE: &str = "subc_connection_lost";
 /// Code carried by an MCP error for a request refused before it was sent
 /// because no daemon connection was available for it.
 const SUBC_CONNECTION_UNAVAILABLE_CODE: &str = "subc_connection_unavailable";
-const DAEMON_UNAVAILABLE_MESSAGE: &str = "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
 const GATEWAY_UNAVAILABLE_MESSAGE: &str = "CortexKit's gateway is not running or can't be reached on this computer, so no tool call was sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to run `ck setup` or restart the CortexKit service, then try again after they confirm it is running. The CortexKit service's status is unknown.";
+const GATEWAY_NO_ANSWER_MESSAGE: &str = "CortexKit's gateway isn't answering on this computer, so no tool call was sent. Try again once later; CortexKit may still be starting. If it still doesn't answer, ask the person using this computer to check it with `ck doctor`.";
 /// Reason health.check gives, in its detail and metrics, while the module has
 /// no live relay connection.
 const RELAY_DISCONNECTED_REASON: &str = "relay_disconnected";
@@ -1302,6 +1306,8 @@ struct AttachedSession {
 struct CatalogSnapshot {
     version: CatalogVersion,
     modules: Vec<CatalogEntry>,
+    /// Whether every module that is set up is listed, if the service says so.
+    complete: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1391,6 +1397,7 @@ struct SubcConnection {
     closed: Arc<AtomicBool>,
     relay: Arc<ReverseRelay>,
     connection_token: u64,
+    opened: time::Instant,
     link: DaemonLink,
     /// How many more provider routes may be opened at the moment.
     provider_opens: Arc<tokio::sync::Semaphore>,
@@ -1447,6 +1454,7 @@ impl SubcConnection {
                 closed,
                 relay,
                 connection_token,
+                opened: time::Instant::now(),
                 link,
                 provider_opens: provider_open_slots(),
             }),
@@ -1467,32 +1475,6 @@ struct RelayOutage {
     down_since: Option<time::Instant>,
     reconnect_attempts: u64,
 }
-
-/// A request refused before its bytes left this process. `Unavailable` means
-/// no daemon connection replaced the closed one within `SUBC_RESPONSE_TIMEOUT`.
-/// `Transient` also covers stale route handles, which must be discarded before
-/// opening new routes on the replacement connection.
-#[derive(Debug)]
-enum RelayNotSent {
-    Transient(String),
-    /// The module or the gateway closed the route before the request left.
-    RouteClosed,
-    Unavailable,
-}
-
-impl std::fmt::Display for RelayNotSent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Transient(reason) => write!(f, "subc request not sent: {reason}"),
-            Self::RouteClosed => {
-                f.write_str("subc request not sent: the route closed before the request was sent")
-            }
-            Self::Unavailable => f.write_str(DAEMON_UNAVAILABLE_MESSAGE),
-        }
-    }
-}
-
-impl std::error::Error for RelayNotSent {}
 
 /// The module's tool-call relay to the daemon.
 ///
@@ -1634,23 +1616,6 @@ impl SubcClient {
 
     fn connection_token(&self) -> u64 {
         self.current.borrow().connection_token
-    }
-
-    /// The current connection once it is open, waiting up to
-    /// `SUBC_RESPONSE_TIMEOUT` for a replacement while it is down.
-    async fn live_connection(&self) -> Result<Arc<SubcConnection>> {
-        let mut updates = self.current.subscribe();
-        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
-        loop {
-            let connection = Arc::clone(&updates.borrow_and_update());
-            if !connection.is_closed() {
-                return Ok(connection);
-            }
-            match time::timeout_at(deadline, updates.changed()).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(_)) | Err(_) => return Err(Box::new(RelayNotSent::Unavailable)),
-            }
-        }
     }
 
     fn next_corr(&self) -> Result<u64> {
@@ -2292,22 +2257,15 @@ async fn catalog_list_on(
 
     match response.header.ty {
         FrameType::Response if response.header.channel == 0 => {
-            match serde_json::from_slice::<ClientControlResponse>(&response.body)? {
-                ClientControlResponse::CatalogList {
-                    generation,
-                    modules,
-                    ..
-                } => Ok(CatalogSnapshot {
-                    version: CatalogVersion {
-                        connection_token: connection.connection_token,
-                        generation,
-                    },
-                    modules,
-                }),
-                other => Err(other_error(format!(
-                    "unexpected catalog.list response body: {other:?}"
-                ))),
-            }
+            let reply = serde_json::from_slice::<CatalogListReply>(&response.body)?;
+            Ok(CatalogSnapshot {
+                version: CatalogVersion {
+                    connection_token: connection.connection_token,
+                    generation: reply.generation,
+                },
+                modules: reply.modules,
+                complete: reply.catalog_complete,
+            })
         }
         FrameType::Error => Err(error_response("subc rejected catalog.list", &response.body)),
         ty => Err(other_error(format!(
@@ -4186,9 +4144,7 @@ impl ServerHandler for SubcMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        self.start_inline_session(&context).await;
-        self.refresh_policy_if_needed(&context.peer).await?;
-        self.reopen_stale_routes_if_needed(&context.peer).await?;
+        self.prepare_call(&context).await?;
         let tool_name = request.name.to_string();
         let outcome = if self.relay_session.is_inline_host() && request.request_state.is_some() {
             self.resume_held_call(request, &context).await
@@ -4593,10 +4549,10 @@ impl SubcMcpServer {
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let args: ToolsInvokeArgs = parse_tool_arguments(TOOLS_INVOKE_NAME, arguments)?;
-        let Some(binding) = self.state.private_binding(&args.name) else {
+        let lookup = BindingLookup::Private(args.name.clone());
+        let Some(binding) = self.find_binding(&lookup, &context).await else {
             return Err(unknown_tool_error(&args.name));
         };
-        let lookup = BindingLookup::Private(args.name.clone());
         self.dispatch_bound_tool(lookup, binding, args.arguments, context)
             .await
     }
@@ -4606,10 +4562,10 @@ impl SubcMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
-        let Some(binding) = self.state.direct_binding(&request.name) else {
+        let lookup = BindingLookup::Direct(request.name.to_string());
+        let Some(binding) = self.find_binding(&lookup, &context).await else {
             return Err(unknown_tool_error(&request.name));
         };
-        let lookup = BindingLookup::Direct(request.name.to_string());
         self.dispatch_bound_tool(
             lookup,
             binding,
@@ -4665,7 +4621,7 @@ impl SubcMcpServer {
         }
         let module_id = binding.module_id.clone();
         let mut refusal = match self
-            .send_bound_call(&binding, arguments.clone(), &context, false)
+            .send_call(&lookup, &binding, &arguments, &context, false)
             .await?
         {
             CallAttempt::Answered(result) => return Ok(ToolCallOutcome::Done(result)),
@@ -4713,7 +4669,7 @@ impl SubcMcpServer {
                 continue;
             };
             match self
-                .send_bound_call(&binding, arguments.clone(), &context, true)
+                .send_call(&lookup, &binding, &arguments, &context, true)
                 .await?
             {
                 CallAttempt::Answered(result) => return Ok(ToolCallOutcome::Done(result)),
@@ -4821,14 +4777,15 @@ impl SubcMcpServer {
     /// One attempt at the call. `retrying` is false for the first attempt,
     /// whose failures are all reported as they always were; on a later
     /// attempt a route the daemon no longer knows is reported as
-    /// [`CallAttempt::RouteGone`].
+    /// [`CallAttempt::RouteGone`]. The inner error is an attempt that never left
+    /// this process.
     async fn send_bound_call(
         &self,
         binding: &ForwardBinding,
         arguments: JsonObject,
         context: &RequestContext<RoleServer>,
         retrying: bool,
-    ) -> std::result::Result<CallAttempt, ErrorData> {
+    ) -> std::result::Result<std::result::Result<CallAttempt, RelayNotSent>, ErrorData> {
         let route_use = match self
             .conversation
             .use_route_for_call(binding, claude_code_tool_use_id(&context.meta))
@@ -4836,12 +4793,12 @@ impl SubcMcpServer {
         {
             Ok(route_use) => route_use,
             Err(ConversationRouteRefusal::RouteOpenRefused(refusal)) => {
-                return Ok(CallAttempt::NothingSent(refusal))
+                return Ok(Ok(CallAttempt::NothingSent(refusal)))
             }
             Err(refusal) => {
-                return Ok(CallAttempt::Answered(
+                return Ok(Ok(CallAttempt::Answered(
                     refusal.tool_result(&binding.module_id),
-                ))
+                )))
             }
         };
         let route = route_use.handle;
@@ -4853,29 +4810,28 @@ impl SubcMcpServer {
         )?;
         let body = serde_json::to_vec(&body).map_err(mcp_internal_error)?;
         let corr = self.subc.next_corr().map_err(mcp_internal_error)?;
-        let frame = self
-            .subc
-            .build_route_frame(FrameType::Request, data_flags(), route, corr, body)
+        // A handle that is still valid here belongs to this connection.
+        let connection = match self.subc.connection_for_route(route) {
+            Ok(connection) => connection,
+            Err(error) => return unsent_attempt(error),
+        };
+        let (channel, epoch) = (route.channel, route.epoch);
+        let frame = build_frame(FrameType::Request, data_flags(), channel, epoch, corr, body)
             .map_err(relay_error_to_mcp)?;
         // Listed before the request goes out: the module may ask its question
         // as soon as it receives the call.
         let input = self.input_waiter_for(route, corr, context);
         // Keep the proof policy of the connection that carried this attempt,
         // even if the relay reconnects while the call is held or becomes a task.
-        let daemon_origin_trusted = self
-            .subc
-            .connection_for_route(route)
-            .map_err(relay_error_to_mcp)?
-            .link
-            .origin_trusted;
+        let daemon_origin_trusted = connection.link.origin_trusted;
         let frames = match self.subc.request_route_frames(route, frame).await {
             Ok(frames) => frames,
             Err(error)
                 if retrying && matches!(error.downcast_ref(), Some(RelayNotSent::RouteClosed)) =>
             {
-                return Ok(CallAttempt::RouteGone)
+                return Ok(Ok(CallAttempt::RouteGone))
             }
-            Err(error) => return Err(relay_error_to_mcp(error)),
+            Err(error) => return unsent_attempt(error),
         };
         let mut held = HeldCall::new(
             route,
@@ -4887,7 +4843,7 @@ impl SubcMcpServer {
             input,
         );
         held.route_use = Some(route_use);
-        self.await_held_call(held, context, true).await
+        self.await_held_call(held, context, true).await.map(Ok)
     }
 
     /// Waits for the module's answer to a call already sent, forwarding its
@@ -5435,8 +5391,8 @@ fn subc_error_to_mcp(prefix: &str, body: &[u8], provider: &str, tool: &str) -> E
     }
 }
 
-/// Keeps send outcome separate from recovery: hosts should stop issuing tool
-/// calls on `recovery: "user_action_required"` until the user restores service.
+/// Keeps send outcome separate from recovery: `user_action_required` means that
+/// waiting didn't help, and that a person may have to look if it stays so.
 fn relay_error_to_mcp(error: BoxError) -> ErrorData {
     if let Some(not_sent) = error.downcast_ref::<RelayNotSent>() {
         let mut data = serde_json::json!({
@@ -5444,7 +5400,7 @@ fn relay_error_to_mcp(error: BoxError) -> ErrorData {
             "send_outcome": "not_sent",
             "request_dispatched": false,
         });
-        if matches!(not_sent, RelayNotSent::Unavailable) {
+        if matches!(not_sent, RelayNotSent::Unavailable { .. }) {
             data["recovery"] = serde_json::json!("user_action_required");
         }
         return ErrorData::internal_error(error.to_string(), Some(data));
@@ -7940,30 +7896,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persistent_unavailable_relay_requires_user_action() {
-        let (client_stream, _server_stream) = connected_tcp_stream_pair().await;
-        let subc = SubcClient::start(client_stream);
-        subc.connection().closed.store(true, Ordering::Release);
-        let started = time::Instant::now();
-        let error = match subc.live_connection().await {
-            Ok(_) => panic!("a closed connection without a replacement must fail"),
-            Err(error) => relay_error_to_mcp(error),
-        };
-        assert!(started.elapsed() >= SUBC_RESPONSE_TIMEOUT);
-        assert_eq!(error.message, "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.");
-        assert_eq!(
-            error.data.unwrap(),
-            serde_json::json!({
-                "subc_code": "subc_connection_unavailable",
-                "send_outcome": "not_sent",
-                "request_dispatched": false,
-                "recovery": "user_action_required",
-            })
-        );
-        assert!(subc.connection().pending.lock().await.is_empty());
-    }
-
-    #[tokio::test]
     async fn closed_relay_replaced_within_window_remains_usable() {
         let (first_client, _first_server) = connected_tcp_stream_pair().await;
         let subc = SubcClient::start(first_client);
@@ -8002,7 +7934,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_gateway_port_explains_user_action() {
+    async fn refused_gateway_port_may_be_a_restart() {
         // Another test can be given the freed port before the connect, so look
         // for a port that refuses a few times.
         let mut last = String::new();
@@ -8029,12 +7961,13 @@ mod tests {
                 .unwrap_err();
             fs::remove_file(path).unwrap();
             last = error.to_string();
-            if last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE) {
+            if last.starts_with(GATEWAY_NO_ANSWER_MESSAGE) {
                 break;
             }
         }
-        assert!(last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE), "{last}");
+        assert!(last.starts_with(GATEWAY_NO_ANSWER_MESSAGE), "{last}");
         assert!(last.contains("failed to connect to"));
+        assert!(!last.contains("Stop calling"));
     }
 
     /// One MCP host that never drains a call's progress must cost only that

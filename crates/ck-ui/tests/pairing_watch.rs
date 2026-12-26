@@ -223,9 +223,11 @@ fn every_vector_file_is_read_as_its_folder_says() {
 
 // ---- through the live executor to the overlay -------------------------------------------
 
-/// A callosum whose open answers with window `w-1` and whose watch sends
-/// the given notices, then waits.
+/// A callosum whose open answers with window `w-1`, or loses its answer, and
+/// whose watch sends the given notices, then waits.
+#[derive(Default)]
 struct Scripted {
+    open_lost: bool,
     notices: Mutex<Vec<Value>>,
     closed: Arc<Mutex<u32>>,
     timeouts: Mutex<Vec<(&'static str, Duration)>>,
@@ -259,6 +261,9 @@ impl Callosum for Scripted {
         timeout: Duration,
     ) -> BoxFuture<'static, Result<Value, CallFailure>> {
         self.timeouts.lock().unwrap().push((method, timeout));
+        if self.open_lost && method == "callosum.pairing_qr_open" {
+            return Box::pin(async { Err(CallFailure::Lost) });
+        }
         let reply = match method {
             "callosum.pairing_qr_open" => json!({
                 "window_id": "w-1",
@@ -280,15 +285,21 @@ impl Callosum for Scripted {
     }
 }
 
-/// Opens the overlay on an app whose calls go to a scripted callosum
-/// sending `notices` on the window's watch, and runs until the exchange
-/// settles. Returns the app, the callosum and the screen at 120×36.
+/// [`run_against`] a callosum sending `notices` on the window's watch.
 async fn through_the_executor(notices: Vec<Value>) -> (App, Arc<Scripted>, String) {
-    let callosum = Arc::new(Scripted {
+    let (app, _, callosum, screen) = run_against(Scripted {
         notices: Mutex::new(notices),
-        closed: Arc::default(),
-        timeouts: Mutex::default(),
-    });
+        ..Scripted::default()
+    })
+    .await;
+    (app, callosum, screen)
+}
+
+/// Opens the overlay on an app whose calls go to `callosum`, and runs until
+/// the exchange settles. Returns the app, its last snapshot, the callosum and
+/// the screen at 120×36.
+async fn run_against(callosum: Scripted) -> (App, Snapshot, Arc<Scripted>, String) {
+    let callosum = Arc::new(callosum);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let pairing = Pairing::new(
         Arc::clone(&callosum) as Arc<dyn Callosum>,
@@ -327,7 +338,42 @@ async fn through_the_executor(notices: Vec<Value>) -> (App, Arc<Scripted>, Strin
         .map(|y| (0..120).map(|x| buf[(x, y)].symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n");
-    (app, callosum, screen)
+    (app, snap, callosum, screen)
+}
+
+/// Callosum may have opened a code before its answer got lost, so the overlay
+/// doesn't say that opening failed, and only the person sends another open.
+#[tokio::test(start_paused = true)]
+async fn a_lost_answer_to_an_open_says_that_the_outcome_is_not_known() {
+    let (mut app, snap, callosum, screen) = run_against(Scripted {
+        open_lost: true,
+        ..Scripted::default()
+    })
+    .await;
+    assert_eq!(
+        app.pairing.status().as_deref(),
+        Some(
+            "No answer, so it isn't known if a code opened · ⏎ opens a new one, which replaces it"
+        )
+    );
+    for line in [
+        "No answer, so it isn't known if a code opened",
+        "opens a new one, which replaces it",
+    ] {
+        assert!(screen.contains(line), "{line:?} missing:\n{screen}");
+    }
+    let opens = callosum.timeouts.lock().unwrap().len();
+    assert_eq!(opens, 1, "the open is sent once");
+
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snap);
+    assert!(
+        matches!(
+            app.requests[..],
+            [Request::Pairing(Command::Open { gen: 2, .. })]
+        ),
+        "{:?}",
+        app.requests
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -365,11 +411,7 @@ async fn a_claim_without_a_name_reads_no_name() {
 
 #[tokio::test(start_paused = true)]
 async fn the_confirm_is_sent_with_a_300_s_timeout() {
-    let callosum = Arc::new(Scripted {
-        notices: Mutex::default(),
-        closed: Arc::default(),
-        timeouts: Mutex::default(),
-    });
+    let callosum = Arc::new(Scripted::default());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let pairing = Pairing::new(
         Arc::clone(&callosum) as Arc<dyn Callosum>,

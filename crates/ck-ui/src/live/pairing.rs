@@ -18,6 +18,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::computer::NO_ANSWER;
 use crate::pairing::flow::{
     Command, ConfirmFailure, Event, Opened, Refusal, Verdict, WatchEvent, CLASS,
 };
@@ -258,7 +259,7 @@ pub fn open_result(
     let reply = match reply {
         Ok(v) => v,
         Err(CallFailure::Refused(r)) => return Err(r),
-        Err(CallFailure::Lost) => return Err(Refusal::code("callosum unreachable")),
+        Err(CallFailure::Lost) => return Err(Refusal::code(NO_ANSWER)),
     };
     if let Some(r) = reply_refusal(&reply) {
         return Err(r);

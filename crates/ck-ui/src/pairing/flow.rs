@@ -19,6 +19,7 @@
 //! - A window whose confirm is in flight keeps its watch after the overlay
 //!   closes or moves on, until its terminal event or the confirm's timeout.
 
+use crate::computer::NO_ANSWER;
 use crate::model::{AccessGroup, AccessGroups, Devices, Panel};
 use crate::pairing::{Claim, PairingState};
 use crate::time::Timestamp;
@@ -242,6 +243,9 @@ pub enum Stage {
     Choose,
     Opening,
     OpenFailed(String),
+    /// The open's answer got lost, so callosum may have opened a code that ck
+    /// can't show.
+    OpenUnknown,
     NoSuchGroup(String),
     // With a window.
     /// Open, or claimed and waiting for the words.
@@ -434,6 +438,10 @@ impl Flow {
             Stage::Choose => "Choose this phone's access · tab".into(),
             Stage::Opening => "Opening a code…".into(),
             Stage::OpenFailed(code) => format!("Couldn't open a code: {code} · ⏎ try again"),
+            Stage::OpenUnknown => {
+                "No answer, so it isn't known if a code opened · ⏎ opens a new one, which replaces it"
+                    .into()
+            }
             Stage::NoSuchGroup(group) => {
                 format!("This computer has no access group named {group} · tab changes the group")
             }
@@ -618,6 +626,7 @@ impl Flow {
                     Err(_) => self.stage = Stage::OpenFailed("payload too long".into()),
                 }
             }
+            Err(r) if r.code == NO_ANSWER => self.stage = Stage::OpenUnknown,
             Err(r) => {
                 let unknown_group = matches!(
                     r.code.as_str(),
@@ -755,7 +764,7 @@ impl Flow {
                 self.stage = Stage::ReadingGroups;
                 true
             }
-            Stage::OpenFailed(_) => match self.picked.clone() {
+            Stage::OpenFailed(_) | Stage::OpenUnknown => match self.picked.clone() {
                 Some(group) => {
                     self.request_open(group);
                     true
@@ -812,7 +821,11 @@ impl Flow {
             return self.next_group(Some(&after));
         }
         match self.stage {
-            Stage::Choose | Stage::Opening | Stage::OpenFailed(_) | Stage::NoSuchGroup(_) => {
+            Stage::Choose
+            | Stage::Opening
+            | Stage::OpenFailed(_)
+            | Stage::OpenUnknown
+            | Stage::NoSuchGroup(_) => {
                 let after = match &self.stage {
                     Stage::NoSuchGroup(g) => Some(g.clone()),
                     _ => self.picked.clone(),

@@ -553,18 +553,17 @@ fn upgrade_run_puts_a_part_back_only_together_with_its_data() {
             let program = fs::read(service.install.root.join("bin/ck-aft")).unwrap();
             assert_eq!(program, broken.as_bytes());
         }
-        // Where the new version stays, the next run tries it once more.
-        assert_eq!(
-            service.install.root.join("installer.journal").exists(),
-            !put_back,
+        // Also where the new version stays, nothing is left to decide.
+        assert!(
+            !service.install.root.join("installer.journal").exists(),
             "{}",
             all()
         );
     }
 }
 
-/// Without a copy of the data the new version stays, also when the next run
-/// finds that it still doesn't work. A repaired release replaces it, and undo
+/// Without a copy of the data the new version stays, and the next run goes on with
+/// the other parts, although it still doesn't work. A repaired release replaces it, and undo
 /// can't bring an old version back either.
 #[test]
 fn upgrade_run_never_starts_an_old_version_on_data_that_a_newer_one_updated() {
@@ -628,8 +627,8 @@ fn upgrade_run_never_starts_an_old_version_on_data_that_a_newer_one_updated() {
         // only takes time.
         let usual = service.module_wait_ms.replace(6_000);
         run(&index, &mut story);
-        assert!(journal.exists(), "{story}");
-        // The next run finishes the last one. The new version still doesn't work.
+        assert!(!journal.exists(), "{story}");
+        // The next run updates what is left. The new version still doesn't work.
         let second = run(&index, &mut story);
         kept(&story);
         assert!(!journal.exists(), "{story}");

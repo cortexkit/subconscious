@@ -101,8 +101,8 @@ impl Failure {
             Self::Untouched => "not updated; the old version runs",
             Self::NotApproved => "not approved; the old version runs",
             Self::PutBack => "The new version didn't work here, so the old version runs again.",
-            Self::KeptNew { data_updated: true } => "The new version is installed, but it doesn't run yet, and the old one can't use the data any more. Run ck doctor to see why and what you can do.",
-            Self::KeptNew { data_updated: false } => "The new version is installed, but it isn't running properly yet. Run ck doctor to see why and what you can do.",
+            Self::KeptNew { data_updated: true } => "The new version is installed, but it doesn't run yet, and the old one can't use the data any more. Run the check of CortexKit to see why. If that doesn't help, send us the log.",
+            Self::KeptNew { data_updated: false } => "The new version is installed, but it isn't running properly yet. Run the check of CortexKit to see why. If that doesn't help, send us the log.",
             Self::Unknown => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
         }
     }

@@ -163,6 +163,10 @@ set -euo pipefail
 root="${XDG_DATA_HOME:-$HOME/.local/share}/cortexkit"
 if [[ "${1:-}" == __install-bootstrap ]]; then
   [[ $# -eq 3 && "$2" =~ ^[0-9a-f]{64}$ && "$3" == '0.16.0' ]]
+  [[ "$(cd "$(dirname "$0")" && pwd -P)" == "$(cd "${TMPDIR:-/tmp}" && pwd -P)"/* ]] || {
+    printf 'refusal: bootstrap ck must run from a private temporary extraction directory\n' >&2
+    exit 1
+  }
   printf 'handover %s %s\n' "$2" "$3" >>"$CK_TEST_SETUP_MARKER"
   if [[ "${CK_TEST_HELPER_REFUSE:-0}" == 1 ]]; then exit 1; fi
   mkdir -p "$root/cmd"
@@ -209,13 +213,19 @@ if [[ "$stage_mode" != "700" || "$stage_owner" != "$expected_owner" ]]; then
 fi
 exec /bin/chmod "$@"
 EOF
+# Like the one of macOS, which leaves TMPDIR aside.
+cat >"$stub_dir/mktemp" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${CK_TEST_SYSTEM_TEMP:-}" ]]; then exec /usr/bin/mktemp -d "$CK_TEST_SYSTEM_TEMP/tmp.XXXXXX"; fi
+exec /usr/bin/mktemp "$@"
+EOF
 cat >"$stub_dir/sw_vers" <<'EOF'
 #!/usr/bin/env bash
 [[ $# -eq 1 && "$1" == -productVersion && "${SYSTEM_VERSION_COMPAT:-}" == 0 ]] || exit 64
 [[ "${CK_TEST_MACOS:-}" != fails ]] || exit 1
 printf '%s\n' "${CK_TEST_MACOS-15.7}"
 EOF
-chmod +x "$stub_dir/uname" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod" "$stub_dir/sw_vers"
+chmod +x "$stub_dir/uname" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod" "$stub_dir/sw_vers" "$stub_dir/mktemp"
 
 # The script names sw_vers by its full path, where no stand-in can lie. The tests
 # run a copy that differs only in that path.
@@ -343,6 +353,11 @@ darwin_home="$test_root/darwin-home"
 mkdir -p "$darwin_home"
 run_installer "$darwin_home" "$darwin_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 || fail 'Darwin journal handover failed'
 grep -Fxq 'https://release.fixture.example/ck-darwin-arm64.zip' "$darwin_home/requests.log" || fail 'wrong Darwin archive'
+
+temp_home="$test_root/foreign-temp"
+mkdir -p "$temp_home" "$test_root/system temp" "$test_root/shell-temp"
+run_installer "$temp_home" "$temp_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
+  CK_TEST_SYSTEM_TEMP="$test_root/system temp" TMPDIR="$test_root/shell-temp" || fail 'a TMPDIR that mktemp leaves aside stopped the install'
 grep -Fxq "setup $darwin_home/.bashrc posix" "$darwin_home/setup-called" || fail 'Darwin setup did not run'
 
 # An empty or odd answer, or none, must never keep a Mac out.

@@ -107,15 +107,15 @@ final class FedPublicDirectCandidateTests: XCTestCase {
                 "\(host) reaches a refused IPv4 address through NAT64"
             )
         }
-        // 64:ff9b::4f98:6354 is 93.184.215.14, a global address.
-        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::4f98:6354", peerVerified: true))
+        // 64:ff9b::5db8:d70e is 93.184.215.14, a global address.
+        XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::5db8:d70e", peerVerified: true))
         XCTAssertNil(FedPublicCandidateHygiene.classify(host: "64:ff9b::93.184.215.14", peerVerified: true))
     }
 
     /// The NAT64 local-use prefix's embedding layout is chosen per network, so
     /// it is refused outright, even when it seems to carry a global address.
     func testPublicHygieneRefusesNAT64LocalUsePrefix() {
-        for host in ["64:ff9b:1::4f98:6354", "64:ff9b:1:ffff::1", "64:ff9b:1::a00:1"] {
+        for host in ["64:ff9b:1::5db8:d70e", "64:ff9b:1:ffff::1", "64:ff9b:1::a00:1"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
                 .addressClassNotAllowed,
@@ -127,7 +127,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     /// 6to4 (2002::/16) is deprecated and can embed any IPv4 address, so it is
     /// refused outright, whatever it embeds.
     func testPublicHygieneRefuses6to4() {
-        for host in ["2002:a00:1::1", "2002:7f00:1::1", "2002:4f98:6354::1", "2002::1"] {
+        for host in ["2002:a00:1::1", "2002:7f00:1::1", "2002:5db8:d70e::1", "2002::1"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
                 .addressClassNotAllowed,
@@ -138,7 +138,7 @@ final class FedPublicDirectCandidateTests: XCTestCase {
 
     /// The deprecated IPv4-compatible form ::a.b.c.d is refused outright.
     func testPublicHygieneRefusesIPv4CompatibleForm() {
-        for host in ["::8.8.8.8", "::4f98:6354", "::10.0.0.1", "::2"] {
+        for host in ["::8.8.8.8", "::5db8:d70e", "::10.0.0.1", "::2"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
                 .addressClassNotAllowed,
@@ -153,8 +153,8 @@ final class FedPublicDirectCandidateTests: XCTestCase {
     /// string dialed can only mean the address that was classified.
     func testPublicHygieneRefusesNonCanonicalIPv4Literals() {
         for host in ["1.2.3", "01.2.3.4", "1.2.3.4.5", "0x7f.1", "127.1", "010.0.0.1",
-                     "79.152.25428", "093.184.215.14", "256.1.1.1", "93.184.215.14.", ".93.184.215.14",
-                     "79..99.84", "7 9.152.99.84"] {
+                     "93.184.55054", "093.184.215.14", "256.1.1.1", "93.184.215.14.", ".93.184.215.14",
+                     "93..215.14", "9 3.184.215.14"] {
             XCTAssertEqual(
                 FedPublicCandidateHygiene.classify(host: host, peerVerified: true),
                 .invalidAddress,

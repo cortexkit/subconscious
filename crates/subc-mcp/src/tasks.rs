@@ -68,9 +68,11 @@ const TASK_RESULT_TTL_MS_ENV: &str = "SUBC_MCP_TASK_RESULT_TTL_MS";
 /// reported as expired); when every task is still running, a further call
 /// stays inline, as it would for a host without tasks.
 const MAX_TASKS_PER_SESSION: usize = 32;
-/// Every task id the gateway mints is this prefix and a sequence number, so a
-/// task id the session minted earlier but no longer keeps can be told apart
-/// from one it never minted, and reported as expired.
+/// Every task id the gateway mints is this prefix, the id of the app's
+/// connection and a sequence number. So a task id the session minted earlier
+/// but no longer keeps can be told apart from one it never minted, and reported
+/// as expired. The connection is part of it because an app may still ask for a
+/// task after it has reconnected, and must not get another call's.
 const TASK_ID_PREFIX: &str = "subc-mcp-task-";
 /// Answers queued for one task while the gateway passes earlier ones to the
 /// module. A module asks one question at a time, so a few slots are plenty;
@@ -184,8 +186,9 @@ fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-#[derive(Default)]
 struct TasksInner {
+    /// What all ids of this session begin with.
+    id_prefix: String,
     /// Sequence number of the last task minted; ids up to it were handed out.
     last_seq: u64,
     entries: HashMap<String, TaskEntry>,
@@ -199,16 +202,19 @@ pub(super) struct Tasks {
     settings: TaskSettings,
 }
 
-impl Default for Tasks {
-    fn default() -> Self {
+impl Tasks {
+    /// `connection_id` is the id of the app's connection, which no other has.
+    pub(super) fn new(connection_id: &str) -> Self {
         Self {
-            inner: Arc::default(),
+            inner: Arc::new(std::sync::Mutex::new(TasksInner {
+                id_prefix: format!("{TASK_ID_PREFIX}{connection_id}-"),
+                last_seq: 0,
+                entries: HashMap::new(),
+            })),
             settings: TaskSettings::from_env(),
         }
     }
-}
 
-impl Tasks {
     fn lock(&self) -> std::sync::MutexGuard<'_, TasksInner> {
         self.inner.lock().unwrap_or_else(|poisoned| {
             tracing::warn!("recovering from poisoned MCP task lock");
@@ -253,7 +259,7 @@ impl Tasks {
             };
             inner.last_seq += 1;
             let seq = inner.last_seq;
-            let task_id = format!("{TASK_ID_PREFIX}{seq}");
+            let task_id = format!("{}{seq}", inner.id_prefix);
             let now = current_timestamp();
             let entry = TaskEntry {
                 seq,
@@ -376,10 +382,10 @@ impl Tasks {
         // Only the exact id the session handed out counts, so a variant such
         // as a leading zero is unknown, not expired.
         let minted = task_id
-            .strip_prefix(TASK_ID_PREFIX)
-            .and_then(|seq| seq.parse::<u64>().ok())
-            .is_some_and(|seq| {
-                (1..=inner.last_seq).contains(&seq) && task_id == format!("{TASK_ID_PREFIX}{seq}")
+            .strip_prefix(&inner.id_prefix)
+            .and_then(|seq| Some((seq, seq.parse::<u64>().ok()?)))
+            .is_some_and(|(text, seq)| {
+                (1..=inner.last_seq).contains(&seq) && text == seq.to_string()
             });
         if minted {
             ErrorData::invalid_params(
@@ -572,15 +578,16 @@ mod tests {
 
     #[test]
     fn only_an_exact_handed_out_id_is_reported_expired() {
-        let tasks = Tasks::default();
+        let tasks = Tasks::new("shim-a");
         tasks.lock().last_seq = 3;
         let inner = tasks.lock();
-        assert!(is_expired(&tasks.missing(&inner, "subc-mcp-task-2")));
+        assert!(is_expired(&tasks.missing(&inner, "subc-mcp-task-shim-a-2")));
         for never_handed_out in [
-            "subc-mcp-task-02",
-            "subc-mcp-task-+2",
-            "subc-mcp-task-4",
-            "subc-mcp-task-0",
+            "subc-mcp-task-shim-a-02",
+            "subc-mcp-task-shim-a-+2",
+            "subc-mcp-task-shim-a-4",
+            "subc-mcp-task-shim-a-0",
+            "subc-mcp-task-shim-b-2",
             "other-2",
         ] {
             assert!(

@@ -4515,6 +4515,8 @@ impl SubcMcpServer {
         conversation: Arc<ConversationRouter>,
     ) -> Self {
         Self {
+            held_calls: HeldCalls::new(relay_session.id()),
+            tasks: Tasks::new(relay_session.id()),
             subc,
             state,
             relay_session,
@@ -4524,8 +4526,6 @@ impl SubcMcpServer {
             prompts: PromptService::new(instance_token, prompt_backend),
             conversation,
             outage_wait: OutageWait::from_env(),
-            held_calls: HeldCalls::default(),
-            tasks: Tasks::default(),
         }
     }
 

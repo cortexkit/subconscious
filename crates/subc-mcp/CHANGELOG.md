@@ -19,6 +19,7 @@
 - A module that takes long to start no longer keeps the tool calls to other modules from getting a connection.
 - Many small messages, such as the progress of a tool call, cost the gateway less processor time.
 - When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
+- An answer or a cancel that an app sends only after it has reconnected no longer reaches a call of the new connection. Before, the first question and the first task of every connection had the same names, so an approval could count for another action.
 
 ## 0.2.59
 

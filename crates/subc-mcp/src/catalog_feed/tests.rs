@@ -3,8 +3,9 @@
 
 use super::*;
 use rmcp::{
+    model::{ClientConfig, TaskStatus, TASKS_EXTENSION_ID},
     service::{MaybeSendFuture, NotificationContext as HostContext, RunningService},
-    ClientHandler, RoleClient,
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient,
 };
 use settings::{compose_gateway_config, parse_managed_config};
 use std::sync::atomic::AtomicUsize;
@@ -30,6 +31,8 @@ struct ServiceState {
     /// The tool calls with their channels, and the routes the gateway closed.
     calls: Vec<(u16, serde_json::Value)>,
     closed: Vec<u16>,
+    /// The kinds of answers that the modules' questions got.
+    answers: Vec<FrameType>,
 }
 
 /// The service end of a relay connection. It keeps its catalog and its counts
@@ -138,6 +141,11 @@ impl FakeService {
         if frame.header.ty == FrameType::Goodbye {
             state.closed.push(frame.header.channel);
         }
+        if frame.header.channel != 0
+            && matches!(frame.header.ty, FrameType::Response | FrameType::Error)
+        {
+            state.answers.push(frame.header.ty);
+        }
         if frame.header.ty != FrameType::Request {
             return;
         }
@@ -146,7 +154,11 @@ impl FakeService {
             let reply = if request["method"] == "session.resolve" {
                 serde_json::json!({ "session": request["params"]["tool_use_id"] })
             } else {
-                let stays_open = request["arguments"]["stays_open"] == true;
+                let asks = request["arguments"]["asks"] == true;
+                let stays_open = asks || request["arguments"]["stays_open"] == true;
+                if asks {
+                    let _ = tx.send(question(&frame));
+                }
                 state.calls.push((frame.header.channel, request));
                 if stays_open {
                     return;
@@ -224,6 +236,25 @@ fn control_frame(ty: FrameType, corr: u64, body: Vec<u8>) -> SubcFrame {
     build_frame(ty, control_flags(), 0, 0, corr, body).unwrap()
 }
 
+/// What a module asks the person about its `call`. Every module counts its
+/// questions from the beginning.
+fn question(call: &SubcFrame) -> SubcFrame {
+    let question = serde_json::json!({
+        "method": "elicitation/create",
+        "params": { "message": "approve", "requestedSchema": { "type": "object", "properties": {} } },
+        "in_reply_to": call.header.corr,
+    });
+    build_frame(
+        FrameType::Request,
+        data_flags(),
+        call.header.channel,
+        call.header.epoch,
+        1,
+        serde_json::to_vec(&question).unwrap(),
+    )
+    .unwrap()
+}
+
 fn watch_event(corr: u64, generation: u64) -> SubcFrame {
     let body = serde_json::to_vec(&CatalogWatchResponse::new(generation)).unwrap();
     control_frame(FrameType::StreamData, corr, body)
@@ -255,9 +286,17 @@ fn reconnect(subc: &SubcClient, service: &FakeService) -> ConnectionGuard {
 #[derive(Clone, Default)]
 struct Host {
     tool_changes: Arc<AtomicUsize>,
+    capabilities: ClientCapabilities,
 }
 
 impl ClientHandler for Host {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            self.capabilities.clone(),
+            Implementation::new("test-host", "0"),
+        )
+    }
+
     fn on_tool_list_changed(
         &self,
         _context: HostContext<RoleClient>,
@@ -281,6 +320,32 @@ impl HostSession {
 
     /// A session of the app that `launch`, an instance token, started.
     async fn open_for(subc: &SubcClient, config: &str, launch: Option<&str>) -> Self {
+        let lifecycle = ClientLifecycleMode::Initialize;
+        Self::open_as(subc, config, launch, Host::default(), lifecycle).await
+    }
+
+    /// A session of an app on MCP 2026-07-28 that `launch` started. It can be
+    /// asked questions and, if it `takes_tasks`, gets long calls as tasks.
+    async fn open_2026(subc: &SubcClient, launch: &str, takes_tasks: bool) -> Self {
+        let mut host = Host::default();
+        host.capabilities.elicitation = Some(Default::default());
+        if takes_tasks {
+            let tasks = serde_json::json!({ TASKS_EXTENSION_ID: {} });
+            host.capabilities.extensions = Some(serde_json::from_value(tasks).unwrap());
+        }
+        let lifecycle = ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        };
+        Self::open_as(subc, "{}", Some(launch), host, lifecycle).await
+    }
+
+    async fn open_as(
+        subc: &SubcClient,
+        config: &str,
+        launch: Option<&str>,
+        host: Host,
+        lifecycle: ClientLifecycleMode,
+    ) -> Self {
         let config = parse_managed_config(config, Path::new("test.jsonc")).unwrap();
         let (effective, _) = compose_gateway_config(Some(config), None, DEFAULT_HARNESS);
         let hello = ShimHello {
@@ -329,8 +394,11 @@ impl HostSession {
             let _ = serve_mcp_server(handler, transport).await;
             let _ = shutdown_tx.send(true);
         });
-        let host = Host::default();
-        let client = rmcp::serve_client(host.clone(), host_end).await.unwrap();
+        let client = host
+            .clone()
+            .serve_with_lifecycle(host_end, lifecycle)
+            .await
+            .unwrap();
         settle().await;
         Self { host, client }
     }
@@ -367,6 +435,33 @@ impl HostSession {
         } else {
             answer.await.unwrap().unwrap();
         }
+    }
+
+    /// Calls `tool`, whose module asks the person something before it answers.
+    async fn call_that_asks(&self, tool: &'static str) -> CallToolResponse {
+        let asks = serde_json::from_value(serde_json::json!({ "asks": true })).unwrap();
+        let call = CallToolRequestParams::new(tool).with_arguments(asks);
+        self.client.peer().call_tool_once(call).await.unwrap()
+    }
+
+    /// What the app sends once the person has answered: the call of `tool`
+    /// again, with the answer to what `asked` holds.
+    async fn answer(
+        &self,
+        tool: &'static str,
+        asked: &InputRequiredResult,
+    ) -> std::result::Result<CallToolResponse, ServiceError> {
+        let mut call = CallToolRequestParams::new(tool);
+        call.request_state = asked.request_state.clone();
+        call.input_responses = asked.input_requests.as_ref().map(|requests| {
+            let accept = serde_json::json!({ "action": "accept", "content": {} });
+            let answers = requests.keys().map(|key| (key.clone(), accept.clone()));
+            answers.collect()
+        });
+        let answered = self.client.peer().call_tool_once(call);
+        time::timeout(HOUR, answered)
+            .await
+            .expect("the gateway says what became of the answer")
     }
 
     fn tool_changes(&self) -> usize {
@@ -650,6 +745,64 @@ async fn first_notes_of_two_connections_of_one_launch_are_two_notes() {
         .collect::<Vec<_>>();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_of_an_earlier_connection_is_unknown_to_the_next_one() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = HostSession::open_2026(&subc, "launch", true).await;
+        let CallToolResponse::Task(started) = session.call_that_asks("mc_note").await else {
+            panic!("a call with a question becomes a task");
+        };
+        sessions.push((session, started.task.task_id));
+    }
+    let [(_, earlier), (session, task)] = &sessions[..] else {
+        unreachable!()
+    };
+
+    let peer = session.client.peer();
+    let answers = InputResponses::from([(
+        "elicitation".to_owned(),
+        serde_json::json!({ "action": "accept", "content": {} }),
+    )]);
+    assert!(peer.get_task(GetTaskParams::new(earlier)).await.is_err());
+    let answer = UpdateTaskParams::new(earlier.clone(), answers);
+    assert!(peer.update_task(answer).await.is_err());
+    let cancel = CancelTaskParams::new(earlier.clone());
+    assert!(peer.cancel_task(cancel).await.is_err());
+    settle().await;
+    let task = peer.get_task(GetTaskParams::new(task)).await.unwrap();
+    assert_eq!(task.task.status(), TaskStatus::InputRequired);
+    assert!(service.state().answers.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_for_an_earlier_connection_counts_for_no_call_of_the_next_one() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = HostSession::open_2026(&subc, "launch", false).await;
+        let CallToolResponse::InputRequired(asked) = session.call_that_asks("mc_note").await else {
+            panic!("the call comes back with the question");
+        };
+        sessions.push((session, asked));
+    }
+    let [(_, earlier), (session, asked)] = &sessions[..] else {
+        unreachable!()
+    };
+
+    assert!(session.answer("mc_note", earlier).await.is_err());
+    settle().await;
+    assert!(service.state().answers.is_empty());
+    tokio::select! {
+        answered = session.answer("mc_note", asked) => panic!("{answered:?}"),
+        () = settle() => {}
+    }
+    assert_eq!(service.state().answers, [FrameType::Response]);
 }
 
 #[tokio::test(start_paused = true)]

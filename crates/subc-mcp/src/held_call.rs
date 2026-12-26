@@ -348,8 +348,9 @@ struct ParkedCall {
     resume: oneshot::Sender<ResumeReply>,
 }
 
-#[derive(Default)]
 struct HeldCallsInner {
+    /// What the tokens of this session begin with.
+    token_prefix: String,
     next_token: u64,
     parked: HashMap<String, ParkedCall>,
 }
@@ -357,13 +358,25 @@ struct HeldCallsInner {
 /// One MCP session's calls held while their hosts answer a question, keyed by
 /// the `requestState` handed to the host. The state is only a handle: a host
 /// can resume nothing but its own session's calls, and every token is used
-/// once.
-#[derive(Clone, Default)]
+/// once. It names the app's connection, because an app may send an answer only
+/// after it has reconnected, and it must not count for a call of the new one.
+#[derive(Clone)]
 pub(super) struct HeldCalls {
     inner: Arc<std::sync::Mutex<HeldCallsInner>>,
 }
 
 impl HeldCalls {
+    /// `connection_id` is the id of the app's connection, which no other has.
+    pub(super) fn new(connection_id: &str) -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(HeldCallsInner {
+                token_prefix: format!("subc-mcp-input-{connection_id}-"),
+                next_token: 0,
+                parked: HashMap::new(),
+            })),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HeldCallsInner> {
         self.inner.lock().unwrap_or_else(|poisoned| {
             tracing::warn!(target: "relay", "recovering from poisoned held-call lock");
@@ -385,7 +398,7 @@ impl HeldCalls {
         let token = {
             let mut inner = self.lock();
             inner.next_token += 1;
-            let token = format!("subc-mcp-input-{}", inner.next_token);
+            let token = format!("{}{}", inner.token_prefix, inner.next_token);
             inner
                 .parked
                 .insert(token.clone(), ParkedCall { tool_name, resume });

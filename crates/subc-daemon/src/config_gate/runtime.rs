@@ -3115,6 +3115,33 @@ impl RuntimeOwner {
                 .map_err(|_| GateError::stale())?;
         }
         let facts = state.with_desktop_view(digest, facts);
+        let titled_module = state.gate.plans[digest]
+            .view
+            .plan
+            .changeset
+            .fields
+            .first()
+            .map(|field| field.module_id.clone())
+            .filter(|module| {
+                state
+                    .delivery
+                    .mark_records()
+                    .into_iter()
+                    .any(|(record, admission)| {
+                        let admitted = match &admission {
+                            delivery::MarkAdmission::Stamped(admitted) => {
+                                admitted.as_deref().map(|program| program.base())
+                            }
+                            delivery::MarkAdmission::Unstamped => None,
+                        };
+                        super::approval::marked_question_program(
+                            &current.diagnostic,
+                            module,
+                            &record,
+                            admitted,
+                        )
+                    })
+            });
         let OwnerState { gate, store, .. } = &mut *state;
         if let Some(request) = request {
             request.ensure_live()?;
@@ -3131,6 +3158,7 @@ impl RuntimeOwner {
             &current.diagnostic,
             &facts,
             settings_apply.is_some(),
+            titled_module.as_deref(),
         )?;
         if let Some(order) = settings_apply {
             self.reserve_settings_approval(&mut state, digest, &challenge, daemon);

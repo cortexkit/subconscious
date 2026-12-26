@@ -65,8 +65,15 @@ Update the CortexKit service without a restart — requested by ~/.local/bin/ck
 
 The live setting [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings)
 adds the checksum of a new program and the process number of the requesting one.
-It changes only the words, never which question is asked or where. The audit and
-the logs hold both facts either way.
+It also adds the path of a setting when the question can use a title. It changes
+only the words, never which question is asked or where. The audit and the logs
+hold these details either way.
+
+For a part whose captured program carries CortexKit's first-party mark, the
+question can say `Change "Foreground wait window" of Code Tools from 15000 to
+20000. It counts at once.` For another program, or when the title does not fit,
+the question uses the setting's path. It names the sources only if the value
+stays the same and its source changes.
 
 The check code of an operator review stays visible without the setting, because
 the person compares it with a second copy. Don't hide it. A value in a settings

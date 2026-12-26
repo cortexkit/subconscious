@@ -201,6 +201,8 @@ and immutable baseline. No module process is started.
   same plan, as Connected Devices gets it for the phone card. `field_directions`
   and `field_texts` have one row for every change, in the plan's order.
   The other plan samples are older than `field_texts` and don't show it.
+- `presence-setting-questions.json`: the system question for a changed value,
+  with a checked part's title, with `question_details`, and without a checked part.
 - `edit-note.request.json`: `config.edit_note` from Code Tools. A worker of an agent
   ran a command while the module's user file changed.
   `edit-note.reply.json` is the answer for a watched file, and

@@ -9,12 +9,15 @@
 //! reads a shortened list would approve something they haven't seen.
 
 use serde_json::{Map, Value};
-use subc_config::{FieldChange, RecordedValue};
+use subc_config::{ApplyKind, FieldChange, RecordedValue};
+use subc_control::config::ConfigPlanView;
 
 use super::{InputKey, PendingPlan};
 use crate::{
     caller_identity::CallerIdentity,
-    privileged_prompt::{gate_list_question, gate_prompt_text, setting_text_fits, Question},
+    privileged_prompt::{
+        gate_list_question, gate_prompt_text, gate_question, setting_text_fits, Question,
+    },
 };
 
 /// Whether this computer's question can show a list.
@@ -46,8 +49,13 @@ impl PendingPlan {
     /// The question that names each change of this plan, one on each line.
     /// `None` if a change can't be shown, or if they don't all fit. The caller
     /// has checked that nothing but settings changes.
-    pub(super) fn list_question(&self, caller: &CallerIdentity, details: bool) -> Option<Question> {
-        let (owner, lines) = self.setting_lines(caller)?;
+    pub(super) fn list_question(
+        &self,
+        caller: &CallerIdentity,
+        details: bool,
+        titled_module: Option<&str>,
+    ) -> Option<Question> {
+        let (owner, lines) = self.setting_lines(caller, None, false)?;
         if lines.is_empty() || lines.len() > MOST_CHANGES {
             return None;
         }
@@ -55,16 +63,39 @@ impl PendingPlan {
             1 => "this setting".into(),
             count => format!("these {count} settings"),
         };
-        gate_list_question(
+        let path_question = gate_list_question(
             &format!("Change {count} of {owner}:"),
             &lines,
             caller,
             details,
-        )
+        );
+        let titled = || {
+            let titled_module = Some(titled_module?);
+            let (name, lines) = self.setting_lines(caller, titled_module, false)?;
+            let (_, detailed) = self.setting_lines(caller, titled_module, true)?;
+            let plain =
+                gate_list_question(&format!("Change {count} of {name}:"), &lines, caller, false)?;
+            let mut question = gate_list_question(
+                &format!("Change {count} of {name} ({owner}):"),
+                &detailed,
+                caller,
+                details,
+            )?;
+            if !details {
+                question.shown = plain.shown;
+            }
+            Some(question)
+        };
+        titled().or(path_question)
     }
 
     /// Whose settings change, and one line for each of them.
-    fn setting_lines(&self, caller: &CallerIdentity) -> Option<(&str, Vec<String>)> {
+    fn setting_lines(
+        &self,
+        caller: &CallerIdentity,
+        titled_module: Option<&str>,
+        show_path: bool,
+    ) -> Option<(&str, Vec<String>)> {
         let changes = &self.view.plan.changeset;
         if changes.policy_changes.is_empty() && changes.launch_manifests.is_empty() {
             let mut fields = changes
@@ -81,6 +112,7 @@ impl PendingPlan {
             if !one_file {
                 return None;
             }
+            let mut owner = module;
             let lines: Option<_> = fields
                 .map(|field| {
                     if field.module_id != module
@@ -89,10 +121,32 @@ impl PendingPlan {
                     {
                         return None;
                     }
-                    line(module, &field.path, &field_change(field)?, caller)
+                    let change = field_change(field)?;
+                    let path = line(module, &field.path, &change, caller)?;
+                    if titled_module.is_none() {
+                        return Some(path);
+                    }
+                    let (name, title) =
+                        super::plan_texts::question_labels(&self.view, field, titled_module)?;
+                    owner = name;
+                    let label = if show_path {
+                        format!("{title:?} ({})", field.path)
+                    } else {
+                        format!("{title:?}")
+                    };
+                    let text = format!("{label} {change}");
+                    gate_prompt_text(
+                        &format!("Change {text}"),
+                        &[name, title, module, &field.path],
+                        caller,
+                    )?;
+                    Some(text)
                 })
                 .collect();
-            return Some((module, lines?));
+            return Some((owner, lines?));
+        }
+        if titled_module.is_some() {
+            return None;
         }
         Some((SERVICE_FILE, self.service_file_lines(caller)?))
     }
@@ -202,7 +256,38 @@ fn line(owner: &str, path: &str, change: &str, caller: &CallerIdentity) -> Optio
     Some(line)
 }
 
-/// `from <old> (<source>) to <new> (<source>); <when it counts>`.
+pub(super) fn field_question(
+    view: &ConfigPlanView,
+    field: &FieldChange,
+    caller: &CallerIdentity,
+    details: bool,
+    titled_module: Option<&str>,
+) -> Option<Question> {
+    let change = field_change(field)?;
+    let module = &field.module_id;
+    let path = &field.path;
+    // Both forms show the exact values, even if a value happens to be a checksum.
+    let fallback = gate_question(
+        &format!("Change {module} {path} {change}"),
+        None,
+        &[module, path],
+        caller,
+        details,
+    )?;
+    let titled = || {
+        let (name, title) = super::plan_texts::question_labels(view, field, titled_module)?;
+        gate_question(
+            &format!("Change {title:?} of {name} ({module} {path}) {change}"),
+            Some(&format!("Change {title:?} of {name} {change}")),
+            &[module, path, title, name],
+            caller,
+            details,
+        )
+    };
+    titled().or(Some(fallback))
+}
+
+/// A source matters when it is the only thing that changes.
 pub(super) fn field_change(field: &FieldChange) -> Option<String> {
     fn recorded(value: &RecordedValue) -> Option<&Value> {
         match value {
@@ -211,15 +296,27 @@ pub(super) fn field_change(field: &FieldChange) -> Option<String> {
         }
     }
     let (old, new) = shown_values(Some(recorded(&field.old)?), Some(recorded(&field.new)?))?;
-    let effect = serde_json::to_value(field.apply).ok()?;
-    let old_source = serde_json::to_value(field.old_source).ok()?;
-    let new_source = serde_json::to_value(field.new_source).ok()?;
-    Some(format!(
-        "from {old} ({}) to {new} ({}); {}",
-        old_source.as_str()?,
-        new_source.as_str()?,
-        effect.as_str()?
-    ))
+    let values = if field.old == field.new && field.old_source != field.new_source {
+        let old_source = serde_json::to_value(field.old_source).ok()?;
+        let new_source = serde_json::to_value(field.new_source).ok()?;
+        format!(
+            "from {old} ({}) to {new} ({})",
+            old_source.as_str()?,
+            new_source.as_str()?
+        )
+    } else {
+        format!("from {old} to {new}")
+    };
+    let effect = match field.apply {
+        ApplyKind::Live => "It counts at once.",
+        ApplyKind::ModuleRestart => "It counts after its next start.",
+        ApplyKind::DaemonRestart => "It counts after the CortexKit service restarts.",
+        ApplyKind::NextSupervision => "It counts when the service restarts or adds the part again.",
+        ApplyKind::RouteRebind => "It counts the next time the connection is set up.",
+        ApplyKind::NewSessions => "It counts for new chats.",
+        _ => return None,
+    };
+    Some(format!("{values}. {effect}"))
 }
 
 fn shown_values(old: Option<&Value>, new: Option<&Value>) -> Option<(String, String)> {

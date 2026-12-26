@@ -62,7 +62,7 @@ impl Rig {
 
     fn listed(&self, view: &ConfigPlanView) -> Option<String> {
         self.gate.plans[&view.digest]
-            .list_question(&CallerIdentity::default(), false)
+            .list_question(&CallerIdentity::default(), false, None)
             .map(|question| question.shown)
     }
 }
@@ -84,22 +84,103 @@ fn setting_list_names_every_change_with_both_values() {
         ],
         |_| {},
     );
-    let source = serde_json::to_value(view.plan.changeset.fields[0].old_source).unwrap();
-    let source = source.as_str().unwrap();
     assert_eq!(
         rig.listed(&view).unwrap(),
-        format!(
-            "Change these 3 settings of a:\n\
-             /limit from 1 ({source}) to 2 ({source}); live\n\
-             /name from \"old \\\"one\\\"\" ({source}) to \"new\" ({source}); live\n\
-             /on from false ({source}) to true ({source}); live\n\
-             Requested by: a program that CortexKit can't identify"
-        )
+        "Change these 3 settings of a:\n\
+         /limit from 1 to 2. It counts at once.\n\
+         /name from \"old \\\"one\\\"\" to \"new\". It counts at once.\n\
+         /on from false to true. It counts at once.\n\
+         Requested by: a program that CortexKit can't identify"
     );
     let view = rig.change_settings(&settings(10), |_| {});
     let text = rig.listed(&view).unwrap();
     assert_eq!(text.lines().count(), 12);
     assert!(text.contains("/limit9 from 9 "), "{text}");
+}
+
+#[test]
+fn settings_question_samples_keep_paths_for_unmarked_programs_and_details() {
+    let mut rig = stamped();
+    let mut view = rig.change_settings(
+        &[(
+            "/bash/foreground_wait_window_ms".into(),
+            json!(15000),
+            json!(20000),
+        )],
+        |_| {},
+    );
+    view.plan.changeset.fields[0].module_id = "aft".into();
+    view.field_texts = serde_json::from_value(json!([{
+        "module_id":"aft", "path":"/bash/foreground_wait_window_ms", "module_name":"Code Tools",
+        "title":"Foreground wait window", "from":"15 seconds", "to":"20 seconds"
+    }]))
+    .unwrap();
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/config-settings-v1/presence-setting-questions.json"
+    ))
+    .unwrap();
+    for (key, module, details) in [
+        ("checked", Some("aft"), false),
+        ("checked_with_details", Some("aft"), true),
+        ("not_checked", None, false),
+    ] {
+        let question = super::super::setting_list::field_question(
+            &view,
+            &view.plan.changeset.fields[0],
+            &CallerIdentity::default(),
+            details,
+            module,
+        )
+        .unwrap();
+        assert_eq!(question.shown, sample[key].as_str().unwrap(), "{key}");
+    }
+
+    view.field_texts[0].title = "a".repeat(120);
+    let question = super::super::setting_list::field_question(
+        &view,
+        &view.plan.changeset.fields[0],
+        &CallerIdentity::default(),
+        false,
+        Some("aft"),
+    )
+    .unwrap();
+    assert_eq!(question.shown, sample["not_checked"].as_str().unwrap());
+
+    let mut field = view.plan.changeset.fields[0].clone();
+    field.old = RecordedValue::new(json!(20000));
+    field.old_source = subc_config::Layer::Default;
+    field.new_source = subc_config::Layer::User;
+    field.apply = ApplyKind::NewSessions;
+    assert_eq!(
+        super::super::setting_list::field_change(&field).unwrap(),
+        "from 20000 (default) to 20000 (user). It counts for new chats."
+    );
+}
+
+#[test]
+fn settings_question_labels_follow_the_mark_of_the_same_program() {
+    use crate::spawn_authority::SpawnAuthorityRecord;
+    use subc_protocol::peer::CallerOrigin;
+
+    let current = snapshot();
+    let base = super::super::program::approved_base(&current, "a");
+    let can_name = |snapshot: &GateSnapshot, record: &SpawnAuthorityRecord, base: &Digest| {
+        super::super::approval::marked_question_program(snapshot, "a", record, Some(base))
+    };
+    for (number, origin) in [(1, CallerOrigin::Release), (2, CallerOrigin::Development)] {
+        let record = SpawnAuthorityRecord::new("settings-question", number, "a");
+        record.set_origin_for_test(origin);
+        assert!(!can_name(&current, &record, &base));
+        assert!(record.activate(|_| Ok::<_, ()>(())).unwrap());
+        assert!(can_name(&current, &record, &base));
+        let mut exchanged = current.clone();
+        exchanged
+            .inputs
+            .insert(program("a"), captured(json!("another program")));
+        assert!(!can_name(&exchanged, &record, &base));
+    }
+    let foreign = SpawnAuthorityRecord::new("settings-question", 3, "a");
+    assert!(!can_name(&current, &foreign, &base));
 }
 
 #[test]

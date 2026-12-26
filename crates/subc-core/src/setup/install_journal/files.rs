@@ -1064,7 +1064,7 @@ fn replace(
     Ok(())
 }
 
-fn file_op<T, E: std::error::Error + 'static>(
+pub(super) fn file_op<T, E: std::error::Error + 'static>(
     path: &Path,
     operation: &str,
     run: impl FnMut() -> Result<T, E>,

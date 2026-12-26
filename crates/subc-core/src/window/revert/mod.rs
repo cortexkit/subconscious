@@ -28,7 +28,7 @@ use super::{
 use crate::{
     setup::{
         in_place::{Approved, Asked, Ended, InPlaceService},
-        install_journal::Journal,
+        install_journal::{self, Journal},
         runtime::RuntimePlatform,
     },
     stack::{self, LockedStack, RosterError, Stack, StackResult, StopIntent, WindowCheck},
@@ -282,6 +282,11 @@ impl Windows {
                 "installer journal {} exists",
                 Journal::path(&manifest).display()
             ));
+        }
+        // The older `ck` that comes back sweeps this folder, too. Leave it as
+        // little as possible. What can't go is no reason to refuse the undo.
+        if let Err(error) = install_journal::sweep_retired(&manifest) {
+            result.report.warnings.push(error);
         }
         check_state(&current, env)?;
         let data = env.roster().map_err(|error| {

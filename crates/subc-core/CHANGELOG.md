@@ -49,6 +49,7 @@
 - `ck setup --uninstall` names the folder where downloaded models stay and shows its size if it can read it within two seconds.
 - On Windows, when you press Ctrl-C while `ck` runs a module command, `ck` waits for the command to finish and returns its exit code. The prompt came back before the command finished writing, and scripts saw a crash code instead.
 - `ck` without arguments checks for updates again if the last check has a date in the future, because the computer's clock was ahead then. It said for up to eight days that everything is up to date.
+- Windows: after `ck upgrade --undo`, the older `ck` can update again also if a program of a part still ran while its update ended. The note about that program's old copy, which waits in `installer.retired`, was written in a way that only the newer `ck` can read, and the older one refused each `ck upgrade` and `ck setup`. The undo now deletes such leftovers first, and what is still in use stays with a note that `ck` 0.25.45 and 0.25.46 can read.
 
 ## 0.25.46
 

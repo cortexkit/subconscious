@@ -577,6 +577,29 @@ fn upgrade_undo_checks_the_after_state_and_refuses_install_recovery() {
     drop(journal);
 }
 
+/// On Windows an update leaves a program that still runs. The older `ck` would
+/// find its journal otherwise.
+#[test]
+fn upgrade_undo_first_deletes_what_the_update_could_not() {
+    let (rig, first, _) = two_files();
+    let manifest = rig.windows.root().join("installer-manifest.json");
+    let (journal, stage) = crate::setup::install_journal::left_by_an_update(&manifest);
+    let owned = fs::read(&manifest).unwrap();
+    rig.env.fail_stop.set(true);
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(!journal.exists() && !stage.exists(), "{}", result.human());
+    assert_eq!(fs::read(&manifest).unwrap(), owned);
+    assert_eq!(fs::read(&first).unwrap(), b"new");
+
+    // A journal that nobody can read stays, and so does the way back.
+    fs::write(&journal, b"{}\n").unwrap();
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert!(result.report.warnings[0].contains("installer.retired"));
+    assert_eq!(fs::read(&first).unwrap(), b"old");
+}
+
 #[test]
 fn upgrade_undo_checks_for_install_recovery_again_after_confirmation() {
     let rig = Rig::new();

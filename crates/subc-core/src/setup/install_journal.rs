@@ -164,6 +164,22 @@ struct NextManifest {
     contents: String,
 }
 
+/// One line of the journal.
+///
+/// An older `ck` may have to read what this one writes: `ck upgrade --undo`
+/// brings it back, and it refuses a journal with a record or a member that it
+/// doesn't know. So whoever adds one has to answer two questions:
+///
+/// - Can it still be there after an undo? An undo refuses to begin while a
+///   journal is open, but a closed one can wait in `installer.retired` for a
+///   program to end. `retired::readable_by_older` leaves the new record out, and
+///   it has to stay so. A new kind of [`Action`] or a new member of a step can't
+///   be left out there: write those only where an older `ck` never comes back.
+/// - Can it get into the journal that replaces `ck` itself? When this `ck` takes
+///   such an update back and is cut off after the older `ck` is at its place, that
+///   one has to go on. `Journal::plan_undo` does without its record there.
+///
+/// [`VERSION`] doesn't help: an older `ck` refuses another number as well.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "record", rename_all = "kebab-case", deny_unknown_fields)]
 enum Record {
@@ -1615,6 +1631,9 @@ pub(crate) mod bundle;
 pub(super) mod directory;
 pub(super) mod files;
 pub(crate) use files::{move_install_image, moves_mapped_image};
+pub(crate) use retired::sweep as sweep_retired;
+#[cfg(test)]
+pub(crate) use retired::tests::left_by_an_update;
 mod legacy;
 #[cfg(unix)]
 pub(super) mod profile;

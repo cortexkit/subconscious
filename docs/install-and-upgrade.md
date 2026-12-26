@@ -365,6 +365,8 @@ version in place unless `CK_UPGRADE_ROLLBACK=accept` is set.
   If a Windows process still holds a backup, the completed journal moves to
   `installer.retired/` so it does not block the next operation. Applying
   commands report the retained file and clean it up after the process exits.
+  `ck upgrade --undo` tries that first as well. What is still in use then keeps
+  its journal, in a form that the older `ck` can read.
 - The first applying command reconciles a verified `installer-manifest.bootstrap.json`
   (the older install script's separate executable ownership record) and
   recorded backup files left by released installers. It leaves a backup in

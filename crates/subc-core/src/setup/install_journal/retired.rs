@@ -1,12 +1,17 @@
 //! Retry deleting backups still in use after an installation committed or
 //! rolled back. Retired journals never replay or undo installation steps.
+//!
+//! A retired journal can outlive the `ck` that wrote it: after `ck upgrade
+//! --undo` the older `ck` finds it, and refuses every update and setup if it
+//! can't read it. So it is kept in the form of [`readable_by_older`].
 
 use super::{
-    bootstrap::FileRecovery, is_reparse_point, journal_error, sync_parent, valid_id, Journal,
-    Outcome, NAME,
+    bootstrap::FileRecovery, files, is_reparse_point, journal_error, make_seal, next_undo,
+    open_journal, sync_parent, valid_id, Action, Journal, Outcome, Record, State, NAME, VERSION,
 };
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -15,24 +20,28 @@ pub(in crate::setup) fn path(manifest: &Path) -> PathBuf {
 }
 
 pub(super) fn leave(journal: Journal, busy: &[PathBuf]) -> Result<(), String> {
-    if journal.state.outcome.is_none() {
-        return Err(journal_error(
-            &journal.path,
-            "only a closed journal can be retired",
-        ));
-    }
-    if journal.path.file_name().is_some_and(|name| name == NAME) {
+    let contents =
+        readable_by_older(&journal.state).map_err(|error| journal_error(&journal.path, error))?;
+    let open = journal.path.file_name().is_some_and(|name| name == NAME);
+    let destination = if open {
         let dir = path(&journal.path);
         if !check_directory(&dir)? {
             subc_os::create_private_directory_exclusive(&dir)
                 .map_err(|error| retired_refusal(&dir, error))?;
             sync_parent(&dir).map_err(|error| inspection_hint(&dir, &error))?;
         }
-        let destination = dir.join(format!("{}.journal", journal.id()));
-        let source = journal.path;
-        drop(journal.file);
-        move_closed(&source, &destination)
-            .map_err(|error| inspection_hint(&destination, &error))?;
+        dir.join(format!("{}.journal", journal.id()))
+    } else {
+        journal.path.clone()
+    };
+    let source = journal.path;
+    drop(journal.file);
+    // A copy that is there already is of the same transaction, from a command
+    // that was cut off before it removed the open journal.
+    publish(&contents, &destination).map_err(|error| inspection_hint(&destination, &error))?;
+    if open {
+        fs::remove_file(&source).map_err(|error| journal_error(&source, error))?;
+        sync_parent(&source)?;
     }
     for file in busy {
         report_busy(file);
@@ -40,27 +49,102 @@ pub(super) fn leave(journal: Journal, busy: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// The records of a closed transaction that say which backups are left, and
+/// nothing else, so that a `ck` from before this one can sweep them.
+///
+/// What isn't written here: `KeepNew`, `UpdateStop` and `UndoPlan`, the plan of
+/// an update, and builds that a module reported. They only matter to a
+/// transaction that is still open. A step that was taken back and then done after
+/// all appears as done only.
+fn readable_by_older(state: &State) -> Result<Vec<u8>, String> {
+    let outcome = state
+        .outcome
+        .ok_or("only a closed journal can be retired")?;
+    let mut records = vec![Record::Begin {
+        version: VERSION,
+        id: state.id.clone().ok_or("missing transaction id")?,
+        kind: state.kind,
+        plan_digest: None,
+    }];
+    for (index, step) in state.steps.iter().enumerate() {
+        let seal = || make_seal(&state.steps[..=index], None);
+        records.push(match step.action {
+            Action::Bootstrap { .. } => Record::Handover {
+                seal: seal()?,
+                step: step.clone(),
+            },
+            Action::Inventory { .. } => Record::Seal {
+                seal: seal()?,
+                step: step.clone(),
+            },
+            _ => Record::Step { step: step.clone() },
+        });
+    }
+    records.extend(
+        (0..state.steps.len())
+            .filter(|&index| state.done[index])
+            .map(|index| Record::Done {
+                index,
+                reported_build: None,
+            }),
+    );
+    if outcome == Outcome::Undone {
+        let mut current = next_undo(None);
+        while let Some(phase) = current {
+            records.push(Record::Undo { phase });
+            records.extend((0..state.steps.len()).map(|index| Record::Undone { phase, index }));
+            current = next_undo(current);
+        }
+    }
+    records.push(Record::Close { outcome });
+    records.extend(
+        state
+            .cleanup
+            .iter()
+            .map(|(&index, (path, identity))| Record::Cleanup {
+                index,
+                path: path.clone(),
+                identity: identity.clone(),
+            }),
+    );
+    let mut bytes = Vec::new();
+    for record in &records {
+        serde_json::to_writer(&mut bytes, record).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
+/// Write `contents` to `target` in one step. The caller holds the install lock.
+fn publish(contents: &[u8], target: &Path) -> Result<(), String> {
+    if fs::read(target).is_ok_and(|there| there == contents) {
+        return Ok(());
+    }
+    // Only names that end in `.journal` count as retired journals.
+    let next = target.with_file_name("next");
+    let failed = |error: io::Error| journal_error(&next, error);
+    match fs::remove_file(&next) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
+        _ => {}
+    }
+    let mut file = open_journal(&next, true).map_err(failed)?;
+    file.write_all(contents)
+        .and_then(|()| file.sync_all())
+        .map_err(failed)?;
+    drop(file);
+    files::file_op(target, "durable replace", || {
+        subc_os::durable_replace(&next, target)
+    })
+    .map_err(String::from)
+}
+
 pub(in crate::setup) fn report_busy(file: &Path) {
     crate::setup::messages::warning(format!("{} is still in use and will be removed automatically once the program exits on the next applying installer run", file.display()));
 }
 
-#[cfg(windows)]
-fn move_closed(source: &Path, target: &Path) -> Result<(), String> {
-    subc_os::durable_move_to_new_name(source, target).map_err(|error| journal_error(target, error))
-}
-
-#[cfg(not(windows))]
-fn move_closed(source: &Path, target: &Path) -> Result<(), String> {
-    // All installer commands hold the same lock while assigning a retired name.
-    if fs::symlink_metadata(target).is_ok() {
-        return Err(journal_error(target, "retired journal already exists"));
-    }
-    fs::rename(source, target).map_err(|error| journal_error(target, error))?;
-    sync_parent(target)?;
-    sync_parent(source)
-}
-
-pub(in crate::setup) fn sweep(manifest: &Path) -> Result<(), String> {
+/// Delete what earlier transactions had to leave behind. The caller holds the
+/// install lock.
+pub(crate) fn sweep(manifest: &Path) -> Result<(), String> {
     for file in entries(manifest)? {
         let (journal, outcome) = open(file.clone())?;
         journal
@@ -157,56 +241,4 @@ fn inspection_hint(path: &Path, error: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retired_refusals_name_the_journal_to_inspect_and_move() {
-        for case in ["bad-name", "wrong-id", "open"] {
-            let fixture = cortexkit_test_support::ScratchDir::new("retired-journal-refusal");
-            let manifest = fixture.join("manifest");
-            let journal = Journal::create(&manifest).unwrap();
-            let id = journal.id().to_owned();
-            drop(journal);
-            let dirname = path(&manifest);
-            subc_os::create_private_directory_exclusive(&dirname).unwrap();
-            let file = dirname.join(match case {
-                "bad-name" => "wrong-name.journal".into(),
-                "wrong-id" => "0-0.journal".into(),
-                _ => format!("{id}.journal"),
-            });
-            fs::rename(Journal::path(&manifest), &file).unwrap();
-            let before = fs::read(&file).unwrap();
-            let error = sweep(&manifest).unwrap_err();
-            assert!(
-                error.contains(&format!(
-                    "inspect {} and move it out of installer.retired, then rerun",
-                    file.display()
-                )),
-                "{case}: {error}"
-            );
-            assert_eq!(
-                fs::read(file).unwrap(),
-                before,
-                "a retired journal must never be undone"
-            );
-        }
-    }
-
-    #[test]
-    fn retired_refusal_explains_how_to_move_an_invalid_directory_aside() {
-        let fixture = cortexkit_test_support::ScratchDir::new("retired-directory-refusal");
-        let manifest = fixture.join("manifest");
-        let dir = path(&manifest);
-        fs::write(&dir, b"unexpected file").unwrap();
-        let error = sweep(&manifest).unwrap_err();
-        assert!(
-            error.contains(&format!(
-                "inspect {} and move it aside, then rerun",
-                dir.display()
-            )),
-            "{error}"
-        );
-        assert_eq!(fs::read(dir).unwrap(), b"unexpected file");
-    }
-}
+pub(crate) mod tests;

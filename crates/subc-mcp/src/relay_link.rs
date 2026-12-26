@@ -127,7 +127,7 @@ impl ReverseRelay {
         let place = time::timeout_at(window_end, self.tx.reserve()).await;
         if !self
             .liveness
-            .queue_ping(place.ok().and_then(Result::ok), ping)
+            .queue_ping(place.ok().and_then(std::result::Result::ok), ping)
         {
             return;
         }

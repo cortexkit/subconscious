@@ -28,11 +28,21 @@ pub(super) struct CacheBytes(Arc<AtomicUsize>);
 impl CacheBytes {
     /// `None` if so many don't fit any more.
     fn take(&self, bytes: usize) -> Option<TakenBytes> {
-        self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
-                Some(taken.checked_add(bytes)?).filter(|taken| *taken <= TOOLS_CACHE_BYTES)
-            })
-            .ok()?;
+        // A loop, because `fetch_update` is deprecated since Rust 1.99, and
+        // older versions don't have its replacement.
+        let mut taken = self.0.load(Ordering::Acquire);
+        loop {
+            let next = taken
+                .checked_add(bytes)
+                .filter(|next| *next <= TOOLS_CACHE_BYTES)?;
+            match self
+                .0
+                .compare_exchange_weak(taken, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(now) => taken = now,
+            }
+        }
         Some(TakenBytes {
             all: self.clone(),
             bytes,

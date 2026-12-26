@@ -898,8 +898,7 @@ struct WatchedFiles {
 }
 
 impl RuntimeOwner {
-    fn watched_files(&self) -> Result<Option<WatchedFiles>> {
-        let state = self.lock()?;
+    fn watched_files(&self, state: &OwnerState) -> Result<Option<WatchedFiles>> {
         let (store_state, body) = state.store.loaded_admission_state();
         if state.recovery_exit_hold || store_state != StoreState::Stamped {
             return Ok(None);
@@ -929,7 +928,7 @@ impl RuntimeOwner {
                 _ => None,
             })
             .collect::<BTreeMap<_, _>>();
-        let declared = self.running_declarations(&state, &modules);
+        let declared = self.running_declarations(state, &modules);
         let daemon_approved =
             keys.contains(&super::super::daemon_settings::user_key(&self.capturer));
         Ok(Some(WatchedFiles {
@@ -984,7 +983,13 @@ impl RuntimeOwner {
             return Ok(false);
         }
         let path = PathBuf::from(&note.path);
-        let Some(watched) = self.on_blocking(|owner| owner.watched_files()).await? else {
+        let watched = self
+            .on_blocking(|owner| {
+                let state = owner.lock()?;
+                owner.watched_files(&state)
+            })
+            .await?;
+        let Some(watched) = watched else {
             return Ok(false);
         };
         let known = watched.users.contains_key(&path)
@@ -1032,8 +1037,8 @@ impl RuntimeOwner {
             daemon_approved,
         }) = self
             .on_blocking(|owner| {
-                owner.poll_daemon_settings()?;
-                owner.watched_files()
+                let state = owner.poll_daemon_settings()?;
+                owner.watched_files(&state)
             })
             .await?
         else {

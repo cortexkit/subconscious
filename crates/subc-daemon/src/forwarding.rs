@@ -4574,11 +4574,6 @@ impl ChannelFlow {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn release(&self) {
-        self.release_corr(0);
-    }
-
     pub(crate) fn release_corr(&self, corr: u64) {
         let mut state = self
             .state

@@ -105,15 +105,22 @@ fn precheck_within(limit: Duration) -> Result<Precheck, ()> {
         thread::Builder::new()
             .name("subc-presence-precheck".into())
             .spawn(move || {
+                // Stays open as long as the program. The `windows` crate keeps
+                // what it got from Windows Hello's library for good, and Windows
+                // may unload that library once nobody uses COM any more: the next
+                // look would then call into nothing and end the program.
+                let mut apartment = None;
                 while let Ok(reply) = receiver.recv() {
                     let input_desktop = probe_input_desktop();
-                    let hello = Apartment::new()
-                        .and_then(|_apartment| {
-                            UserConsentVerifier::CheckAvailabilityAsync()?.join()
-                        })
-                        .is_ok_and(|availability| {
-                            availability == UserConsentVerifierAvailability::Available
-                        });
+                    if apartment.is_none() {
+                        apartment = Apartment::new().ok();
+                    }
+                    let hello = apartment.is_some()
+                        && UserConsentVerifier::CheckAvailabilityAsync()
+                            .and_then(|look| look.join())
+                            .is_ok_and(|availability| {
+                                availability == UserConsentVerifierAvailability::Available
+                            });
                     let _ = reply.send(Precheck {
                         hello,
                         input_desktop,
@@ -719,6 +726,32 @@ mod tests {
                 assert_eq!(text(&secrets.domain), domain);
             }
         }
+    }
+
+    /// Windows takes a library out of the program some time after its last use. In a
+    /// program of its own, because the other tests here use COM meanwhile.
+    #[test]
+    fn windows_one_look_after_another_does_not_end_the_program() {
+        const ALONE: &str = "SUBC_PRESENCE_TEST_LOOKS_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            for _ in 0..3 {
+                precheck_within(Duration::from_secs(60)).unwrap();
+                thread::sleep(Duration::from_secs(2));
+            }
+            return;
+        }
+        let name = "windows::tests::windows_one_look_after_another_does_not_end_the_program";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

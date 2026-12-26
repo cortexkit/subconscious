@@ -978,11 +978,13 @@ impl ControlHandler {
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(presence) = started.presence {
                 let verdict = self.await_launch_presence(_ctx, &frame, presence).await;
-                if verdict == LaunchVerdict::Backoff {
-                    return Err(AppOpenRefusal {
+                if let LaunchVerdict::Backoff(retry_after_ms) = verdict {
+                    let refusal = AppOpenRefusal {
                         code: subc_protocol::error_codes::OPERATOR_DECLINED,
                         message: "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.".into(),
-                    });
+                    };
+                    let detail = crate::operator_confirm::backoff_detail(retry_after_ms);
+                    return Err((refusal, Some(detail)));
                 }
             }
             Ok(())
@@ -990,11 +992,12 @@ impl ControlHandler {
         // Both at once. The app already runs and asks this service who it is.
         // For a test build that answer waits for the person's, so the person
         // must be asked before the first second is over.
-        if let Err(refusal) = tokio::try_join!(first_second, answered) {
-            return Ok(vec![crate::control::control_error_frame(
-                &frame,
-                refusal.code,
-                refusal.message,
+        let first_second = async { first_second.await.map_err(|refusal| (refusal, None)) };
+        if let Err((refusal, detail)) = tokio::try_join!(first_second, answered) {
+            let mut body = subc_protocol::ErrorBody::new(refusal.code, refusal.message);
+            body.detail = detail;
+            return Ok(vec![crate::control::control_error_body_frame(
+                &frame, body,
             )?]);
         }
         Ok(vec![crate::control::control_response_body_frame(
@@ -1058,8 +1061,8 @@ impl ControlHandler {
                 };
                 let verdict = if outcome.code == "confirmed" {
                     LaunchVerdict::Approved
-                } else if outcome.is_backoff() {
-                    LaunchVerdict::Backoff
+                } else if let Some(retry_after_ms) = outcome.backoff_ms() {
+                    LaunchVerdict::Backoff(retry_after_ms)
                 } else {
                     LaunchVerdict::Refused
                 };

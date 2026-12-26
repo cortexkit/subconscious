@@ -132,6 +132,10 @@ fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkEr
         return error;
     };
     let text = match code.as_str() {
+        // It says for how long nobody is asked.
+        "approval_declined" | "operator_declined" if message.contains("too many recent") => {
+            format!("{message}. {NOTHING}")
+        }
         "approval_declined" | "operator_declined" => {
             format!("{NOTHING} {}.", capital(operator_prompt::NOT_CONFIRMED))
         }
@@ -195,6 +199,14 @@ mod tests {
         assert!(
             declined.starts_with("Nothing changed. It wasn't confirmed"),
             "{declined}"
+        );
+        let too_many = CkError::Rejected {
+            message: "too many recent declines · try again in 600 s".into(),
+            code: Some("approval_declined".into()),
+        };
+        assert_eq!(
+            refusal(too_many, true, &Value::Null, None).to_string(),
+            format!("too many recent declines · try again in 600 s. {NOTHING}")
         );
         let review = text(
             "approval_surface_unavailable",

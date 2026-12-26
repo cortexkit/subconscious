@@ -47,14 +47,15 @@ pub fn refusal_sentence_in(detail: Option<&serde_json::Value>) -> Option<&'stati
 /// the sentence names all three.
 pub const NOT_CONFIRMED: &str = "it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong)";
 
-/// What a person reads when a request was refused because nobody could be asked.
-/// `reason` is the refusal's `detail.reason`. `None` for reasons that have nothing
-/// to do with this computer's setup.
+/// What a person reads when a request was refused because nobody could be asked,
+/// or because the right password didn't come. `reason` is the refusal's
+/// `detail.reason`. `None` for all other reasons.
 pub fn refusal_sentence(reason: &str) -> Option<&'static str> {
     match reason {
         "operator_prompt_setup_required" => Some(SETUP_REQUIRED_REFUSAL),
         ROOT_USER => Some(ROOT_USER_REFUSAL),
         ACCOUNT_WITHOUT_PASSWORD => Some(ACCOUNT_WITHOUT_PASSWORD_REFUSAL),
+        NOT_AUTHENTICATED => Some(NOT_AUTHENTICATED_REFUSAL),
         "no_presence" if cfg!(target_os = "linux") => Some(NOWHERE_TO_ASK_REFUSAL),
         "no_presence" => Some(NO_PRESENCE_REFUSAL),
         "provider_stuck" => Some(EARLIER_QUESTION_REFUSAL),
@@ -116,6 +117,13 @@ pub const ROOT_USER: &str = "root_user";
 /// answer the question. On Linux it goes with [`OperatorPromptState::PasswordMissing`],
 /// and nobody was asked. Windows says it only after the person tried.
 pub const ACCOUNT_WITHOUT_PASSWORD: &str = "account_without_password";
+
+/// `detail.reason` of an `operator_declined` refusal: the question ended without
+/// the right password, and Linux didn't say that the person closed it. It isn't
+/// a "no" and doesn't count toward the declines after which nobody is asked for
+/// ten minutes.
+pub const NOT_AUTHENTICATED: &str = "not_authenticated";
+pub const NOT_AUTHENTICATED_REFUSAL: &str = "the password was wrong, or the question was closed";
 
 /// Reading it asks nobody.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -247,6 +255,10 @@ mod tests {
                 .unwrap()
                 .contains("terminal"),
             cfg!(target_os = "linux")
+        );
+        assert_eq!(
+            refusal_sentence("not_authenticated"),
+            Some("the password was wrong, or the question was closed")
         );
         assert_eq!(refusal_sentence("queue_full"), None);
         assert_eq!(

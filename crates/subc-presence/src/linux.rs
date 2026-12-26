@@ -311,10 +311,7 @@ fn ask(
             return Ok(Outcome::Declined);
         }
         let answer = check(asked, true)?;
-        if answer.dismissed {
-            return Ok(Outcome::Declined);
-        }
-        let outcome = polkit::outcome(answer.authorized, answer.challenge);
+        let outcome = polkit::outcome(answer.authorized, answer.challenge, answer.dismissed);
         if asked == Asked::Program && outcome == Outcome::NoPresence {
             asked = Asked::Own;
             continue;
@@ -624,7 +621,10 @@ mod tests {
     #[test]
     fn a_wrong_password_asks_nobody_else() {
         let (outcome, checks) = asked(true, [Ok(NOT_ASKED), Ok(REFUSED)]);
-        assert_eq!((outcome, checks.len()), (Outcome::Declined, 2));
+        let wrong = Outcome::ProviderErrorWithReason {
+            reason: crate::NOT_AUTHENTICATED,
+        };
+        assert_eq!((outcome, checks.len()), (wrong, 2));
     }
 
     #[test]

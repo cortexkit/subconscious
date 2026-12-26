@@ -370,7 +370,7 @@ impl OperatorConfirms {
         state.backoff.retain(|_, until| *until > now);
         let refusal =
             if let Some(until) = state.backoff.get(&(module.to_owned(), principal.clone())) {
-                Some(Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(*until - now)))
+                Some(backoff(*until - now))
             } else if state.modules.contains_key(module) {
                 Some(Outcome::unavailable("module_limit"))
             } else if pending_queue_count(&state) >= 4 {

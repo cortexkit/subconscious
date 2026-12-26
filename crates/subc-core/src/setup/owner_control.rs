@@ -11,8 +11,9 @@ use std::{
 use serde::Serialize;
 use serde_json::Value;
 use subc_control::{
-    ClientControlRequest as Request, SupervisorAuthorizeModuleControlReply,
-    SupervisorAuthorizeModuleControlRequest, SupervisorStopForUpdateRequest,
+    operator_prompt::NOT_AUTHENTICATED, ClientControlRequest as Request,
+    SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
+    SupervisorStopForUpdateRequest,
 };
 use subc_protocol::{error_codes, ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -60,7 +61,7 @@ fn prompt_outcome(reply: &Result<Value, RpcError>) -> PromptEvent {
         .as_ref()
         .and_then(|detail| detail["reason"].as_str());
     match (error.code.as_str(), reason) {
-        (error_codes::OPERATOR_DECLINED, None | Some("person"))
+        (error_codes::OPERATOR_DECLINED, None | Some("person" | NOT_AUTHENTICATED))
         | (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some("timeout")) => PromptEvent::NotApproved,
         _ => PromptEvent::CouldNotAsk,
     }
@@ -883,42 +884,7 @@ fn module_rows(list: &Value) -> &[Value] {
 }
 
 fn rejection(error: ErrorBody) -> String {
-    let detail = error.detail.as_ref();
-    let reason = detail.and_then(|detail| detail["reason"].as_str());
-    let message = match error.code.as_str() {
-        error_codes::OPERATOR_DECLINED | error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-            if reason == Some("backoff") =>
-        {
-            let base = "refused without asking: too many recent declines";
-            detail
-                .and_then(|detail| detail["retry_after_ms"].as_u64())
-                .map_or_else(
-                    || base.to_owned(),
-                    |ms| format!("{base} · try again in {} s", ms.div_ceil(1000)),
-                )
-        }
-        error_codes::OPERATOR_DECLINED => match reason {
-            Some("person") => "declined at the Verify it's you prompt",
-            _ => "Nothing was done. Verifying it's you didn't complete.",
-        }
-        .into(),
-        error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-            Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.",
-            Some("queue_wait") => {
-                "refused without asking: waited too long behind other Verify it's you requests"
-            }
-            Some("queue_full") => {
-                "refused without asking: too many Verify it's you requests are waiting"
-            }
-            Some("module_limit") => "refused without asking: too many pending operator requests",
-            other => other
-                .and_then(subc_control::operator_prompt::refusal_sentence)
-                .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL),
-        }
-        .into(),
-        _ => error.message,
-    };
-    format!("{} — {message}", error.code)
+    format!("{} — {}", error.code, crate::refusal_text(&error))
 }
 
 /// Both integrity modes store a plaintext body. These reads can only cause an

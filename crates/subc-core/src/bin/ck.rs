@@ -5014,53 +5014,7 @@ fn take_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<O
 
 fn decode_error_body(body: &[u8]) -> String {
     match serde_json::from_slice::<subc_protocol::ErrorBody>(body) {
-        Ok(error) => {
-            let reason = error
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.get("reason"))
-                .and_then(Value::as_str);
-            let retry_after_ms = error
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.get("retry_after_ms"))
-                .and_then(Value::as_u64);
-            let message = match error.code.as_str() {
-                subc_protocol::error_codes::OPERATOR_DECLINED
-                | subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-                    if reason == Some("backoff") =>
-                {
-                    match retry_after_ms {
-                        Some(milliseconds) => format!(
-                            "refused without asking: too many recent declines · try again in {} s",
-                            milliseconds / 1_000 + u64::from(!milliseconds.is_multiple_of(1_000))
-                        ),
-                        None => "refused without asking: too many recent declines".to_string(),
-                    }
-                }
-                subc_protocol::error_codes::OPERATOR_DECLINED => match reason {
-                    Some("person") => "declined at the Verify it's you prompt".to_string(),
-                    _ => "Nothing was done. Verifying it's you didn't complete.".to_string(),
-                },
-                subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-                    Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.".to_string(),
-                    Some("queue_wait") => {
-                        "refused without asking: waited too long behind other Verify it's you requests".to_string()
-                    }
-                    Some("queue_full") => {
-                        "refused without asking: too many Verify it's you requests are waiting".to_string()
-                    }
-                    Some("module_limit") => {
-                        "refused without asking: too many pending operator requests".to_string()
-                    }
-                    _ => subc_control::operator_prompt::refusal_sentence_in(error.detail.as_ref())
-                        .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL)
-                        .to_string(),
-                },
-                _ => error.message,
-            };
-            format!("{} — {message}", error.code)
-        }
+        Ok(error) => format!("{} — {}", error.code, subc_core::refusal_text(&error)),
         Err(_) => String::from_utf8_lossy(body).into_owned(),
     }
 }

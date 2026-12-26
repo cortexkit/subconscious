@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD;
+use subc_control::operator_prompt::{ACCOUNT_WITHOUT_PASSWORD, NOT_AUTHENTICATED};
 use subc_protocol::{
     error_codes,
     manifest::{is_display_safe_char, validate_display_name},
@@ -398,6 +398,12 @@ mod os_outcome_tests {
                 Gate::Unavailable,
             ),
             (
+                Os::ProviderErrorWithReason {
+                    reason: subc_presence::NOT_AUTHENTICATED,
+                },
+                Gate::Declined,
+            ),
+            (
                 Os::LocalAuthenticationError {
                     failure: Failure::Declined,
                     domain: "LA".into(),
@@ -533,6 +539,13 @@ pub(crate) struct Outcome {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) staged_expires_at: Option<u64>,
 }
+/// The message of an approval that was refused without a question.
+const TOO_MANY_DECLINES: &str = "Nobody was asked: too many recent declines.";
+
+pub(crate) fn backoff_detail(retry_after_ms: u64) -> serde_json::Value {
+    serde_json::json!({"reason": "backoff", "retry_after_ms": retry_after_ms})
+}
+
 impl Outcome {
     fn presence_answer(&self) -> Option<subc_protocol::session::PresenceOutcome> {
         use subc_protocol::session::PresenceOutcome;
@@ -543,9 +556,24 @@ impl Outcome {
         }
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(crate) fn is_backoff(&self) -> bool {
-        self.reason.as_deref() == Some("backoff")
+    /// For how long nobody is asked any more, if that is why this was refused.
+    pub(crate) fn backoff_ms(&self) -> Option<u64> {
+        self.retry_after_ms
+            .filter(|_| self.reason.as_deref() == Some("backoff"))
+    }
+
+    /// What a refused approval of settings tells in addition, for the answers that
+    /// weren't a person's "no". An approval has an error code of its own.
+    pub(crate) fn not_a_no(&self) -> Option<(&'static str, serde_json::Value)> {
+        if let Some(retry_after_ms) = self.backoff_ms() {
+            return Some((TOO_MANY_DECLINES, backoff_detail(retry_after_ms)));
+        }
+        (self.reason.as_deref() == Some(NOT_AUTHENTICATED)).then(|| {
+            (
+                "The password was wrong, or the question was closed.",
+                serde_json::json!({"reason": NOT_AUTHENTICATED}),
+            )
+        })
     }
 
     pub(crate) fn unavailable(reason: impl Into<Cow<'static, str>>) -> Self {
@@ -610,6 +638,11 @@ impl Outcome {
             },
             ProviderResult::Declined => Self::declined("person"),
             ProviderResult::Unavailable => Self::unavailable("provider_error"),
+            // Somebody was asked and couldn't prove who they are. That is refused
+            // like a decline, but only `person` counts as one.
+            ProviderResult::ProviderError {
+                reason: NOT_AUTHENTICATED,
+            } => Self::declined(NOT_AUTHENTICATED),
             ProviderResult::ProviderError { reason } => Self::unavailable(reason),
             ProviderResult::UnsupportedPlatform => Self::unavailable("unsupported_platform"),
             ProviderResult::NoPresence => Self::unavailable("no_presence"),
@@ -704,14 +737,9 @@ fn retry_after_ms(remaining: Duration) -> u64 {
     u64::try_from(rounded_milliseconds).expect("operator confirmation backoff fits in u64")
 }
 
-fn client_backoff(operation: &str, remaining: Duration) -> Outcome {
-    let outcome = Outcome::declined("backoff");
-    // Keep existing client approval replies unchanged.
-    if operation == subc_control::ops::APP_CONFIRM {
-        outcome.with_retry_after_ms(retry_after_ms(remaining))
-    } else {
-        outcome
-    }
+/// Every refusal of this kind says when it is worth trying again.
+fn backoff(remaining: Duration) -> Outcome {
+    Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(remaining))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1247,7 +1275,7 @@ impl OperatorConfirms {
             .copied()
             .filter(|_| shortcut.is_none())
         {
-            Some(Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(until - now)))
+            Some(backoff(until - now))
         } else if shortcut.is_none() && phone.is_none() && state.stuck {
             Some(Outcome::unavailable("provider_stuck"))
         } else if state.modules.contains_key(module_id) {
@@ -1514,7 +1542,7 @@ impl OperatorConfirms {
                 !declines.is_empty()
             });
             let refusal = if let Some(until) = state.cooldowns.get(&key) {
-                Some(client_backoff(operation, *until - now))
+                Some(backoff(*until - now))
             } else if shortcut.is_none() && state.stuck {
                 Some(Outcome::unavailable("provider_stuck"))
             } else if shortcut.is_none() && review::pending_queue_count(&state) >= 4 {
@@ -1739,8 +1767,7 @@ impl OperatorConfirms {
                 RequestKind::Privileged { key: queued, .. } if queued == key)
             {
                 let request = state.queue.remove(index).expect("queue index");
-                let outcome = client_backoff(&request.module_id, DECLINE_COOLDOWN);
-                self.commit(state, request, outcome, None, false);
+                self.commit(state, request, backoff(DECLINE_COOLDOWN), None, false);
             } else {
                 index += 1;
             }

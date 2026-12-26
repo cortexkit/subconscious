@@ -1404,7 +1404,10 @@ plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
 `approval_surface_unavailable`, `config.apply` returns that code too: no
 generation is created and the plan stays pending. Other phone error codes,
-declined approval and unanswered cards return `approval_declined`. Changed plan
+declined approval and unanswered cards return `approval_declined`. Its
+`detail.reason` is `not_authenticated` after a wrong password on Linux, and
+`backoff` with `detail.retry_after_ms` if nobody was asked because of too many
+declines. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 
 The default `settings_changes: "prompt_loosening"` lets an attested desktop
@@ -2898,7 +2901,8 @@ Only `confirmed` lets the app send the deletion request to the account server
 or sign the approval, fleet grant, or fleet setting, or carry out the requested
 screen-reader action. The daemon neither performs the action nor issues a token.
 Except for `approve_review` (below), presence refusals include daemon-origin errors:
-`operator_declined` with `detail.reason: "person"`, or
+`operator_declined` with `detail.reason: "person"`, `"not_authenticated"` after a
+wrong password on Linux, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
@@ -4113,12 +4117,13 @@ Summary-only refusals:
 
 | Code | Meaning |
 | --- | --- |
-| `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
+| `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `not_authenticated` (Linux: the question ended without the right password, and polkit didn't say that the person closed it; this isn't a "no" and starts no cooldown), `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
 | `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `account_without_password` (the account has no password; [see below](#account-without-password)), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
-If the "Verify it's you" prompt on this computer is declined within 1.2 seconds,
+If the "Verify it's you" prompt on this computer is declined, or ends with a wrong
+password, within 1.2 seconds,
 it is shown once more, because the key was probably meant for another window; the
 second answer counts. The time limit covers both prompts together.
 

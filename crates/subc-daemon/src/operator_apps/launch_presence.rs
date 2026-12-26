@@ -119,7 +119,8 @@ pub(crate) struct LaunchPrompt(watch::Sender<Option<(Instant, LaunchVerdict)>>);
 pub(crate) enum LaunchVerdict {
     Approved,
     Refused,
-    Backoff,
+    /// Asked too often. Nobody is asked for this many milliseconds.
+    Backoff(u64),
 }
 
 impl LaunchPrompt {

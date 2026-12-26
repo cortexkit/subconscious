@@ -290,12 +290,30 @@ async fn config_person_caller_keeps_the_immediate_check() {
     let fixture = rig().await;
     let counter = prompts(&fixture);
     let digest = plan_edit(&fixture, "b", 5).await;
-    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
-        .await
-        .unwrap_err();
+    let apply = || {
+        ask(
+            &fixture,
+            ConfigControlRequest::Apply {
+                digest: digest.clone(),
+            },
+        )
+    };
+    let refused = apply().await.unwrap_err();
     assert_eq!(refused.code, "approval_declined");
+    assert!(refused.wire_detail.is_none());
     assert_eq!(counter.count(), 1);
     assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+
+    // After the third "no", nobody is asked, and the refusal says for how long.
+    for _ in 0..2 {
+        apply().await.unwrap_err();
+    }
+    let refused = apply().await.unwrap_err();
+    assert_eq!(counter.count(), 3);
+    assert_eq!(refused.code, "approval_declined");
+    let detail = refused.wire_detail.unwrap();
+    assert_eq!(detail["reason"], "backoff");
+    assert!((1..=600_000).contains(&detail["retry_after_ms"].as_u64().unwrap()));
     fixture.stop().await;
 }
 

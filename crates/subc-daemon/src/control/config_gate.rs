@@ -1457,6 +1457,7 @@ impl ControlHandler {
                 if let Some(feedback) = &feedback {
                     let _ = feedback.send(pending_settings::CardFeedback::Filed);
                 }
+                let mut asked = None;
                 let reply = match &challenge {
                     ApplyChallenge::WithoutPresence { .. }
                     | ApplyChallenge::Interactive(
@@ -1475,7 +1476,10 @@ impl ControlHandler {
                                     return Err(GateError::new("approval_surface_unavailable", "a newer settings approval took precedence"));
                                 }
                                 if let ApplyChallenge::Interactive(challenge) = &challenge {
-                                    Ok(ApprovalReply::Presence(self.confirm_config_gate_presence(ctx, frame, challenge).await).into())
+                                    let outcome = self.ask_config_gate(ctx, frame, challenge).await;
+                                    let decision = outcome.as_ref().map_or(PresenceDecision::Unavailable, PresenceDecision::from_operator_outcome);
+                                    asked = outcome;
+                                    Ok(ApprovalReply::Presence(decision).into())
                                 } else {
                                     Ok(ApplyReply::WithoutPresence)
                                 }
@@ -1613,7 +1617,11 @@ impl ControlHandler {
                         false,
                         settings,
                     ))
-                    .await;
+                    .await
+                    .map_err(|error| match &asked {
+                        Some(outcome) => explain_decline(error, outcome),
+                        None => error,
+                    });
                     with_module_restarts(applied, waits_for_starts)
                 }
             }
@@ -2525,20 +2533,48 @@ impl ControlHandler {
         frame: &Frame,
         challenge: &ApprovalChallenge,
     ) -> PresenceDecision {
-        let Some(question) = challenge.question() else {
-            return PresenceDecision::Unavailable;
-        };
+        self.ask_config_gate(ctx, frame, challenge)
+            .await
+            .as_ref()
+            .map_or(
+                PresenceDecision::Unavailable,
+                PresenceDecision::from_operator_outcome,
+            )
+    }
+
+    /// `None` for a challenge that isn't answered at this computer.
+    async fn ask_config_gate(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        challenge: &ApprovalChallenge,
+    ) -> Option<crate::operator_confirm::Outcome> {
+        let question = challenge.question()?;
         let caller = self.resolve_caller(ctx.connection_id).await;
         let key = crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
         // The engine selects any tightening-only exemption before this step.
         // A presence challenge never consults legacy prompt policy or
         // operator-app shortcuts.
-        let outcome = self
-            .forwarding
-            .operator_confirms()
-            .approve_config_gate(ctx, frame, question, caller.description(), key)
-            .await;
-        PresenceDecision::from_operator_outcome(&outcome)
+        Some(
+            self.forwarding
+                .operator_confirms()
+                .approve_config_gate(ctx, frame, question, caller.description(), key)
+                .await,
+        )
+    }
+}
+
+/// An approval that didn't come isn't always a "no". Say what else it was, and
+/// when it is worth trying again.
+pub(super) fn explain_decline(
+    error: GateError,
+    outcome: &crate::operator_confirm::Outcome,
+) -> GateError {
+    match outcome.not_a_no() {
+        Some((message, detail)) if error.code == "approval_declined" => {
+            GateError::new(&error.code, message).with_wire_detail(detail)
+        }
+        _ => error,
     }
 }
 

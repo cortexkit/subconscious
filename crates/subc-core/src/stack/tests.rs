@@ -2426,6 +2426,12 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
             for (outcome, sentence) in [
                 (Outcome::Declined, "it wasn't confirmed"),
                 (
+                    Outcome::ProviderErrorWithReason {
+                        reason: subc_presence::NOT_AUTHENTICATED,
+                    },
+                    "Nothing was done: the password was wrong, or the question was closed.",
+                ),
+                (
                     local(LocalAuthenticationFailure::Declined),
                     "it wasn't confirmed",
                 ),
@@ -2473,7 +2479,10 @@ fn presence_precedes_locks_and_binding_and_refusals_leave_the_marker() {
                 assert!(error.contains(sentence), "{outcome:?}: {error}");
                 let refusal = match sentence {
                     "ck window revert" => Value::Null,
-                    "it wasn't confirmed" => "presence_declined".into(),
+                    "it wasn't confirmed"
+                    | "Nothing was done: the password was wrong, or the question was closed." => {
+                        "presence_declined".into()
+                    }
                     _ => "presence_unavailable".into(),
                 };
                 assert_eq!(json["refusal"], refusal, "{outcome:?}");

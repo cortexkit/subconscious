@@ -409,6 +409,11 @@ fn refusal(error: RpcError) -> String {
         _ => ("", None),
     };
     match code {
+        "approval_declined" | error_codes::OPERATOR_DECLINED
+            if detail.is_some_and(|detail| detail["reason"] == "backoff") =>
+        {
+            error.text()
+        }
         "approval_declined" | error_codes::OPERATOR_DECLINED => {
             "It wasn't confirmed that it's you.".into()
         }

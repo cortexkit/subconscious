@@ -2,6 +2,7 @@
 
 ## 0.52.26
 
+- `operator_prompt::NOT_AUTHENTICATED`, a `detail.reason` of `operator_declined`: the question ended without the right password. `refusal_sentence` has the words for it.
 - `config::APP_NOT_RELEASED`, a `detail.reason` of `person_only`: the Alfonso that asks isn't a released one, so it can't turn Settings protection on or off.
 - `CatalogListRequest`, the whole request of `catalog.list`, with the new optional `provides`: only the modules that declare this capability.
 - No change in behaviour: the documentation of `SupervisorStopForUpdateRequest` says that the module now stops as in a restart.

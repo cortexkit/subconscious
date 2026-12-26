@@ -4,7 +4,6 @@ import {
   reset,
   runDurableObjectAlarm,
   runInDurableObject,
-  waitOnExecutionContext,
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { bytesToHex } from "../src/hex";
@@ -100,23 +99,14 @@ describe("RebuildCoordinator", () => {
         }),
     );
 
-    const burstStartedAt = performance.now();
-    const deliveries = await Promise.all(
-      requests.map(async (request) => {
-        const ctx = createExecutionContext();
-        const startedAt = performance.now();
-        const response = await worker.fetch(request, testEnv(), ctx);
-        return { response, elapsedMs: performance.now() - startedAt, ctx };
-      }),
+    const responses = await Promise.all(
+      requests.map((request) => worker.fetch(request, testEnv(), createExecutionContext())),
     );
 
-    expect(deliveries.map(({ response }) => response.status)).toEqual(Array(30).fill(202));
-    await expect(Promise.all(deliveries.map(({ response }) => response.text()))).resolves.toEqual(
+    expect(responses.map((response) => response.status)).toEqual(Array(30).fill(202));
+    await expect(Promise.all(responses.map((response) => response.text()))).resolves.toEqual(
       Array(30).fill('{"queued":true}'),
     );
-    expect(performance.now() - burstStartedAt).toBeLessThan(1_000);
-    expect(deliveries.every(({ elapsedMs }) => elapsedMs < 100)).toBe(true);
-    await Promise.all(deliveries.map(({ ctx }) => waitOnExecutionContext(ctx)));
     expect(await probe()).toEqual({ calls: 0, inFlight: 0, maxInFlight: 0 });
 
     expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
@@ -150,18 +140,16 @@ describe("RebuildCoordinator", () => {
 
   it("queues an admin reingest immediately instead of waiting for the debounce window", async () => {
     await installProbe();
-    const ctx = createExecutionContext();
     const queued = await worker.fetch(
       new Request("https://cortexkit.io/releases/v1/reingest", {
         method: "POST",
         headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
       }),
       testEnv(),
-      ctx,
+      createExecutionContext(),
     );
     expect(queued.status).toBe(202);
     expect(await queued.text()).toBe('{"queued":true}');
-    await waitOnExecutionContext(ctx);
 
     const status = await worker.fetch(
       new Request("https://cortexkit.io/releases/v1/status", {
@@ -176,6 +164,32 @@ describe("RebuildCoordinator", () => {
     expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
     expect(await probe()).toEqual({ calls: 1, inFlight: 0, maxInFlight: 1 });
   });
+
+  it.each([
+    ["answers with an error", async () => new Response("busy", { status: 500 })],
+    ["can't be reached", async () => { throw new Error("no coordinator"); }],
+  ])("doesn't say that a rebuild is queued when the coordinator %s", async (_, answer) => {
+    const env: Env = {
+      ...testEnv(),
+      REBUILD_COORDINATOR: { idFromName: () => "id", get: () => ({ fetch: answer }) } as unknown as Env["REBUILD_COORDINATOR"],
+    };
+    const body = JSON.stringify({ action: "published" });
+    const reingest = new Request("https://cortexkit.io/releases/v1/reingest", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
+    });
+    const webhook = new Request("https://cortexkit.io/webhooks/github", {
+      method: "POST",
+      headers: { "X-GitHub-Event": "release", "X-Hub-Signature-256": await signatureHeader(body) },
+      body,
+    });
+    for (const request of [reingest, webhook]) {
+      const response = await worker.fetch(request, env, createExecutionContext());
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ queued: false });
+    }
+  });
+
   it("continues a bounded rebuild on the next alarm before clearing its request", async () => {
     await runInDurableObject(coordinatorStub(), (instance) => {
       const coordinator = instance as unknown as TestableCoordinator;

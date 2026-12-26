@@ -152,6 +152,9 @@ Rules:
   `<crate>-v<ver>` → the version for the tag-named binary only; a train tag
   → the full build sha for every binary) and prefers an owner-published
   `release-manifest.json` asset when present (`{"binaries": {"<name>": {"reports": "…"}}}`).
+  Each `reports` there is text or null. Any other value would make the whole
+  index unreadable for `ck`, so the ingester refuses that release with
+  `binaries_malformed` and keeps the module's previous one.
 - **`requires_core`** is a module release's declared daemon floor: the
   oldest `ck-subc` version whose HELLO parser accepts this release's
   manifest, as a plain `MAJOR.MINOR.PATCH`. The owner publishes it in

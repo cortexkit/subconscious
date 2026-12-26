@@ -38,7 +38,7 @@ const ANDROID_ASSET_LINKS =
   '[{"relation":["delegate_permission/common.get_login_creds"],"target":{"namespace":"android_app","package_name":"io.cortexkit.alfonso","sha256_cert_fingerprints":["34:2C:61:27:5F:6B:FA:E5:3C:85:72:01:4B:22:59:BE:EB:FF:B1:35:00:3C:EC:E9:F2:74:AC:6A:1C:67:3C:0D"]}}]';
 
 export default {
-  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, "");
 
@@ -60,13 +60,13 @@ export default {
       return serveRefusals(request, env);
     }
     if (path === "/releases/v1/reingest" && request.method === "POST") {
-      return handleReingest(request, env, ctx);
+      return handleReingest(request, env);
     }
     if (path === "/releases/v1/status" && request.method === "GET") {
       return handleStatus(request, env);
     }
     if (path === "/webhooks/github" && request.method === "POST") {
-      return handleWebhook(request, env, ctx);
+      return handleWebhook(request, env);
     }
     if (path === "/.well-known/apple-app-site-association" && request.method === "GET") {
       return new Response(APPLE_APP_SITE_ASSOCIATION, {
@@ -187,12 +187,11 @@ async function serveRefusals(request: Request, env: Env): Promise<Response> {
   });
 }
 
-async function handleReingest(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+async function handleReingest(request: Request, env: Env): Promise<Response> {
   if (!adminAuthorized(request, env)) {
     return new Response("unauthorized\n", { status: 401 });
   }
-  await queueRebuild(ctx, env, "admin", true);
-  return queuedResponse();
+  return queueRebuild(env, "admin", true);
 }
 
 async function handleStatus(request: Request, env: Env): Promise<Response> {
@@ -202,7 +201,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
   return Response.json(await rebuildStatus(env));
 }
 
-async function handleWebhook(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+async function handleWebhook(request: Request, env: Env): Promise<Response> {
   const raw = await request.arrayBuffer();
   const ok = await verifyGitHubSignature(
     env.GITHUB_WEBHOOK_SECRET,
@@ -225,32 +224,20 @@ async function handleWebhook(request: Request, env: Env, ctx?: ExecutionContext)
   if (!RELEASE_ACTIONS.has(payload.action ?? "")) {
     return new Response(null, { status: 204 });
   }
-  await queueRebuild(ctx, env, `release:${payload.action}`);
-  return queuedResponse();
+  return queueRebuild(env, `release:${payload.action}`);
 }
 
-async function queueRebuild(
-  ctx: ExecutionContext | undefined,
-  env: Env,
-  reason: string,
-  immediate = false,
-): Promise<void> {
-  const queued = requestRebuild(env, reason, immediate).catch((error: unknown) => {
+/** Answers once the coordinator has stored the request; the rebuild itself runs later. */
+async function queueRebuild(env: Env, reason: string, immediate = false): Promise<Response> {
+  let queued = true;
+  try {
+    await requestRebuild(env, reason, immediate);
+  } catch (error) {
+    queued = false;
     const message = error instanceof Error ? error.message : "unknown error";
     console.error(`rebuild coordinator queue failed: ${message}`);
-  });
-  if (ctx) {
-    ctx.waitUntil(queued);
-    return;
   }
-  await queued;
-}
-
-function queuedResponse(): Response {
-  return new Response('{"queued":true}', {
-    status: 202,
-    headers: { "content-type": "application/json" },
-  });
+  return Response.json({ queued }, { status: queued ? 202 : 503 });
 }
 
 function adminAuthorized(request: Request, env: Env): boolean {

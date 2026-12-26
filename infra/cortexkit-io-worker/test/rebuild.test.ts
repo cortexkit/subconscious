@@ -1582,6 +1582,26 @@ describe("rebuild", () => {
     ]);
   });
 
+  it.each([
+    ["number", '{"ck-aft":{"reports":42}}'],
+    ["object", '{"ck-aft":{"reports":{}}}'],
+    ["another program's", '{"ck-aft":{"reports":"ck-aft 2.0.0"},"other":{"reports":false}}'],
+    ["no object for the program", '{"ck-aft":"ck-aft 2.0.0"}'],
+    ["array", "[]"],
+  ])("a release whose programs report no text (%s) gives way to the one before it", async (_, raw) => {
+    const zips = ["ck-aft-linux-x64.zip"];
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v2.0.0", zips, manifestJson: `{"binaries":${raw}}` },
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips, manifest: { binaries: { "ck-aft": { reports: null } } } },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"] },
+    ]);
+    expect(doc.components.aft).toMatchObject({ release: "v1.0.0", assets: { "linux-x64": { "ck-aft": { reports: null } } } });
+    expect(doc.components.synapse.release).toBe("v1.0.0");
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", tag: "v2.0.0", asset: "release-manifest.json", reason: "binaries_malformed" }),
+    ]);
+  });
+
   it("makes the next list while the public one is held, and publishes it in one run afterwards", async () => {
     const storage = new MemoryStorage();
     const repository = "cortexkit/aft";

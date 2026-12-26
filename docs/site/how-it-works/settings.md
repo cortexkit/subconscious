@@ -59,7 +59,7 @@ ck daemon lint
 
 Settings protection makes CortexKit use only settings and programs that you approved. Without it, any program on your computer could change CortexKit's settings files, and the change would count. A Fonso, one of your long-lived AI partners, is such a program, too: it works in your name and can write any file you can.
 
-Setup turns settings protection on at its end, and its last page says so. On a computer that already had CortexKit, the next update does. It stays off if:
+Setup turns settings protection on at its end, and its last page says so. On a computer that already had CortexKit, the next update does. What your settings files say at that moment keeps counting, those of your projects too. It stays off if:
 
 - a part of the setup or the update didn't finish;
 - nobody can confirm anything on this computer yet (see [Verify it's you](./approvals.md#verify-its-you));

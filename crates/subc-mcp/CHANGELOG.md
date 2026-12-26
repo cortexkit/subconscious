@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
+
 ## 0.2.60
 
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.

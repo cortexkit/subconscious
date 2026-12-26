@@ -2962,33 +2962,30 @@ impl SessionState {
         self.read_inner().routes.clone()
     }
 
+    /// Takes a closed route out of the session. Returns whether tools went with it.
     fn remove_route(&self, handle: RouteHandle) -> bool {
-        let mut inner = self.write_inner();
-        let old_tools = inner.tools.clone();
-        let removed_modules = inner
-            .routes
-            .iter()
-            .filter(|(_, route)| **route == handle)
-            .map(|(module_id, _)| module_id.clone())
-            .collect::<HashSet<_>>();
-        if removed_modules.is_empty() {
+        // Every session hears of every closed route, and most are another's.
+        let ours = self.read_inner().routes.values().any(|r| *r == handle);
+        if !ours {
             return false;
         }
-
-        inner
-            .routes
-            .retain(|module_id, _| !removed_modules.contains(module_id));
+        let mut inner = self.write_inner();
+        let SessionInner {
+            routes,
+            tools,
+            bindings,
+            ..
+        } = &mut *inner;
+        routes.retain(|_, route| *route != handle);
         // Ack-only bindings survive route death: they never touch the route, so
         // the tool stays serviceable while the provider reconnects.
-        inner.bindings.retain(|_, binding| match binding {
+        bindings.retain(|_, binding| match binding {
             ToolBinding::Forward(forward) => forward.route != handle,
             ToolBinding::AckOnly { .. } => true,
         });
-        let live_names = inner.bindings.keys().cloned().collect::<HashSet<_>>();
-        inner
-            .tools
-            .retain(|tool| live_names.contains(&tool.manifest.name));
-        old_tools != inner.tools
+        let advertised = tools.len();
+        tools.retain(|tool| bindings.contains_key(&tool.manifest.name));
+        tools.len() != advertised
     }
 
     fn replace_inner(&self, mut next: SessionInner) -> bool {
@@ -7539,6 +7536,47 @@ mod tests {
             metrics["ack_only_acks"],
             serde_json::json!({ "fake-aft_fake_read": 2 })
         );
+    }
+
+    #[test]
+    fn a_closed_route_of_another_session_leaves_this_one_untouched() {
+        let [own, other] = [7, 8].map(|channel| RouteHandle {
+            channel,
+            epoch: 1,
+            connection_token: 1,
+        });
+        let forward = ForwardBinding {
+            route: own,
+            bare_tool_name: "read".to_owned(),
+            module_id: "aft".to_owned(),
+            conversation_binding: false,
+        };
+        let acks = Arc::new(AtomicU64::new(0));
+        let mut inner = test_session_inner(
+            &["aft_read", "mc_reduce"],
+            HashMap::from([
+                ("aft_read".to_owned(), ToolBinding::Forward(forward)),
+                ("mc_reduce".to_owned(), ToolBinding::AckOnly { acks }),
+            ]),
+        );
+        inner.routes.insert("aft".to_owned(), own);
+        let state = Arc::new(test_session_state(inner));
+
+        // Copying or changing the tools would need the lock for writing.
+        let reading = state.read_inner();
+        let (done, removed) = std::sync::mpsc::channel();
+        let session = Arc::clone(&state);
+        std::thread::spawn(move || done.send(session.remove_route(other)));
+        assert_eq!(removed.recv_timeout(Duration::from_secs(5)), Ok(false));
+        drop(reading);
+
+        assert!(state.remove_route(own));
+        assert!(!state.remove_route(own), "it is gone already");
+        let inner = state.read_inner();
+        assert!(inner.routes.is_empty());
+        assert!(!inner.bindings.contains_key("aft_read"));
+        let names = inner.tools.iter().map(|tool| &tool.manifest.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["mc_reduce"]);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.5
+
+- On a Mac, the service can check the programs that need permissions. It asked macOS' `codesign` in a form that `codesign` takes for a file name, so every check failed, for every program, and Alfonso said "Can't be checked".
+
 ## 0.75.4
 
 - On a Mac, Alfonso can set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages again. Since these programs are small apps with their own names, the service took them for unknown ones, and Alfonso said "Can't be set up".

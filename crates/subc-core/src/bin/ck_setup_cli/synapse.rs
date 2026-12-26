@@ -17,6 +17,7 @@ use super::super::{
 };
 
 mod models;
+mod speech;
 use models::{Model, ModelOptions, Offer};
 
 const COMPONENT: Component = Component::Synapse;
@@ -29,50 +30,83 @@ const CATALOG_UNAVAILABLE: &str = "Setup couldn't find local models it can use. 
 
 pub(super) async fn offer(
     session: &SetupSession,
+    connection: Option<&Path>,
     may_ask: bool,
+    offer_search: bool,
     check: SynapseBackendCheck,
 ) -> Result<(), CkError> {
     if let Some(reason) = unavailable_reason(&check) {
-        show_unavailable(session, may_ask, &reason);
+        if offer_search {
+            show_unavailable(session, may_ask, &reason);
+        }
+        speech::unavailable(&reason);
         return Ok(());
     }
-    if let Some(notice) = check.experimental_notice() {
-        presentation::limited(COMPONENT, notice);
+    let search = if offer_search {
+        if let Some(notice) = check.experimental_notice() {
+            presentation::limited(COMPONENT, notice);
+        }
+        choose_search(session, connection, may_ask).await?
+    } else {
+        None
+    };
+    let speech = speech::choose(session, connection, may_ask).await?;
+    if session.choice_stopping() {
+        return Err(CkError::RenderedExit { exit_code: 130 });
     }
-    let lookup = catalog_check(available_models(None, true), catalog_interrupted(session));
-    let (mut client, offers) = match lookup.await {
+    if let Some((mut client, picked)) = search {
+        download_selected_offer(session, &mut client, &picked, check).await?;
+    }
+    if let Some(speech) = speech {
+        if session.choice_stopping() {
+            return Err(CkError::RenderedExit { exit_code: 130 });
+        }
+        speech.start(connection).await;
+    }
+    Ok(())
+}
+
+async fn choose_search(
+    session: &SetupSession,
+    connection: Option<&Path>,
+    may_ask: bool,
+) -> Result<Option<(CkClient, Offer)>, CkError> {
+    let lookup = catalog_check(
+        available_models(connection, true),
+        catalog_interrupted(session),
+    );
+    let (client, offers) = match lookup.await {
         Ok((client, ModelOptions::Available(offers))) => (client, offers),
-        Ok((_, ModelOptions::Installed)) => return Ok(()),
+        Ok((_, ModelOptions::Installed)) => return Ok(None),
         Ok((_, ModelOptions::Unavailable)) => {
             show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
-            return Ok(());
+            return Ok(None);
         }
         Err(error @ CkError::RenderedExit { exit_code: 130 }) => return Err(error),
         Err(error) => {
             presentation::log(format!("Local AI Engine model catalog: {error}"));
             show_unavailable(session, may_ask, CATALOG_UNAVAILABLE);
-            return Ok(());
+            return Ok(None);
         }
     };
 
-    let picked = if may_ask {
+    let selected = if may_ask {
         ask(
             session,
             download_question(&offers),
             StreamQuestion::new("search_models", "Skip"),
         )
-        .and_then(|index| offers.get(index))
     } else {
         None
     };
-    let Some(picked) = picked else {
+    let Some(index) = selected.filter(|&index| index < offers.len()) else {
         for (terminal, app) in deferred_download_lines(&offers[0]) {
             summary_note(terminal, app);
         }
-        return Ok(());
+        return Ok(None);
     };
-
-    download_selected_offer(session, &mut client, picked, check).await
+    let picked = offers.into_iter().nth(index);
+    Ok(picked.map(|picked| (client, picked)))
 }
 
 fn download_question(offers: &[Offer]) -> Question {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.49
+
+- `ck setup` offers a model that turns voice messages into text on your computer. If you choose one, it downloads in the background. You can also choose Not now.
+
 ## 0.25.48
 
 - `ck` says when nobody answered a settings question, rather than calling that a decline. `ck safety set --json` reports `safety_level_reason: "timeout"`, and Setup can ask for a safety level again next time.

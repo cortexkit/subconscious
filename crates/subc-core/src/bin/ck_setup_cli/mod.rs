@@ -696,7 +696,7 @@ async fn run_setup(
             }
         }
         if let Some(check) = synapse {
-            synapse::offer(session, may_offer_model, check).await?;
+            synapse::offer(session, connection, may_offer_model, true, check).await?;
         }
         let safety =
             safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
@@ -864,7 +864,7 @@ async fn run_setup(
         }
     }
     if let Some(check) = synapse {
-        synapse::offer(session, may_offer_model, check).await?;
+        synapse::offer(session, connection, may_offer_model, true, check).await?;
     }
     let safety =
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
@@ -1132,10 +1132,14 @@ async fn run_choice_setup(
             return Err(CkError::RenderedExit { exit_code: 1 });
         }
     }
-    let synapse = request
+    let added_synapse = request
         .optional_components
-        .contains(&setup::Component::Synapse)
-        .then(|| backend.synapse_backend_check());
+        .contains(&setup::Component::Synapse);
+    let synapse = (added_synapse
+        || request
+            .optional_components
+            .contains(&setup::Component::Colliculus))
+    .then(|| backend.synapse_backend_check());
     let well = backend.finished_everything();
     // Install changes are committed. A model question must not hold the lock.
     drop(backend);
@@ -1146,7 +1150,7 @@ async fn run_choice_setup(
         // A model download may keep running in the daemon, but setup must
         // stop waiting for it once its own changes have committed.
         tokio::select! {
-            result = synapse::offer(session, true, check) => result?,
+            result = synapse::offer(session, connection, true, added_synapse, check) => result?,
             () = async {
                 while !stopping() {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

@@ -22,6 +22,8 @@ mod operator_prompt;
 mod protection;
 #[path = "setup_stream/proxy.rs"]
 mod proxy;
+#[path = "setup_stream/speech_models.rs"]
+mod speech_models;
 #[cfg(target_os = "linux")]
 #[path = "setup_stream/unfinished.rs"]
 mod unfinished;
@@ -969,21 +971,22 @@ async fn script_local_with_errors(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn setup_stream_full_install_answers_search_and_safety() {
-    full_install_safety(false).await;
+async fn setup_stream_full_install_answers_search_speech_and_safety() {
+    full_install(speech_models::Pick::Default, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_full_install_leaves_safety_unanswered_after_timeout() {
-    full_install_safety(true).await;
+    full_install(speech_models::Pick::Default, true).await;
 }
 
-async fn full_install_safety(timed_out: bool) {
+/// `timed_out`: nobody answers the question about the safety level.
+async fn full_install(pick: speech_models::Pick, timed_out: bool) {
     let fixture = SetupFixture::fresh("setup-stream-install");
-    let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+    let index = serve_signed_index(|base| speech_models::index(base, &fixture));
     let model = "qwen3-embedding-0.6b";
     let devices = json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]});
-    let mut daemon = ScriptedDaemon::start_sessions("setup-stream-install", vec![
+    let mut daemon = ScriptedDaemon::start_concurrent_sessions("setup-stream-install", vec![
         // Whether the vault is open, before the step with the recovery key.
         vec![health_ok("claustrum")],
         vec![
@@ -999,8 +1002,14 @@ async fn full_install_safety(timed_out: bool) {
                 Ok(json!({"job_id":"test-job","state":"downloading","bytes_done":600000000,"bytes_total":1203010848}))),
             setup_call("setup-model", "synapse", "model.status", json!({"job_id":"test-job"}), Ok(json!({"state":"committed"}))),
         ],
+        speech_models::module_calls(pick),
     ]).await;
     let safety_view = safety_plan("aft", "/github/shim", json!(false), json!(true));
+    let mut local = vec![vec![no_module_approval()]
+        .into_iter()
+        .map(|(request, reply)| (request, Ok(reply)))
+        .collect()];
+    local.extend(speech_models::setting_calls(pick));
     let mut safety_steps: Vec<LocalStep> = vec![
         (json!({"op":"config.safety_levels"}), json!({
             "op":"config.safety_levels", "stamped":true, "matches":null,
@@ -1086,13 +1095,17 @@ async fn full_install_safety(timed_out: bool) {
             Ok(json!({"op":"config.safety_asked","asked":true})),
         ));
     }
-    let (request, reply) = no_module_approval();
-    let safety =
-        script_local_with_errors(&daemon, vec![vec![(request, Ok(reply))], safety_steps]).await;
+    local.push(safety_steps);
+    let safety = script_local_with_errors(&daemon, local).await;
     let mut command = stream_command(
         &fixture,
         &index,
-        &["setup", "--stream", "--with", "claustrum,synapse"],
+        &[
+            "setup",
+            "--stream",
+            "--with",
+            "claustrum,synapse,colliculus",
+        ],
     );
     command
         .env("SUBC_CONNECTION_FILE", &daemon.connection_file_path)
@@ -1105,9 +1118,19 @@ async fn full_install_safety(timed_out: bool) {
         ("confirm_plan", 0),
         ("computer", 0),
         ("search_models", 0),
+        ("speech_models", pick.index()),
         ("safety_level", 1),
     ] {
         let question = run.question(kind);
+        if kind == "speech_models" {
+            speech_models::check_question(&question);
+            assert!(
+                !run.captured
+                    .iter()
+                    .any(|line| line.contains("\"state\":\"model_download\"")),
+                "Setup started downloading search models before asking about speech models"
+            );
+        }
         if kind == "safety_level" {
             safety_question = Some(question.clone());
         }
@@ -1148,12 +1171,13 @@ async fn full_install_safety(timed_out: bool) {
         .contains("/github/shim"));
     let lines = run.finish(
         0,
-        Some(if timed_out {
-            "safety-timeout"
-        } else {
-            "full-install"
-        }),
+        match pick {
+            _ if timed_out => Some("safety-timeout"),
+            speech_models::Pick::Default => Some("full-install"),
+            _ => None,
+        },
     );
+    speech_models::check_outcome(pick, &lines);
     let safety_note = lines
         .iter()
         .find(|value| value["type"] == "summary_note" && value["kind"] == "safety_level")

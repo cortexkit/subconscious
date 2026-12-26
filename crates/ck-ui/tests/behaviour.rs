@@ -133,6 +133,8 @@ fn the_palette_filters_as_you_type_and_enter_navigates() {
     press(&mut app, &snap, KeyCode::Char('o'));
     press(&mut app, &snap, KeyCode::Char('g'));
     press(&mut app, &snap, KeyCode::Char('s'));
+    // ⏎ runs what is on screen, so the frame comes first.
+    assert_eq!(listed(&app), vec!["Open broca logs".to_string()]);
     press(&mut app, &snap, KeyCode::Enter);
     assert_eq!(app.overlay, None);
     assert_eq!(app.tab, Tab::Modules);

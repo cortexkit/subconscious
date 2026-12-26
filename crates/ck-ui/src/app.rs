@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossterm::event::{
@@ -107,6 +107,28 @@ pub struct Confirm {
     pub consequence: String,
 }
 
+/// The action a frame highlighted in the palette. Drawing only borrows the
+/// app, so the action sits behind a lock.
+#[derive(Debug, Default)]
+struct Shown(Mutex<Option<PaletteAction>>);
+
+impl Shown {
+    fn set(&self, action: Option<PaletteAction>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = action;
+    }
+
+    fn take(&self) -> Option<PaletteAction> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// A copy of the app hasn't drawn anything yet.
+impl Clone for Shown {
+    fn clone(&self) -> Shown {
+        Shown::default()
+    }
+}
+
 /// Everything the app remembers between frames. The data itself lives in the
 /// [`Snapshot`] it is handed.
 #[derive(Clone, Debug)]
@@ -120,6 +142,11 @@ pub struct App {
     pub mod_sel: usize,
     pub palette_query: String,
     pub palette_sel: usize,
+    /// The action the palette highlights on screen, which is the only one `⏎`
+    /// runs: a new snapshot can put another command in the highlighted row
+    /// before the next frame shows it. `None` once a key changed what the
+    /// palette lists or highlights, until that is drawn.
+    palette_shown: Shown,
     /// Seconds since the app started.
     pub tick: u64,
     pub quit: bool,
@@ -188,6 +215,7 @@ impl App {
             mod_sel: 0,
             palette_query: String::new(),
             palette_sel: 0,
+            palette_shown: Shown::default(),
             tick: 0,
             quit: false,
             setup_requested: false,
@@ -335,6 +363,8 @@ impl App {
 
     /// Draws the whole frame into `buf`.
     pub fn render(&self, buf: &mut Buffer, snap: &Snapshot, now: Timestamp) {
+        // Something else may take the palette's place in this frame.
+        self.palette_shown.take();
         let mut c = Canvas::new(buf, self.theme);
         if c.w < MIN_W || c.h < MIN_H {
             screens::too_small(&mut c);
@@ -450,13 +480,16 @@ impl App {
             return;
         }
         match self.overlay {
-            Some(Overlay::Palette) => overlays::palette(
-                &mut c,
-                &self.palette_commands(snap),
-                &self.palette_query,
-                self.palette_sel,
-                self.preferred_module(snap),
-            ),
+            Some(Overlay::Palette) => {
+                let shown = overlays::palette(
+                    &mut c,
+                    &self.palette_commands(snap),
+                    &self.palette_query,
+                    self.palette_sel,
+                    self.preferred_module(snap),
+                );
+                self.palette_shown.set(shown);
+            }
             Some(Overlay::Help) => overlays::help(&mut c, snap.serves, snap.visible_tabs()),
             Some(Overlay::Pairing) => screens::pairing::draw(&mut c, &self.pairing, now),
             None => {}
@@ -1451,10 +1484,15 @@ impl App {
                 let commands = self.palette_commands(snap);
                 let list =
                     overlays::matches(&commands, &self.palette_query, self.preferred_module(snap));
-                let Some(cmd) = list.get(self.palette_sel.min(list.len().saturating_sub(1))) else {
-                    return false;
+                let shown = self
+                    .palette_shown
+                    .take()
+                    .filter(|shown| list.iter().any(|cmd| cmd.action == *shown));
+                // What the person chose is gone, or isn't on screen yet: draw
+                // the list as it is now and let them choose from that.
+                let Some(action) = shown else {
+                    return true;
                 };
-                let action = cmd.action.clone();
                 self.overlay = None;
                 self.run_command(action, snap);
             }
@@ -1464,6 +1502,7 @@ impl App {
             }
             _ => return false,
         }
+        self.palette_shown.take();
         true
     }
 

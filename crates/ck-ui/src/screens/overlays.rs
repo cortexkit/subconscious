@@ -68,13 +68,15 @@ pub fn matches<'a>(
         .collect()
 }
 
+/// Draws the palette and returns the action it highlights, `None` when no
+/// command matches.
 pub fn palette(
     c: &mut Canvas,
     commands: &[PaletteCommand],
     query: &str,
     sel: usize,
     preferred: Option<&str>,
-) {
+) -> Option<PaletteAction> {
     c.dim_all();
     let (wd, hd) = (70, 18);
     let x = ((c.w - wd) / 2).max(0);
@@ -104,6 +106,7 @@ pub fn palette(
         }
     }
     c.put(x + 2, y + hd - 2, "↑↓ choose · ⏎ run · esc close", St::F);
+    list.get(chosen).map(|cmd| cmd.action.clone())
 }
 
 /// The palette commands that apply to the tabs that show: a command that

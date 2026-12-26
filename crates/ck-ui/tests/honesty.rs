@@ -874,7 +874,7 @@ fn the_live_app_advertises_only_what_it_serves() {
     assert_eq!(app.tab, Tab::Settings);
 
     // Modules offers Settings but no list filter.
-    let mut app = modules_app(&s, "broca");
+    let app = modules_app(&s, "broca");
     let buf = render(&app, &s, 120, 36);
     assert!(!row(&buf, 3).contains("/ to filter"), "{}", row(&buf, 3));
     assert!(row(&buf, 35).contains("settings"));
@@ -936,6 +936,8 @@ fn choose(s: &Snapshot, title: &str) -> App {
         .iter()
         .position(|c| c.title == title)
         .expect("the palette lists it");
+    // ⏎ runs what is on screen, so the frame comes first.
+    render(&app, s, 120, 36);
     press(&mut app, s, KeyCode::Enter);
     app
 }
@@ -980,6 +982,80 @@ fn a_palette_command_acts_on_its_module_whatever_the_modules_are_called() {
     s.modules.data[1].status = Status::Stopped;
     let app = choose(&s, "Stop worker");
     assert!(app.confirm.is_none() && app.requests.is_empty());
+}
+
+/// `s` with `status` for module `at` and the palette's commands for it, as a
+/// new reading brings them.
+fn with_status(s: &Snapshot, at: usize, status: Status) -> Snapshot {
+    let mut s = s.clone();
+    s.modules.data[at].status = status;
+    s.commands = ck_ui::live::palette_commands(&s.modules.data);
+    s
+}
+
+/// A new reading can arrive between the last frame and ⏎. The row that was
+/// highlighted then names another module, which must not start.
+#[test]
+fn enter_in_the_palette_runs_only_the_command_that_was_highlighted_on_screen() {
+    use ck_ui::app::Overlay;
+    let mut s = Snapshot::fixture();
+    s.serves = ck_ui::model::Serves::LIVE;
+    s.modules.data.truncate(3);
+    for (m, id) in s.modules.data.iter_mut().zip(["one", "two", "three"]) {
+        m.id = id.into();
+        m.status = Status::Stopped;
+        m.action = None;
+    }
+    let s = with_status(&s, 0, Status::Stopped);
+    let highlighted = |app: &App, s: &Snapshot| {
+        let buf = render(app, s, 120, 36);
+        let theme = Theme::test();
+        let y = (7..19)
+            .find(|&y| buf[(29, y)].bg == theme.bg(ck_ui::theme::Bg::Sel))
+            .expect("a row is highlighted");
+        (29..45).map(|x| buf[(x, y)].symbol()).collect::<String>()
+    };
+    let search = |down: usize| {
+        let mut app = App::new(Theme::test());
+        press(&mut app, &s, KeyCode::Char(':'));
+        for ch in "start".chars() {
+            press(&mut app, &s, KeyCode::Char(ch));
+        }
+        for _ in 0..down {
+            press(&mut app, &s, KeyCode::Down);
+        }
+        app
+    };
+
+    // Another terminal started module one, so "Start two" moved into its row.
+    let mut app = search(0);
+    assert_eq!(highlighted(&app, &s).trim_end(), "Start one");
+    let newer = with_status(&s, 0, Status::Ok);
+    let redraw = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &newer);
+    assert!(redraw, "the list as it is now is drawn");
+    assert!(app.requests.is_empty(), "{:?}", app.requests);
+    assert!(app.confirm.is_none());
+    assert_eq!(app.overlay, Some(Overlay::Palette));
+    // Once "Start two" is on screen, ⏎ runs it.
+    assert_eq!(highlighted(&app, &newer).trim_end(), "Start two");
+    press(&mut app, &newer, KeyCode::Enter);
+    assert_eq!(acted(&app), (ActionKind::Start, "two".to_string()));
+
+    // The highlighted command only moved up a row: it still runs.
+    let mut app = search(1);
+    assert_eq!(highlighted(&app, &s).trim_end(), "Start two");
+    press(&mut app, &newer, KeyCode::Enter);
+    assert_eq!(acted(&app), (ActionKind::Start, "two".to_string()));
+
+    // A key moved the highlight, but no frame has shown it yet.
+    let mut app = search(0);
+    assert_eq!(highlighted(&app, &s).trim_end(), "Start one");
+    press(&mut app, &s, KeyCode::Down);
+    press(&mut app, &s, KeyCode::Enter);
+    assert!(app.requests.is_empty(), "{:?}", app.requests);
+    assert_eq!(highlighted(&app, &s).trim_end(), "Start two");
+    press(&mut app, &s, KeyCode::Enter);
+    assert_eq!(acted(&app), (ActionKind::Start, "two".to_string()));
 }
 
 /// The fixture without `module` in its roster.

@@ -11,6 +11,7 @@
 - A command to Connected Devices, for example confirming a pairing or turning on a switch for another computer, is sent only once. When its answer gets lost, the app says that the outcome isn't known and reads the state again. A restart or start whose answer gets lost is no longer called refused.
 - After the service restarted twice while the app was away, the Activity list could leave out an entry whose number another entry has too. When reading the list again failed halfway, it could leave out the entries it hadn't read yet. It now shows them.
 - A command from the palette acts on the module it names, also when another module is called like a verb, for example `Stop`, or when the name has spaces.
+- Enter in the palette runs only the command that is highlighted on the screen. When a module started or stopped just before you pressed Enter, another module's command could move into that row and run instead. Now nothing runs, and you see the new list first.
 - The app uses less of the processor while many events or log lines arrive.
 
 ## 0.9.56

@@ -4,7 +4,7 @@ import XCTest
 @testable import SubcFed
 
 final class FedHelloIdentityVectorTests: XCTestCase {
-    private static let fixtureDigest = "03f18ade9fef8af0df9a2c221980a111f2107248eff1e4636fc4ebda4b76f28c"
+    private static let fixtureDigest = "0588fb313f65b6f4e40c68e9e382e543eb2b8b809cda5cada00fda293865d900"
     private static var vectorURL: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("fed-wire/hello-identity.jsonl")
@@ -66,7 +66,7 @@ final class FedHelloIdentityVectorTests: XCTestCase {
                 XCTAssertTrue(gate.isComplete, name)
                 let session = try XCTUnwrap(gate.negotiation, name)
                 if header["machine_id"] != nil {
-                    XCTAssertEqual(session.peerMachineID, "0123456789abcdef0123456789abcdef", name)
+                    XCTAssertEqual(session.peerMachineID, "fedcba9876543210fedcba9876543210", name)
                 } else {
                     XCTAssertNil(session.peerMachineID, name)
                 }

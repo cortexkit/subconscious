@@ -178,12 +178,11 @@ line endings the digest covers.
 
 ### fed-wire hello identity vectors (`fed-wire/hello-identity.jsonl`)
 
-Copied from the federation module's published vectors, path
-`test-vectors/fed-wire/hello-identity.jsonl` (32 lines: five comments and
-27 vectors), copied from a committed revision, never from a working tree. The
-machine id was replaced with an invented id of the same length in this copy.
+Copied byte for byte from the federation module's
+`test-vectors/hello-identity-v3/hello-identity.jsonl` (29 vectors), which its
+production builder writes. Its ids are invented.
 
-SHA-256: `03f18ade9fef8af0df9a2c221980a111f2107248eff1e4636fc4ebda4b76f28c`.
+SHA-256: `0588fb313f65b6f4e40c68e9e382e543eb2b8b809cda5cada00fda293865d900`.
 `FedHelloIdentityVectorTests` pins this digest and runs the machine-name-only
 and absent-name rows, plus machine-name refusal rows. Rows whose acceptance
 or refusal depends on `key_record` or `key_record_seen` are skipped explicitly:

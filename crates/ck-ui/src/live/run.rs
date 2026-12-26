@@ -808,11 +808,42 @@ fn route_gone(e: &CallError) -> bool {
         )
 }
 
-/// One `{"method", "params"}` request to a module's management surface, on
-/// the route the consumer keeps for that module. A route the daemon has
-/// closed is reopened once. Errors are one line: the module's refusal code,
-/// "not installed", "unreachable · retrying", or that the reply couldn't be
-/// read.
+/// What a module request is for, which decides whether it may be sent again
+/// and whether its reply is kept for diagnosis.
+#[derive(Clone, Copy)]
+enum Purpose {
+    /// A reading for a panel: sent again on a new route when its route ended.
+    Reading,
+    /// A reading in a pairing: sent again likewise, but its reply isn't kept.
+    PairingReading,
+    /// Asks the module to do something. The module may have done it although
+    /// its answer got lost, so it is never sent again once it may have
+    /// arrived. Its reply can carry a secret, such as a pairing code, and
+    /// isn't kept.
+    Command,
+}
+
+impl Purpose {
+    /// Whether a request that failed with `e` goes out again on a new route.
+    fn repeats(self, e: &CallError) -> bool {
+        match self {
+            Purpose::Reading | Purpose::PairingReading => route_gone(e),
+            // The route can end between its opening and the request. Only an
+            // error that proves the request never left counts here.
+            Purpose::Command => {
+                matches!(e, CallError::StaleRouteHandle(_))
+                    || (e.close_reason().is_some() && e.never_forwarded() == Some(true))
+            }
+        }
+    }
+}
+
+/// One reading from a module's management surface, with a
+/// `{"method", "params"}` request on the route the consumer keeps for that
+/// module. A route the daemon has closed is reopened once and the request
+/// sent again, so `method` must only read. Errors are one line: the module's
+/// refusal code, "not installed", "unreachable · retrying", or that the reply
+/// couldn't be read.
 async fn module_call(
     shared: &Shared,
     conn: &Conn,
@@ -820,7 +851,17 @@ async fn module_call(
     method: &str,
     params: Value,
 ) -> Result<Value, Fault> {
-    match module_request(shared, conn, module, method, params, call_options(), true).await {
+    match module_request(
+        shared,
+        conn,
+        module,
+        method,
+        params,
+        call_options(),
+        Purpose::Reading,
+    )
+    .await
+    {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|_| Fault::sentence(format!("{module} sent an unreadable reply"))),
         Err(ModuleFailure::NotInstalled) => {
@@ -841,8 +882,7 @@ enum ModuleFailure {
 }
 
 /// The request behind [`module_call`], returning the reply's bytes or the
-/// call's own error. With `keep_raw` the reply is kept for diagnosis; a
-/// reply that carries a secret, such as a pairing code, is not.
+/// call's own error. `purpose` says whether it may be sent a second time.
 async fn module_request(
     shared: &Shared,
     conn: &Conn,
@@ -850,7 +890,7 @@ async fn module_request(
     method: &str,
     params: Value,
     options: CallOptions,
-    keep_raw: bool,
+    purpose: Purpose,
 ) -> Result<Vec<u8>, ModuleFailure> {
     if shared.read(|s| s.in_roster(module)) == Some(false) {
         return Err(ModuleFailure::NotInstalled);
@@ -878,7 +918,7 @@ async fn module_request(
             .await
         {
             Ok(bytes) => {
-                if keep_raw {
+                if matches!(purpose, Purpose::Reading) {
                     shared.raw(
                         &format!("{module} {method}"),
                         String::from_utf8_lossy(&bytes).into_owned(),
@@ -888,7 +928,7 @@ async fn module_request(
             }
             Err(e) => {
                 shared.raw(&format!("{module} {method}"), format!("error: {e}"));
-                if attempt == 0 && route_gone(&e) {
+                if attempt == 0 && purpose.repeats(&e) {
                     continue;
                 }
                 return Err(ModuleFailure::Call(e));
@@ -1719,8 +1759,11 @@ impl pairing::Callosum for DaemonCallosum {
                 timeout,
                 ..call_options()
             };
-            // The open's reply carries the pairing secret, so no pairing
-            // reply is kept for diagnosis.
+            let purpose = if pairing::only_reads(method) {
+                Purpose::PairingReading
+            } else {
+                Purpose::Command
+            };
             let reply = module_request(
                 &shared,
                 &conn,
@@ -1728,7 +1771,7 @@ impl pairing::Callosum for DaemonCallosum {
                 method,
                 params,
                 options,
-                false,
+                purpose,
             )
             .await;
             match reply {
@@ -1917,10 +1960,16 @@ async fn run_action(
             outcome.detail,
             outcome.new_process,
         ),
-        Err(why) => (
+        Err(ActionFailure::Refused(why)) => (
             false,
             "refused".into(),
             format!("{module}: {} refused: {why}", kind.verb()),
+            false,
+        ),
+        Err(ActionFailure::Unconfirmed) => (
+            false,
+            "not confirmed".into(),
+            format!("{module}: {} not confirmed", kind.verb()),
             false,
         ),
     };
@@ -1954,11 +2003,29 @@ fn clear_pending_restart(s: &mut State, module: &str, healthy: bool, new_process
     }
 }
 
+/// Why an action was given up on.
+#[derive(Debug)]
+enum ActionFailure {
+    Refused(String),
+    /// The request went out and no answer came back, so the daemon may have
+    /// carried it out.
+    Unconfirmed,
+}
+
+impl From<&CallError> for ActionFailure {
+    fn from(e: &CallError) -> Self {
+        match e {
+            CallError::OutcomeUnknown(_) => Self::Unconfirmed,
+            _ => Self::Refused(control_error(e)),
+        }
+    }
+}
+
 struct AppAction(Arc<Shared>);
 
 impl super::actions::ActionSource for AppAction {
-    type Error = String;
-    fn read(&self) -> BoxFuture<'_, Result<super::actions::Reading, String>> {
+    type Error = ActionFailure;
+    fn read(&self) -> BoxFuture<'_, Result<super::actions::Reading, ActionFailure>> {
         Box::pin(async {
             Ok(super::actions::Reading {
                 state: self.0.read(Clone::clone),
@@ -1973,10 +2040,13 @@ impl super::actions::ActionSource for AppAction {
         kind: ActionKind,
         module: &str,
         drain_timeout_ms: Option<u64>,
-    ) -> BoxFuture<'_, Result<bool, String>> {
+    ) -> BoxFuture<'_, Result<bool, ActionFailure>> {
         let module = module.to_string();
         Box::pin(async move {
-            let conn = self.0.conn().ok_or("the service isn't connected")?;
+            let conn = self
+                .0
+                .conn()
+                .ok_or_else(|| ActionFailure::Refused("the service isn't connected".into()))?;
             let result = match kind {
                 ActionKind::Restart => {
                     conn.consumer
@@ -1986,7 +2056,9 @@ impl super::actions::ActionSource for AppAction {
                 ActionKind::Stop => unreachable!("the app follows Stop on a dedicated connection"),
                 ActionKind::Start => conn.consumer.supervisor_set_enabled(module, true).await,
             };
-            result.map(|ack| ack.applied).map_err(|e| control_error(&e))
+            result
+                .map(|ack| ack.applied)
+                .map_err(|e| ActionFailure::from(&e))
         })
     }
 }

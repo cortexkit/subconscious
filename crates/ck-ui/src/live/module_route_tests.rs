@@ -1,5 +1,8 @@
-//! Requests to modules while the route to another one is still opening, against
-//! a stand-in daemon on a local socket.
+//! Requests to modules while the route to another one is still opening, and
+//! requests whose own route ends before the answer, against a stand-in daemon
+//! on a local socket.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cortexkit_test_support::ScratchDir;
 use subc_control::{ClientControlRequest, ClientControlResponse};
@@ -14,6 +17,7 @@ use tokio::net::TcpListener;
 
 use super::tests::test_shared;
 use super::*;
+use crate::computer::{Command, Event, ShareCall, NO_ANSWER};
 
 /// The module whose route the stand-in opens only when the test says so.
 const SLOW: &str = "insula";
@@ -24,6 +28,10 @@ struct StandIn {
     connection_file: PathBuf,
     /// The module of each `route.open`, in order.
     opens: Arc<Mutex<Vec<String>>>,
+    /// The method of each request that reached a module, in order.
+    received: Arc<Mutex<Vec<String>>>,
+    /// Makes the next of those requests end its route instead of answering.
+    end_route: Arc<AtomicBool>,
     slow_asked: Arc<Notify>,
     open_slow: Arc<Notify>,
     _dir: ScratchDir,
@@ -49,6 +57,8 @@ async fn stand_in() -> StandIn {
     let daemon = StandIn {
         connection_file,
         opens: Arc::default(),
+        received: Arc::default(),
+        end_route: Arc::default(),
         slow_asked: Arc::default(),
         open_slow: Arc::default(),
         _dir: dir,
@@ -57,6 +67,8 @@ async fn stand_in() -> StandIn {
         listener,
         connection,
         Arc::clone(&daemon.opens),
+        Arc::clone(&daemon.received),
+        Arc::clone(&daemon.end_route),
         Arc::clone(&daemon.slow_asked),
         Arc::clone(&daemon.open_slow),
     ));
@@ -67,6 +79,8 @@ async fn serve(
     listener: TcpListener,
     connection: ConnectionInfo,
     opens: Arc<Mutex<Vec<String>>>,
+    received: Arc<Mutex<Vec<String>>>,
+    end_route: Arc<AtomicBool>,
     slow_asked: Arc<Notify>,
     open_slow: Arc<Notify>,
 ) {
@@ -90,7 +104,14 @@ async fn serve(
             continue;
         }
         if frame.header.channel != 0 {
-            reply(&writer, &frame, FrameType::Response, b"{}".to_vec()).await;
+            let body: Value = serde_json::from_slice(&frame.body).unwrap();
+            let method = body["method"].as_str().unwrap().to_string();
+            received.lock().unwrap().push(method);
+            if end_route.swap(false, Ordering::SeqCst) {
+                reply(&writer, &frame, FrameType::Goodbye, Vec::new()).await;
+            } else {
+                reply(&writer, &frame, FrameType::Response, b"{}".to_vec()).await;
+            }
             continue;
         }
         let body = match serde_json::from_slice(&frame.body).unwrap() {
@@ -128,6 +149,8 @@ async fn serve(
                 }
                 opened
             }
+            // The connection ends before the answer.
+            ClientControlRequest::SupervisorRestart { .. } => return,
             other => panic!("unexpected request: {other:?}"),
         };
         reply(&writer, &frame, FrameType::Response, body.unwrap()).await;
@@ -183,4 +206,97 @@ async fn a_module_whose_route_opens_slowly_holds_up_no_other_module() {
     // open route is used again.
     assert_eq!(*daemon.opens.lock().unwrap(), ["broca", SLOW, "motor"]);
     conn.consumer.close().await;
+}
+
+/// Gives `command` a route that ends as soon as the request is there; a new
+/// route would answer at once. Returns what the app hears, and the requests
+/// that reached the module.
+async fn with_the_answer_lost(
+    daemon: &StandIn,
+    shared: &Arc<Shared>,
+    command: Command,
+) -> (Event, Vec<String>) {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let computer = crate::live::computer::Computer::new(
+        Arc::new(DaemonCallosum(Arc::clone(shared))),
+        Arc::new(move |event| {
+            let _ = tx.send(event);
+        }),
+    );
+    daemon.received.lock().unwrap().clear();
+    daemon.end_route.store(true, Ordering::SeqCst);
+    computer.run(command);
+    let event = tokio::time::timeout(secs(5.0), events.recv())
+        .await
+        .expect("the command ends")
+        .unwrap();
+    let received = daemon.received.lock().unwrap().clone();
+    (event, received)
+}
+
+#[tokio::test]
+async fn a_command_whose_route_ends_before_the_answer_is_sent_once() {
+    let daemon = stand_in().await;
+    let (consumer, _) = connect(Some(&daemon.connection_file), CALL_TIMEOUT)
+        .await
+        .unwrap();
+    let conn = Conn {
+        consumer: Arc::new(consumer),
+    };
+    let shared = test_shared(State::empty("This computer"));
+    *shared.conn.lock().unwrap() = Some(conn.clone());
+
+    let confirm = Command::Confirm {
+        window_id: 1,
+        matches: true,
+    };
+    let (event, received) = with_the_answer_lost(&daemon, &shared, confirm).await;
+    let Event::Confirmed { result, .. } = event else {
+        panic!("another command's event")
+    };
+    assert_eq!(result.unwrap_err().code, NO_ANSWER);
+    assert_eq!(received, ["callosum.pairing_computer_confirm"]);
+
+    let share = Command::Sharing {
+        ticket: 1,
+        call: ShareCall {
+            fingerprint: "02d449a31fbb267c8f352e9968a79e3e".into(),
+            module: "motor".into(),
+            share: "builds".into(),
+            label: "Run builds".into(),
+            enabled: true,
+        },
+    };
+    let (event, received) = with_the_answer_lost(&daemon, &shared, share).await;
+    let Event::Shared { result, .. } = event else {
+        panic!("another command's event")
+    };
+    assert_eq!(result.unwrap_err().code, NO_ANSWER);
+    assert_eq!(received, ["callosum.sharing_set"]);
+
+    // A reading is sent again, on a new route.
+    let read = Command::ReadRendezvous { ticket: 2 };
+    let (_, received) = with_the_answer_lost(&daemon, &shared, read).await;
+    assert_eq!(received, ["callosum.devices_read", "callosum.devices_read"]);
+    conn.consumer.close().await;
+}
+
+#[tokio::test]
+async fn a_restart_whose_answer_got_lost_is_not_called_refused() {
+    let daemon = stand_in().await;
+    let (consumer, _) = connect(Some(&daemon.connection_file), CALL_TIMEOUT)
+        .await
+        .unwrap();
+    let shared = test_shared(State::empty("This computer"));
+    *shared.conn.lock().unwrap() = Some(Conn {
+        consumer: Arc::new(consumer),
+    });
+    let result = run_action(
+        Arc::clone(&shared),
+        ActionKind::Restart,
+        "worker".into(),
+        None,
+    )
+    .await;
+    assert_eq!(result.detail, "worker: restart not confirmed");
 }

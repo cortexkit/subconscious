@@ -854,3 +854,118 @@ fn partial_forget_remains_retryable_after_inventory_removes_the_entry() {
     );
     assert_eq!(app.computer.notice.as_deref(), Some("✓ Already forgotten. Studio PC still lists this computer until you forget it there too."));
 }
+
+/// Callosum whose answers get lost.
+struct Lost;
+impl Callosum for Lost {
+    fn call(
+        &self,
+        _: &'static str,
+        _: Value,
+        _: Duration,
+    ) -> BoxFuture<'static, Result<Value, CallFailure>> {
+        Box::pin(async { Err(CallFailure::Lost) })
+    }
+    fn watch(&self, _: String) -> BoxFuture<'static, Result<Box<dyn WatchStream>, CallFailure>> {
+        Box::pin(async { panic!("unexpected phone watch") })
+    }
+}
+
+/// Sends the one command that waits in `flow` and hands it the lost answer.
+async fn lose_the_answer(flow: &mut Flow, devices: &Devices) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let executor = Computer::new(
+        Arc::new(Lost),
+        Arc::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    );
+    assert_eq!(flow.outbox.len(), 1);
+    executor.run(flow.outbox.remove(0));
+    flow.absorb(rx.recv().await.unwrap(), devices);
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_said_to_be_unknown_and_the_state_is_read_again() {
+    // Opening a pairing.
+    let mut flow = Flow::default();
+    open_connected(&mut flow);
+    let Command::Candidates { ticket } = flow.outbox.remove(0) else {
+        panic!()
+    };
+    flow.absorb(
+        Event::Candidates {
+            ticket,
+            result: computer::candidates(&sample("candidates_synced")["reply"]),
+        },
+        &Devices::default(),
+    );
+    flow.key(KeyCode::Enter, &Devices::default());
+    lose_the_answer(&mut flow, &Devices::default()).await;
+    assert!(flow
+        .refreshed
+        .as_ref()
+        .unwrap()
+        .contains("may or may not have started"));
+    assert!(matches!(flow.outbox[..], [Command::Candidates { .. }]));
+
+    // Answering the code. The window's watch stays, and its next event says
+    // nothing about the answer.
+    let mut flow = opened_flow();
+    let code = computer::Watch::Code {
+        code: "082917".into(),
+        confirm_by_ms: 4_000_000_120_000,
+    };
+    let shown = Event::Watch {
+        window_id: 4294967297,
+        state: code,
+    };
+    flow.absorb(shown.clone(), &Devices::default());
+    flow.key(KeyCode::Char('y'), &Devices::default());
+    lose_the_answer(&mut flow, &Devices::default()).await;
+    flow.absorb(shown, &Devices::default());
+    assert!(flow
+        .unknown
+        .as_ref()
+        .unwrap()
+        .contains("isn't known if your choice arrived"));
+    assert!(flow.outbox.is_empty() && !flow.session.as_ref().unwrap().answered);
+
+    // Turning on a switch.
+    let devices = shared_devices();
+    let id = devices.inventory.computers.keys().next().unwrap().clone();
+    let mut flow = Flow::default();
+    flow.detail = Some(id.clone());
+    flow.key(KeyCode::Enter, &devices);
+    lose_the_answer(&mut flow, &devices).await;
+    assert_eq!(
+        flow.share_problem(&id, &flow.shares(&devices)[0])
+            .as_deref(),
+        Some("No answer · it isn't known if this changed")
+    );
+    assert_eq!(flow.outbox, [Command::ReadDevices]);
+
+    // Forgetting a computer. When it isn't paired any more at the next try,
+    // the first one had worked.
+    let mut flow = Flow::default();
+    flow.detail = Some(id);
+    flow.forget = true;
+    flow.key(KeyCode::Char('x'), &devices);
+    lose_the_answer(&mut flow, &devices).await;
+    assert!(flow.forget);
+    assert!(flow.unknown.as_ref().unwrap().contains("isn't known"));
+    assert_eq!(flow.outbox, [Command::ReadDevices]);
+    flow.outbox.clear();
+    flow.key(KeyCode::Char('x'), &devices);
+    let Command::Forget { ticket, .. } = flow.outbox.remove(0) else {
+        panic!()
+    };
+    flow.absorb(
+        Event::Forgotten {
+            ticket,
+            result: Err(Refusal::code("fed_not_paired")),
+        },
+        &devices,
+    );
+    assert!(flow.notice.unwrap().contains("Already forgotten"));
+}

@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use super::{connect, control_error, now, Arc, CallError, Duration, Shared, State};
+use super::{connect, now, ActionFailure, Arc, Duration, Shared, State};
 use crate::model::{ActionKind, ActionPhase, ActionResult, ModuleAction, Status};
 
 fn response_budget(drain_ms: Option<u64>) -> Duration {
@@ -35,7 +35,9 @@ fn begin(shared: &Shared, module: &str) -> Option<Duration> {
                 record_result(
                     s,
                     module,
-                    Err(StopFailure::Refused("another action is in progress".into())),
+                    Err(ActionFailure::Refused(
+                        "another action is in progress".into(),
+                    )),
                 );
             }
             return None;
@@ -59,26 +61,17 @@ fn begin(shared: &Shared, module: &str) -> Option<Duration> {
     })
 }
 
-#[derive(Debug)]
-enum StopFailure {
-    Refused(String),
-    Unconfirmed,
-}
-
-async fn send(shared: &Shared, module: &str, budget: Duration) -> Result<(), StopFailure> {
+async fn send(shared: &Shared, module: &str, budget: Duration) -> Result<(), ActionFailure> {
     if shared.conn().is_none() {
-        return Err(StopFailure::Refused("the service isn't connected".into()));
+        return Err(ActionFailure::Refused("the service isn't connected".into()));
     }
     let (consumer, _) = connect(shared.connection_file.as_deref(), budget)
         .await
-        .map_err(StopFailure::Refused)?;
+        .map_err(ActionFailure::Refused)?;
     consumer
         .supervisor_set_enabled(module, false)
         .await
-        .map_err(|error| match error {
-            CallError::OutcomeUnknown(_) => StopFailure::Unconfirmed,
-            _ => StopFailure::Refused(control_error(&error)),
-        })?;
+        .map_err(|error| ActionFailure::from(&error))?;
     Ok(())
 }
 
@@ -86,7 +79,7 @@ async fn follow(
     shared: &Shared,
     module: &str,
     budget: Duration,
-    send: impl Future<Output = Result<(), StopFailure>>,
+    send: impl Future<Output = Result<(), ActionFailure>>,
 ) {
     let result = tokio::time::timeout(budget, async {
         send.await?;
@@ -104,27 +97,27 @@ async fn follow(
                 return Ok(());
             }
             if snapshots.changed().await.is_err() {
-                return Err(StopFailure::Unconfirmed);
+                return Err(ActionFailure::Unconfirmed);
             }
         }
     })
     .await
-    .unwrap_or(Err(StopFailure::Unconfirmed));
+    .unwrap_or(Err(ActionFailure::Unconfirmed));
     shared.update(|s| {
         s.actions.remove(module);
         record_result(s, module, result);
     });
 }
 
-fn record_result(s: &mut State, module: &str, result: Result<(), StopFailure>) {
+fn record_result(s: &mut State, module: &str, result: Result<(), ActionFailure>) {
     let completion = s.stop_completions.entry(module.into()).or_default();
     completion.sequence += 1;
-    completion.unconfirmed = matches!(result, Err(StopFailure::Unconfirmed));
+    completion.unconfirmed = matches!(result, Err(ActionFailure::Unconfirmed));
     let ok = result.is_ok();
     let text = match result {
         Ok(()) => format!("{module} stopped"),
-        Err(StopFailure::Refused(why)) => format!("{module}: stop refused: {why}"),
-        Err(StopFailure::Unconfirmed) => format!("{module}: stop not confirmed"),
+        Err(ActionFailure::Refused(why)) => format!("{module}: stop refused: {why}"),
+        Err(ActionFailure::Unconfirmed) => format!("{module}: stop not confirmed"),
     };
     s.last_result = Some(ActionResult {
         at: now(),

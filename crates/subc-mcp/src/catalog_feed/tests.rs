@@ -33,6 +33,8 @@ struct ServiceState {
     closed: Vec<u16>,
     /// The kinds of answers that the modules' questions got.
     answers: Vec<FrameType>,
+    /// The latest tool call, and what sends frames on its connection.
+    last_call: Option<(SubcFrame, mpsc::UnboundedSender<SubcFrame>)>,
 }
 
 /// The service end of a relay connection. It keeps its catalog and its counts
@@ -157,8 +159,9 @@ impl FakeService {
                 let asks = request["arguments"]["asks"] == true;
                 let stays_open = asks || request["arguments"]["stays_open"] == true;
                 if asks {
-                    let _ = tx.send(question(&frame));
+                    let _ = tx.send(question(&frame, "approve"));
                 }
+                state.last_call = Some((frame.clone(), tx.clone()));
                 state.calls.push((frame.header.channel, request));
                 if stays_open {
                     return;
@@ -224,6 +227,12 @@ impl FakeService {
     }
 }
 
+/// A frame that a module sends on the route of `call`.
+fn about_call(ty: FrameType, call: &SubcFrame, corr: u64, body: Vec<u8>) -> SubcFrame {
+    let (channel, epoch) = (call.header.channel, call.header.epoch);
+    build_frame(ty, data_flags(), channel, epoch, corr, body).unwrap()
+}
+
 struct ConnectionGuard(JoinHandle<()>);
 
 impl Drop for ConnectionGuard {
@@ -236,23 +245,20 @@ fn control_frame(ty: FrameType, corr: u64, body: Vec<u8>) -> SubcFrame {
     build_frame(ty, control_flags(), 0, 0, corr, body).unwrap()
 }
 
-/// What a module asks the person about its `call`. Every module counts its
-/// questions from the beginning.
-fn question(call: &SubcFrame) -> SubcFrame {
+/// What a module asks the person about its `call`. All questions about one call
+/// have the same number, as a module may use a number again once its question
+/// is over.
+fn question(call: &SubcFrame, message: &str) -> SubcFrame {
     let question = serde_json::json!({
         "method": "elicitation/create",
-        "params": { "message": "approve", "requestedSchema": { "type": "object", "properties": {} } },
+        "params": {
+            "message": message,
+            "requestedSchema": { "type": "object", "properties": {} },
+        },
         "in_reply_to": call.header.corr,
     });
-    build_frame(
-        FrameType::Request,
-        data_flags(),
-        call.header.channel,
-        call.header.epoch,
-        1,
-        serde_json::to_vec(&question).unwrap(),
-    )
-    .unwrap()
+    let body = serde_json::to_vec(&question).unwrap();
+    about_call(FrameType::Request, call, call.header.corr, body)
 }
 
 fn watch_event(corr: u64, generation: u64) -> SubcFrame {
@@ -803,6 +809,41 @@ async fn an_answer_for_an_earlier_connection_counts_for_no_call_of_the_next_one(
         () = settle() => {}
     }
     assert_eq!(service.state().answers, [FrameType::Response]);
+}
+
+/// The app still shows the first question when the module has taken it back and
+/// asks another one under the same number.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_a_withdrawn_question_never_counts_for_the_next_one() {
+    let service = FakeService::with_tools(&[("mc", "note")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open_2026(&subc, "launch", false).await;
+    let CallToolResponse::InputRequired(first) = session.call_that_asks("mc_note").await else {
+        panic!("the call comes back with the question");
+    };
+
+    let (call, module) = service.state().last_call.clone().unwrap();
+    let cancel = about_call(FrameType::Cancel, &call, call.header.corr, Vec::new());
+    module.send(cancel).unwrap();
+    settle().await;
+    assert_eq!(service.state().answers, [FrameType::Error]);
+    module.send(question(&call, "delete everything")).unwrap();
+    settle().await;
+
+    let answered = session.answer("mc_note", &first).await.unwrap();
+    let CallToolResponse::InputRequired(second) = answered else {
+        panic!("the second question is still open: {answered:?}");
+    };
+    let shown = serde_json::to_string(&second.input_requests).unwrap();
+    assert!(shown.contains("delete everything"), "{shown}");
+    assert_eq!(service.state().answers, [FrameType::Error]);
+
+    tokio::select! {
+        answered = session.answer("mc_note", &second) => panic!("{answered:?}"),
+        () = settle() => {}
+    }
+    let answers = [FrameType::Error, FrameType::Response];
+    assert_eq!(service.state().answers, answers);
 }
 
 #[tokio::test(start_paused = true)]

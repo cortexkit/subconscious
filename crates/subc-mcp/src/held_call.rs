@@ -39,8 +39,8 @@ pub(super) struct InputWaiterGuard {
     id: u64,
     changed: Arc<Notify>,
     /// The module question that went to the host and has not been answered,
-    /// and its key in `inputRequests`.
-    outstanding: Option<(PendingKey, String)>,
+    /// and its name in `inputRequests`.
+    outstanding: Option<(Question, String)>,
     /// How many questions of this call went to the host.
     put_to_host: u64,
 }
@@ -92,20 +92,20 @@ impl Drop for InputWaiterGuard {
 
 impl RelaySession {
     /// Takes a call off the list. Returns its question if one is outstanding.
-    fn remove_input_waiter(&self, id: u64) -> Option<PendingKey> {
+    fn remove_input_waiter(&self, id: u64) -> Option<Question> {
         let mut waiters = self.lock_input_waiters();
         let index = waiters.iter().position(|waiter| waiter.id == id)?;
         waiters.remove(index).asked
     }
 
-    /// Opens the call that carries the question `key` to a further one, after
-    /// `key` was answered, expired or withdrawn. If the call hasn't taken it to
+    /// Opens the call that carries `question` to a further one, after
+    /// `question` was answered, expired or withdrawn. If the call hasn't taken it to
     /// the host yet, it never does.
-    pub(super) fn close_input_ask(&self, key: PendingKey) {
+    pub(super) fn close_input_ask(&self, question: Question) {
         if let Some(waiter) = self
             .lock_input_waiters()
             .iter_mut()
-            .find(|waiter| waiter.asked == Some(key))
+            .find(|waiter| waiter.asked == Some(question))
         {
             waiter.asked = None;
             waiter.ask = None;
@@ -115,7 +115,7 @@ impl RelaySession {
 
     /// What has changed for the call `id`, whose question `outstanding` is with
     /// the host.
-    fn input_change(&self, id: u64, outstanding: Option<PendingKey>) -> Option<InputChange> {
+    fn input_change(&self, id: u64, outstanding: Option<Question>) -> Option<InputChange> {
         let mut waiters = self.lock_input_waiters();
         let waiter = waiters.iter_mut().find(|waiter| waiter.id == id)?;
         if outstanding.is_some() && waiter.asked != outstanding {
@@ -148,7 +148,7 @@ impl HeldInput {
             return std::future::pending().await;
         };
         loop {
-            let outstanding = guard.outstanding.as_ref().map(|(key, _)| *key);
+            let outstanding = guard.outstanding.as_ref().map(|(question, _)| *question);
             if let Some(change) = guard.session.input_change(guard.id, outstanding) {
                 if matches!(change, InputChange::Withdrawn) {
                     guard.outstanding = None;
@@ -184,17 +184,17 @@ impl HeldInput {
         let Some(guard) = &mut self.0 else {
             return;
         };
-        let Some((key, name)) = guard.outstanding.take() else {
+        let Some((question, name)) = guard.outstanding.take() else {
             return;
         };
-        guard.session.close_input_ask(key);
+        guard.session.close_input_ask(question);
         match responses.and_then(|responses| responses.get(&name)) {
-            Some(answer) => guard.relay.settle_with_answer(key, answer).await,
+            Some(answer) => guard.relay.settle_with_answer(question, answer).await,
             None => {
                 guard
                     .relay
                     .settle_with_error(
-                        key,
+                        question,
                         ErrorData::invalid_params(
                             format!("the MCP host's follow-up carried no inputResponses.{name}"),
                             None,
@@ -216,7 +216,7 @@ impl HeldInput {
             if guard.put_to_host > 1 {
                 name = format!("{MRTR_INPUT_KEY}-{}", guard.put_to_host);
             }
-            guard.outstanding = Some((ask.pending_key, name.clone()));
+            guard.outstanding = Some((ask.question, name.clone()));
             ttl = guard.relay.ttl;
         }
         let mut requests = InputRequests::new();
@@ -231,13 +231,13 @@ impl HeldInput {
         let Some(guard) = &mut self.0 else {
             return;
         };
-        let Some((key, _)) = guard.outstanding.take() else {
+        let Some((question, _)) = guard.outstanding.take() else {
             return;
         };
-        guard.session.close_input_ask(key);
+        guard.session.close_input_ask(question);
         guard
             .relay
-            .settle_with_answer(key, &unanswered_elicitation())
+            .settle_with_answer(question, &unanswered_elicitation())
             .await;
     }
 }
@@ -527,7 +527,8 @@ async fn cancel_held_call(held: &HeldCall, subc: &SubcClient) {
 
 impl ReverseRelay {
     /// Answers a module question with the host's result as the host sent it.
-    pub(super) async fn settle_with_answer(&self, key: PendingKey, answer: &serde_json::Value) {
+    pub(super) async fn settle_with_answer(&self, question: Question, answer: &serde_json::Value) {
+        let key = question.key;
         let handle = self.route_handle(key.0, key.1);
         let frame = match serde_json::to_vec(answer) {
             Ok(body) => self.build_reverse_frame(FrameType::Response, handle, key.2, body),
@@ -540,12 +541,13 @@ impl ReverseRelay {
                 ),
             ),
         };
-        self.settle_pending_frame(key, frame).await;
+        self.settle_pending_frame(question, frame).await;
     }
 
-    pub(super) async fn settle_with_error(&self, key: PendingKey, error: ErrorData) {
+    pub(super) async fn settle_with_error(&self, question: Question, error: ErrorData) {
+        let key = question.key;
         let frame = self.build_reverse_error(self.route_handle(key.0, key.1), key.2, error);
-        self.settle_pending_frame(key, frame).await;
+        self.settle_pending_frame(question, frame).await;
     }
 }
 

@@ -188,6 +188,7 @@ const OUTAGE_RETRY_HINT: &str =
     "the module was restarting or starting up; the call can be retried in a minute";
 
 static NEXT_CONNECTION_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_QUESTION_ID: AtomicU64 = AtomicU64::new(1);
 static LOGGER_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 const USAGE: &str = "usage:\n  subc-mcp shim [--module-connection-file <path>] [--harness <name>]\n  subc-mcp module --subc <subc-connection-file> [--connection-file <path>]";
@@ -196,6 +197,17 @@ type BoxError = Box<dyn Error + Send + Sync>;
 type Result<T> = std::result::Result<T, BoxError>;
 type PendingKey = (u16, u32, u64);
 type PendingTx = mpsc::Sender<SubcReply>;
+
+/// A question that a module asked. `key` holds the module's own number for it,
+/// which the module may use again once the question is over, and a new
+/// connection has the same routes again. `id` never comes back. So whoever
+/// still holds a question that is over, such as the host's request that shows
+/// it, can't answer or end a later one with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Question {
+    key: PendingKey,
+    id: u64,
+}
 
 /// A reply plus provenance that cannot be supplied by a module's error body.
 /// Only relay-generated failures carry an established unknown outcome; wire
@@ -333,8 +345,7 @@ struct RelayPeerState {
 /// of a tool result.
 #[derive(Debug)]
 struct InputAsk {
-    /// The relay's pending entry for the module's reverse request.
-    pending_key: PendingKey,
+    question: Question,
     request: InputRequest,
     /// When the module asked. The host's answer has to arrive within the
     /// relay TTL counted from here, the same bound the reverse-request relay
@@ -358,7 +369,7 @@ struct InputWaiter {
     eligible: bool,
     /// The question for this call that is outstanding: a call carries at most
     /// one at a time. Empty again once it is answered or withdrawn.
-    asked: Option<PendingKey>,
+    asked: Option<Question>,
     /// That question, until the call takes it to the host.
     ask: Option<InputAsk>,
     /// Wakes the call when one of the two above has changed.
@@ -569,7 +580,7 @@ impl RelaySession {
                 None,
             ));
         }
-        waiter.asked = Some(ask.pending_key);
+        waiter.asked = Some(ask.question);
         waiter.ask = Some(ask);
         waiter.changed.notify_one();
         Ok(())
@@ -679,6 +690,8 @@ struct PendingRequest {
 }
 
 struct PendingRelayEntry {
+    /// The `id` of its [`Question`].
+    id: u64,
     session_id: String,
     /// The call that the question belongs to, if the module named it.
     in_reply_to: Option<u64>,
@@ -693,6 +706,7 @@ struct PendingRelayEntry {
 impl PendingRelayEntry {
     fn new(session_id: String) -> Self {
         Self {
+            id: NEXT_QUESTION_ID.fetch_add(1, Ordering::Relaxed),
             session_id,
             in_reply_to: None,
             asked_in_call: false,
@@ -942,14 +956,19 @@ impl ReverseRelay {
             }
         };
 
-        let Some(created_at) = self.admit_pending(key, &session, request.in_reply_to).await else {
+        let Some((question, created_at)) =
+            self.admit_pending(key, &session, request.in_reply_to).await
+        else {
             return;
         };
 
         let host_request =
             ServerRequest::CustomRequest(CustomRequest::new(request.method, request.params));
         let ttl_deadline = created_at + self.ttl;
-        tokio::spawn(self.clone().ask_host(peer, key, host_request, ttl_deadline));
+        tokio::spawn(
+            self.clone()
+                .ask_host(peer, question, host_request, ttl_deadline),
+        );
     }
 
     /// The reverse-request relay for a host on MCP 2026-07-28 or later. That
@@ -1001,16 +1020,16 @@ impl ReverseRelay {
                 return;
             }
         };
-        let Some(asked_at) = self.admit_pending(key, session, in_reply_to).await else {
+        let Some((question, asked_at)) = self.admit_pending(key, session, in_reply_to).await else {
             return;
         };
         let ask = InputAsk {
-            pending_key: key,
+            question,
             request: input_request,
             asked_at,
         };
         if let Err(error) = session.deliver_input_ask(route_handle, in_reply_to, ask) {
-            if self.remove_pending_for_current_task(key).await.is_some() {
+            if self.remove_question(question).await.is_some() {
                 self.refuse(route_handle, reverse_corr, error);
             }
         }
@@ -1018,9 +1037,10 @@ impl ReverseRelay {
 
     async fn settle_host_answer(
         &self,
-        key: PendingKey,
+        question: Question,
         result: std::result::Result<ClientResult, ServiceError>,
     ) {
+        let key = question.key;
         let handle = self.route_handle(key.0, key.1);
         let frame = match result {
             Ok(result) => self.build_reverse_response(handle, key.2, result),
@@ -1028,11 +1048,11 @@ impl ReverseRelay {
                 self.build_reverse_error(handle, key.2, service_error_to_reverse_error(error))
             }
         };
-        self.settle_pending_frame(key, frame).await;
+        self.settle_pending_frame(question, frame).await;
     }
 
-    async fn expire_pending(&self, key: PendingKey) {
-        let Some(entry) = self.remove_pending_for_current_task(key).await else {
+    async fn expire_pending(&self, question: Question) {
+        let Some(entry) = self.remove_question(question).await else {
             return;
         };
         if let Some(cancel) = entry.cancel {
@@ -1069,8 +1089,8 @@ impl ReverseRelay {
         }
     }
 
-    async fn remove_pending_for_current_task(&self, key: PendingKey) -> Option<PendingRelayEntry> {
-        self.pending.lock().await.remove(&key)
+    async fn remove_question(&self, question: Question) -> Option<PendingRelayEntry> {
+        question.take_from(&mut *self.pending.lock().await)
     }
 
     fn build_reverse_response(
@@ -6199,18 +6219,16 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let relay = ReverseRelay::new(tx, 1);
         let key = (7, 1, 905);
-        relay
-            .pending
-            .lock()
-            .await
-            .insert(key, PendingRelayEntry::new("host".to_owned()));
+        let entry = PendingRelayEntry::new("host".to_owned());
+        let question = Question { key, id: entry.id };
+        relay.pending.lock().await.insert(key, entry);
         relay
             .tx
             .send(build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new()).unwrap())
             .await
             .unwrap();
         let answer = relay.settle_host_answer(
-            key,
+            question,
             Err(ServiceError::McpError(ErrorData::internal_error(
                 "host disconnected",
                 None,
@@ -6241,11 +6259,9 @@ mod tests {
         let relay = ReverseRelay::new(tx, 1);
         let session = RelaySession::new("closing-host".to_owned());
         let key = (7, 1, 905);
-        relay
-            .pending
-            .lock()
-            .await
-            .insert(key, PendingRelayEntry::new(session.id().to_owned()));
+        let entry = PendingRelayEntry::new(session.id().to_owned());
+        let question = Question { key, id: entry.id };
+        relay.pending.lock().await.insert(key, entry);
         // Saturate the writer queue so settlement waits for a permit without
         // claiming the request. Teardown must then settle it before returning.
         relay
@@ -6254,7 +6270,7 @@ mod tests {
             .await
             .unwrap();
         let answer = relay.settle_host_answer(
-            key,
+            question,
             Err(ServiceError::McpError(ErrorData::internal_error(
                 "host disconnected",
                 None,
@@ -7732,20 +7748,17 @@ mod tests {
             .install_route(e1, Arc::new(RelaySession::new("e1-session".to_owned())))
             .await
             .unwrap();
-        relay.pending.lock().await.insert(
-            (e1.channel, e1.epoch, 77),
-            PendingRelayEntry::new("e1-session".to_owned()),
-        );
+        let key = (e1.channel, e1.epoch, 77);
+        let entry = PendingRelayEntry::new("e1-session".to_owned());
+        let question = Question { key, id: entry.id };
+        relay.pending.lock().await.insert(key, entry);
         relay
             .install_route(e2, Arc::new(RelaySession::new("e2-session".to_owned())))
             .await
             .unwrap();
 
         relay
-            .settle_host_answer(
-                (e1.channel, e1.epoch, 77),
-                Err(ServiceError::TransportClosed),
-            )
+            .settle_host_answer(question, Err(ServiceError::TransportClosed))
             .await;
 
         let reply = rx.recv().await.unwrap();
@@ -9038,9 +9051,9 @@ mod tests {
         let first = next_call().await.expect("'a' kept its route");
         assert_eq!(next_call().await.unwrap_err(), limit);
         let relay = router.subc.relay();
-        let question = (third.handle.channel, third.handle.epoch, 901);
-        relay
-            .admit_pending(question, &router.relay_session, None)
+        let key = (third.handle.channel, third.handle.epoch, 901);
+        let (question, _) = relay
+            .admit_pending(key, &router.relay_session, None)
             .await
             .unwrap();
         drop(third);

@@ -8,6 +8,18 @@ use super::*;
 pub(super) const CALL_ENDED: &str =
     "the tool call ended before the MCP host answered this question";
 
+impl Question {
+    /// Takes the question off the list of open ones, unless it is over. A later
+    /// one with the same number stays.
+    pub(super) fn take_from(
+        self,
+        open: &mut HashMap<PendingKey, PendingRelayEntry>,
+    ) -> Option<PendingRelayEntry> {
+        open.get(&self.key).filter(|entry| entry.id == self.id)?;
+        open.remove(&self.key)
+    }
+}
+
 impl PendingRelayEntry {
     /// Takes the question off the host's screen. The host is told from a task
     /// of its own: the connection's reader comes through here for every
@@ -23,10 +35,12 @@ impl PendingRelayEntry {
 }
 
 impl ReverseRelay {
-    /// Answers the question `key` and closes it. `frame` is `None` when the
-    /// answer could not be put in a frame, most likely because it is too
-    /// large. The module gets an error then, since it waits for an answer.
-    pub(super) async fn settle_pending_frame(&self, key: PendingKey, frame: Option<SubcFrame>) {
+    /// Answers `question` and closes it, if it is still open. `frame` is
+    /// `None` when the answer could not be put in a frame, most likely because
+    /// it is too large. The module gets an error then, since it waits for an
+    /// answer.
+    pub(super) async fn settle_pending_frame(&self, question: Question, frame: Option<SubcFrame>) {
+        let key = question.key;
         let Some(frame) = frame.or_else(|| {
             self.build_reverse_error(
                 self.route_handle(key.0, key.1),
@@ -50,13 +64,13 @@ impl ReverseRelay {
             }
         };
         let mut pending = self.pending.lock().await;
-        if pending.remove(&key).is_some() {
+        if question.take_from(&mut pending).is_some() {
             permit.send(frame);
         }
     }
 
     /// Admits a question of the module on `key`'s route, bounded per MCP
-    /// session. Returns when it was admitted, or `None` when it goes no further:
+    /// session. Returns it with the time, or `None` when it goes no further:
     /// it is already open or its route has ended, or the module is answered with
     /// an Error frame here because the session is at its cap or the call that
     /// the question names has ended.
@@ -65,7 +79,7 @@ impl ReverseRelay {
         key: PendingKey,
         session: &RelaySession,
         in_reply_to: Option<u64>,
-    ) -> Option<time::Instant> {
+    ) -> Option<(Question, time::Instant)> {
         let on_route = |call: &PendingKey| (call.0, call.1) == (key.0, key.1);
         let refusal = {
             let calls = self.calls.lock().await;
@@ -88,9 +102,9 @@ impl ReverseRelay {
                 let mut entry = PendingRelayEntry::new(session.id().to_owned());
                 entry.in_reply_to = in_reply_to;
                 entry.asked_in_call = calls.keys().any(on_route);
-                let created_at = entry.created_at;
+                let admitted = (Question { key, id: entry.id }, entry.created_at);
                 pending.insert(key, entry);
-                return Some(created_at);
+                return Some(admitted);
             }
         };
         self.refuse(
@@ -106,15 +120,15 @@ impl ReverseRelay {
     pub(super) async fn ask_host(
         self,
         peer: Peer<RoleServer>,
-        key: PendingKey,
+        question: Question,
         host_request: ServerRequest,
         ttl_deadline: time::Instant,
     ) {
         let sending = peer.send_cancellable_request(host_request, PeerRequestOptions::no_options());
         let host_handle = match time::timeout_at(ttl_deadline, sending).await {
             Ok(Ok(handle)) => handle,
-            Ok(Err(error)) => return self.settle_host_answer(key, Err(error)).await,
-            Err(_elapsed) => return self.expire_pending(key).await,
+            Ok(Err(error)) => return self.settle_host_answer(question, Err(error)).await,
+            Err(_elapsed) => return self.expire_pending(question).await,
         };
 
         let cancel_handle = RelayCancelHandle {
@@ -125,10 +139,10 @@ impl ReverseRelay {
         let task = tokio::spawn(async move {
             tokio::select! {
                 result = host_handle.await_response() => {
-                    relay.settle_host_answer(key, result).await;
+                    relay.settle_host_answer(question, result).await;
                 }
                 _ = time::sleep_until(ttl_deadline) => {
-                    relay.expire_pending(key).await;
+                    relay.expire_pending(question).await;
                 }
             }
         });
@@ -137,7 +151,10 @@ impl ReverseRelay {
         let mut cancel_if_gone = None;
         {
             let mut pending = self.pending.lock().await;
-            if let Some(entry) = pending.get_mut(&key) {
+            let entry = pending
+                .get_mut(&question.key)
+                .filter(|entry| entry.id == question.id);
+            if let Some(entry) = entry {
                 entry.cancel = Some(cancel_handle.clone());
                 entry.task = task.take();
             } else {
@@ -238,10 +255,10 @@ impl ReverseRelay {
     /// goes on.
     pub(super) async fn take_back_question(&self, handle: RouteHandle, corr: u64) {
         let key = (handle.channel, handle.epoch, corr);
-        let question = self.remove_pending_for_current_task(key).await;
-        if let Some(entry) = question {
+        let withdrawn = self.pending.lock().await.remove(&key);
+        if let Some(entry) = withdrawn {
             if let Some(session) = self.route_session(handle).await {
-                session.close_input_ask(key);
+                session.close_input_ask(Question { key, id: entry.id });
             }
             self.withdraw_question(key, entry, "the module withdrew its question");
         }
@@ -359,12 +376,12 @@ mod tests {
         session: &RelaySession,
         question: u64,
         in_reply_to: Option<u64>,
-    ) -> bool {
+    ) -> Option<Question> {
         let relay = subc.relay();
-        relay
+        let admitted = relay
             .admit_pending((7, 1, question), session, in_reply_to)
-            .await
-            .is_some()
+            .await;
+        admitted.map(|(question, _)| question)
     }
 
     async fn answer_call(service: &mut DuplexStream, call: u64) {
@@ -384,12 +401,13 @@ mod tests {
         let (subc, mut service, session, [first, second]) = two_calls().await;
         let relay = subc.relay();
         let route = subc.route_handle(7, 1);
-        for (question, in_reply_to) in [(901, Some(first)), (902, Some(second)), (903, None)] {
-            assert!(ask(&subc, &session, question, in_reply_to).await);
+        let of_first = ask(&subc, &session, 901, Some(first)).await.unwrap();
+        for (question, in_reply_to) in [(902, Some(second)), (903, None)] {
+            ask(&subc, &session, question, in_reply_to).await.unwrap();
         }
 
         send_module_cancel(&subc, route, second).await.unwrap();
-        relay.settle_host_answer((7, 1, 901), accepted()).await;
+        relay.settle_host_answer(of_first, accepted()).await;
         assert_eq!(
             next_frames(&mut service, 3).await,
             [
@@ -412,7 +430,7 @@ mod tests {
     async fn an_unnamed_question_ends_with_the_last_call_that_may_have_asked_it() {
         let (subc, mut service, session, [first, second]) = two_calls().await;
         let route = subc.route_handle(7, 1);
-        assert!(ask(&subc, &session, 901, None).await);
+        ask(&subc, &session, 901, None).await.unwrap();
 
         send_module_cancel(&subc, route, first).await.unwrap();
         answer_call(&mut service, second).await;
@@ -423,7 +441,7 @@ mod tests {
 
         // A module may also ask while it handles no call at all. The end of a
         // later call says nothing about that question.
-        assert!(ask(&subc, &session, 902, None).await);
+        ask(&subc, &session, 902, None).await.unwrap();
         let (third, _) = call(&subc, route).await;
         send_module_cancel(&subc, route, third).await.unwrap();
         assert_eq!(
@@ -439,7 +457,7 @@ mod tests {
         for _ in 0..100 {
             let (subc, mut service, session, calls) = two_calls().await;
             let route = subc.route_handle(7, 1);
-            assert!(ask(&subc, &session, 901, None).await);
+            ask(&subc, &session, 901, None).await.unwrap();
             let start = Arc::new(tokio::sync::Barrier::new(2));
             let cancels = calls.map(|call| {
                 let (subc, start) = (subc.clone(), Arc::clone(&start));
@@ -461,8 +479,8 @@ mod tests {
         let (subc, mut service, session, [first, second]) = two_calls().await;
         let route = subc.route_handle(7, 1);
         send_module_cancel(&subc, route, first).await.unwrap();
-        assert!(!ask(&subc, &session, 901, Some(first)).await);
-        assert!(ask(&subc, &session, 902, Some(second)).await);
+        assert_eq!(ask(&subc, &session, 901, Some(first)).await, None);
+        ask(&subc, &session, 902, Some(second)).await.unwrap();
         assert_eq!(
             next_frames(&mut service, 2).await,
             [(FrameType::Cancel, first), (FrameType::Error, 901)]
@@ -534,16 +552,15 @@ mod tests {
             .await
             .unwrap();
         let too_large = serde_json::json!({ "unknown": "x".repeat(MAX_FRAME_BODY_LEN as usize) });
+        let mut questions = Vec::new();
         for question in [901, 902] {
-            relay
-                .admit_pending((7, 1, question), &session, None)
-                .await
-                .unwrap();
+            let admitted = relay.admit_pending((7, 1, question), &session, None).await;
+            questions.push(admitted.unwrap().0);
         }
 
-        relay.settle_with_answer((7, 1, 901), &too_large).await;
+        relay.settle_with_answer(questions[0], &too_large).await;
         let too_large = serde_json::from_value::<ClientResult>(too_large).unwrap();
-        relay.settle_host_answer((7, 1, 902), Ok(too_large)).await;
+        relay.settle_host_answer(questions[1], Ok(too_large)).await;
 
         for question in [901, 902] {
             let reply = rx.try_recv().unwrap();

@@ -20,6 +20,7 @@
 - Many small messages, such as the progress of a tool call, cost the gateway less processor time.
 - When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
 - An answer or a cancel that an app sends only after it has reconnected no longer reaches a call of the new connection. Before, the first question and the first task of every connection had the same names, so an approval could count for another action.
+- When a module takes a question back and then asks another one, an answer to the first never counts for the second. That could happen if the module used the same number for both.
 
 ## 0.2.59
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.44
+
+- On a Mac, Alfonso can set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages again. It said "Can't be set up".
+
 ## 0.25.43
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. Every attempt ended with "The proposed changes don't match your edits."

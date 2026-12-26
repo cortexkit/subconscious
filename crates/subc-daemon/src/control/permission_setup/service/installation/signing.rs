@@ -1,5 +1,12 @@
 use super::facts::hex;
 
+/// The names under which our release signs `program`: its own as a single file,
+/// and that of its app when it is the main program of one.
+fn signing_names(program: &str) -> [String; 2] {
+    let short = program.strip_prefix("ck-").unwrap_or(program);
+    [program.to_owned(), format!("io.cortexkit.{short}")]
+}
+
 pub(super) fn details(output: &str, program: Option<&str>, hashes: &[[u8; 20]]) -> Option<String> {
     let field = |key| {
         let mut lines = output.lines().filter_map(|line| line.strip_prefix(key));
@@ -12,7 +19,11 @@ pub(super) fn details(output: &str, program: Option<&str>, hashes: &[[u8; 20]]) 
         || !team.bytes().all(|byte| byte.is_ascii_alphanumeric())
         || output.lines().any(|line| line == "Signature=adhoc")
         || !hashes.iter().any(|expected| hex(expected) == hash)
-        || program.is_some_and(|program| field("Identifier=") != Some(program))
+        || program.is_some_and(|program| {
+            !signing_names(program)
+                .iter()
+                .any(|name| field("Identifier=") == Some(name))
+        })
     {
         return None;
     }
@@ -71,7 +82,10 @@ mod macos {
             "anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and ({hashes})"
         );
         if let Some(program) = program {
-            requirement.push_str(&format!(" and identifier \"{program}\""));
+            let [file, app] = super::signing_names(program);
+            requirement.push_str(&format!(
+                " and (identifier \"{file}\" or identifier \"{app}\")"
+            ));
         }
         // Check the signer, identifier and retained CodeDirectory hashes in the
         // static validation itself, not just in a separate description of the path.
@@ -123,6 +137,12 @@ mod tests {
         let check = |text: &str| matches_installation(text, name, team, &hashes);
         assert!(check(&valid));
         assert!(!check(&valid.replace(name, "ck-cerebellum-fda-other")));
+        // As the main program of its app, and not as that of another one.
+        assert!(check(&valid.replace(name, "io.cortexkit.cerebellum-fda")));
+        assert!(!check(&valid.replace(name, "io.cortexkit.cerebellum")));
+        assert!(!check(
+            &valid.replace(name, "io.cortexkit.ck-cerebellum-fda")
+        ));
         assert!(!check(&valid.replace(team, "OTHERTEAM")));
         assert!(!check(&valid.replace(team, "not set")));
         assert!(!check(&valid.replace("TeamIdentifier=OURTEAM\n", "")));

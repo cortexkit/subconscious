@@ -303,7 +303,10 @@ impl ProjectCarry {
                 Err(error) => {
                     let blamed = blamed(&look, &error);
                     if !blamed.is_empty() {
-                        refused.extend(blamed.into_iter().map(|file| (file, error.code.clone())));
+                        let blamed = blamed.into_iter().map(|file| (file, error.code.clone()));
+                        refused.extend(blamed.clone());
+                        // The next look says so, too, but the time can end before it.
+                        progress.out.extend(blamed);
                         continue;
                     }
                     error

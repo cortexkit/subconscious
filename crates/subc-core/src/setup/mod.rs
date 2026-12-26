@@ -1,4 +1,6 @@
 mod app_bundle;
+#[cfg(target_os = "macos")]
+pub(crate) use app_bundle::introduce_new as introduce_new_apps;
 pub use app_bundle::{damaged_apps, AppDamage, DamagedApp};
 pub(crate) use app_bundle::{is_module_app, launch_path, module_app_program, remove_empty_home};
 #[cfg(unix)]

@@ -23,7 +23,7 @@ use super::{
 use super::{desktop, menu_bundle};
 
 mod condition;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod known;
 mod module_app;
 mod package;
@@ -36,7 +36,9 @@ pub(super) use condition::{damage, placed_tree, TREE_DIGEST};
 pub use condition::{damaged_apps, AppDamage, DamagedApp};
 
 #[cfg(target_os = "macos")]
-pub(super) use known::{installed_module_apps, make_known};
+pub(crate) use known::introduce_new;
+#[cfg(target_os = "macos")]
+pub(super) use known::{installed, make_known};
 pub(super) use module_app::linked_app;
 pub(crate) use module_app::{
     is_module_app, launch_path, module_app_program, program_file, remove_empty_home,

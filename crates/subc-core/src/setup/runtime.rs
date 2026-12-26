@@ -1872,17 +1872,12 @@ fn make_apps_known<R: CommandRunner>(
     account_home: Option<&Path>,
     runner: &mut R,
 ) {
-    use super::app_bundle::{installed_module_apps, make_known, AppBundle};
+    use super::app_bundle::{installed, make_known};
     // <data>/apps/Subconscious.app/Contents/MacOS/ck-subc
     let Some(data) = paths.daemon.ancestors().nth(5) else {
         return;
     };
-    make_known(
-        &data.join("bin").join(AppBundle::Menu.name()),
-        account_home,
-        runner,
-    );
-    for app in installed_module_apps(data) {
+    for app in installed(data) {
         make_known(&app, account_home, runner);
     }
 }

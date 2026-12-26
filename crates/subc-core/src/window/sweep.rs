@@ -97,6 +97,8 @@ impl Windows {
 
     /// `ck upgrade --clean-up`, which the service runs with every update check.
     pub fn clean_up(connection: Option<&Path>) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        setup::introduce_new_apps(&setup::data_directory()?);
         Self::sweep_install(connection, true)
     }
 

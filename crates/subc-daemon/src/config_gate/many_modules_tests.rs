@@ -875,7 +875,7 @@ fn config_many_modules_nothing_waits_right_after_protection_went_on() {
             .commit_admitted_programs(entry, approved.clone(), approved, "m05", records)
             .unwrap();
     }
-    // It doesn't hide who reviewed the approved settings either.
+    // Nor does status say that a module's approved settings wait for a second review.
     let warnings = many.owner.status().unwrap().warnings;
     assert!(
         !warnings.iter().any(|warning| warning.contains("re-review")),

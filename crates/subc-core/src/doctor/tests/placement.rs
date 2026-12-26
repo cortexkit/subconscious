@@ -183,8 +183,8 @@ fn doctor_placement_ordinary_computer_names_setup() {
     assert_eq!(ids(&result).into_iter().filter(|id| *id == ID).count(), 1);
 }
 
-/// Right after an update from a version that kept no list, every program is
-/// unknown to the service until it has loaded its first one.
+/// Right after an update from a version that kept no list of CortexKit's releases,
+/// the service knows no program until it has loaded its first list.
 #[test]
 fn doctor_placement_before_the_first_release_list_is_silent() {
     let host = Case::new().host_without_a_list("doctor-placement-no-list");

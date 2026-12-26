@@ -13,7 +13,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    placement::last_approved_generation, program::approved_base, GateError, GateSnapshot, Result,
+    program::approved_base, runtime::placement::last_approved_generation, GateError, GateSnapshot,
+    Result,
 };
 use crate::config_store::{CommitKind, StoreBody};
 
@@ -99,7 +100,7 @@ pub(super) fn pending<'a>(
 /// The modules of [`pending`] that a person is told about. A CortexKit release
 /// starts without an approval, so after an update nobody has to do anything:
 /// the module either works with the approved settings or says what is wrong
-/// with them. The next plan re-reviews them all the same.
+/// with them. The next plan of a settings change still reviews them again.
 pub(super) fn shown<'a>(
     body: &StoreBody,
     modules: impl IntoIterator<Item = &'a String>,

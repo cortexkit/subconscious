@@ -12,8 +12,9 @@ final class FedCatalogProvidesTests: XCTestCase {
             .modules.first?.provides
     }
 
-    /// The bodies Callosum's own catalog builder made for each kind of receiver.
-    /// Its module has only a tool, so an operation is added to keep it listed.
+    /// The bodies that a computer sends to each kind of paired receiver, recorded from
+    /// the module that connects paired computers. The recorded module has only a tool,
+    /// so the test adds an operation to it: a module without one isn't listed.
     func testRecordedWordsAreRead() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "cases", withExtension: "json", subdirectory: "catalog-provides-v1"))
         let file = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

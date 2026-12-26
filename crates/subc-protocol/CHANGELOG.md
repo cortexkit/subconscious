@@ -2,7 +2,7 @@
 
 ## 0.40.17
 
-- `ConsentRequest` has the optional members `answers` (`ConsentAnswer`, with the ids `ANSWER_APPROVE` and `ANSWER_DECLINE`) and `note`: what a card's two answers do, in words, where the surface's usual words would mislead. Read them with `answer_words`, which returns nothing unless both are as the contract says. The digest doesn't cover them, the replies stay the same, and older readers ignore them.
+- `ConsentRequest` has the optional members `answers` (`ConsentAnswer`, with the ids `ANSWER_APPROVE` and `ANSWER_DECLINE`) and `note`: what a card's two answers do, in words, where the words that the app usually puts on the buttons would mislead. Read them with `answer_words`, which returns nothing unless both are as the contract says. The card's digest doesn't cover these two members, the replies stay the same, and older readers ignore them.
 
 ## 0.40.16
 

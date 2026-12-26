@@ -1,4 +1,4 @@
-use super::{flag, value, CommandSpec, OptionSpec};
+use super::{flag, hidden_value, value, CommandSpec, OptionSpec};
 use subc_core::stack::{RESTART_HELP, START_HELP, STOP_HELP};
 
 const VERBOSE: OptionSpec = flag("--verbose", "show detailed outcomes and diagnostics");
@@ -26,7 +26,8 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),
         flag("--choose", "choose which modules to add or remove"),
-        value("--key-path", "file", "use this key when installing the authentication component"),
+        // The vault's key in plain text, for installations that have such a file.
+        hidden_value("--key-path"),
         DRY_RUN, VERBOSE,
         flag("--yes|-y", "skip the confirmation prompt"),
         value("--safety-level", "open|balanced|careful|locked", "apply this level after setup; incompatible with --dry-run or --uninstall"),

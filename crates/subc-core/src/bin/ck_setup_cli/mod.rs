@@ -35,7 +35,6 @@ pub(super) const SETUP_HELP: &str = "ck setup — plan managed CortexKit install
 usage:
   ck setup [<component> | --with <component>,<component>] [--dry-run] [--verbose] [--yes|-y]
            [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
-  ck setup [<component> | --with <component>,<component>] --key-path <file>
   ck setup aft --convert [--confirm]
   ck setup --uninstall [--dry-run]
   ck setup --choose [--dry-run] [--stream [--parent-window <handle>]]
@@ -58,8 +57,6 @@ usage:
   On a computer with a desktop, bare setup also asks whether to install the
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,
   bare setup leaves it out; ck setup alfonso-desktop installs it at any time.
-  --key-path is valid whenever claustrum is selected, directly or as a need.
-  The file holds 64 hexadecimal characters: openssl rand -hex 32
   share-keys exchanges Broca deployment keys. Run it on both computers after pairing.
   join signs in, pairs with your other computers and joins their message hub.
   Module settings live in per-module JSONC files. On macOS the Cerebellum
@@ -1514,6 +1511,21 @@ fn setup_checks_installed_program_files_only_for_the_positional_module_form() {
     assert!(!check(&["claustrum", "--add-computer"]));
     assert!(!check(&["claustrum", "--key-path", "my-vault.key"]));
     assert!(!check(&["basal", "--safety-level", "balanced"]));
+}
+
+/// A key file is a key in plain text on the disk. It keeps working for those who have
+/// one, and nobody is led to make another.
+#[test]
+fn setup_takes_a_key_file_and_its_help_does_not_speak_of_it() {
+    for word in ["--key-path", "openssl"] {
+        assert!(!SETUP_HELP.contains(word), "{word}");
+    }
+    let tail = ["--key-path", "my-vault.key"].map(OsString::from);
+    let request = parse_setup_command(&tail).unwrap();
+    assert_eq!(
+        request.claustrum_key_path,
+        Some(PathBuf::from("my-vault.key"))
+    );
 }
 
 fn parse_setup_options(

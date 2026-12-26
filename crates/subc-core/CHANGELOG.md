@@ -59,6 +59,7 @@
 - On a Mac, `ck setup` installs CortexKit again after `ck setup --uninstall` and a restart of the computer. It stopped with "Other changes to CortexKit's settings are waiting, too" and removed everything that it had just installed.
 - When a Setup was stopped before its end, the next one also installs Automations and Browser and Computer Use again. It left them out as incomplete, and then nothing at all was installed.
 - `ck setup` offers a third way to keep your recovery key: "Save a protected file". It asks for a place for a new file, never replaces one, and you type a password for it twice. Before, setup only showed the 24 words.
+- The help of `ck setup` and the Linux page no longer explain how to keep the vault's key in a plain text file. `--key-path` still works if you have such a file.
 
 ## 0.25.46
 

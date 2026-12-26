@@ -75,7 +75,11 @@ fn render(spec: &CommandSpec) -> String {
         }
     }
 
-    let mut options = spec.options.iter().peekable();
+    let mut options = spec
+        .options
+        .iter()
+        .filter(|option| !option.hidden)
+        .peekable();
     if options.peek().is_some() || spec.json {
         text.push_str("\noptions:\n");
         for option in options {

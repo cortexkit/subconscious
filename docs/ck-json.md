@@ -1008,7 +1008,7 @@ preview retain their full values.
 ```text
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
          [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
-         [--key-path <file>] [--parent-window <handle>]
+         [--parent-window <handle>]
 ck setup --choose --stream [--dry-run] [--parent-window <handle>]
 ck setup --uninstall --stream [--dry-run] [--parent-window <handle>]
 ck setup operator-prompt --stream

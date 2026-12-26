@@ -418,8 +418,9 @@ The command surface is:
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
   as `ck setup --with striatum --key-path <file>`. The key is in plain text in
-  that file, so this is only for people whose own secret store writes it. No
-  message suggests it. Without it, the vault chooses where its key is:
+  that file, so this is only for installations that have such a file already. The
+  help, the pages for people and the messages don't name it. Without it, the vault
+  chooses where its key is:
 - **The vault's own key** never lies in plain text on a disk. `ck auth bootstrap`
   puts it into the desktop's keyring or lets the system encrypt it
   (`systemd-creds`, on Linux with systemd 256 or newer). If only a password is

@@ -4,6 +4,8 @@ pub(crate) struct OptionSpec {
     pub(crate) names: &'static str,
     pub(crate) value: Option<&'static str>,
     pub(crate) summary: &'static str,
+    /// Accepted, but in no help text.
+    pub(crate) hidden: bool,
 }
 
 impl OptionSpec {
@@ -17,6 +19,7 @@ pub(crate) const fn flag(names: &'static str, summary: &'static str) -> OptionSp
         names,
         value: None,
         summary,
+        hidden: false,
     }
 }
 
@@ -29,6 +32,27 @@ pub(crate) const fn value(
         names,
         value: Some(argument),
         summary,
+        hidden: false,
+    }
+}
+
+/// An option that only `ck` itself passes on.
+pub(crate) const fn hidden_flag(names: &'static str) -> OptionSpec {
+    OptionSpec {
+        names,
+        value: None,
+        summary: "",
+        hidden: true,
+    }
+}
+
+/// An option with a value that only those use who know it from an earlier version.
+pub(crate) const fn hidden_value(names: &'static str) -> OptionSpec {
+    OptionSpec {
+        names,
+        value: Some("value"),
+        summary: "",
+        hidden: true,
     }
 }
 

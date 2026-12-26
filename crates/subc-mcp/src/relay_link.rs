@@ -9,56 +9,151 @@
 //! a read error does.
 
 use super::*;
-use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use subc_client_rs::consumer::DEFAULT_LIVENESS_PROBE_WINDOW;
 use tokio::io::BufWriter;
 
 /// What a connection's probe has to know of its reader and its requests.
 #[derive(Default)]
 pub(super) struct Liveness {
-    /// Goes up when the reader gets a frame and when it is done with it.
-    progress: AtomicU64,
-    /// Set while the reader works on a frame. It can have to wait for an MCP
-    /// host then, and reads nothing for a reason of its own.
-    handling: AtomicBool,
-    /// Control requests that may keep the service from answering a Ping.
-    slow_requests: AtomicUsize,
+    /// Goes up when the reader gets a frame.
+    frames: AtomicU64,
+    /// How many control requests wait for an answer that may keep the service
+    /// from answering a Ping. It reads the frames of a connection one after
+    /// another and handles most control requests in that loop, where a Ping
+    /// behind one has to wait. Such a request is counted and queued under this
+    /// lock, and so is a Ping: it is never sent behind an uncounted one.
+    slow_requests: StdMutex<usize>,
     /// Set during a probe, so that a connection has one at a time.
     probing: AtomicBool,
 }
 
 impl Liveness {
-    pub(super) fn waits_for_frame(&self) {
-        if self.handling.swap(false, Ordering::AcqRel) {
-            self.progress.fetch_add(1, Ordering::Release);
-        }
-    }
-
     pub(super) fn got_frame(&self) {
-        self.handling.store(true, Ordering::Release);
-        self.progress.fetch_add(1, Ordering::Release);
+        self.frames.fetch_add(1, Ordering::Release);
     }
 
-    /// Marks a control request that waits for its answer. The service reads
-    /// the frames of a connection one after another and handles most control
-    /// requests in that loop, where a Ping behind one has to wait.
-    pub(super) fn slow_request(self: &Arc<Self>) -> SlowRequest {
-        self.slow_requests.fetch_add(1, Ordering::AcqRel);
+    fn slow_requests(&self) -> MutexGuard<'_, usize> {
+        self.slow_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Queues a control request that the service handles in its reading loop.
+    fn queue_slow_request(
+        self: &Arc<Self>,
+        place: mpsc::Permit<'_, SubcFrame>,
+        frame: SubcFrame,
+    ) -> SlowRequest {
+        let mut slow_requests = self.slow_requests();
+        *slow_requests += 1;
+        place.send(frame);
         SlowRequest(Arc::clone(self))
+    }
+
+    /// Queues `ping`, for which there may be no room, unless a slow request is
+    /// open. Returns whether there was none.
+    fn queue_ping(&self, place: Option<mpsc::Permit<'_, SubcFrame>>, ping: SubcFrame) -> bool {
+        let slow_requests = self.slow_requests();
+        if *slow_requests > 0 {
+            return false;
+        }
+        if let Some(place) = place {
+            place.send(ping);
+        }
+        true
     }
 }
 
+/// Counts a slow request until it is dropped.
 pub(super) struct SlowRequest(Arc<Liveness>);
 
 impl Drop for SlowRequest {
     fn drop(&mut self) {
-        self.0.slow_requests.fetch_sub(1, Ordering::AcqRel);
+        *self.0.slow_requests() -= 1;
+    }
+}
+
+impl ReverseRelay {
+    /// Queues a frame without waiting for room: if there is none, a task of its
+    /// own waits. A frame that finds no room in time is a sign of a dead
+    /// connection, like a request that finds none.
+    pub(super) fn queue_frame(&self, frame: SubcFrame) {
+        let frame = match self.tx.try_send(frame) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(frame)) => frame,
+            Err(error @ mpsc::error::TrySendError::Closed(_)) => {
+                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
+                return;
+            }
+        };
+        let relay = self.clone();
+        tokio::spawn(async move {
+            let mut sending = std::pin::pin!(relay.tx.send(frame));
+            // Sending also ends, with an error, when the connection does.
+            while time::timeout(SUBC_RESPONSE_TIMEOUT, &mut sending)
+                .await
+                .is_err()
+            {
+                relay.probe();
+            }
+        });
+    }
+
+    /// Finds out whether the service still sends anything, after a request got
+    /// no answer in time, and ends the connection if it doesn't.
+    pub(super) fn probe(&self) {
+        // The next request without an answer tries again.
+        if *self.liveness.slow_requests() > 0 || self.liveness.probing.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let relay = self.clone();
+        let frames = relay.liveness.frames.load(Ordering::Acquire);
+        tokio::spawn(async move {
+            relay.end_if_silent(frames).await;
+            relay.liveness.probing.store(false, Ordering::Release);
+        });
+    }
+
+    /// Ends the connection unless the service sends something within the probe
+    /// window. `frames` is how many frames it had sent when the probe began.
+    async fn end_if_silent(&self, frames: u64) {
+        let window_end = time::Instant::now() + DEFAULT_LIVENESS_PROBE_WINDOW;
+        let Ok(ping) = build_frame(FrameType::Ping, control_flags(), 0, 0, 0, Vec::new()) else {
+            return;
+        };
+        // A Ping that can't be sent doesn't prove anything. The silence does.
+        let place = time::timeout_at(window_end, self.tx.reserve()).await;
+        if !self
+            .liveness
+            .queue_ping(place.ok().and_then(Result::ok), ping)
+        {
+            return;
+        }
+        time::sleep_until(window_end).await;
+        if self.liveness.frames.load(Ordering::Acquire) == frames {
+            tracing::warn!(
+                "ending the subc connection: the service sent nothing for {DEFAULT_LIVENESS_PROBE_WINDOW:?} after a Ping"
+            );
+            let _ = self.shutdown.send(true);
+        }
+    }
+}
+
+impl Drop for SubcConnection {
+    /// The reader and the writer run on their own and would keep the
+    /// connection open.
+    fn drop(&mut self) {
+        let _ = self.relay.shutdown.send(true);
     }
 }
 
 impl SubcConnection {
     /// Registers `frame`'s reply queue and queues the frame for the writer,
-    /// which has to have room for it before `deadline`.
+    /// which has to have room for it before `deadline`. For a control request
+    /// that the service handles in its reading loop, the second value is to be
+    /// kept until the answer is here or is given up.
     ///
     /// Fails with [`RelayNotSent`] when this connection or the frame's route has
     /// already ended, the writer is gone or the queue stayed full: in all cases
@@ -68,9 +163,11 @@ impl SubcConnection {
         frame: SubcFrame,
         route_session: Option<Arc<RelaySession>>,
         deadline: time::Instant,
-    ) -> Result<mpsc::Receiver<SubcReply>> {
+    ) -> Result<(mpsc::Receiver<SubcReply>, Option<SlowRequest>)> {
         let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
         let (reply_tx, reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER + 1);
+        // The service opens a route beside its reading loop.
+        let is_slow = key.0 == 0 && route_session.is_none();
         let pending_request = PendingRequest {
             reply: reply_tx,
             route_session,
@@ -109,40 +206,16 @@ impl SubcConnection {
                 )));
             }
         }
+        if is_slow {
+            let slow_request = self.relay.liveness.queue_slow_request(place, frame);
+            return Ok((reply_rx, Some(slow_request)));
+        }
         place.send(frame);
-        Ok(reply_rx)
+        Ok((reply_rx, None))
     }
 
-    /// Finds out whether the service still sends anything, after a request got
-    /// no answer in time, and ends the connection if it doesn't.
     pub(super) fn probe(&self) {
-        // The next request without an answer tries again.
-        if self.liveness.slow_requests.load(Ordering::Acquire) > 0
-            || self.liveness.probing.swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-        let liveness = Arc::clone(&self.liveness);
-        let tx = self.tx.clone();
-        let shutdown = self.shutdown.clone();
-        let progress = liveness.progress.load(Ordering::Acquire);
-        tokio::spawn(async move {
-            let window_end = time::Instant::now() + DEFAULT_LIVENESS_PROBE_WINDOW;
-            // A Ping that can't be sent doesn't prove anything. The silence does.
-            if let Ok(ping) = build_frame(FrameType::Ping, control_flags(), 0, 0, 0, Vec::new()) {
-                let _ = time::timeout_at(window_end, tx.send(ping)).await;
-            }
-            time::sleep_until(window_end).await;
-            if !liveness.handling.load(Ordering::Acquire)
-                && liveness.progress.load(Ordering::Acquire) == progress
-            {
-                tracing::warn!(
-                    "ending the subc connection: the service sent nothing for {DEFAULT_LIVENESS_PROBE_WINDOW:?} after a Ping"
-                );
-                let _ = shutdown.send(true);
-            }
-            liveness.probing.store(false, Ordering::Release);
-        });
+        self.relay.probe();
     }
 }
 
@@ -157,12 +230,9 @@ pub(super) async fn await_terminal(
     let deadline = time::Instant::now() + wait;
     let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
     let retain_late_route_open = route_session.is_some();
-    let mut reply_rx = connection
+    let (mut reply_rx, slow_request) = connection
         .register_and_send(frame, route_session, deadline)
         .await?;
-    // The service opens a route beside its reading loop.
-    let slow_request =
-        (key.0 == 0 && !retain_late_route_open).then(|| connection.liveness.slow_request());
 
     match time::timeout_at(deadline, async {
         loop {
@@ -407,14 +477,58 @@ mod tests {
         after_the_window().await;
         assert_eq!(received_types(&mut received), [FrameType::Goodbye]);
         assert!(connection.pending.lock().await.is_empty());
+    }
 
-        // The service may be busy with a control request and get to a Ping late.
-        let busy = connection.liveness.slow_request();
-        assert!(open(&subc, &session).await.is_err());
-        after_the_window().await;
-        assert_eq!(received_types(&mut received), [FrameType::Request]);
-        drop(busy);
+    /// The service handles a control request in its reading loop, and reaches
+    /// a Ping behind one only afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_never_waits_behind_a_control_request() {
+        let (subc, mut stream) = test_support::connect();
+        let service = tokio::spawn(async move {
+            let mut received = Vec::new();
+            while let Ok(Some(frame)) = read_frame(&mut stream).await {
+                received.push(frame.header.ty);
+                if frame.header.ty != FrameType::Request {
+                    continue;
+                }
+                time::sleep(DEFAULT_LIVENESS_PROBE_WINDOW * 2).await;
+                let list = ClientControlResponse::CatalogList {
+                    generation: 1,
+                    modules: vec![],
+                    subc_ops: vec![],
+                };
+                let list = build_frame(
+                    FrameType::Response,
+                    control_flags(),
+                    0,
+                    0,
+                    frame.header.corr,
+                    serde_json::to_vec(&list).unwrap(),
+                );
+                write_frame(&mut stream, &list.unwrap()).await.unwrap();
+            }
+            received
+        });
+
+        let connection = subc.connection();
+        // The probe's own task runs once this one waits, behind the request.
+        connection.probe();
+        catalog_list(&subc).await.unwrap();
+        // While a request is open already, there is no probe at all.
+        let list = tokio::spawn({
+            let subc = subc.clone();
+            async move { catalog_list(&subc).await.map(|_| ()) }
+        });
+        time::sleep(Duration::from_millis(1)).await;
+        connection.probe();
+        list.await.unwrap().unwrap();
         assert!(!connection.is_closed());
+
+        drop((connection, subc));
+        assert_eq!(
+            service.await.unwrap(),
+            [FrameType::Request, FrameType::Request]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -505,5 +619,51 @@ mod tests {
             assert_ne!(frame.header.corr, corr, "sent on a route that is gone");
         }
         assert_eq!(connection.pending.lock().await.len(), accepted.len());
+    }
+
+    /// The connection's reader owes the service an answer that finds no room.
+    /// It has to go on reading, or it can't see that the connection is dead.
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_with_something_to_send_does_not_hide_a_dead_connection() {
+        let (subc, mut service) = test_support::connect();
+        let connection = subc.connection();
+        let session = Arc::new(RelaySession::new("session".to_owned()));
+        let route = install(&subc, 7).await;
+        let open_corr = subc.next_corr().unwrap() + 1;
+        let opening = tokio::spawn({
+            let (subc, session) = (subc.clone(), Arc::clone(&session));
+            async move { open(&subc, &session).await }
+        });
+        time::sleep(Duration::from_millis(1)).await;
+        let accepted = fill_the_queue(&subc, route).await;
+        assert!(opening.await.unwrap().is_err());
+
+        // Too late, so the gateway has to close the route again.
+        let opened = ClientControlResponse::RouteOpen {
+            request_window: None,
+            watch_window: None,
+            route_channel: 9,
+            route_epoch: 1,
+        };
+        let opened = build_frame(
+            FrameType::Response,
+            control_flags(),
+            0,
+            0,
+            open_corr,
+            serde_json::to_vec(&opened).unwrap(),
+        );
+        write_frame(&mut service, &opened.unwrap()).await.unwrap();
+        after_the_window().await;
+        assert!(!connection.is_closed(), "it did send something");
+        assert_eq!(connection.pending.lock().await.len(), accepted.len());
+
+        let call = tool_call(&subc, route, b"{}".to_vec());
+        assert!(subc.request_route_frames(route, call).await.is_err());
+        after_the_window().await;
+        assert!(connection.is_closed());
+        for mut replies in accepted {
+            assert!(replies.recv().await.unwrap().gateway_outcome_unknown);
+        }
     }
 }

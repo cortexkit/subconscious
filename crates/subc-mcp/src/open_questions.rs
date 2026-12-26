@@ -93,13 +93,65 @@ impl ReverseRelay {
                 return Some(created_at);
             }
         };
-        self.send_reverse_error(
+        self.refuse(
             self.route_handle(key.0, key.1),
             key.2,
             ErrorData::internal_error(refusal, None),
-        )
-        .await;
+        );
         None
+    }
+
+    /// Puts an admitted question to the host. If the question ends meanwhile,
+    /// the host is told as soon as it has it.
+    pub(super) async fn ask_host(
+        self,
+        peer: Peer<RoleServer>,
+        key: PendingKey,
+        host_request: ServerRequest,
+        ttl_deadline: time::Instant,
+    ) {
+        let sending = peer.send_cancellable_request(host_request, PeerRequestOptions::no_options());
+        let host_handle = match time::timeout_at(ttl_deadline, sending).await {
+            Ok(Ok(handle)) => handle,
+            Ok(Err(error)) => return self.settle_host_answer(key, Err(error)).await,
+            Err(_elapsed) => return self.expire_pending(key).await,
+        };
+
+        let cancel_handle = RelayCancelHandle {
+            peer: host_handle.peer.clone(),
+            request_id: host_handle.id.clone(),
+        };
+        let relay = self.clone();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                result = host_handle.await_response() => {
+                    relay.settle_host_answer(key, result).await;
+                }
+                _ = time::sleep_until(ttl_deadline) => {
+                    relay.expire_pending(key).await;
+                }
+            }
+        });
+
+        let mut task = Some(task);
+        let mut cancel_if_gone = None;
+        {
+            let mut pending = self.pending.lock().await;
+            if let Some(entry) = pending.get_mut(&key) {
+                entry.cancel = Some(cancel_handle.clone());
+                entry.task = task.take();
+            } else {
+                cancel_if_gone = Some(cancel_handle);
+            }
+        }
+        if let Some(task) = task {
+            task.abort();
+        }
+        if let Some(cancel) = cancel_if_gone {
+            cancel
+                .cancel("reverse MCP request was settled before the host request started")
+                .await;
+        }
     }
 
     /// Forgets a route that the gateway closes; see `end_route`.
@@ -168,7 +220,7 @@ impl ReverseRelay {
             (call, questions)
         };
         for (key, entry) in questions {
-            self.withdraw_question(key, entry, message).await;
+            self.withdraw_question(key, entry, message);
         }
         Some(call)
     }
@@ -188,24 +240,17 @@ impl ReverseRelay {
         let key = (handle.channel, handle.epoch, corr);
         let question = self.remove_pending_for_current_task(key).await;
         if let Some(entry) = question {
-            self.withdraw_question(key, entry, "the module withdrew its question")
-                .await;
+            self.withdraw_question(key, entry, "the module withdrew its question");
         }
     }
 
-    async fn withdraw_question(
-        &self,
-        key: PendingKey,
-        entry: PendingRelayEntry,
-        message: &'static str,
-    ) {
+    fn withdraw_question(&self, key: PendingKey, entry: PendingRelayEntry, message: &'static str) {
         entry.withdraw_from_host(message);
-        self.send_reverse_error(
+        self.refuse(
             self.route_handle(key.0, key.1),
             key.2,
-            ErrorData::internal_error(message.to_owned(), None),
-        )
-        .await;
+            ErrorData::internal_error(message, None),
+        );
     }
 }
 

@@ -335,11 +335,10 @@ impl CatalogWatch {
         let frame =
             build_frame(FrameType::Request, control_flags(), 0, 0, corr, body).map_err(not_sent)?;
         let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
-        let replies = connection
+        let (replies, slow_request) = connection
             .register_and_send(frame, None, deadline)
             .await
             .map_err(not_sent)?;
-        let slow_request = connection.liveness.slow_request();
         let mut watch = Self {
             connection: Arc::clone(connection),
             corr,

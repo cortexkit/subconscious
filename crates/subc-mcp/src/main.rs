@@ -762,6 +762,10 @@ struct ReverseRelay {
     ack_only_acks: Arc<AckOnlyAckMetrics>,
     ttl: Duration,
     max_pending_per_session: usize,
+    liveness: Arc<Liveness>,
+    /// Ends the connection: the writer stops, and with it the reader, which
+    /// settles everything outstanding.
+    shutdown: watch::Sender<bool>,
 }
 
 impl ReverseRelay {
@@ -777,6 +781,8 @@ impl ReverseRelay {
             ack_only_acks: Arc::new(AckOnlyAckMetrics::default()),
             ttl: reverse_relay_ttl_from_env(),
             max_pending_per_session: REVERSE_RELAY_PENDING_PER_SESSION,
+            liveness: Arc::default(),
+            shutdown: watch::Sender::new(false),
         }
     }
 
@@ -879,6 +885,8 @@ impl ReverseRelay {
         valid
     }
 
+    /// Takes a module's question. The connection's reader comes through here for
+    /// every session, so nothing in here waits for a host or for the service.
     async fn handle_reverse_request(&self, frame: SubcFrame) {
         let route_handle = self.route_handle(frame.header.channel, frame.header.epoch);
         let reverse_corr = frame.header.corr;
@@ -891,21 +899,20 @@ impl ReverseRelay {
         let request = match serde_json::from_slice::<ReverseMcpRequest>(&frame.body) {
             Ok(request) => request,
             Err(error) => {
-                self.send_reverse_error(
+                self.refuse(
                     route_handle,
                     reverse_corr,
                     ErrorData::invalid_params(
                         format!("malformed reverse MCP request body: {error}"),
                         None,
                     ),
-                )
-                .await;
+                );
                 return;
             }
         };
 
         let Some(capability) = ReverseCapability::for_method(&request.method) else {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::new(
@@ -913,13 +920,12 @@ impl ReverseRelay {
                     format!("unsupported reverse MCP method '{}'", request.method),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         };
 
         let Some(session) = self.route_session(route_handle).await else {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::internal_error(
@@ -929,8 +935,7 @@ impl ReverseRelay {
                     ),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         };
 
@@ -943,8 +948,7 @@ impl ReverseRelay {
         let peer = match session.peer_for_capability(&request.method, capability) {
             Ok(peer) => peer,
             Err(error) => {
-                self.send_reverse_error(route_handle, reverse_corr, error)
-                    .await;
+                self.refuse(route_handle, reverse_corr, error);
                 return;
             }
         };
@@ -955,58 +959,8 @@ impl ReverseRelay {
 
         let host_request =
             ServerRequest::CustomRequest(CustomRequest::new(request.method, request.params));
-        let host_handle = match peer
-            .send_cancellable_request(host_request, PeerRequestOptions::no_options())
-            .await
-        {
-            Ok(handle) => handle,
-            Err(error) => {
-                let frame = self.build_reverse_error(
-                    route_handle,
-                    reverse_corr,
-                    service_error_to_reverse_error(error),
-                );
-                self.settle_pending_frame(key, frame).await;
-                return;
-            }
-        };
-
-        let cancel_handle = RelayCancelHandle {
-            peer: host_handle.peer.clone(),
-            request_id: host_handle.id.clone(),
-        };
-        let relay = self.clone();
         let ttl_deadline = created_at + self.ttl;
-        let task = tokio::spawn(async move {
-            tokio::select! {
-                result = host_handle.await_response() => {
-                    relay.settle_host_answer(key, result).await;
-                }
-                _ = time::sleep_until(ttl_deadline) => {
-                    relay.expire_pending(key).await;
-                }
-            }
-        });
-
-        let mut task = Some(task);
-        let mut cancel_if_gone = None;
-        {
-            let mut pending = self.pending.lock().await;
-            if let Some(entry) = pending.get_mut(&key) {
-                entry.cancel = Some(cancel_handle.clone());
-                entry.task = task.take();
-            } else {
-                cancel_if_gone = Some(cancel_handle);
-            }
-        }
-        if let Some(task) = task {
-            task.abort();
-        }
-        if let Some(cancel) = cancel_if_gone {
-            cancel
-                .cancel("reverse MCP request was settled before the host request started")
-                .await;
-        }
+        tokio::spawn(self.clone().ask_host(peer, key, host_request, ttl_deadline));
     }
 
     /// The reverse-request relay for a host on MCP 2026-07-28 or later. That
@@ -1026,7 +980,7 @@ impl ReverseRelay {
     ) {
         let reverse_corr = key.2;
         if !matches!(capability, ReverseCapability::Elicitation) {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::new(
@@ -1037,8 +991,7 @@ impl ReverseRelay {
                     ),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         }
         let in_reply_to = request.in_reply_to;
@@ -1048,15 +1001,14 @@ impl ReverseRelay {
         })) {
             Ok(input_request @ InputRequest::Elicitation(_)) => input_request,
             Ok(_) | Err(_) => {
-                self.send_reverse_error(
+                self.refuse(
                     route_handle,
                     reverse_corr,
                     ErrorData::invalid_params(
                         "malformed elicitation/create params in reverse MCP request",
                         None,
                     ),
-                )
-                .await;
+                );
                 return;
             }
         };
@@ -1069,8 +1021,9 @@ impl ReverseRelay {
             asked_at,
         };
         if let Err(error) = session.deliver_input_ask(route_handle, in_reply_to, ask) {
-            let frame = self.build_reverse_error(route_handle, reverse_corr, error);
-            self.settle_pending_frame(key, frame).await;
+            if self.remove_pending_for_current_task(key).await.is_some() {
+                self.refuse(route_handle, reverse_corr, error);
+            }
         }
     }
 
@@ -1174,7 +1127,14 @@ impl ReverseRelay {
         self.build_reverse_frame(FrameType::Error, handle, reverse_corr, body)
     }
 
-    async fn send_reverse_frame(
+    /// `send_reverse_error` for the connection's reader, which must not wait.
+    fn refuse(&self, handle: RouteHandle, reverse_corr: u64, error: ErrorData) {
+        if let Some(frame) = self.build_reverse_error(handle, reverse_corr, error) {
+            self.queue_frame(frame);
+        }
+    }
+
+    fn send_reverse_frame(
         &self,
         ty: FrameType,
         handle: RouteHandle,
@@ -1182,9 +1142,7 @@ impl ReverseRelay {
         body: Vec<u8>,
     ) {
         if let Some(frame) = self.build_reverse_frame(ty, handle, reverse_corr, body) {
-            if let Err(error) = self.tx.send(frame).await {
-                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
-            }
+            self.queue_frame(frame);
         }
     }
 
@@ -1494,10 +1452,6 @@ struct SubcConnection {
     closed: Arc<AtomicBool>,
     relay: Arc<ReverseRelay>,
     connection_token: u64,
-    liveness: Arc<Liveness>,
-    /// Ends the connection: the writer stops, and with it the reader, which
-    /// settles everything outstanding.
-    shutdown: watch::Sender<bool>,
     link: DaemonLink,
     /// How many more provider routes may be opened at the moment.
     provider_opens: Arc<tokio::sync::Semaphore>,
@@ -1536,16 +1490,14 @@ impl SubcConnection {
             Some(previous) => previous.successor(tx.clone(), connection_token),
             None => ReverseRelay::new(tx.clone(), connection_token),
         });
-        let (shutdown, shutdown_rx) = watch::channel(false);
-        let liveness = Arc::<Liveness>::default();
 
-        let writer = tokio::spawn(subc_writer_loop(write_half, rx, shutdown_rx));
+        let shutdown = relay.shutdown.subscribe();
+        let writer = tokio::spawn(subc_writer_loop(write_half, rx, shutdown));
         let reader = tokio::spawn(subc_reader_loop_until_closed(
             read_half,
             Arc::clone(&closed),
             events,
             Arc::clone(&relay),
-            Arc::clone(&liveness),
             writer,
         ));
 
@@ -1556,8 +1508,6 @@ impl SubcConnection {
                 closed,
                 relay,
                 connection_token,
-                liveness,
-                shutdown,
                 link,
                 provider_opens: provider_open_slots(),
             }),
@@ -1768,7 +1718,7 @@ impl SubcClient {
         match allocate_corr(&self.last_corr) {
             Some(corr) => Ok(corr),
             None => {
-                let _ = self.connection().shutdown.send(true);
+                let _ = self.relay().shutdown.send(true);
                 Err(other_error(
                     "subc correlation space exhausted; connection was closed before reuse",
                 ))
@@ -1848,6 +1798,7 @@ impl SubcClient {
         self.connection_for_route(handle)?
             .register_and_send(frame, None, deadline)
             .await
+            .map(|(replies, _)| replies)
     }
 
     async fn abandon_request(&self, handle: RouteHandle, corr: u64) {
@@ -5597,7 +5548,6 @@ async fn subc_reader_loop<R>(
         Arc::new(AtomicBool::new(false)),
         events,
         relay,
-        Arc::default(),
         tokio::spawn(std::future::pending()),
     )
     .await;
@@ -5606,25 +5556,27 @@ async fn subc_reader_loop<R>(
 /// Reads the connection until it ends: the service closes it, a read fails, or
 /// `writer` stops because a write failed or the connection was shut down. Then
 /// it settles whatever is outstanding.
+///
+/// Handling a frame never waits for a host or for room in the writer's queue.
+/// Behind a service that has stopped reading, such a wait would have no end,
+/// and nothing here would notice that the writer has stopped.
 async fn subc_reader_loop_until_closed<R>(
     mut read_half: R,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
-    liveness: Arc<Liveness>,
     mut writer: JoinHandle<()>,
 ) where
     R: AsyncRead + Unpin,
 {
     loop {
-        liveness.waits_for_frame();
         let read = tokio::select! {
             read = read_frame(&mut read_half) => read,
             _ = &mut writer => break,
         };
         match read {
             Ok(Some(frame)) => {
-                liveness.got_frame();
+                relay.liveness.got_frame();
                 if frame.header.channel != 0
                     && !relay
                         .validate_ingress(frame.header.channel, frame.header.epoch, frame.header.ty)
@@ -5704,9 +5656,7 @@ async fn subc_reader_loop_until_closed<R>(
                         ReplyDelivery::Closed => {
                             if let Some(handle) = opened {
                                 relay.drop_route(handle).await;
-                                relay
-                                    .send_reverse_frame(FrameType::Goodbye, handle, 0, Vec::new())
-                                    .await;
+                                relay.send_reverse_frame(FrameType::Goodbye, handle, 0, Vec::new());
                             } else if !terminal {
                                 relay.end_call(key, CALL_ENDED).await;
                             }
@@ -5715,9 +5665,12 @@ async fn subc_reader_loop_until_closed<R>(
                             relay.end_call(key, CALL_ENDED).await;
                             fail_overflowed_request(&reply.reply, key);
                             if key.0 != 0 {
-                                relay
-                                    .send_reverse_frame(FrameType::Cancel, route, key.2, Vec::new())
-                                    .await;
+                                relay.send_reverse_frame(
+                                    FrameType::Cancel,
+                                    route,
+                                    key.2,
+                                    Vec::new(),
+                                );
                             }
                         }
                     }

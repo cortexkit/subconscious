@@ -17,7 +17,7 @@ use super::{
 };
 use crate::setup::{
     install_journal::{activation, system::SystemRecovery, JournalKind},
-    local_mcp,
+    local_mcp::{self, BeforeApproval},
     owner_control::protection::{Approval, Protection, WAITS},
     presentation,
 };
@@ -31,6 +31,13 @@ pub(super) struct Work {
     pub monitor: Option<bus_monitoring::BusTarget>,
     pub local_mcp: bool,
     pub proxy: Option<proxy_setting::NewProxy>,
+}
+
+/// The adapter for local MCP servers, downloaded before the question.
+struct StagedAdapter {
+    programs: local_mcp::Fetched,
+    /// Its entry is part of what gets approved.
+    new_entry: bool,
 }
 
 /// What a module needs after its approval.
@@ -503,7 +510,7 @@ impl SetupBackend {
         starts: &mut [Start],
         vault_ran: bool,
         bus: &mut Option<bus::Staged>,
-        mcp: &mut Option<local_mcp::Fetched>,
+        mcp: &mut Option<StagedAdapter>,
     ) -> Result<(), String> {
         // The service recognises a genuine release by the list kept here.
         self.publish_observed_index()?;
@@ -558,7 +565,7 @@ impl SetupBackend {
         if let Some(fetched) = mcp {
             self.active_part = Some(Component::Plexus);
             self.with_local_mcp(|backend, install| {
-                local_mcp::stage(install, fetched, &mut backend.inventory)
+                local_mcp::stage(install, &mut fetched.programs, &mut backend.inventory)
             })?;
         }
         self.active_part = None;
@@ -591,6 +598,7 @@ impl SetupBackend {
         self.unfinished = true;
         let line = format!("{reason} Nothing was changed.");
         presentation::important(&line);
+        presentation::emit(presentation::SetupEvent::Unfinished);
         Err(line)
     }
 
@@ -813,19 +821,35 @@ impl SetupBackend {
         )
     }
 
-    /// Only an entry that is still missing has to be part of the question. An
-    /// adapter that is there already is replaced in the ordinary way later.
-    fn fetch_local_mcp(&mut self, wanted: bool) -> Result<Option<local_mcp::Fetched>, String> {
-        if !wanted || !local_mcp::needs_entry(&self.paths.config_path, &self.paths.binary_home)? {
+    /// An adapter that is there whole is replaced in the ordinary way later. What
+    /// is missing has to be there before the question.
+    fn fetch_local_mcp(&mut self, wanted: bool) -> Result<Option<StagedAdapter>, String> {
+        if !wanted {
+            return Ok(None);
+        }
+        let before = local_mcp::before_approval(
+            &self.paths.config_path,
+            &self.paths.binary_home,
+            self.artifacts.target(),
+        )?;
+        if before == BeforeApproval::Nothing {
             return Ok(None);
         }
         self.with_local_mcp(|backend, install| {
-            local_mcp::fetch(install, &backend.inventory).map(Some)
+            Ok(Some(StagedAdapter {
+                programs: local_mcp::fetch(install, &backend.inventory)?,
+                new_entry: before == BeforeApproval::ProgramsAndEntry,
+            }))
         })
     }
 
-    fn start_local_mcp(&mut self, wanted: bool, staged: Option<local_mcp::Fetched>) {
-        let Some(fetched) = staged else {
+    fn start_local_mcp(&mut self, wanted: bool, staged: Option<StagedAdapter>) {
+        // The service knows an entry that was there before, and may be trying to
+        // start it already. The ordinary way stops it first.
+        let Some(fetched) = staged
+            .filter(|staged| staged.new_entry)
+            .map(|staged| staged.programs)
+        else {
             if wanted {
                 self.install_local_mcp();
             }

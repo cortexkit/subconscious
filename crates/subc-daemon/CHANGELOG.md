@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.75.6
+## 0.75.7
 
 - A module can ask for a restart after a person grants a permission that only a new process can use. These requests allow three restarts in ten minutes, separate from the limit for other reasons. One restart can serve both and counts toward both limits.
 - An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
@@ -32,6 +32,10 @@
 - Following a module's log shows the first lines after a restart also when the new log file begins like the old one and is already as long. On some file systems they were left out. When the log was rotated more than once between two looks, the files in between are shown, too, and an unfinished line is no longer joined with text of another file.
 - A page of a module's log neither repeats lines nor leaves some out when the log is rotated while the page is read. The service reads the page again, and when the log doesn't keep still, or somebody cut the log file short, an older page answers `log_cursor_stale`.
 - An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). When a change came about without such a message, `others` says so. The names are for display: what a person approves is as before. A name says who wrote these bytes, as far as the service was told, and isn't a proof: who undoes an agent's change by hand and makes the same one again gets the agent's name. Once a change is approved or put back, its names are forgotten. The service keeps the last 64 notes for each file and about 1 MB for all together in memory, and knows no name after a restart.
+
+## 0.75.6
+
+- On Windows, the service could end by itself at the second or a later "Verify it's you" (`subc-presence` 0.2.14).
 
 ## 0.75.5
 

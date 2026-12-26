@@ -257,6 +257,29 @@ fn a_failed_step_outside_the_plan_is_not_finished_either() {
     assert_eq!(renderer.closing_lines(true)[0], first);
 }
 
+/// The summary takes the place of the messages, so an unfinished run says there
+/// why it stopped.
+#[test]
+fn the_summary_of_an_unfinished_run_says_why() {
+    let why = "It wasn't confirmed that it's you. Nothing was changed.";
+    for unfinished in [true, false] {
+        let scratch = ScratchDir::new("setup-screen-why");
+        let mut renderer = renderer(&scratch, false);
+        started(&mut renderer, false);
+        renderer.handle(SetupEvent::Notice { line: why.into() });
+        if unfinished {
+            renderer.handle(SetupEvent::Unfinished);
+        }
+        renderer.handle(SetupEvent::Summary {
+            settings_path: PathBuf::from("/settings/subc.jsonc"),
+        });
+        let summary = view(&renderer).summary.unwrap();
+        assert_eq!(summary.iter().any(|(line, _)| line == why), unfinished);
+        let closing = renderer.closing_lines(true);
+        assert_eq!(closing.iter().filter(|line| *line == why).count(), 1);
+    }
+}
+
 /// The page has a frame and wraps its lines, so a command can't be copied from it.
 #[test]
 fn a_command_to_copy_stands_whole_in_the_terminal_and_not_on_the_page() {

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.46
+## 0.25.47
 
 - `ck config protect on` no longer turns Settings protection on where CortexKit can't ask whether it's you and no phone is paired, for example on a Linux server before `ck setup operator-prompt`. Nobody could have approved a change there, or turned protection off again. It now says what is missing. `ck config protect off` says the same if it was turned on like that before.
 - When CortexKit doesn't answer, `ck` says what helps: right after the computer started, to try again in a moment; if it isn't running, `ck stack start`. Before, it gave a command that is meant for the service itself.
@@ -40,6 +40,13 @@
 - `ck upgrade --undo` warns that a restored copy of the Credential Vault can bring back the old recovery key.
 - `ck setup synapse` gives Local AI Engine up to 30 seconds to finish starting before it says it couldn't find local models. If search already works by meaning, setup offers only the missing ranking model, and `ck stack status` says what still needs it.
 - `ck setup --uninstall` names the folder where downloaded models stay and shows its size if it can read it within two seconds.
+
+## 0.25.46
+
+- `ck setup` installs CortexKit again after `ck setup --uninstall` when Settings protection was on. It stopped with "failed to spawn module … ck-mcp-stdio-adapter" and installed nothing.
+- An update goes on when the new version of a part runs and says that something needs your attention, for example a login that has to be renewed. `ck upgrade` waits a minute, repeats that sentence and counts the part as updated. It gave up on such a part before, or put the old version back, at every try.
+- On Windows, the CortexKit service could end by itself at a second "Verify it's you" and come back a minute later.
+- When an approval is refused, Setup's last page says "Not finished" and why. It said "Done", and the reason came only after the page was closed.
 
 ## 0.25.45
 

@@ -10,6 +10,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 - Windows on x64 or arm64.
 - PowerShell. The installer works in both Windows PowerShell, which comes with Windows, and PowerShell 7. Your Fonsos' commands need PowerShell 7. If it's missing, setup offers to install it.
 - You don't need administrator rights. Everything installs into your own account.
+- **Smart App Control has to be off.** CortexKit's Windows programs don't carry a publisher's signature yet, and Smart App Control stops programs that it doesn't know, without asking you. Look in **Windows Security** under **App & browser control**. Many computers have it off, or in evaluation, which is fine. Before you turn it off, read what Windows says there: on some versions you can't turn it on again without resetting Windows.
 
 ## Install
 

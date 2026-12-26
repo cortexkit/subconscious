@@ -349,6 +349,10 @@ impl ScreenRenderer {
                 Ok(())
             }
             SetupEvent::Summary { settings_path } => {
+                if self.unfinished {
+                    // The summary covers the messages, and one of them says why.
+                    self.summary_notes.splice(0..0, self.messages.drain(..));
+                }
                 self.finish(if self.dry_run {
                     Finished::NothingChanged
                 } else {

@@ -11,6 +11,7 @@
 - Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
 - Stopping or restarting a module with thousands of open routes takes less computing time.
 - With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
+- On Linux, the list of modules says again for each of them whether it runs the program file on disk, which `ck upgrade` asks for after a restart. The service compared two modules at a time, and one of the two then often had no answer yet.
 
 ## 0.75.4
 

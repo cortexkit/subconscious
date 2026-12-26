@@ -69,6 +69,108 @@ fn spec(home: &ScratchDir, protocol: subc_control::ModuleProtocol) -> ModuleSpec
     }
 }
 
+/// Modules that all run `program`, under one supervisor, which must outlive them.
+#[cfg(unix)]
+fn modules_running(
+    home: &ScratchDir,
+    program: &std::path::Path,
+    count: usize,
+) -> (
+    Supervisor,
+    ControlHandler,
+    Vec<crate::supervise::SupervisedModule>,
+) {
+    let registry = Arc::new(Registry::default());
+    let handle = SupervisorHandle::new();
+    let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+        .with_handle(handle.clone())
+        .with_drain_timeout(Duration::ZERO);
+    let modules = (0..count)
+        .map(|number| {
+            let mut spec = spec(home, subc_control::ModuleProtocol::None);
+            spec.module_id = format!("worker-{number}");
+            spec.program = program.to_owned();
+            supervisor.supervise_configured(spec, true).unwrap()
+        })
+        .collect();
+    let handler = ControlHandler::new(registry).with_supervisor(handle);
+    (supervisor, handler, modules)
+}
+
+/// One `supervisor.list`, with time enough for a busy computer.
+#[cfg(unix)]
+async fn list_with_time(handler: &ControlHandler) -> serde_json::Value {
+    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 1, Vec::new()).unwrap();
+    let replies = crate::control::list_diagnostics::within(
+        Duration::from_secs(30),
+        Box::pin(handler.handle_supervisor_list_inner(frame)),
+    )
+    .await
+    .unwrap();
+    serde_json::from_slice(&replies[0].body).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_list_measures_the_image_of_every_module_with_the_same_program() {
+    let home = ScratchDir::new("list-same-program");
+    let program = home.path().join("sleep");
+    copy_program(std::path::Path::new("/bin/sleep"), &program);
+    let (_supervisor, handler, modules) = modules_running(&home, &program, 2);
+    let expected = std::fs::canonicalize(&program).unwrap();
+    // Before its exec, a child still has the file of this test.
+    let runs = |pid: u32| {
+        std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|running| running == expected)
+    };
+    timeout(Duration::from_secs(10), async {
+        for module in &modules {
+            while module
+                .status()
+                .unwrap()
+                .pid
+                .filter(|pid| runs(*pid))
+                .is_none()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    })
+    .await
+    .expect("both modules must run the program");
+
+    // Two reads at once meet most of the time, not every time.
+    for _ in 0..20 {
+        let list = list_with_time(&handler).await;
+        for module in list["modules"].as_array().unwrap() {
+            let image = &module["pending_reload"]["image"];
+            assert_eq!(image["status"], "match", "{list}");
+        }
+    }
+    for module in modules {
+        module.stop().await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_list_reads_the_resources_of_two_modules_at_a_time() {
+    let home = ScratchDir::new("list-two-readers");
+    let (_supervisor, handler, modules) =
+        modules_running(&home, std::path::Path::new("/bin/sleep"), 4);
+    let reads = Arc::new([const { std::sync::atomic::AtomicUsize::new(0) }; 2]);
+    let list = crate::subtree_resources::PROCESS_READS
+        .scope(reads.clone(), list_with_time(&handler))
+        .await;
+    assert_eq!(list["modules"].as_array().unwrap().len(), 4);
+    let [running, most] = &*reads;
+    let count =
+        |reads: &std::sync::atomic::AtomicUsize| reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!((count(running), count(most)), (0, 2));
+    for module in modules {
+        module.stop().await.unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn lifecycle_requested_restart_disable_refusal_and_noop_use_verified_requester() {

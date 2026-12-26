@@ -361,16 +361,18 @@ impl ControlHandler {
         .collect();
         // Image evidence uses the same optional deadline, but an exhausted
         // budget must not suppress the committed resource view.
-        let mut image_readings: BTreeMap<_, _> = list_diagnostics::two_at_once(
-            supervised.clone(),
-            |module: crate::supervise::SupervisedModule| async move {
-                let image = module.running_image_agreement().await;
-                (module.module_id().to_owned(), image)
-            },
-        )
-        .await
-        .into_iter()
-        .collect();
+        //
+        // One after another: on Linux these reads share a lock, and a list
+        // answers "not measured yet" at once where another read holds it. Two
+        // reads of one list would take that answer from each other, and
+        // `ck upgrade` asks only once after a restart.
+        let mut image_readings = BTreeMap::new();
+        for module in &supervised {
+            image_readings.insert(
+                module.module_id().to_owned(),
+                module.running_image_agreement().await,
+            );
+        }
         let readings = self.resource_tracker.list(supervised.clone());
         let mut modules = Vec::new();
         for module in supervised {

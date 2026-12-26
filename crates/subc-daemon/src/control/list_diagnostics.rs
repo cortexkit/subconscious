@@ -11,11 +11,14 @@ tokio::task_local! {
 /// All optional diagnostics in one list share a deadline, rather than spending
 /// another per-module timeout for every module in a large roster.
 pub(crate) async fn scope<T>(read: impl Future<Output = T>) -> T {
+    within(Duration::from_millis(100), read).await
+}
+
+/// [`scope`] with another budget. A test takes a long one, so that a busy
+/// computer doesn't decide what the list can read.
+pub(crate) async fn within<T>(budget: Duration, read: impl Future<Output = T>) -> T {
     DEADLINE
-        .scope(
-            tokio::time::Instant::now() + Duration::from_millis(100),
-            read,
-        )
+        .scope(tokio::time::Instant::now() + budget, read)
         .await
 }
 
@@ -24,8 +27,9 @@ pub(crate) fn deadline() -> Option<tokio::time::Instant> {
 }
 
 /// Read something of every module, two at a time, which is as many as the
-/// process and image readers let in. The results come in the order in which the
-/// reads end. Both run in the caller's task, so they see its deadline.
+/// readers of process resources let in. Not for reads that give up when another
+/// one runs, as those of the program images do. The results are in no particular
+/// order. Both run in the caller's task, so they see its deadline.
 pub(crate) async fn two_at_once<T, R, Read: Future<Output = R>>(
     modules: Vec<T>,
     read: impl Fn(T) -> Read,

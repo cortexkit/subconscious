@@ -6347,7 +6347,6 @@ fn reset_timestamp_display_labels_its_utc_timezone() {
 #[cfg(test)]
 mod tests {
     use ck_ui::quota::quota_spend_lines_for_entry;
-    use std::time::Instant;
     #[test]
     fn script_module_status_reports_runner_digest_size_and_review_without_guessing_version() {
         let module = serde_json::json!({"script":{"path":"/example/bundle.js","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":3,"needs_review":true}});
@@ -7700,78 +7699,6 @@ mod tests {
                 r1_line(59, "after rotation")
             ]
         );
-    }
-
-    /// Prints what opening and following a large module log costs. Run with
-    /// `cargo test -p subc-core --bin ck -- --ignored --nocapture
-    /// the_cost_of_following_a_large_log`.
-    #[test]
-    #[ignore]
-    fn the_cost_of_following_a_large_log() {
-        let root = ScratchDir::new("app-log-cost");
-        let dirs = log_dirs(&root);
-        let log = dirs.module_logs.join("broca.log");
-        let line = r1_line(1, &"x".repeat(120));
-        let block: String = std::iter::repeat_n(line.as_str(), 10_000).collect();
-        for _ in 0..50 {
-            append(&log, &block);
-        }
-        append(
-            &dirs.run_logs.as_ref().unwrap().join("broca.stderr.log"),
-            &std::iter::repeat_n("captured stderr line\n", 100_000).collect::<String>(),
-        );
-        let size = fs::metadata(&log).unwrap().len();
-
-        let started = Instant::now();
-        let sources = discover_log_sources(&dirs, "broca");
-        // What `ck module logs -n 20` did before it kept only the newest
-        // lines: collect every line of every source, then sort them all.
-        let mut all = Vec::new();
-        let (mut counts, mut order) = (LogFilterCounts::default(), 0);
-        for source in &sources {
-            let text = fs::read_to_string(&source.path).unwrap();
-            let options = app_log_options(20);
-            collect_log_text(
-                "broca",
-                source,
-                &text,
-                &options,
-                &mut counts,
-                &mut all,
-                &mut order,
-            );
-        }
-        sort_log_entries(&mut all);
-        let whole = started.elapsed();
-        let started = Instant::now();
-        let (newest, _) =
-            log_tail::newest_log_entries("broca", &sources, &app_log_options(20)).unwrap();
-        let newest_time = started.elapsed();
-        assert_eq!(newest.len(), 20);
-
-        let started = Instant::now();
-        let mut follower = LogFollower::start("broca", dirs.clone(), &sources).unwrap();
-        let tail = follower.tail(1000).unwrap();
-        let open = started.elapsed();
-
-        append(&log, &r1_line(2, "one new line"));
-        let started = Instant::now();
-        let new = follower.poll().unwrap();
-        let tick = started.elapsed();
-        let started = Instant::now();
-        let quiet = follower.poll().unwrap();
-        let idle = started.elapsed();
-        eprintln!(
-            "module log {:.1} MB, {} lines: whole collection and sort {whole:?}; newest 20 {newest_time:?}; open (tail of {}) {open:?}; tick with one new line {tick:?} ({} text); idle tick {idle:?} ({} texts)",
-            size as f64 / 1e6,
-            all.len(),
-            tail.len(),
-            new.len(),
-            quiet.len()
-        );
-        fn discover_log_sources(dirs: &LogDirs, module: &str) -> Vec<LogSource> {
-            discover_log_sources_in(dirs, module, false).unwrap()
-        }
     }
 
     #[test]

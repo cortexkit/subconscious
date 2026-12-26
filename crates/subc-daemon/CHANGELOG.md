@@ -2,6 +2,7 @@
 
 ## 0.76.1
 
+- With Settings protection on, every module's page in Settings said "The admitted program awaits configuration review." right after an installation, and again after each update, although nothing was changed and nobody had to do anything. A release of CortexKit no longer causes it. `config.modules` gives such a module its real state now, for example `adopted` or `pending_proposal`.
 - With Settings protection on, you get a card when a Fonso changes a project's own settings file. There's one card for each project, about half a minute after the last change. "Use the new settings" makes them count. "Keep the approved ones" leaves the file as it is, and its new values have no effect; you aren't asked about the same change again. A change from a commit, another branch or an editor still raises no card, and `ck config status` names it as before.
 
 ## 0.76.0

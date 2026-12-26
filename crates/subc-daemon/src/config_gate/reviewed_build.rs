@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{program::approved_base, GateError, GateSnapshot, Result};
+use super::{
+    placement::last_approved_generation, program::approved_base, GateError, GateSnapshot, Result,
+};
 use crate::config_store::{CommitKind, StoreBody};
 
 /// Key in a generation's `apply_plan`: module id to the program identity (see
@@ -36,11 +38,11 @@ pub(super) fn identity(snapshot: &GateSnapshot, module: &str) -> String {
 /// without the record vouches for no review: every module it approved counts
 /// as needing re-review rather than as reviewed by the programs it approved.
 pub(super) fn recorded(body: &StoreBody) -> Result<BTreeMap<String, String>> {
+    // The declarations of a release get a generation of their own, which holds no
+    // settings and no record.
     let Some(record) = body
         .generations
-        .values()
-        .rev()
-        .find(|entry| entry.kind != CommitKind::Development)
+        .get(&last_approved_generation(body))
         .and_then(|entry| entry.generation.changeset.apply_plan.get(REVIEWED_PROGRAMS))
     else {
         return Ok(BTreeMap::new());
@@ -91,5 +93,32 @@ pub(super) fn pending<'a>(
         };
         pending.insert(module.clone(), state);
     }
+    Ok(pending)
+}
+
+/// The modules of [`pending`] that a person is told about. A CortexKit release
+/// starts without an approval, so after an update nobody has to do anything:
+/// the module either works with the approved settings or says what is wrong
+/// with them. The next plan re-reviews them all the same.
+pub(super) fn shown<'a>(
+    body: &StoreBody,
+    modules: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeMap<String, Rereview>> {
+    let mut pending = pending(body, modules)?;
+    pending.retain(|module, _| {
+        !body
+            .generations
+            .values()
+            .rev()
+            .filter(|entry| entry.kind != CommitKind::DeclarationApproval)
+            .find(|entry| {
+                entry
+                    .generation
+                    .changeset
+                    .launch_manifests
+                    .contains_key(module)
+            })
+            .is_some_and(|entry| entry.is_release())
+    });
     Ok(pending)
 }

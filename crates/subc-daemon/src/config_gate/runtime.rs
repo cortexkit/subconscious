@@ -3687,7 +3687,7 @@ impl RuntimeOwner {
         if let Ok(body) = state.store.body() {
             if body.stamped {
                 for (module, rereview) in
-                    super::reviewed_build::pending(body, &declared).unwrap_or_default()
+                    super::reviewed_build::shown(body, &declared).unwrap_or_default()
                 {
                     status.warnings.push(match rereview {
                         super::reviewed_build::Rereview::WaitingForProgram => format!(

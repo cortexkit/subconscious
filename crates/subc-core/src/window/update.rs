@@ -31,10 +31,11 @@ pub struct UpdateMetadata {
     pub modules: Vec<String>,
     #[serde(default)]
     pub health: BTreeMap<String, Observation>,
-    /// The modules that didn't run or reported a failure before the update. A
-    /// record without this field doesn't say how any module was before.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) down_before: BTreeSet<String>,
+    /// The modules that didn't run or reported a failure before the update. `None`
+    /// means that nobody knows: an older `ck` made the update, or the service
+    /// didn't answer then. An empty set says that every module was well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_before: Option<BTreeSet<String>>,
     /// How long the service was seen running since the update.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) seen_running_ms: u64,
@@ -124,6 +125,10 @@ pub struct Observation {
     /// was well, was only degraded, or an older ck looked, which didn't say.
     #[serde(default, skip_serializing_if = "is_false")]
     pub failing: bool,
+    /// The update has changed the module's data, and the old version that is back
+    /// can't use it. That is worse than whatever the module had before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub data_changed: bool,
     /// How long the module was seen healthy since the update.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub healthy_ms: u64,
@@ -213,6 +218,7 @@ impl Observation {
             sampled_ms,
             first_unhealthy_ms: None,
             failing: false,
+            data_changed: false,
             healthy_ms: 0,
         }
     }
@@ -231,7 +237,7 @@ impl UpdateMetadata {
             unbacked_committed: false,
             modules: Vec::new(),
             health: BTreeMap::new(),
-            down_before: BTreeSet::new(),
+            down_before: None,
             seen_running_ms: 0,
             last_look: None,
             native_stores: BTreeMap::new(),
@@ -240,6 +246,16 @@ impl UpdateMetadata {
             changes: Vec::new(),
             undo_done: BTreeSet::new(),
         }
+    }
+
+    /// Whether `module` was better off before the update than it is while it
+    /// fails. `None` if nobody knows.
+    pub(crate) fn was_better(&self, module: &str) -> Option<bool> {
+        let lost_its_data = |sample: &Observation| sample.data_changed;
+        if self.health.get(module).is_some_and(lost_its_data) {
+            return Some(true);
+        }
+        self.down_before.as_ref().map(|down| !down.contains(module))
     }
 
     pub fn read(directory: &Path) -> Result<Option<Self>, String> {

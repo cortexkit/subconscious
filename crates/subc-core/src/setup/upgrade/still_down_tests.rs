@@ -291,7 +291,11 @@ fn the_updates_record_names_the_modules_that_did_not_run_before() {
         });
         let record = root.join("windows").join(recording.id());
         let record = UpdateMetadata::read(&record).unwrap().unwrap();
-        assert_eq!(record.down_before.contains("aft"), down, "{state:?}");
+        assert_eq!(
+            record.down_before.unwrap().contains("aft"),
+            down,
+            "{state:?}"
+        );
     }
 }
 

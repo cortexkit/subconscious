@@ -445,6 +445,8 @@ fn backed_rollback_can_close_the_installer_after_the_old_module_fails_to_start()
     let metadata = metadata.unwrap();
     assert!(metadata.health["worker"].first_unhealthy_ms.is_some());
     assert!(metadata.health["worker"].failing);
+    // An undo helps it, however it was before.
+    assert_eq!(metadata.was_better("worker"), Some(true));
     assert_eq!(store_version(&directory.join("saved/1/snapshot")), 1);
     assert!(UpdateMetadata::read(&directory).unwrap().is_some());
     drop(set);

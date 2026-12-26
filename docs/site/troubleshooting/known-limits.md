@@ -72,8 +72,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Updates
 
-**`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again in Alfonso or with `ck auth login`, or unlock the vault with `ck auth unlock`, then run `ck doctor` once more. Undo only if a problem is left.
-
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **Work that runs during an update on Windows.** An update or restart of the CortexKit service ends the tool calls that are running at that moment. The Fonso notices and can try again.
@@ -92,7 +90,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A proxy that changes.** Setup saves the proxy that it finds, and the saved one counts before your network settings. If your company changes its proxy, change it in CortexKit's settings, too, and restart CortexKit with `ck stack restart`. See [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
-**macOS asks whether "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. Their names in this question begin with `ck-`. The next version shows their readable names.
+**macOS asks whether "Connected Devices" or "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. The question shows their readable names. If you were asked with a name that begins with `ck-`, your answer still counts.
 
 ## Vault, keys and sign-ins
 

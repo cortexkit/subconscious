@@ -42,6 +42,7 @@ mod approval;
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
 mod health;
+pub(crate) use health::sentence_for_person;
 mod in_place;
 pub use in_place::replaces_service_in_place;
 mod journal;

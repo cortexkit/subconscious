@@ -177,13 +177,15 @@ impl SystemUpgradeBackend {
         // Without an answer nothing counts as degraded or down before, so every
         // module has to become healthy.
         let started = Instant::now();
-        let (list, not_ready) = loop {
-            let list = self.module_list().unwrap_or_default();
+        let (list, answered, not_ready) = loop {
+            let list = self.module_list();
+            let answered = list.is_some();
+            let list = list.unwrap_or_default();
             let not_ready = self.modules_not_ready();
             if started.elapsed() >= self.health_before.settle
                 || !self.one_is_starting(&list, &not_ready)
             {
-                break (list, not_ready);
+                break (list, answered, not_ready);
             }
             std::thread::sleep(LOOK_AGAIN);
         };
@@ -197,8 +199,9 @@ impl SystemUpgradeBackend {
             .collect();
         self.health_before.degraded = Some(modules(&list, |row| row["health"] == "degraded"));
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
-        let down = self.health_before.down.clone();
-        if !down.is_empty() {
+        // Also when every module was well: without the note, that isn't known.
+        if answered {
+            let down = self.health_before.down.clone();
             let noted = crate::window::upgrade_recording::record(|update| update.down_before(down));
             if let Err(error) = noted {
                 // Only `ck doctor` reads it, so the update goes on.
@@ -733,8 +736,14 @@ impl BusControl for BusAsBefore<'_> {
 /// computer could never get a newer version, because it's the installed `ck` that
 /// decides. A module that is degraded and has no such sentence fails the update.
 fn new_report(status: Option<&Value>) -> Option<String> {
-    let summary = status?["health"]["summary"].as_str()?.trim();
-    (!summary.is_empty()).then(|| summary.to_owned())
+    sentence_for_person(status?["health"]["summary"].as_str()).map(str::to_owned)
+}
+
+/// The sentence in the `summary` of a degraded module, if there is one. The
+/// clean-up after an update asks this, too, so that both agree on which module
+/// is well.
+pub(crate) fn sentence_for_person(summary: Option<&str>) -> Option<&str> {
+    summary.map(str::trim).filter(|summary| !summary.is_empty())
 }
 
 /// Why the module isn't ready, whatever its health says. `None` also where the

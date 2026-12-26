@@ -48,6 +48,7 @@ Findings you are likely to see:
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). The service tries it again later by itself, first after ten minutes. To start it at once, run `ck module start <id>`. |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
+| CortexKit couldn't tell whether its background service is running. | Follow the sentence. On a Linux server, this happens after `su` or `sudo -u`, or in a scheduled job, when that user isn't logged in. Log in as that user, or type `loginctl enable-linger` once as that user. |
 | An update left something unhealthy. | First look whether a login needs signing in again or the vault waits for its password: then the update is fine. Otherwise run `ck doctor --fix`. See [Updates](../how-it-works/updates.md). |
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |

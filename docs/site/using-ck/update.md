@@ -44,4 +44,4 @@ An update brings new versions of what you have. It doesn't add new parts. If you
 Back up before upgrading? It takes about <size>. [Y/n]
 ```
 
-Press Enter to take it. If there isn't enough free space, `ck` says so and asks whether to update without a backup or stop. If an update damages something, support can bring the state from before it back with this backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself. To answer in advance, add `--backup` or `--no-backup`.
+Press Enter to take it. If there isn't enough free space, `ck` says so and asks whether to update without a backup or stop. If an update damages something, support can bring the state from before it back with this backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself. While a part that worked before the update isn't well, it keeps them longer, for 30 days at most. To answer in advance, add `--backup` or `--no-backup`.

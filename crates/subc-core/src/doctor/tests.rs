@@ -1620,6 +1620,7 @@ fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_note
     sample.first_unhealthy_ms = Some(now - 1000);
     sample.failing = true;
     a.health.insert("provider".into(), sample);
+    a.down_before = Some(Default::default());
     let mut b = UpdateMetadata::new("Latest upgrade".into(), None);
     b.finished_ms = Some(now);
     let mut next_meta = UpdateMetadata::new("Middle upgrade".into(), None);
@@ -1690,7 +1691,7 @@ fn an_undo_is_advised_only_for_a_module_that_the_update_made_worse() {
     let host = Fixture::new("doctor-advised-undo");
     let window = host.add_window(0, 1, WindowPhase::Idle);
     let id = window.0.as_ref().unwrap().id.clone();
-    let advised = |health: &str, failing: Option<bool>, down_before: Option<&str>| {
+    let advised = |health: &str, failing: Option<bool>, down_before: Option<&[&str]>| {
         let mut record = json!({
             "title": "Updated Credential Vault at 10:24", "finished_ms": now_ms(),
             "health": {"claustrum": {
@@ -1700,8 +1701,8 @@ fn an_undo_is_advised_only_for_a_module_that_the_update_made_worse() {
         if let Some(failing) = failing {
             record["health"]["claustrum"]["failing"] = failing.into();
         }
-        if let Some(module) = down_before {
-            record["down_before"] = json!([module]);
+        if let Some(modules) = down_before {
+            record["down_before"] = json!(modules);
         }
         let meta: UpdateMetadata = serde_json::from_value(record).unwrap();
         let found = super::window_checks::classify(
@@ -1718,16 +1719,19 @@ fn an_undo_is_advised_only_for_a_module_that_the_update_made_worse() {
         named
     };
     // It doesn't run or reports a failure since the update.
-    assert!(advised("unhealthy", Some(true), None));
-    assert!(advised("unhealthy", Some(true), Some("broca")));
+    assert!(advised("unhealthy", Some(true), Some(&[])));
+    assert!(advised("unhealthy", Some(true), Some(&["broca"])));
     // Stopped after it had failed.
-    assert!(advised("unknown", Some(true), None));
+    assert!(advised("unknown", Some(true), Some(&[])));
     // It was so before.
-    assert!(!advised("unhealthy", Some(true), Some("claustrum")));
+    assert!(!advised("unhealthy", Some(true), Some(&["claustrum"])));
+    // An older ck made the update and didn't note how the modules were. An undo
+    // could cost what was saved since, and leave the module as it was before.
+    assert!(!advised("unhealthy", Some(true), None));
     // Degraded, or a record of an older ck, which doesn't tell the two apart.
-    assert!(!advised("unhealthy", None, None));
+    assert!(!advised("unhealthy", None, Some(&[])));
     // Well again.
-    assert!(!advised("healthy", None, None));
+    assert!(!advised("healthy", None, Some(&[])));
 }
 
 /// An update that a newer one followed can't be taken back by itself, so it

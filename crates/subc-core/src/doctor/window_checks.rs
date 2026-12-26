@@ -72,10 +72,10 @@ pub(super) fn classify(
             if state == State::Open && snapshot.unfinished().is_none() && meta.finished_ms.is_some()
             {
                 for (module, sample) in &meta.health {
-                    // An undo helps only where the update made a module worse. It
-                    // restores old programs, which parts installed since may not
-                    // work with.
-                    let worse = sample.failing && !meta.down_before.contains(module);
+                    // An undo helps only where the update made a module worse, and
+                    // that has to be known. It restores old programs, which parts
+                    // installed since may not work with, and costs what was saved.
+                    let worse = sample.failing && meta.was_better(module) == Some(true);
                     if let Some(sampled_ms) = sample.first_unhealthy_ms.filter(|_| worse) {
                         result.findings.push(Finding::new(
                             "window.unhealthy_update", Layer::Window, Severity::Warning,

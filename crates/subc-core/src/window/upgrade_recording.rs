@@ -883,7 +883,7 @@ impl Recording {
 
     /// Notes which modules didn't run before the update.
     pub(crate) fn down_before(&mut self, modules: BTreeSet<String>) -> Result<(), String> {
-        self.metadata.down_before = modules;
+        self.metadata.down_before = Some(modules);
         self.save()
     }
 
@@ -894,9 +894,8 @@ impl Recording {
         let mut sample = Observation::first(Health::Unhealthy, now);
         sample.first_unhealthy_ms = Some(now);
         sample.failing = true;
+        sample.data_changed = true;
         self.metadata.health.insert(module.into(), sample);
-        // The update has changed its data, which is worse than what it had before.
-        self.metadata.down_before.remove(module);
         self.save()
     }
 

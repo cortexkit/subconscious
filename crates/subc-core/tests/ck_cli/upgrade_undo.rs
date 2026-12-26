@@ -1316,6 +1316,8 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
             let mut metadata = UpdateMetadata::new("Added a companion".into(), None);
             metadata.finished_ms = Some(NOW);
             metadata.modules.push("mc".into());
+            // It worked before, so an undo can help.
+            metadata.down_before = Some(Default::default());
             metadata.health.insert(
                 "mc".into(),
                 Observation {
@@ -1323,6 +1325,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     sampled_ms: NOW,
                     first_unhealthy_ms: Some(NOW),
                     failing: true,
+                    data_changed: false,
                     healthy_ms: 0,
                 },
             );

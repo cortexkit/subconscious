@@ -30,7 +30,7 @@ use super::{
     assemble, every, modules, reassemble, Connection, DaemonService, HostFacts, LiveOptions,
     LiveProcess, State,
 };
-use crate::app::Request;
+use crate::app::{Request, FRAME};
 use crate::model::{
     ActionKind, ActionPhase, ActionResult, Fault, ModuleAction, ProcessEvent, ProcessEventKind,
     Snapshot,
@@ -102,7 +102,8 @@ impl Shared {
         result
     }
 
-    /// Changes what no panel shows, so no snapshot is sent.
+    /// Changes what no panel shows, so no snapshot is sent, or what the
+    /// caller shows later with an update from its source.
     fn note<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut st)
@@ -1147,14 +1148,25 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
         };
         shared.update_from(Source::Activity, |s| s.record_feed_open(now()));
         refill = false;
+        // The rows are written out for a snapshot at most once a frame, since
+        // nobody sees more of them. The updates that close the feed show what
+        // is left.
+        let mut unshown = false;
+        let mut show_at = tokio::time::Instant::now();
         let end = loop {
             tokio::select! {
                 next = feed.next() => match next {
-                    Ok(entry) => shared.update_from(Source::Activity, |s| {
-                        s.record_live_activity(entry, now())
-                    }),
+                    Ok(entry) => {
+                        shared.note(|s| s.record_live_activity(entry, now()));
+                        unshown = true;
+                    }
                     Err(end) => break end,
                 },
+                _ = tokio::time::sleep_until(show_at), if unshown => {
+                    shared.update_from(Source::Activity, |_| ());
+                    unshown = false;
+                    show_at = tokio::time::Instant::now() + FRAME;
+                }
                 _ = shared.activity_due.notified() => {
                     if let Err(e) = serve_activity_view(&shared, &*ledger).await {
                         shared.update_from(Source::Activity, |s| s.activity.fail(e));

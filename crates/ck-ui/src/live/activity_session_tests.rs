@@ -570,3 +570,30 @@ async fn a_refill_that_fails_between_two_pages_is_done_again() {
     let log = run.log();
     assert!(log.rows.iter().all(|r| r.row == ActivityRowKind::Entry));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_entries_writes_out_the_full_list_twice_at_most() {
+    let ledger = ScriptedLedger::new();
+    ledger.record(CAP as u64);
+    let run = Run::start(&ledger, Showing::tab(Tab::Activity));
+    settle().await;
+    while run.shared.read(|s| s.ledger.entries.len()) < CAP {
+        run.page_down().await;
+    }
+    run.send(Request::ActivityView {
+        anchor: None,
+        older: false,
+    });
+    settle().await;
+
+    let before = map::ROWS_BUILT.get();
+    ledger.record(100);
+    settle().await;
+    let built = map::ROWS_BUILT.get() - before;
+    assert!(built <= 2 * CAP, "{built} rows for 100 entries");
+
+    // The last snapshot has all of them, and the oldest rows made room.
+    let shown = run.shared.tx.borrow().activity_log.data.clone();
+    let seqs: Vec<u64> = shown.rows.iter().filter_map(|r| r.seq).collect();
+    assert_eq!(seqs, newest_first(101..=2_100));
+}

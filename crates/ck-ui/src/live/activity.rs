@@ -26,7 +26,7 @@ use subc_control::{
 };
 
 use super::{map, State};
-use crate::model::{ActivityKey, ActivityLog, ActivityRow, Fault, ProcessEvent};
+use crate::model::{ActivityKey, ActivityLog, Fault, ProcessEvent};
 use crate::time::Timestamp;
 
 /// How many entries one `activity.query` page asks for.
@@ -102,6 +102,29 @@ pub struct Refill {
     /// incarnation that wrote it and the one that answers now, another can
     /// have given loaded seqs out again, and only reading them again shows it.
     recheck: bool,
+}
+
+/// What a row of the list stands for, by its place in the ledger's entries or
+/// in the process exits. Enough to count and place rows without writing them
+/// out, which copies every entry's texts and details.
+#[derive(Clone, Copy)]
+enum Slot {
+    Entry {
+        entry: usize,
+        /// The start entry a restart is read with.
+        started: Option<usize>,
+    },
+    /// The label below this entry.
+    Gap(usize),
+    Exit(usize),
+}
+
+impl Slot {
+    /// Whether the row counts toward [`CAP`], as its
+    /// [`counts`](crate::model::ActivityRow::counts) says.
+    fn counts(&self) -> bool {
+        !matches!(self, Slot::Gap(_))
+    }
 }
 
 impl ActivityLedger {
@@ -254,44 +277,99 @@ impl ActivityLedger {
     /// entries not yet read. While the newest entries are dropped, exits
     /// newer than the newest loaded entry are held back the same way.
     pub fn rows(&self, exits: &[ProcessEvent], names: &HashMap<String, String>) -> ActivityLog {
-        let mut ledger_rows = Vec::new();
+        let row = |slot: Slot| match slot {
+            Slot::Entry { entry, started } => {
+                let started = started.map(|s| &self.entries[s]);
+                map::ledger_row(&self.entries[entry], started, names)
+            }
+            Slot::Gap(entry) => map::gap_row(self.entries[entry].seq, self.entry_at(entry)),
+            Slot::Exit(exit) => map::exit_row(&exits[exit]),
+        };
+        ActivityLog {
+            rows: self.slots(exits).into_iter().map(row).collect(),
+            history_exhausted: self.older == Older::Exhausted,
+            newer_unloaded: self.newest_dropped,
+        }
+    }
+
+    fn entry_at(&self, entry: usize) -> Timestamp {
+        Timestamp::from_unix_millis(self.entries[entry].at_ms as i64)
+    }
+
+    /// What each of [`rows`](Self::rows) stands for, in their order.
+    fn slots(&self, exits: &[ProcessEvent]) -> Vec<Slot> {
+        // The rows of one contiguous run of entries.
+        let run = |entries: std::ops::Range<usize>| {
+            let start = entries.start;
+            let (partner, taken) = map::restart_pairs(&self.entries[entries]);
+            (0..taken.len())
+                .filter(move |i| !taken[*i])
+                .map(move |i| Slot::Entry {
+                    entry: start + i,
+                    started: partner.get(&i).map(|j| start + j),
+                })
+        };
+        let mut ledger_slots = Vec::with_capacity(self.entries.len());
         let mut start = 0;
         for (i, e) in self.entries.iter().enumerate() {
             let ends_seq = self.entries.get(i + 1).is_some_and(|n| n.seq != e.seq);
             if self.gaps.contains(&e.seq) && ends_seq {
-                ledger_rows.extend(map::ledger_rows(&self.entries[start..=i], names));
-                ledger_rows.push(map::gap_row(
-                    e.seq,
-                    Timestamp::from_unix_millis(e.at_ms as i64),
-                ));
+                ledger_slots.extend(run(start..i + 1));
+                ledger_slots.push(Slot::Gap(i));
                 start = i + 1;
             }
         }
-        ledger_rows.extend(map::ledger_rows(&self.entries[start..], names));
+        ledger_slots.extend(run(start..self.entries.len()));
 
         let exhausted = self.older == Older::Exhausted;
-        let at = |e: &WireActivity| Timestamp::from_unix_millis(e.at_ms as i64);
-        let floor = self.entries.last().map(at);
-        let ceiling = self.entries.first().map(at).filter(|_| self.newest_dropped);
-        let placed = exits.iter().filter(|x| {
+        let last = self.entries.len().checked_sub(1);
+        let floor = last.map(|last| self.entry_at(last));
+        let ceiling = last
+            .filter(|_| self.newest_dropped)
+            .map(|_| self.entry_at(0));
+        let placed = exits.iter().enumerate().filter(|(_, x)| {
             let above_floor = exhausted || floor.is_some_and(|f| x.at >= f);
             above_floor && ceiling.is_none_or(|c| x.at <= c)
         });
         // Both lists run newest first: each exit goes above the first entry
         // row older than it.
         let mut placed = placed.peekable();
-        let mut rows: Vec<ActivityRow> = Vec::with_capacity(ledger_rows.len());
-        for row in ledger_rows {
-            while let Some(x) = placed.next_if(|x| x.at > row.at) {
-                rows.push(map::exit_row(x));
+        let mut slots = Vec::with_capacity(ledger_slots.len());
+        for slot in ledger_slots {
+            if let Slot::Entry { entry, .. } | Slot::Gap(entry) = slot {
+                let at = self.entry_at(entry);
+                while let Some((exit, _)) = placed.next_if(|(_, x)| x.at > at) {
+                    slots.push(Slot::Exit(exit));
+                }
             }
-            rows.push(row);
+            slots.push(slot);
         }
-        rows.extend(placed.map(map::exit_row));
-        ActivityLog {
-            rows,
-            history_exhausted: exhausted,
-            newer_unloaded: self.newest_dropped,
+        slots.extend(placed.map(|(exit, _)| Slot::Exit(exit)));
+        slots
+    }
+
+    /// Whether `key` names the row of `slot`, as its
+    /// [`is`](crate::model::ActivityRow::is) says.
+    fn slot_is(&self, slot: &Slot, exits: &[ProcessEvent], key: &ActivityKey) -> bool {
+        let named = |entry: usize, incarnation: &str, seq: u64| {
+            let e = &self.entries[entry];
+            e.seq == seq && e.daemon_incarnation == incarnation
+        };
+        match (slot, key) {
+            (Slot::Entry { entry, started }, ActivityKey::Entry { incarnation, seq }) => {
+                named(*entry, incarnation, *seq)
+                    || started.is_some_and(|started| named(started, incarnation, *seq))
+            }
+            (Slot::Entry { entry, .. }, ActivityKey::Group { incarnation, seq }) => {
+                named(*entry, incarnation, *seq)
+            }
+            (Slot::Gap(entry), ActivityKey::Gap { below_seq }) => {
+                self.entries[*entry].seq == *below_seq
+            }
+            (Slot::Exit(exit), ActivityKey::Exit { module, at }) => {
+                exits[*exit].module == *module && exits[*exit].at == *at
+            }
+            _ => false,
         }
     }
 
@@ -299,8 +377,11 @@ impl ActivityLedger {
     /// oldest go while the view is near the top, the newest while it is on
     /// older pages. Returns whether any of the newest went.
     fn trim(&mut self, exits: &[ProcessEvent]) -> bool {
-        let log = self.rows(exits, &HashMap::new());
-        let counted: Vec<&ActivityRow> = log.rows.iter().filter(|r| r.counts()).collect();
+        if self.entries.len() + exits.len() <= CAP {
+            return false;
+        }
+        let mut counted = self.slots(exits);
+        counted.retain(Slot::counts);
         let n = counted.len();
         if n <= CAP {
             return false;
@@ -308,16 +389,22 @@ impl ActivityLedger {
         let anchor = self
             .anchor
             .as_ref()
-            .and_then(|k| counted.iter().position(|r| r.is(k)))
+            .and_then(|k| counted.iter().position(|s| self.slot_is(s, exits, k)))
             .unwrap_or(0);
         let lo = anchor.saturating_sub(CAP / 2).min(n - CAP);
-        let dropped = counted[..lo].iter().chain(&counted[lo + CAP..]);
-        let gone: HashSet<&ActivityKey> = dropped
-            .flat_map(|r| std::iter::once(&r.key).chain(r.partner.as_ref()))
-            .collect();
+        let mut keep = vec![true; self.entries.len()];
+        for slot in counted[..lo].iter().chain(&counted[lo + CAP..]) {
+            if let Slot::Entry { entry, started } = *slot {
+                keep[entry] = false;
+                if let Some(started) = started {
+                    keep[started] = false;
+                }
+            }
+        }
+        let mut marks = keep.into_iter();
         let mut gone_seqs = HashSet::new();
         self.entries.retain(|e| {
-            let keep = !gone.contains(&map::entry_key(e));
+            let keep = marks.next().expect("one mark for each entry");
             if !keep {
                 gone_seqs.insert(e.seq);
             }
@@ -445,11 +532,12 @@ impl State {
         let Some(anchor) = &self.ledger.anchor else {
             return true;
         };
-        let log = self.activity_log(&HashMap::new());
-        log.rows
+        let exits = self.activity_exits();
+        self.ledger
+            .slots(&exits)
             .iter()
-            .find(|r| r.counts())
-            .is_some_and(|r| r.is(anchor))
+            .find(|slot| slot.counts())
+            .is_some_and(|slot| self.ledger.slot_is(slot, &exits, anchor))
     }
 }
 

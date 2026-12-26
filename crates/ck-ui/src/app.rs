@@ -1,5 +1,6 @@
 //! The app: state, keys and mouse, rendering, and the terminal run loop.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -314,21 +315,21 @@ impl App {
 
     /// The log view's data for the selected module, or an empty panel while
     /// its first reading is on the way.
-    fn log_panel(&self, snap: &Snapshot) -> Panel<LogView> {
+    fn log_panel<'a>(&self, snap: &'a Snapshot) -> Cow<'a, Panel<LogView>> {
         let id = self
             .selected(snap)
             .map(|m| m.id.clone())
             .unwrap_or_default();
         match &snap.log_view {
-            Some(p) if p.data.module == id => p.clone(),
-            _ => Panel::waiting(
+            Some(p) if p.data.module == id => Cow::Borrowed(p),
+            _ => Cow::Owned(Panel::waiting(
                 LogView {
                     module: id,
                     lines: Vec::new(),
                     source: String::new(),
                 },
                 None,
-            ),
+            )),
         }
     }
 
@@ -1860,7 +1861,7 @@ fn forward_requests(
 }
 
 /// The shortest time between two frames: at most 60 a second.
-const FRAME: Duration = Duration::from_micros(16_667);
+pub(crate) const FRAME: Duration = Duration::from_micros(16_667);
 
 /// How long to wait before asking for input again, `quiet` after the last input:
 /// a sixtieth of a second while the person types, then ten times a second.
@@ -1950,9 +1951,11 @@ async fn answer_in_terminal<W: Write, R: RawMode>(
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut source_open = true;
     loop {
-        let snap = rx.borrow_and_update().clone();
-        app.on_snapshot(&snap, (options.clock)());
-        forward_requests(app, &snap, options.requests.as_ref(), told);
+        {
+            let snap = rx.borrow_and_update();
+            app.on_snapshot(&snap, (options.clock)());
+            forward_requests(app, &snap, options.requests.as_ref(), told);
+        }
         if !app.waits_for_the_person() {
             break;
         }
@@ -1997,8 +2000,11 @@ async fn event_loop<W: Write, R: RawMode>(
     let mut source_open = true;
     let mut last_draw = tokio::time::Instant::now() - FRAME;
     let mut told = Told::default();
+    // The handlers below borrow the snapshot rather than copy it: it holds
+    // every list and log on screen. None may wait for anything while it does,
+    // because the live layer can't send the next one meanwhile.
     {
-        let snap = rx.borrow().clone();
+        let snap = rx.borrow();
         app.on_snapshot(&snap, (options.clock)());
         forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
     }
@@ -2026,9 +2032,8 @@ async fn event_loop<W: Write, R: RawMode>(
             event = next_terminal_event(&mut input) => {
                 let event = event?;
                 let size = terminal.size()?;
-                let snap = rx.borrow().clone();
                 let waited = app.waits_for_the_person();
-                if app.handle_event(&event, &snap, (size.width, size.height)) {
+                if app.handle_event(&event, &rx.borrow(), (size.width, size.height)) {
                     dirty = true;
                 }
                 if !waited
@@ -2038,13 +2043,13 @@ async fn event_loop<W: Write, R: RawMode>(
                     dirty = true;
                     continue;
                 }
-                forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
+                forward_requests(&mut app, &rx.borrow(), options.requests.as_ref(), &mut told);
             },
             _ = ticker.tick() => {
                 app.tick += 1;
                 dirty = true;
                 // The pairing exchange's timeouts run on this clock.
-                let snap = rx.borrow().clone();
+                let snap = rx.borrow();
                 app.on_snapshot(&snap, (options.clock)());
                 forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
             }
@@ -2054,7 +2059,7 @@ async fn event_loop<W: Write, R: RawMode>(
                     source_open = false;
                 } else {
                     dirty = true;
-                    let snap = rx.borrow().clone();
+                    let snap = rx.borrow();
                     app.follow_roster(&snap);
                     app.on_snapshot(&snap, (options.clock)());
                     forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
@@ -2077,6 +2082,29 @@ mod tests {
         assert_eq!(input_pause(Duration::from_millis(999)), FRAME);
         assert_eq!(input_pause(Duration::from_secs(1)), slow);
         assert_eq!(input_pause(Duration::from_secs(3600)), slow);
+    }
+
+    #[test]
+    fn the_log_on_screen_is_drawn_without_a_copy() {
+        let mut app = App::new(Theme::test());
+        app.tab = Tab::Modules;
+        let mut snap = Snapshot::fixture();
+        let log = |module: &str| {
+            let view = LogView {
+                module: module.into(),
+                lines: Vec::new(),
+                source: String::new(),
+            };
+            Some(Panel::new(Snapshot::fixture_now(), view))
+        };
+        snap.log_view = log(&snap.modules.data[0].id);
+        assert!(matches!(app.log_panel(&snap), Cow::Borrowed(_)));
+
+        // Another module's log isn't shown for this one.
+        snap.log_view = log("another");
+        let waiting = app.log_panel(&snap);
+        assert!(!waiting.loaded);
+        assert_eq!(waiting.data.module, snap.modules.data[0].id);
     }
 
     #[test]

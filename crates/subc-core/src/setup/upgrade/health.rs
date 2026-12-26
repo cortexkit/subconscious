@@ -30,6 +30,9 @@ const VAULT: &str = match Component::Claustrum.module_id() {
     None => unreachable!(),
 };
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// How long a module that was well before the update has to get over what it
+/// reports. Many wait for others during their first seconds.
+const NEW_REPORT_STAYS: Duration = Duration::from_secs(60);
 /// The restarts themselves have used some of the time by the first look.
 const LAST_BUS_LOOK: Duration = RESTART_COMPLETION_TIMEOUT.saturating_sub(Duration::from_secs(20));
 
@@ -48,6 +51,9 @@ pub(super) struct HealthBefore {
     degraded: Option<BTreeSet<String>>,
     down: BTreeSet<String>,
     still_down: BTreeMap<String, StillDown>,
+    /// The modules that were well before and whose new program runs and reports
+    /// something, see [`new_report`].
+    reports: BTreeSet<String>,
     pub(super) settle: Duration,
 }
 
@@ -57,6 +63,7 @@ impl Default for HealthBefore {
             degraded: None,
             down: BTreeSet::new(),
             still_down: BTreeMap::new(),
+            reports: BTreeSet::new(),
             settle: SETTLED,
         }
     }
@@ -98,10 +105,12 @@ impl HealthBefore {
 /// How a module does after its restart.
 #[derive(Default)]
 pub(super) struct Settling {
-    /// Since when it has been degraded, as before the update.
+    /// Since when the new program has been degraded.
     degraded: Option<Instant>,
     comeback: Option<Comeback>,
     words: Option<&'static str>,
+    /// What a module that was well before the update reports after it.
+    pub(super) report: Option<String>,
 }
 
 impl Settling {
@@ -213,7 +222,13 @@ impl SystemUpgradeBackend {
         let status = self.module_status(target)?;
         Ok(match module_health(status.as_ref()) {
             ModuleHealth::Healthy => true,
-            ModuleHealth::Degraded => self.degraded_before(target) || self.down_before(target),
+            ModuleHealth::Degraded => {
+                self.degraded_before(target)
+                    || self.down_before(target)
+                    || target
+                        .module_id()
+                        .is_some_and(|id| self.health_before.reports.contains(id))
+            }
             ModuleHealth::Unready => false,
         })
     }
@@ -242,13 +257,23 @@ impl SystemUpgradeBackend {
             }
             // Until it has ended, the old program answers with the same state.
             ModuleHealth::Degraded
-                if self.degraded_before(target)
-                    && self
-                        .module_provenance(target)
-                        .is_ok_and(|(_, matches_destination)| matches_destination) =>
+                if self
+                    .module_provenance(target)
+                    .is_ok_and(|(_, matches_destination)| matches_destination) =>
             {
-                let since = settling.degraded.get_or_insert_with(Instant::now);
-                return Ok(since.elapsed() >= settle);
+                let since = settling.degraded.get_or_insert_with(Instant::now).elapsed();
+                if self.degraded_before(target) {
+                    return Ok(since >= settle);
+                }
+                let report = new_report(status.as_ref());
+                if since >= NEW_REPORT_STAYS.min(budget * 2 / 3) && report.is_some() {
+                    self.health_before
+                        .reports
+                        .extend(target.module_id().map(str::to_owned));
+                    settling.words = Some("is live and reports something");
+                    settling.report = report;
+                    return Ok(true);
+                }
             }
             _ => settling.degraded = None,
         }
@@ -458,6 +483,18 @@ impl BusControl for BusAsBefore<'_> {
     fn sleep(&mut self, duration: Duration) {
         self.control.sleep(duration);
     }
+}
+
+/// What a degraded module tells the person, in its own sentence.
+///
+/// A new version can know a reason for "degraded" that the old one didn't, such
+/// as a login that can't be renewed and was the same before the update. The
+/// module works and says what the person can do. If that failed the update, this
+/// computer could never get a newer version, because it's the installed `ck` that
+/// decides. A module that is degraded and has no such sentence fails the update.
+fn new_report(status: Option<&Value>) -> Option<String> {
+    let summary = status?["health"]["summary"].as_str()?.trim();
+    (!summary.is_empty()).then(|| summary.to_owned())
 }
 
 fn module_health(status: Option<&Value>) -> ModuleHealth {

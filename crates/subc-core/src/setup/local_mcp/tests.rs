@@ -444,6 +444,32 @@ fn local_mcp_missing_or_changed_programs_are_found_and_put_back() {
     assert_eq!(host.status(&index), Status::Current);
 }
 
+/// An uninstall keeps the settings and removes the programs. With Settings
+/// protection on, the next setup couldn't get anything approved then.
+#[test]
+fn local_mcp_programs_that_are_gone_come_before_the_approval() {
+    let mut host = Host::new("local-mcp-before-approval");
+    let before = |host: &Host| before_approval(&host.config, &host.bin, TARGET).unwrap();
+    assert_eq!(before(&host), BeforeApproval::ProgramsAndEntry);
+    host.apply(&release(&host.root, "1.0.0")).unwrap();
+    assert_eq!(before(&host), BeforeApproval::Nothing);
+    for binary in [LAUNCHER, ADAPTER] {
+        let program = host.bin.join(binary);
+        let bytes = fs::read(&program).unwrap();
+        fs::remove_file(&program).unwrap();
+        assert_eq!(before(&host), BeforeApproval::Programs, "{binary}");
+        fs::write(&program, bytes).unwrap();
+    }
+    // The person's own program is the person's to put back.
+    fs::write(
+        &host.config,
+        r#"{"modules": {"mcp-stdio-adapter": {"program": "/own/adapter"}}}"#,
+    )
+    .unwrap();
+    fs::remove_file(host.bin.join(ADAPTER)).unwrap();
+    assert_eq!(before(&host), BeforeApproval::Nothing);
+}
+
 #[test]
 fn local_mcp_programs_match_what_each_target_ships() {
     for target in AlphaTarget::ALL {

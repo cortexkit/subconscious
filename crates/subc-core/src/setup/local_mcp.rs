@@ -417,14 +417,39 @@ pub(super) fn fetch(install: &Install<'_>, inventory: &Inventory) -> Result<Fetc
     Ok(Fetched { source, build })
 }
 
-/// Whether the settings lack the adapter, so that its entry has to be approved
-/// before it can run.
-pub(super) fn needs_entry(config_path: &Path, binary_home: &Path) -> Result<bool, String> {
-    entry(config_path, &adapter_path(binary_home)).map(|entry| matches!(entry, Entry::Missing))
+/// What of the adapter has to be in place before the settings are approved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BeforeApproval {
+    Nothing,
+    /// The entry is missing, and the approval is about it, too.
+    ProgramsAndEntry,
+    /// The entry is there and a program isn't, for example when CortexKit was
+    /// uninstalled, which keeps the settings. The service approves nothing
+    /// while a program that its settings name is missing.
+    Programs,
 }
 
-/// Place both programs and write the entry, in the transaction that the caller
-/// has open. Nothing starts: that is [`start_staged`], after the approval.
+pub(super) fn before_approval(
+    config_path: &Path,
+    binary_home: &Path,
+    target: AlphaTarget,
+) -> Result<BeforeApproval, String> {
+    Ok(match entry(config_path, &adapter_path(binary_home))? {
+        Entry::Missing => BeforeApproval::ProgramsAndEntry,
+        Entry::Ours
+            if paths(binary_home, target)
+                .iter()
+                .any(|path| !path.is_file()) =>
+        {
+            BeforeApproval::Programs
+        }
+        Entry::Ours | Entry::Other => BeforeApproval::Nothing,
+    })
+}
+
+/// Place both programs and write the entry if it's missing, in the transaction
+/// that the caller has open. Nothing starts before the approval: a new entry is
+/// for [`start_staged`], and one that was there for [`apply`].
 pub(super) fn stage(
     install: &Install<'_>,
     fetched: &mut Fetched,

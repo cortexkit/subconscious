@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.6
+
+- On Windows, the service could end by itself at the second or a later "Verify it's you" (`subc-presence` 0.2.14).
+
 ## 0.75.5
 
 - On a Mac, the service can check the programs that need permissions. It asked macOS' `codesign` in a form that `codesign` takes for a file name, so every check failed, for every program, and Alfonso said "Can't be checked".

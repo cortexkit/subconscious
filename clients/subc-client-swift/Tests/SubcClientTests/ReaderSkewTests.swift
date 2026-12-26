@@ -255,6 +255,44 @@ final class ReaderSkewTests: XCTestCase {
         XCTAssertEqual(transport.writes.count, 1, "reader does not retry opens automatically")
     }
 
+    func testReaderSkewRetryAdviceFollowsTheWholeRefusal() throws {
+        func decoded(_ body: Data) throws -> SubcError {
+            let transport = ReaderTransport()
+            transport.onWrite = { frame, transport in
+                transport.bytes.append(try encodeFrame(ty: .error, flags: 0, channel: 0, epoch: 0,
+                                                       corr: frame.header.corr, body: body))
+            }
+            var refusal: SubcError?
+            XCTAssertThrowsError(try open(SubcClient(transport: transport))) { refusal = $0 as? SubcError }
+            return try XCTUnwrap(refusal)
+        }
+        let golden = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../../crates/subc-protocol/tests/golden/error_body_role_not_provided.json")
+            .standardizedFileURL
+        let missingRole = try decoded(Data(contentsOf: golden))
+        XCTAssertEqual(missingRole.code, "target_unavailable")
+        XCTAssertEqual(missingRole.expectedBack, false)
+        XCTAssertFalse(missingRole.routeOpenMayRetry)
+
+        for (code, detail, expectedBack, mayRetry) in [
+            ("target_unavailable", nil, nil, true),
+            ("target_unavailable", ["reason": "capacity"], nil, true),
+            ("target_unavailable", ["expected_back": true], true, true),
+            // Only the boolean false is a verdict.
+            ("target_unavailable", ["expected_back": 0], nil, true),
+            ("target_unavailable", ["expected_back": "false"], nil, true),
+            ("target_unavailable", "expected_back", nil, true),
+            // The verdict never makes another code retryable.
+            ("future_code", ["expected_back": true], true, false),
+        ] as [(String, Any?, Bool?, Bool)] {
+            var body: [String: Any] = ["code": code, "message": "refused"]
+            body["detail"] = detail
+            let refusal = try decoded(JSONSerialization.data(withJSONObject: body))
+            XCTAssertEqual(refusal.expectedBack, expectedBack, "\(body)")
+            XCTAssertEqual(refusal.routeOpenMayRetry, mayRetry, "\(body)")
+        }
+    }
+
     private func negotiatedTransport(describe: @escaping (Frame, ReaderTransport) throws -> Void) -> ReaderTransport {
         let transport = ReaderTransport()
         var channel: UInt16 = 0

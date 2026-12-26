@@ -106,7 +106,10 @@ public struct SubcError: Error {
     public let message: String
     public let code: String?
     public let closeReason: RouteCloseReason?
-    public var routeOpenMayRetry: Bool { isRouteOpenRetryable(code) }
+    /// The daemon's verdict on whether a refused target will come back; nil when
+    /// the refusal doesn't say.
+    public fileprivate(set) var expectedBack: Bool?
+    public var routeOpenMayRetry: Bool { isRouteOpenRetryable(code) && expectedBack != false }
     public init(message: String) { self.init(message: message, code: nil) }
     public init(message: String, code: String?, closeReason: RouteCloseReason? = nil) {
         self.message = message
@@ -1037,7 +1040,9 @@ public final class SubcClient {
     private func remoteError(prefix: String, body: Data) -> SubcError {
         let message = String(data: body, encoding: .utf8) ?? "<binary>"
         let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-        return SubcError(message: "\(prefix): \(message)", code: object?["code"] as? String)
+        var error = SubcError(message: "\(prefix): \(message)", code: object?["code"] as? String)
+        error.expectedBack = wireBoolean((object?["detail"] as? [String: Any])?["expected_back"])
+        return error
     }
 }
 

@@ -68,6 +68,7 @@ function clientHarness(channel = 7, epoch = 1): {
     opts: {
       targetKind: "management_surface",
       reconnectBackoff: { baseMs: 1, capMs: 1, maxAttempts: 1 },
+      now: Date.now,
       sleep: async () => undefined,
       timeoutArbitrationGraceMs: 0,
     },
@@ -446,9 +447,8 @@ describe("provider bind publication and unknown-slot precedence", () => {
   });
 
   test("a throwing onBound is reported and the bound route stays installed", async () => {
-    // onBound is consumer code awaited inside the read loop. If its throw
-    // escaped, the read loop would read it as an unexpected drop and tear down
-    // every route on the connection, not just this one.
+    // onBound is consumer code. If its throw escaped, it would count as a broken
+    // connection and tear down every route on it, not just this one.
     const { internals, socket } = providerHarness();
     internals.opts.onBind = () => true;
     internals.opts.onBound = () => {

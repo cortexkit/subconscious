@@ -28,8 +28,17 @@ private final class BusyTransport: Transport {
             refusals -= 1
             try respond(frame, type: .error, flags: origin, json: ["code": "route_busy", "message": "full", "detail": ["reason": "no_credit"]])
         } else if !loseAfterRefusal {
-            let subscription = body?["method"] as? String == "session.subscribe"
-            try respond(frame, type: subscription ? .streamEnd : .response, json: [:])
+            switch body?["method"] as? String {
+            case "session.send":
+                try respond(frame, type: .response, json: ["result": ["state": "active", "run_id": "run"]])
+            case "session.subscribe":
+                try respond(frame, type: .streamData, json: [
+                    "kind": "control", "cursor": ["wal_seq": 1, "sub_index": 0],
+                    "unit": ["type": "run_finished", "run_id": "run", "reason": "completed"],
+                ])
+            default:
+                try respond(frame, type: .response, json: [:])
+            }
         }
     }
 

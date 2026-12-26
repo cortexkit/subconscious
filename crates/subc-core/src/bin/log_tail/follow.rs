@@ -16,6 +16,7 @@ use std::{
 };
 
 use subc_core::cli_output::stdout_result;
+use subc_daemon::log_reader::{app_log_options, NewestEntries};
 use tokio::time;
 
 use super::super::{
@@ -67,7 +68,6 @@ pub(super) use subc_daemon::log_reader::LogCursor;
 
 pub(crate) struct LogFollower {
     inner: subc_daemon::log_reader::LogFollower,
-    pub(crate) module_id: String,
     #[cfg(test)]
     pub(crate) whole_reads: usize,
     #[cfg(test)]
@@ -100,7 +100,6 @@ impl LogFollower {
 
     fn wrap(inner: subc_daemon::log_reader::LogFollower) -> Self {
         Self {
-            module_id: inner.module_id.clone(),
             inner,
             #[cfg(test)]
             whole_reads: 0,
@@ -120,6 +119,20 @@ impl LogFollower {
             }
         })?;
         Ok(lines)
+    }
+
+    /// The newest `max` of the lines appended since the last poll, across all
+    /// files and in print order.
+    pub(crate) fn poll_newest(&mut self, max: usize) -> Result<Vec<LogEntry>, CkError> {
+        let newest = NewestEntries::new(max);
+        #[cfg(not(test))]
+        let mut newest = newest;
+        #[cfg(test)]
+        let mut newest = super::CountedEntries(newest);
+        self.inner.poll_lines(&app_log_options(max), &mut newest)?;
+        #[cfg(test)]
+        let newest = newest.0;
+        Ok(newest.into_sorted())
     }
 
     pub(crate) fn tail(&self, max: usize) -> Result<Vec<LogEntry>, CkError> {

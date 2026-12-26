@@ -1596,7 +1596,7 @@ fn windows_permissions_find_broad_grants_without_repairing() {
 }
 
 #[test]
-fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes() {
+fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_notes() {
     use crate::window::{
         journal,
         sweep::DAY_MS,
@@ -1616,15 +1616,11 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
     let closed = (Ok(record.snapshot().clone()), None);
     let mut a = UpdateMetadata::new("An older upgrade".into(), None);
     a.finished_ms = Some(now - DAY_MS);
-    a.health.insert(
-        "provider".into(),
-        Observation {
-            status: Health::Healthy,
-            sampled_ms: now,
-            first_unhealthy_ms: Some(now - 1000),
-            healthy_ms: 0,
-        },
-    );
+    let mut sample = Observation::first(Health::Unhealthy, now);
+    sample.first_unhealthy_ms = Some(now - 1000);
+    sample.failing = true;
+    a.health.insert("provider".into(), sample);
+    a.down_before = Some(Default::default());
     let mut b = UpdateMetadata::new("Latest upgrade".into(), None);
     b.finished_ms = Some(now);
     let mut next_meta = UpdateMetadata::new("Middle upgrade".into(), None);
@@ -1684,6 +1680,58 @@ fn sweep_findings_report_latched_health_for_older_updates_and_expire_space_notes
     let offer = found.offer.expect("the newest open update can be undone");
     assert_eq!(offer.window_id, only_open_id);
     assert_eq!(offer.command, "ck upgrade --undo");
+}
+
+/// An undo restores old programs, which parts installed since may not work with. So
+/// doctor advises it only where the update made a module worse.
+#[test]
+fn an_undo_is_advised_only_for_a_module_that_the_update_made_worse() {
+    use crate::window::update::UpdateMetadata;
+
+    let host = Fixture::new("doctor-advised-undo");
+    let window = host.add_window(0, 1, WindowPhase::Idle);
+    let id = window.0.as_ref().unwrap().id.clone();
+    let advised = |health: &str, failing: Option<bool>, down_before: Option<&[&str]>| {
+        let mut record = json!({
+            "title": "Updated Credential Vault at 10:24", "finished_ms": now_ms(),
+            "health": {"claustrum": {
+                "status": health, "sampled_ms": now_ms(), "first_unhealthy_ms": 1,
+            }},
+        });
+        if let Some(failing) = failing {
+            record["health"]["claustrum"]["failing"] = failing.into();
+        }
+        if let Some(modules) = down_before {
+            record["down_before"] = json!(modules);
+        }
+        let meta: UpdateMetadata = serde_json::from_value(record).unwrap();
+        let found = super::window_checks::classify(
+            WindowScan {
+                rows: vec![window.clone()],
+                metadata: BTreeMap::from([(id.clone(), meta)]),
+                ..WindowScan::default()
+            },
+            Check::Finished(Ok(SweepReport::default())),
+            now_ms(),
+        );
+        let named = found.findings.len() == 1;
+        assert_eq!(named, found.offer.is_some(), "{:?}", found.findings);
+        named
+    };
+    // It doesn't run or reports a failure since the update.
+    assert!(advised("unhealthy", Some(true), Some(&[])));
+    assert!(advised("unhealthy", Some(true), Some(&["broca"])));
+    // Stopped after it had failed.
+    assert!(advised("unknown", Some(true), Some(&[])));
+    // It was so before.
+    assert!(!advised("unhealthy", Some(true), Some(&["claustrum"])));
+    // An older ck made the update and didn't note how the modules were. An undo
+    // could cost what was saved since, and leave the module as it was before.
+    assert!(!advised("unhealthy", Some(true), None));
+    // Degraded, or a record of an older ck, which doesn't tell the two apart.
+    assert!(!advised("unhealthy", None, Some(&[])));
+    // Well again.
+    assert!(!advised("healthy", None, Some(&[])));
 }
 
 /// An update that a newer one followed can't be taken back by itself, so it
@@ -3372,6 +3420,30 @@ fn doctor_reports_a_locked_vault_only_from_its_own_metric() {
         daemon.modules[1].enabled = enabled;
         host.set_daemon(daemon);
         assert!(!ids(&execute(host)).contains(&"vault.locked"));
+    }
+}
+
+#[test]
+fn doctor_locked_vault_keeps_the_reason_and_does_not_suggest_a_password() {
+    for (reason, summary) in [
+        ("key_missing", Some("The vault's key is missing.")),
+        (
+            "key_store_unavailable",
+            Some("The key store could not be opened."),
+        ),
+        ("other_lock", None),
+    ] {
+        let mut host = Fixture::new("doctor-vault-closed");
+        let mut daemon = daemon_with_vault(json!(reason));
+        let mut report = serde_json::to_value(&daemon.health_data[1]).unwrap();
+        report["summary"] = json!(summary);
+        daemon.health_data[1] = serde_json::from_value(report).unwrap();
+        host.set_daemon(daemon);
+        let result = execute(host);
+        let row = finding(&result, "vault.locked");
+        let fallback = format!("The Credential Vault is closed on this computer ({reason}).");
+        assert_eq!(row.summary, summary.unwrap_or(&fallback));
+        assert_eq!(row.evidence, json!({"locked": reason}));
     }
 }
 

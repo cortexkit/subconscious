@@ -132,3 +132,30 @@ async fn binary_reply_mark_does_not_change_errors_or_stream_flags() {
     assert!(end.body.is_empty());
     stop(served).await;
 }
+
+/// Answers how much of the request its context keeps besides the handler's own body.
+struct KeptBytes;
+
+#[async_trait]
+impl ModuleHandler for KeptBytes {
+    async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        let kept = ctx.request_body.len();
+        HandlerOutcome::Response(format!("{kept} of {}", body.len()).into_bytes())
+    }
+}
+
+#[tokio::test]
+async fn only_a_binary_request_is_copied_for_its_payload() {
+    let mut served = serve_against_stand_in_with_ops(|_| KeptBytes, &[]).await;
+    served
+        .handle
+        .install_route(served.handle.route_handle(7, 1))
+        .unwrap();
+    for (corr, binary, kept) in [(1, false, "0 of 1024"), (2, true, "1024 of 1024")] {
+        let flags = Flags::new(binary, Priority::Interactive, false);
+        let frame = Frame::build(FrameType::Request, flags, 7, 1, corr, vec![7; 1024]).unwrap();
+        write_frame(&mut served.daemon, &frame).await.unwrap();
+        assert_eq!(reply(&mut served).await.body, kept.as_bytes());
+    }
+    stop(served).await;
+}

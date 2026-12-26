@@ -416,6 +416,130 @@ mod live {
         module.stop().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_reads_live_logs_cursor_reveals_nothing_and_never_guesses() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let Some(root) =
+            child_root("supervisor_reads_live_logs_cursor_reveals_nothing_and_never_guesses")
+        else {
+            return;
+        };
+        let rig = Rig::start(&root).await;
+        let module = rig.launch(MODULE, "sleep 60 & wait", true);
+        let path = write_logs(&module);
+        fs::write(
+            &path,
+            "marigold is a private word\n\
+             2026-11-02T00:00:01Z WARN reed-reader timeout one\n\
+             2026-11-02T00:00:02Z WARN reed-reader timeout two\n",
+        )
+        .unwrap();
+        let mut client = rig.connect().await;
+        let mut body =
+            json!({"op":"supervisor.logs","module_id":MODULE,"levels":["warn"],"limit":1});
+        let page = decoded(
+            &call(
+                &mut client,
+                body_frame(1, body.clone()),
+                FrameType::Response,
+            )
+            .await,
+        );
+        assert_eq!(page["lines"][0]["text"], "timeout two");
+
+        let before = page["before"].as_str().unwrap();
+        let (_, content) = before.split_once('.').unwrap();
+        let cursor = String::from_utf8(URL_SAFE_NO_PAD.decode(content).unwrap()).unwrap();
+        let as_numbers = serde_json::to_string(b"marigold".as_slice()).unwrap();
+        assert!(!cursor.contains("marigold"), "{cursor}");
+        assert!(
+            !cursor.contains(as_numbers.trim_matches(['[', ']'])),
+            "{cursor}"
+        );
+        let cursor: Value = serde_json::from_str(&cursor).unwrap();
+        let mut facts: Vec<_> = cursor["mark"].as_object().unwrap().keys().collect();
+        facts.sort();
+        assert_eq!(facts, ["created", "file"], "facts of the file system only");
+
+        body["before"] = json!(before);
+        let older = decoded(
+            &call(
+                &mut client,
+                body_frame(2, body.clone()),
+                FrameType::Response,
+            )
+            .await,
+        );
+        assert_eq!(older["lines"][0]["text"], "timeout one");
+
+        // Two names for one file: nothing says which of them the page ended in.
+        let second = path.with_extension("log.1");
+        fs::hard_link(&path, &second).unwrap();
+        let refused =
+            decoded(&call(&mut client, body_frame(3, body.clone()), FrameType::Error).await);
+        assert_eq!(refused["code"], "log_cursor_stale", "{refused}");
+        fs::remove_file(&second).unwrap();
+
+        for (corr, cursor, code) in [
+            (4, format!("1.{content}"), "log_cursor_stale"),
+            (5, format!("2.{content}x"), "invalid_request"),
+            (6, "no cursor".to_owned(), "invalid_request"),
+        ] {
+            body["before"] = json!(cursor);
+            let refused = decoded(
+                &call(
+                    &mut client,
+                    body_frame(corr, body.clone()),
+                    FrameType::Error,
+                )
+                .await,
+            );
+            assert_eq!(refused["code"], code, "{cursor}: {refused}");
+        }
+        module.stop().await.unwrap();
+    }
+
+    /// A subscription leaves an unfinished last line to its next poll. A page
+    /// that somebody asks for afterwards still begins with that line.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_reads_live_logs_newest_line_after_a_subscription() {
+        let Some(root) = child_root("supervisor_reads_live_logs_newest_line_after_a_subscription")
+        else {
+            return;
+        };
+        let rig = Rig::start(&root).await;
+        let module = rig.launch(MODULE, "sleep 60 & wait", true);
+        let active = write_logs(&module);
+        let other = active.with_file_name(format!("{MODULE}.2026-11-01.log"));
+        for (path, text) in [
+            (
+                active,
+                "2026-11-02T00:00:00Z WARN reed-reader oldest\n\
+                 2026-11-02T00:00:09Z WARN reed-reader newest",
+            ),
+            (
+                other,
+                "2026-11-02T00:00:01Z WARN reed-reader between\n\
+                 2026-11-02T00:00:02Z WARN reed-reader between\n",
+            ),
+        ] {
+            fs::write(&path, text).unwrap();
+            // Only of a file that is at rest are the times remembered.
+            let at_rest = std::time::SystemTime::now() - Duration::from_secs(60);
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(at_rest))
+                .unwrap();
+        }
+        let mut client = rig.connect().await;
+        let subscribe = json!({"op":"supervisor.logs_subscribe","module_id":MODULE,"limit":1});
+        call(&mut client, body_frame(1, subscribe), FrameType::StreamData).await;
+        let page = json!({"op":"supervisor.logs","module_id":MODULE,"limit":1});
+        let page = decoded(&call(&mut client, body_frame(2, page), FrameType::Response).await);
+        assert_eq!(page["lines"][0]["text"], "newest", "{page}");
+        module.stop().await.unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     mod vectors {
         include!("supervisor_reads_vectors.rs");

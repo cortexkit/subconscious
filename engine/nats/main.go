@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.9"
+const version = "0.1.10"
 const patchID = "reload-signaturecb-1+consumer-flush-1+recovery-progress-1+source-retry-1"
 
 // How often the status is looked at, which wakes an idle computer each time. It is also
@@ -234,6 +234,7 @@ func serve(config string, srv *server.Server, jetstream bool, initial *message, 
 	lastSent := time.Time{}
 	ticker := time.NewTicker(statusPeriod)
 	defer ticker.Stop()
+	lastLook := tracker.now().UnixMilli()
 	publish := func() error {
 		status := tracker.status(srv, jetstream, remotes)
 		if listener != nil {
@@ -297,6 +298,11 @@ func serve(config string, srv *server.Server, jetstream bool, initial *message, 
 				return err
 			}
 		case <-ticker.C:
+			look := tracker.now().UnixMilli()
+			if slept(lastLook, look) {
+				redial(srv)
+			}
+			lastLook = look
 			if err := publish(); err != nil {
 				return err
 			}

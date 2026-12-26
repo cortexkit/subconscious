@@ -5,8 +5,8 @@ use subc_config::{FieldChange, RecordedValue};
 use subc_control::config::ConfigSafetyLevelEntry;
 
 use super::{
-    connect, plan, read, text, CkClient, CkError, ConfigPlanView, Levels, Outcome, Request,
-    Response, SafetyLevel, CONTROL_RESPONSE_TIMEOUT, OPERATOR_RESPONSE_BUDGET,
+    connect, plan, read, text, CkClient, CkError, ConfigPlanView, LeftOut, Levels, Outcome,
+    Request, Response, SafetyLevel, CONTROL_RESPONSE_TIMEOUT, OPERATOR_RESPONSE_BUDGET,
 };
 
 pub(super) enum Attempt {
@@ -36,13 +36,25 @@ pub(super) async fn run(
         Ok(plans) => plans,
         Err(error) => return Attempt::Done(super::read_failed(level, &error, print)),
     };
-    if plans.iter().any(|plan| !plan.refusals.is_empty()) {
-        text::refusals(&plans, print);
+    let left_out = LeftOut::of(shown, &plans);
+    let is_refused = |plan: &ConfigPlanView| !plan.refusals.is_empty();
+    // A refused plan can't be applied in part. With nothing else to apply, the
+    // level would stay as it is.
+    let nothing_to_apply = plans.iter().all(is_refused)
+        || plans
+            .iter()
+            .any(|plan| is_refused(plan) && !plan.plan.changeset.fields.is_empty());
+    if !left_out.is_empty() && nothing_to_apply {
         discard(client, &plans).await;
-        return Attempt::Done(Outcome::failed(level, Some(false)));
+        return Attempt::Done(Outcome {
+            left_out,
+            ..Outcome::failed(level, Some(false))
+        });
     }
+    let (refused, plans): (Vec<_>, Vec<_>) = plans.into_iter().partition(is_refused);
+    discard(client, &refused).await;
     if compare {
-        match matches_display(shown, level, &plans) {
+        match matches_display(shown, level, &plans, &left_out) {
             Ok(true) => {}
             Ok(false) => {
                 discard(client, &plans).await;
@@ -65,7 +77,11 @@ pub(super) async fn run(
     } else {
         text::plans(&plans, print);
     }
-    Attempt::Done(apply(client, &plans, level, print).await)
+    let outcome = apply(client, &plans, level, &left_out, print).await;
+    Attempt::Done(Outcome {
+        left_out,
+        ..outcome
+    })
 }
 
 fn contained(value: &RecordedValue) -> Result<&Value, ()> {
@@ -82,6 +98,7 @@ fn matches_display(
     shown: &Levels,
     level: SafetyLevel,
     plans: &[ConfigPlanView],
+    left_out: &[LeftOut],
 ) -> Result<bool, ()> {
     let changing = shown.entries.iter().filter_map(|row| {
         let value = row.levels.get(level)?;
@@ -98,7 +115,8 @@ fn matches_display(
             );
         }
     }
-    expected.retain(|(module, _), _| !invalid.contains(module));
+    invalid.retain(|module| !is_left_out(left_out, module));
+    expected.retain(|(module, _), _| !invalid.contains(module) && !is_left_out(left_out, module));
     let mut repaired = BTreeSet::new();
     let mut agrees = true;
     for view in plans {
@@ -122,6 +140,10 @@ fn matches_display(
     Ok(agrees && invalid == repaired && expected.into_keys().eq(actual_keys))
 }
 
+fn is_left_out(left_out: &[LeftOut], module: &str) -> bool {
+    left_out.iter().any(|row| row.module_id == module)
+}
+
 fn fields(plans: &[ConfigPlanView]) -> impl Iterator<Item = &FieldChange> {
     plans.iter().flat_map(|plan| &plan.plan.changeset.fields)
 }
@@ -143,6 +165,7 @@ async fn apply(
     client: &mut CkClient,
     plans: &[ConfigPlanView],
     level: SafetyLevel,
+    left_out: &[LeftOut],
     print: &dyn Fn(&str),
 ) -> Outcome {
     let mut waiting = false;
@@ -167,8 +190,10 @@ async fn apply(
             });
         drop(asking);
         if let Err(error) = reply {
-            text::error(&error, print);
-            if matches!(error, CkError::Rejected { .. }) {
+            if !matches!(error, CkError::ApprovalTimedOut) {
+                text::error(&error, print);
+            }
+            if matches!(error, CkError::Rejected { .. } | CkError::ApprovalTimedOut) {
                 discard(client, &plans[index..]).await;
                 if index > 0 {
                     if let Ok((status, _)) = read(client).await {
@@ -190,7 +215,7 @@ async fn apply(
             if let Some(status) = &observed {
                 text::status(status, print);
             }
-            return lost_reply(plans, index, level, observed.as_ref());
+            return lost_reply(plans, index, level, left_out, observed.as_ref());
         }
     }
     if waiting {
@@ -203,6 +228,7 @@ fn lost_reply(
     plans: &[ConfigPlanView],
     index: usize,
     level: SafetyLevel,
+    left_out: &[LeftOut],
     observed: Option<&Levels>,
 ) -> Outcome {
     let acknowledged = index > 0;
@@ -232,7 +258,17 @@ fn lost_reply(
         matching(field) == Some(true)
             && matches!((contained(&field.old), contained(&field.new)), (Ok(old), Ok(new)) if old != new)
     });
-    if index + 1 == plans.len() && all_match && status.matches == Some(level) {
+    // The service counts a left-out module, too, so it can name no level then.
+    let in_force = status.matches == Some(level)
+        || !left_out.is_empty()
+            && status
+                .entries
+                .iter()
+                .filter(|row| row.levels.get(level).is_some())
+                .all(|row| {
+                    row.matched_levels.contains(&level) || is_left_out(left_out, &row.module_id)
+                });
+    if index + 1 == plans.len() && all_match && in_force {
         Outcome::applied(level, changed)
     } else {
         Outcome::failed(level, Some(changed))

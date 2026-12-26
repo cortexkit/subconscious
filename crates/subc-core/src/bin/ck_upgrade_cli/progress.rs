@@ -61,6 +61,15 @@ impl<W: Write> Downloads<W> {
         }
     }
 
+    /// A line of its own. What is there already is shown again below it.
+    pub(super) fn say(&mut self, sentence: &str) {
+        if self.terminal && !self.shown.is_empty() {
+            self.end_line();
+            self.shown.clear();
+        }
+        let _ = writeln!(self.out, "{sentence}");
+    }
+
     /// Everything is there, or a download failed. The next line starts anew.
     pub(super) fn end(mut self, complete: bool) {
         if self.terminal && !self.shown.is_empty() {
@@ -132,6 +141,26 @@ mod tests {
             &[(0, 10_000_000), (0, 34_000_000)],
         );
         assert_eq!(text, "Downloading 34 MB.\n");
+    }
+
+    #[test]
+    fn a_download_that_stands_still_says_so_on_a_line_of_its_own() {
+        let said = |terminal| {
+            let mut out = Vec::new();
+            let mut downloads = Downloads::new(&mut out, terminal, [34_000_000]);
+            downloads.part(0, 10_000_000, 34_000_000);
+            downloads.say("The download stands still. Trying again.");
+            downloads.part(0, 11_000_000, 34_000_000);
+            downloads.end(false);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            said(false),
+            "Downloading 34 MB.\nThe download stands still. Trying again.\n"
+        );
+        assert!(said(true).ends_with(
+            "10 MB of 34 MB.\nThe download stands still. Trying again.\nDownloading: 11 MB of 34 MB.\n"
+        ));
     }
 
     #[test]

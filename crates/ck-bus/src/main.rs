@@ -161,6 +161,7 @@ impl ModuleHandler for BusHandler {
 }
 
 fn main() -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
+    subc_os::protect_current_thread().expect("protect main thread");
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("doctor")) {
         return Ok(doctor::run());
     }
@@ -178,7 +179,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
     if let Some(status) = install::run(&args) {
         std::process::exit(status);
     }
-    run_supervised()?;
+    runtime(subc_os::protect_current_thread)?.block_on(run_supervised())?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -234,7 +235,16 @@ fn leaf_hub_source(
     })
 }
 
-#[tokio::main(flavor = "multi_thread")]
+/// The async runtime, in which every thread runs `protect` before anything
+/// else. On Windows, another program of the same account could otherwise take
+/// over one of them.
+fn runtime(protect: fn() -> std::io::Result<()>) -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .on_thread_start(move || protect().expect("protect runtime thread"))
+        .enable_all()
+        .build()
+}
+
 async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
     let module_id = env::var(SUBC_MODULE_ID_ENV)
         .map_err(|_| format!("{SUBC_MODULE_ID_ENV} is required; ck-bus only runs supervised"))?;
@@ -261,6 +271,8 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         runtime::Runtime::refusing_defaults(store_root).with_grants(Arc::new(grants::GrantSeam));
 
     let credentials = Arc::new(credentials::Credentials::supervised()?);
+    bootstrap::store::Store::new(runtime.store_root().clone())
+        .keep_latest_issue(&credentials.latest_issue);
 
     let (sentinel_period_ms, sentinel_timeout_ms) = (SENTINEL_PERIOD_MS, SENTINEL_TIMEOUT_MS);
     #[cfg(feature = "test-support")]
@@ -444,4 +456,29 @@ fn process_incarnation() -> String {
         .unwrap_or_default()
         .as_nanos();
     format!("{}-{nanos}", std::process::id())
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use std::cell::Cell;
+
+    thread_local!(static PROTECTED: Cell<bool> = const { Cell::new(false) });
+
+    #[test]
+    fn every_thread_of_the_runtime_is_protected_before_it_works() {
+        let runtime = super::runtime(|| {
+            PROTECTED.set(true);
+            Ok(())
+        })
+        .unwrap();
+        let (task, blocking) = runtime.block_on(async {
+            (
+                tokio::spawn(async { PROTECTED.get() }).await.unwrap(),
+                tokio::task::spawn_blocking(|| PROTECTED.get())
+                    .await
+                    .unwrap(),
+            )
+        });
+        assert!(task && blocking);
+    }
 }

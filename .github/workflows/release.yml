@@ -85,9 +85,133 @@ jobs:
     if: needs.classify.outputs.release == 'true' && !startsWith(github.ref_name, 'subc-core-v')
     uses: ./.github/workflows/ci.yml
 
+  # The archives of one platform are built in parts that don't need each other, each on a
+  # machine of its own. The *-binaries job of the platform puts the files together, checks
+  # them and packs them. A part knows no secret.
+  linux-parts:
+    name: Build ${{ matrix.part }} (linux-${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        # test-ck is only for rehearsals: a ck that can read a test release index.
+        part: ${{ fromJSON(inputs.candidate && '["programs", "engine-and-bun", "python"]' || '["programs", "engine-and-bun", "python", "test-ck"]') }}
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned Linux cross-linker
+        if: ${{ matrix.part != 'python' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/zigbuild"
+          "$RUNNER_TEMP/zigbuild/bin/pip" install cargo-zigbuild==0.23.4 ziglang==0.16.0
+          # Expose the pinned Zig, rather than any newer runner-provided linker.
+          ZIG_PATH=$("$RUNNER_TEMP/zigbuild/bin/python" -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).parent / "zig")')
+          ln -s "$ZIG_PATH" "$RUNNER_TEMP/zigbuild/bin/zig"
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y binutils zstd
+
+      - name: Build release binaries for glibc 2.28
+        if: ${{ matrix.part == 'programs' }}
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
+
+      - name: Build and smoke-probe the GTK menu on glibc 2.28
+        if: ${{ matrix.part == 'programs' }}
+        run: bash scripts/release/build-menu-linux.sh ${{ matrix.target }}
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'programs' }}
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/{ck,ck-subc,ck-subc-mcp,ck-nats-server,ck-bus,ck-menu,ck-mcp-stdio-adapter,ck-sandbox-launch}
+
+      - name: Build static NATS engine with checksum-verified Go
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/${{ matrix.target }}/release/ck-nats-engine
+
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        with:
+          bun-version: "1.4.4"
+      - name: Compile runner with target registration helper
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        run: bash scripts/release/build-script-runner.sh ${{ matrix.target }} linux ${{ matrix.arch }}
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/{ck-nats-engine,ck-script-runner-bun}
+
+      - name: Build pinned Python runner for glibc 2.28
+        if: ${{ matrix.part == 'python' }}
+        run: bash scripts/release/build-script-runner-python-linux.sh ${{ matrix.target }} --test
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'python' }}
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/ck-script-runner-python
+
+      - name: Upload what this part built
+        if: ${{ matrix.part != 'test-ck' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: subc-core-part-linux-${{ matrix.arch }}-${{ matrix.part }}
+          path: part.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # Only the packing job of the same run reads this.
+          retention-days: 3
+
+      - name: Package test-support ck separately from release archives
+        if: ${{ matrix.part == 'test-ck' }}
+        run: |
+          # Only the ck-under-test build lets Alfonso Setup's first step read a test index, so no shipped name can.
+          cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
+          mv target/rehearsal/${{ matrix.target }}/release/ck-under-test target/rehearsal/${{ matrix.target }}/release/ck
+          zip -q -j ck-test-support-linux-${{ matrix.arch }}.zip target/rehearsal/${{ matrix.target }}/release/ck
+
+      - name: Upload test-support ck
+        if: ${{ matrix.part == 'test-ck' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ck-test-support-linux-${{ matrix.arch }}
+          path: ck-test-support-linux-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          # Rehearsal builds are signed but unpublished; keep them only long
+          # enough to stage a test index.
+          retention-days: 7
+
   linux-binaries:
     name: Subconscious archives (linux-${{ matrix.arch }})
     if: github.event_name == 'workflow_dispatch'
+    needs: linux-parts
     # arm64 rides GitHub's hosted arm runners: real ARM VPS users (and ARM
     # Linux VMs on Apple hosts) cannot execute the x64 assets.
     strategy:
@@ -124,17 +248,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y binutils zstd
 
-      - name: Build release binaries for glibc 2.28
-        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
-
-      - name: Build and smoke-probe the GTK menu on glibc 2.28
-        run: bash scripts/release/build-menu-linux.sh ${{ matrix.target }}
-
-      - name: Build static NATS engine with checksum-verified Go
-        env:
-          GOOS: linux
-          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
-        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/${{ matrix.target }}/release/ck-nats-engine
+      - name: Download what the parts built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: subc-core-part-linux-${{ matrix.arch }}-*
+          path: parts
+      - name: Put the built files where one build would leave them
+        shell: bash
+        run: |
+          for part in parts/*/part.tar.gz; do tar -xzf "$part"; done
+          rm -rf parts
 
       - name: Check that every Go module in the NATS engine has its license recorded
         run: >-
@@ -144,11 +267,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
-      - name: Compile runner with target registration helper
-        run: bash scripts/release/build-script-runner.sh ${{ matrix.target }} linux ${{ matrix.arch }}
-
-      - name: Build pinned Python runner for glibc 2.28
-        run: bash scripts/release/build-script-runner-python-linux.sh ${{ matrix.target }} --test
 
       - name: Enforce glibc 2.28 ceiling
         run: bash scripts/release/check-glibc.sh target/${{ matrix.target }}/release
@@ -233,20 +351,132 @@ jobs:
           # enough to stage a test index.
           retention-days: 7
 
-      - name: Package test-support ck separately from release archives
-        if: ${{ !inputs.candidate }}
-        run: |
-          # Only the ck-under-test build lets Alfonso Setup's first step read a test index, so no shipped name can.
-          cargo zigbuild --release --locked --target ${{ matrix.target }}.2.28 --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
-          mv target/rehearsal/${{ matrix.target }}/release/ck-under-test target/rehearsal/${{ matrix.target }}/release/ck
-          zip -q -j ck-test-support-linux-${{ matrix.arch }}.zip target/rehearsal/${{ matrix.target }}/release/ck
+  windows-parts:
+    name: Build ${{ matrix.part }} (windows-${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    env:
+      # Release executables and the embedded registration helper must load on
+      # Windows without a separately installed Visual C++ Redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        # test-ck is only for rehearsals: a ck that can read a test release index.
+        part: ${{ fromJSON(inputs.candidate && '["programs", "engine-and-bun", "python"]' || '["programs", "engine-and-bun", "python", "test-ck"]') }}
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
 
-      - name: Upload test-support ck
-        if: ${{ !inputs.candidate }}
+      - name: Build release binaries
+        if: ${{ matrix.part == 'programs' }}
+        run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'programs' }}
+        shell: bash
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/{ck,ck-subc,ck-subc-mcp,ck-nats-server,ck-bus,ck-menu,ck-mcp-stdio-adapter}.exe
+
+      - name: Build NATS engine with checksum-verified Go
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        shell: bash
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/${{ matrix.target }}/release/ck-nats-engine.exe
+
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        with:
+          bun-version: "1.4.4"
+      - name: Compile runner with target registration helper
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        shell: bash
+        run: bash scripts/release/build-script-runner.sh ${{ matrix.target }} win32 ${{ matrix.arch }}
+
+      # The Bun runner contains the registration helper, and the packing job checks both.
+      - name: Keep the built files
+        if: ${{ matrix.part == 'engine-and-bun' }}
+        shell: bash
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/{ck-nats-engine,ck-script-runner-bun}.exe \
+            clients/subc-client/native/subc-registration-win32-${{ matrix.arch }}.node
+
+      - name: Build test-support ck in a separate target directory
+        if: ${{ matrix.part == 'test-ck' }}
+        run: cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
+
+      - uses: actions/setup-python@v6
+        if: ${{ matrix.part == 'python' || matrix.part == 'test-ck' }}
+        with:
+          python-version: '3.13'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: ${{ matrix.part == 'python' || matrix.part == 'test-ck' }}
+        with:
+          arch: ${{ matrix.arch == 'arm64' && 'amd64_arm64' || 'amd64' }}
+      - name: Build pinned static Python runner
+        if: ${{ matrix.part == 'python' }}
+        shell: bash
+        run: |
+          # Git for Windows puts its coreutils link.exe ahead of MSVC's linker
+          # on bash's PATH, and inside a Visual Studio environment rustc runs
+          # whichever link.exe PATH finds first, so every build script failed
+          # to link. This runner is discarded after the job: move it aside.
+          if [ -e /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/link.coreutils.exe; fi
+          CK_PYTHON_HOST="$(command -v python)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }}
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'python' }}
+        shell: bash
+        run: |
+          tar -czf part.tar.gz \
+            target/${{ matrix.target }}/release/ck-script-runner-python.exe
+
+      - name: Upload what this part built
+        if: ${{ matrix.part != 'test-ck' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ck-test-support-linux-${{ matrix.arch }}
-          path: ck-test-support-linux-${{ matrix.arch }}.zip
+          name: subc-core-part-windows-${{ matrix.arch }}-${{ matrix.part }}
+          path: part.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # Only the packing job of the same run reads this.
+          retention-days: 3
+
+      - name: Package test-support ck separately from release archives
+        if: ${{ matrix.part == 'test-ck' }}
+        shell: pwsh
+        run: |
+          $exe = 'target/rehearsal/${{ matrix.target }}/release/ck.exe'
+          Move-Item -Force -LiteralPath 'target/rehearsal/${{ matrix.target }}/release/ck-under-test.exe' -Destination $exe
+          python scripts/release/check_windows_imports.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath $exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
+
+      - name: Upload test-support ck
+        if: ${{ matrix.part == 'test-ck' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ck-test-support-windows-${{ matrix.arch }}
+          path: ck-test-support-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 0
           # Rehearsal builds are signed but unpublished; keep them only long
@@ -256,6 +486,7 @@ jobs:
   windows-binaries:
     name: Subconscious archives (windows-${{ matrix.arch }})
     if: github.event_name == 'workflow_dispatch'
+    needs: windows-parts
     runs-on: windows-latest
     env:
       # Release executables and the embedded registration helper must load on
@@ -289,32 +520,22 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Build release binaries
-        run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter
-
-      - name: Build test-support ck in a separate target directory
-        if: ${{ !inputs.candidate }}
-        run: cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
-
-      - name: Build NATS engine with checksum-verified Go
+      - name: Download what the parts built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: subc-core-part-windows-${{ matrix.arch }}-*
+          path: parts
+      - name: Put the built files where one build would leave them
         shell: bash
-        env:
-          GOOS: windows
-          GOARCH: ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
-        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh ${{ matrix.source }}/ck-nats-engine.exe
+        run: |
+          for part in parts/*/part.tar.gz; do tar -xzf "$part"; done
+          rm -rf parts
 
       - name: Check that every Go module in the NATS engine has its license recorded
         shell: bash
         run: >-
           bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
           check windows ${{ matrix.arch }} ${{ matrix.source }}/ck-nats-engine.exe
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.4"
-      - name: Compile runner with target registration helper
-        shell: bash
-        run: bash scripts/release/build-script-runner.sh ${{ matrix.target }} win32 ${{ matrix.arch }}
 
       - uses: actions/setup-python@v6
         with:
@@ -348,15 +569,6 @@ jobs:
         run: >-
           python -B scripts/release/check_recognised_alfonso.py ${{ matrix.source }}/ck-subc.exe
           ${{ !inputs.candidate && '--rehearsal' || '' }}
-      - name: Build pinned static Python runner
-        shell: bash
-        run: |
-          # Git for Windows puts its coreutils link.exe ahead of MSVC's linker
-          # on bash's PATH, and inside a Visual Studio environment rustc runs
-          # whichever link.exe PATH finds first, so every build script failed
-          # to link. This runner is discarded after the job: move it aside.
-          if [ -e /usr/bin/link.exe ]; then mv /usr/bin/link.exe /usr/bin/link.coreutils.exe; fi
-          CK_PYTHON_HOST="$(command -v python)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }}
 
       - name: Fetch the pinned third-party notices step
         uses: actions/checkout@v5
@@ -385,16 +597,6 @@ jobs:
         shell: bash
         run: python scripts/release/third_party_notices.py check windows ${{ matrix.arch }} dist
 
-      - name: Package test-support ck separately from release archives
-        if: ${{ !inputs.candidate }}
-        shell: pwsh
-        run: |
-          $exe = 'target/rehearsal/${{ matrix.target }}/release/ck.exe'
-          Move-Item -Force -LiteralPath 'target/rehearsal/${{ matrix.target }}/release/ck-under-test.exe' -Destination $exe
-          python scripts/release/check_windows_imports.py $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -LiteralPath $exe -DestinationPath ck-test-support-windows-${{ matrix.arch }}.zip
-
       - name: Upload candidate archives and digests
         if: inputs.candidate
         uses: actions/upload-artifact@v4
@@ -420,23 +622,74 @@ jobs:
           # enough to stage a test index.
           retention-days: 7
 
-      - name: Upload test-support ck
-        if: ${{ !inputs.candidate }}
+  # The two script runners aren't among these parts: their builds sign what they embed, so
+  # they stay in the job that has the certificate.
+  macos-parts:
+    name: Build ${{ matrix.part }} (darwin-arm64)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # test-ck is only for rehearsals: a ck that can read a test release index.
+        part: ${{ fromJSON(inputs.candidate && '["programs", "engine"]' || '["programs", "engine", "test-ck"]') }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Build release binaries
+        if: ${{ matrix.part == 'programs' }}
+        run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'programs' }}
+        run: |
+          tar -czf part.tar.gz \
+            target/release/{ck,ck-subc,ck-subc-mcp,ck-nats-server,ck-bus,ck-menu,ck-mcp-stdio-adapter,ck-sandbox-launch}
+
+      - name: Build NATS engine with checksum-verified Go
+        if: ${{ matrix.part == 'engine' }}
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/release/ck-nats-engine
+
+      - name: Keep the built files
+        if: ${{ matrix.part == 'engine' }}
+        run: |
+          tar -czf part.tar.gz \
+            target/release/ck-nats-engine
+
+      # The packing job signs it, so its artifact comes from there.
+      - name: Build test-support ck
+        if: ${{ matrix.part == 'test-ck' }}
+        run: |
+          cargo build --release --locked --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
+          tar -czf part.tar.gz \
+            target/rehearsal/release/ck-under-test
+
+      - name: Upload what this part built
         uses: actions/upload-artifact@v4
         with:
-          name: ck-test-support-windows-${{ matrix.arch }}
-          path: ck-test-support-windows-${{ matrix.arch }}.zip
+          name: subc-core-part-darwin-arm64-${{ matrix.part }}
+          path: part.tar.gz
           if-no-files-found: error
           compression-level: 0
-          # Rehearsal builds are signed but unpublished; keep them only long
-          # enough to stage a test index.
-          retention-days: 7
+          # Repeating a failed job replaces what it uploaded before.
+          overwrite: true
+          # Only the packing job of the same run reads this.
+          retention-days: 3
 
   macos-binaries:
     name: >-
       ${{ inputs.candidate && 'Signed and notarized subconscious archives (darwin-arm64)' ||
       'Signed rehearsal archives (darwin-arm64)' }}
     if: github.event_name == 'workflow_dispatch'
+    needs: macos-parts
     # GitHub retires each pinned macOS image (macos-14 on 2 November 2026,
     # with brownouts that fail every job before then), so float on the
     # current image, also used by the Python runner's branch checks.
@@ -452,14 +705,16 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Build release binaries
-        run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
-
-      - name: Build NATS engine with checksum-verified Go
-        env:
-          GOOS: darwin
-          GOARCH: arm64
-        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/release/ck-nats-engine
+      - name: Download what the parts built
+        uses: actions/download-artifact@v4
+        with:
+          pattern: subc-core-part-darwin-arm64-*
+          path: parts
+      - name: Put the built files where one build would leave them
+        shell: bash
+        run: |
+          for part in parts/*/part.tar.gz; do tar -xzf "$part"; done
+          rm -rf parts
 
       - name: Check that every Go module in the NATS engine has its license recorded
         run: >-
@@ -614,7 +869,6 @@ jobs:
       - name: Package test-support ck separately from release archives
         if: ${{ !inputs.candidate }}
         run: |
-          cargo build --release --locked --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
           mv target/rehearsal/release/ck-under-test target/rehearsal/release/ck
           identity=$(bash scripts/release/macos-sign-notarize.sh target/rehearsal/release dist --print-identity)
           codesign --force --options runtime --timestamp --identifier ck --sign "$identity" target/rehearsal/release/ck

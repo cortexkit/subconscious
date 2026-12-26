@@ -84,7 +84,8 @@ impl From<VaultError> for IssueError {
     }
 }
 
-/// Signs one user JWT through the vault.
+/// Signs one user JWT through the vault. ck-bus calls it through
+/// [`Credentials::sign_user`](super::Credentials::sign_user), which a revocation needs.
 ///
 /// The root's public key is read first, because the token names it as issuer. When the
 /// signature comes back under a different `key_id` the root was rotated in between: the

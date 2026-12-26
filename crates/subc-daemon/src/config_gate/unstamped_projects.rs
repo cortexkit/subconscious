@@ -84,7 +84,7 @@ impl LiveProjects {
 }
 
 struct Declaration {
-    request: ConfigDeclareRequest,
+    request: Arc<ConfigDeclareRequest>,
     schema: Arc<ProjectLayerSchema>,
 }
 
@@ -283,14 +283,15 @@ impl RuntimeOwner {
             let hints = hints.clone();
             let daemon = daemon.clone();
             self.on_blocking(move |owner| {
-                let mut observations = Vec::<(&ConfigDeclareRequest, Option<Observation>)>::new();
+                let mut observations =
+                    Vec::<(&Arc<ConfigDeclareRequest>, Option<Observation>)>::new();
                 // A replacement connection can declare a new schema before it
                 // takes over. Share only equal declarations, in slot order.
                 for read in &reads {
                     let request = &read.declaration.request;
                     let index = observations
                         .iter()
-                        .position(|(previous, _)| *previous == request)
+                        .position(|(previous, _)| same_declaration(previous, request))
                         .unwrap_or_else(|| {
                             let observation =
                                 owner.observe_live_project(read, revision.clone(), &daemon, &reads);
@@ -401,7 +402,7 @@ impl RuntimeOwner {
             if let (Some(version), Ok(path)) = (&version, &path) {
                 let equivalent = poll_reads
                     .iter()
-                    .filter(|read| &read.declaration.request == request);
+                    .filter(|read| same_declaration(&read.declaration.request, request));
                 if equivalent.clone().all(|read| {
                     read.previous.as_ref().is_some_and(|previous| {
                         previous.project == *version && previous.user.matches(path)
@@ -525,7 +526,7 @@ impl RuntimeOwner {
     fn confirm_unchanged_live_project(
         &self,
         reads: &[UnstampedProjectRead],
-        request: &ConfigDeclareRequest,
+        request: &Arc<ConfigDeclareRequest>,
         matches: impl Fn(&Slot, &UnstampedProjectRead) -> bool,
         inputs: Option<&PollInputs>,
     ) -> bool {
@@ -534,7 +535,7 @@ impl RuntimeOwner {
         };
         let equivalent = reads
             .iter()
-            .filter(|read| &read.declaration.request == request);
+            .filter(|read| same_declaration(&read.declaration.request, request));
         if !equivalent.clone().all(|read| {
             read_is_current(&state, read)
                 && state
@@ -562,6 +563,26 @@ impl RuntimeOwner {
             }
         }
         true
+    }
+
+    /// How many copies of declarations the owner and one poll of the projects
+    /// hold together.
+    #[cfg(test)]
+    pub(in crate::config_gate) fn polled_declaration_copies(&self) -> usize {
+        let requests = self.live_project_requests().unwrap();
+        let state = self.lock().unwrap();
+        requests
+            .values()
+            .flatten()
+            .map(|read| Arc::as_ptr(&read.declaration.request))
+            .chain(
+                state
+                    .declarations
+                    .values()
+                    .map(|(_, known)| Arc::as_ptr(known)),
+            )
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 
     #[cfg(test)]
@@ -669,7 +690,7 @@ fn read_is_current(state: &OwnerState, read: &UnstampedProjectRead) -> bool {
             .declarations
             .get(&read.connection)
             .is_some_and(|(module, declaration)| {
-                module == &read.module && declaration == &read.declaration.request
+                module == &read.module && same_declaration(declaration, &read.declaration.request)
             })
 }
 

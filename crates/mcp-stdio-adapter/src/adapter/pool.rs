@@ -31,7 +31,8 @@ use super::{
     remaining_ms,
     room::Room,
     server_status::{ServerStatus, ServerStatuses},
-    CachedTools, Changes, CredentialResolver, ForwardedResponse, HealthMetrics, LifecycleError,
+    tools_cache::{CacheBytes, ToolsCache},
+    Changes, CredentialResolver, ForwardedResponse, HealthMetrics, LifecycleError,
     LifecycleSettings, Operation, SpawnFailureCause,
 };
 use crate::{
@@ -51,7 +52,7 @@ pub(super) struct ConfiguredServer {
     pub(super) config: ServerConfig,
     state: Mutex<ServerState>,
     /// Successful `tools/list` answers by the cursor of the request.
-    tools: Mutex<BTreeMap<Option<String>, CachedTools>>,
+    tools: Mutex<ToolsCache>,
     /// Cancelled when changed settings replaced this entry. Set with the state
     /// locked.
     replaced: CancellationToken,
@@ -97,10 +98,23 @@ impl ConfiguredServer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn tools(&self) -> MutexGuard<'_, BTreeMap<Option<String>, CachedTools>> {
+    pub(super) fn tools(&self) -> MutexGuard<'_, ToolsCache> {
         self.tools
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keeps a page of the tools list for the next request with this cursor, if
+    /// it fits. Returns whether the kept pages have changed. If the settings turn
+    /// the cache off, nothing is kept: no request would read the page, and a
+    /// server may name new cursors each time.
+    pub(super) fn keep_tools(
+        &self,
+        cursor: Option<String>,
+        page: &ForwardedResponse,
+        all: &CacheBytes,
+    ) -> bool {
+        self.config.cache_tools_list && self.tools().keep(cursor, page, all)
     }
 }
 
@@ -1176,3 +1190,6 @@ impl Drop for EvictionTimerGuard {
             .fetch_sub(1, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests;

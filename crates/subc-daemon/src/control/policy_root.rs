@@ -210,9 +210,12 @@ impl ControlHandler {
         match PresenceDecision::from_operator_outcome(&decision) {
             PresenceDecision::InteractiveApproval => {}
             PresenceDecision::Declined => {
-                return Err(GateError::new(
-                    "approval_declined",
-                    "the operator declined the policy root change",
+                return Err(config_gate::explain_decline(
+                    GateError::new(
+                        "approval_declined",
+                        "the operator declined the policy root change",
+                    ),
+                    &decision,
                 ))
             }
             _ => {

@@ -130,6 +130,19 @@ public actor FedRendezvousClient {
     private var stream: (any FedWebSocketStream)?
     private var readTask: Task<Void, Never>?
 
+    private struct Attempt {
+        let id = UUID()
+        let task: Task<Void, Error>
+    }
+    /// The `connect()` or `refresh()` that is running. There is only one at a
+    /// time, because two would read from and close each other's socket.
+    private var attempt: Attempt?
+    /// The latest teardown. The next one, and so the next attempt, starts only
+    /// after it, or its late cleanup would hit the new session. A teardown waits
+    /// only for the teardown and the attempt that were there when it was queued,
+    /// so no two can wait for each other.
+    private var lastTeardown: Task<Void, Never>?
+
     private(set) public var state: FedRendezvousState = .disconnected
     private var mirror: [String: RdvRegistryRow] = [:]
     private var expectedNextSeq: UInt64?
@@ -270,25 +283,65 @@ public actor FedRendezvousClient {
     /// Open the control WS, complete the hello dual-PoP, and apply the registry
     /// barrier. Returns once the client is `.ready`; a background read loop then
     /// consumes the server's pushed deltas for the life of the session.
+    ///
+    /// An open control WS is closed first. While another `connect()` or
+    /// `refresh()` is running, this waits for that one and gets its result.
+    /// `disconnect()` ends it; cancelling a caller's task does not.
     public func connect() async throws {
-        try await establishSession()
         try requireActiveAccount()
-        startReadLoop()
+        try await outcome(of: attempt ?? startAttempt())
+    }
+
+    /// Ends the running attempt, if any, and makes a new one.
+    ///
+    /// The teardown goes into the queue here and not in the new task, because
+    /// other calls can run before that task's first turn. A `disconnect()` among
+    /// them waits for the task, so the task must not wait for anything behind it.
+    private func startAttempt() -> Attempt {
+        let previous = attempt?.task
+        previous?.cancel()
+        let ended = queueTeardown(ending: previous)
+        let started = Attempt(task: Task {
+            await ended.value
+            try Task.checkCancellation()
+            try await establishSession()
+            try requireActiveAccount()
+            startReadLoop()
+        })
+        attempt = started
+        return started
+    }
+
+    /// Waits for an attempt or, if a newer one has replaced it, for that one.
+    private func outcome(of started: Attempt) async throws {
+        var current = started
+        while true {
+            let result = await current.task.result
+            guard let newer = attempt, newer.id != current.id else {
+                attempt = nil
+                return try result.get()
+            }
+            current = newer
+        }
     }
 
     /// Refresh on network change: tear down the current control WS and reconnect.
     /// A fresh connect re-barriers with a new authoritative snapshot. The app
-    /// calls this when the phone hops networks.
+    /// calls this when the phone hops networks. If a `connect()` or `refresh()`
+    /// is still running, its socket may belong to the network that has just gone,
+    /// so this starts over and both calls get the new connection.
     public func refresh() async throws {
         try requireActiveAccount()
-        await teardown()
-        try await connect()
+        try await outcome(of: startAttempt())
     }
 
     /// Tear down the session and stop consuming. The mirror is retained (R1:
     /// local state keeps working while discovery is down).
     public func disconnect() async {
-        await teardown()
+        let running = attempt?.task
+        attempt = nil
+        running?.cancel()
+        await queueTeardown(ending: running).value
     }
 
     /// Keepalive cadence for the control WS. This is a LONG-LIVED reused
@@ -310,7 +363,11 @@ public actor FedRendezvousClient {
                       let reply = await readDeletionAfterForbiddenUpgrade() {
                 await handlePushServiceReply(statusCode: reply.status, body: reply.body)
             }
+            let unfinished = stream
+            stream = nil
+            await unfinished?.close()
             try requireActiveAccount()
+            state = Task.isCancelled ? .disconnected : .failed("\(error)")
             throw error
         }
     }
@@ -323,9 +380,12 @@ public actor FedRendezvousClient {
         try requireActiveAccount()
         state = .connecting
         let stream = try await streamFactory(configuration.controlURL)
-        if state == .accountDeleted {
+        // A teardown can close only the socket it finds in `self.stream`. One
+        // that opens after it is this method's to close.
+        if state == .accountDeleted || Task.isCancelled {
             await stream.close()
-            throw FedPushServiceRefusal.accountDeleted
+            try requireActiveAccount()
+            throw CancellationError()
         }
         self.stream = stream
         loggedUnhandledDeviceApprovalNotice = false
@@ -347,10 +407,21 @@ public actor FedRendezvousClient {
         state = .awaitingBarrier
         try await awaitBarrier(on: stream)
         try requireActiveAccount()
+        try Task.checkCancellation()
         state = .ready
     }
 
-    private func teardown() async {
+    private func queueTeardown(ending attempt: Task<Void, Error>?) -> Task<Void, Never> {
+        let previous = lastTeardown
+        let task = Task {
+            await previous?.value
+            await endSession(awaiting: attempt)
+        }
+        lastTeardown = task
+        return task
+    }
+
+    private func endSession(awaiting attempt: Task<Void, Error>?) async {
         let task = readTask
         readTask = nil
         task?.cancel()
@@ -362,8 +433,10 @@ public actor FedRendezvousClient {
         }
         // Wait for the old supervisor to finish so its cleanup (which closes the
         // stream and resets state) cannot race with a subsequent connect()'s new
-        // session — refresh() reconnects immediately after teardown.
+        // session — refresh() reconnects immediately after teardown. The same
+        // goes for a cancelled attempt.
         _ = await task?.value
+        _ = await attempt?.result
         if state != .accountDeleted { state = .disconnected }
         expectedNextSeq = nil
         quarantined = false
@@ -491,7 +564,6 @@ public actor FedRendezvousClient {
                 do {
                     try await establishSession()
                 } catch {
-                    if state != .accountDeleted { state = .failed("\(error)") }
                     return
                 }
             case .lockout:

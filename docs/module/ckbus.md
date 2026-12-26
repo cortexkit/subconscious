@@ -131,7 +131,7 @@ The Message Bus adds no commands of its own. These commands of `ck` belong to it
 
 **The hub doesn't start again after you moved it back.** The hub needs a new key from the Credential Vault first. If the vault is locked, unlock it. `ck module logs ckbus` says what the hub waits for.
 
-**Another computer doesn't get your changes.** Run `ck hub status`. If it shows `offline` for that computer or for the hub, turn that computer on. If it shows `needs attention`, run `ck doctor` on both computers.
+**Another computer doesn't get your changes.** Run `ck hub status`. If it shows `offline` for that computer or for the hub, turn that computer on. If it shows `needs attention`, run `ck doctor` on both computers. If it says that computers changed their shared lists separately, nothing is lost, but this version can't join them again.
 
 **"This computer has no shared hub yet."** Shared rooms, Fonso locations and shared memory wait until there is a hub. With one computer, run `ck upgrade`. With paired computers, run `ck callosum hub set <computer>`.
 

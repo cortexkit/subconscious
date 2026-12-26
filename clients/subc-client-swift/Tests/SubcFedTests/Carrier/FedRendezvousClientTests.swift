@@ -573,6 +573,232 @@ final class FedRendezvousClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    // MARK: - Overlapping calls and sockets that nobody owns
+
+    /// A client whose socket number `held` (from 0) opens only when `gate` does,
+    /// also if the client no longer wants it.
+    private func makeClient(
+        identity: FedRendezvousIdentity, holding held: Int, gate: SocketGate
+    ) throws -> (FedRendezvousClient, RdvServerPeerRegistry) {
+        let registry = RdvServerPeerRegistry()
+        let dials = SocketGate.Counter()
+        let configuration = FedRendezvousClient.Configuration(
+            controlURL: URL(string: "wss://rdv.test.invalid/v1/ws")!,
+            identity: identity,
+            signingKeyPin: try signingPin()
+        )
+        let client = FedRendezvousClient(configuration: configuration) { _ in
+            if await dials.next() == held { await gate.pass() }
+            let pair = LoopbackWebSocketPair()
+            await registry.add(pair.server)
+            return pair.client
+        }
+        return (client, registry)
+    }
+
+    /// The client's end closes both queues of the pair.
+    private func assertClosed(_ server: LoopbackWebSocketStream, _ message: String = "the client left its socket open",
+                              file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            try await server.send(.text("{}"))
+            XCTFail(message, file: file, line: line)
+        } catch {}
+    }
+
+    private func assertFollowsDeltas(_ client: FedRendezvousClient, on server: LoopbackWebSocketStream) async throws {
+        try await sendSigned(server: server, payload: delta("2", rowB(), "added"))
+        try await waitFor { await client.deviceRow(forPubkey: self.pubkeyB) != nil }
+        let ready = await client.isReady
+        XCTAssertTrue(ready)
+    }
+
+    func testOverlappingRefreshesEndOnOneConnection() async throws {
+        let (identity, edPub) = try makeIdentity()
+        for firstSocketIsOpen in [true, false] {
+            let gate = SocketGate()
+            let (client, registry) = try makeClient(identity: identity, holding: 0, gate: gate)
+            if firstSocketIsOpen { await gate.open() }
+            let begun = expectation(description: "the second refresh has begun")
+            let finished = XCTestExpectation(description: "both refreshes have returned")
+            finished.expectedFulfillmentCount = 2
+
+            let first = await client.start(refreshing: true, finished: finished)
+            if firstSocketIsOpen {
+                _ = try await awaitPeer(registry: registry, index: 0)
+            } else {
+                try await waitFor { await gate.isHolding }
+            }
+            let second = await client.start(refreshing: true, begun: begun, finished: finished)
+            await fulfillment(of: [begun], timeout: 10)
+            _ = await client.state // the second call is in the client now
+            await gate.open()
+
+            let server = try await awaitPeer(registry: registry, index: 1)
+            try await driveHello(server: server, identity: identity, deviceEd25519Pub: edPub)
+            try await sendSigned(server: server, payload: snapshot("1", [rowA(candidateCount: 1)]))
+            guard await XCTWaiter.fulfillment(of: [finished], timeout: 10) == .completed else {
+                return XCTFail("a refresh waits for an answer that another reader took")
+            }
+            try await first.value
+            try await second.value
+
+            let peerCount = await registry.count
+            XCTAssertEqual(peerCount, 2)
+            let abandoned = try await awaitPeer(registry: registry, index: 0)
+            await assertClosed(abandoned)
+            try await assertFollowsDeltas(client, on: server)
+            await client.disconnect()
+        }
+    }
+
+    func testOverlappingConnectsShareOneConnection() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let begun = expectation(description: "the second connect has begun")
+        let finished = XCTestExpectation(description: "both connects have returned")
+        finished.expectedFulfillmentCount = 2
+
+        let first = await client.start(refreshing: false, finished: finished)
+        let server = try await awaitPeer(registry: registry, index: 0)
+        let second = await client.start(refreshing: false, begun: begun, finished: finished)
+        await fulfillment(of: [begun], timeout: 10)
+        _ = await client.state
+
+        try await driveHello(server: server, identity: identity, deviceEd25519Pub: edPub)
+        try await sendSigned(server: server, payload: snapshot("1", [rowA(candidateCount: 1)]))
+        guard await XCTWaiter.fulfillment(of: [finished], timeout: 10) == .completed else {
+            return XCTFail("the second connect opened a socket of its own")
+        }
+        try await first.value
+        try await second.value
+        let peerCount = await registry.count
+        XCTAssertEqual(peerCount, 1)
+        try await assertFollowsDeltas(client, on: server)
+        await client.disconnect()
+    }
+
+    func testConnectWhileConnectedMovesToTheNewSocket() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let old = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowA(candidateCount: 1)])
+        )
+        let new = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowC()]), peerIndex: 1
+        )
+        await assertClosed(old)
+        // The service ends the replaced session.
+        await old.outbox.close(error: .close(.superseded))
+        try await assertFollowsDeltas(client, on: new)
+        await client.disconnect()
+    }
+
+    func testDisconnectClosesASocketThatAResyncOpensAfterwards() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let gate = SocketGate()
+        let (client, registry) = try makeClient(identity: identity, holding: 1, gate: gate)
+        let server = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowA(candidateCount: 1)])
+        )
+        try await sendSigned(server: server, payload: delta("5", rowB(), "added")) // a gap
+        try await waitFor { await gate.isHolding }
+
+        let begun = expectation(description: "disconnect has begun")
+        let finished = XCTestExpectation(description: "disconnect has returned")
+        await client.startDisconnect(begun: begun, finished: finished)
+        await fulfillment(of: [begun], timeout: 10)
+        _ = await client.state
+        await gate.open()
+        guard await XCTWaiter.fulfillment(of: [finished], timeout: 10) == .completed else {
+            return XCTFail("disconnect waits for a session that it should have ended")
+        }
+
+        let late = try await awaitPeer(registry: registry, index: 1)
+        await assertClosed(late, "the device still looks online")
+        let state = await client.state
+        XCTAssertEqual(state, .disconnected)
+    }
+
+    func testDisconnectEndsARunningConnect() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let finished = expectation(description: "connect has returned")
+        let connecting = await client.start(refreshing: false, finished: finished)
+        let server = try await awaitPeer(registry: registry, index: 0)
+        await client.disconnect()
+        await fulfillment(of: [finished], timeout: 10)
+        do {
+            try await connecting.value
+            XCTFail("disconnect ended the connection first")
+        } catch {}
+        await assertClosed(server)
+        let state = await client.state
+        XCTAssertEqual(state, .disconnected)
+
+        let next = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowA(candidateCount: 1)]), peerIndex: 1
+        )
+        try await assertFollowsDeltas(client, on: next)
+        await client.disconnect()
+    }
+
+    func testCallsInAnyOrderAllReturnAndTheClientConnectsAgain() async throws {
+        let (identity, edPub) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let priorities: [[TaskPriority]] = [[.medium, .medium, .medium], [.low, .medium, .high]]
+        for number in 0..<(27 * priorities.count) {
+            let calls = [number / 9 % 3, number / 3 % 3, number % 3].map { ClientCall.allCases[$0] }
+            let name = "\(calls), priorities \(number / 27)"
+            let begun = expectation(description: "\(name) have begun")
+            let finished = XCTestExpectation(description: "\(name) have returned")
+            begun.expectedFulfillmentCount = calls.count
+            finished.expectedFulfillmentCount = calls.count
+            await client.startAll(Array(zip(calls, priorities[number / 27])), begun: begun, finished: finished)
+            await fulfillment(of: [begun], timeout: 10)
+
+            // No server answers here, so this has to end a connect that is still running.
+            let disconnecting = expectation(description: "the last disconnect has begun")
+            let disconnected = XCTestExpectation(description: "the last disconnect has returned")
+            await client.startDisconnect(begun: disconnecting, finished: disconnected)
+            await fulfillment(of: [disconnecting], timeout: 10)
+            guard await XCTWaiter.fulfillment(of: [finished, disconnected], timeout: 10) == .completed else {
+                return XCTFail("\(name): the client waits for itself")
+            }
+            let state = await client.state
+            XCTAssertEqual(state, .disconnected, name)
+        }
+
+        let peers = await registry.count
+        let server = try await connectWithBarrier(
+            client: client, registry: registry, identity: identity, deviceEd25519Pub: edPub,
+            snapshotPayload: snapshot("1", [rowA(candidateCount: 1)]), peerIndex: peers
+        )
+        try await assertFollowsDeltas(client, on: server)
+        await client.disconnect()
+    }
+
+    func testARefusedConnectClosesItsSocketAndSaysSo() async throws {
+        let (identity, _) = try makeIdentity()
+        let (client, registry) = makeClient(identity: identity, pin: try signingPin())
+        let connecting = Task { try await client.connect() }
+        let server = try await awaitPeer(registry: registry, index: 0)
+        try await sendRefusal(server: server, serverSeq: "1", ofType: "hello", ofSeq: "1", code: "unauthorized")
+        do {
+            try await connecting.value
+            XCTFail("expected the refusal")
+        } catch {
+            guard case FedRendezvousError.refused(let refusal) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(refusal.code, "unauthorized")
+        }
+        await assertClosed(server)
+        let state = await client.state
+        guard case .failed = state else { return XCTFail("the client still says \(state)") }
+    }
+
     // MARK: - epoch_push (membership revocation, no server_seq)
 
     func testEpochPushDecodesRealShapeAndCarriesNoServerSeq() throws {
@@ -998,5 +1224,69 @@ actor RdvCapturedStreams {
     var first: LoopbackWebSocketStream? { streams.first }
     func add(_ stream: LoopbackWebSocketStream) {
         streams.append(stream)
+    }
+}
+
+/// Holds the opening of a socket, also for a caller that was cancelled.
+private actor SocketGate {
+    actor Counter {
+        private var count = 0
+        func next() -> Int { defer { count += 1 }; return count }
+    }
+
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    var isHolding: Bool { waiting != nil }
+
+    func pass() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func open() {
+        isOpen = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+private enum ClientCall: CaseIterable {
+    case connect, refresh, disconnect
+}
+
+/// The calls run on the client's actor from `begun` to their first wait, so once
+/// `begun` is fulfilled, any answer from the client means that the call is in it.
+private extension FedRendezvousClient {
+    func start(refreshing: Bool, begun: XCTestExpectation? = nil, finished: XCTestExpectation) -> Task<Void, Error> {
+        Task {
+            defer { finished.fulfill() }
+            begun?.fulfill()
+            if refreshing { try await refresh() } else { try await connect() }
+        }
+    }
+
+    /// Every call is put into the actor's queue before the one ahead of it runs. So
+    /// it comes before the first turn of the task that the earlier call starts, and
+    /// with a higher priority its own task comes first, too.
+    func startAll(_ calls: [(ClientCall, TaskPriority)], begun: XCTestExpectation, finished: XCTestExpectation) {
+        guard let (call, priority) = calls.first else { return }
+        Task(priority: priority) {
+            startAll(Array(calls.dropFirst()), begun: begun, finished: finished)
+            begun.fulfill()
+            switch call {
+            case .connect: try? await connect()
+            case .refresh: try? await refresh()
+            case .disconnect: await disconnect()
+            }
+            finished.fulfill()
+        }
+    }
+
+    func startDisconnect(begun: XCTestExpectation, finished: XCTestExpectation) {
+        Task {
+            begun.fulfill()
+            await disconnect()
+            finished.fulfill()
+        }
     }
 }

@@ -9,9 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
     sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit},
     time::timeout,
@@ -80,13 +81,21 @@ struct Talk {
 }
 
 struct Running {
-    /// Set before the first byte is written.
-    sent: bool,
+    /// The request until its first byte is about to be written. It waits here
+    /// and not in the queue, so a call that is given up lets go of it even
+    /// while the child reads nothing.
+    unsent: Option<Arc<Value>>,
     end: oneshot::Sender<Result<Value, CallEnd>>,
 }
 
+impl Running {
+    fn sent(&self) -> bool {
+        self.unsent.is_none()
+    }
+}
+
 enum Line {
-    Request { id: u64, payload: Arc<Value> },
+    Request { id: u64 },
     Notice(Value),
 }
 
@@ -153,13 +162,10 @@ impl Conversation {
             return None;
         }
         let id = talk.take_id();
-        let request = Line::Request {
-            id,
-            payload: Arc::clone(payload),
-        };
-        self.lines.send(request).ok()?;
+        self.lines.send(Line::Request { id }).ok()?;
         let (end, ended) = oneshot::channel();
-        talk.running.insert(id, Running { sent: false, end });
+        let unsent = Some(Arc::clone(payload));
+        talk.running.insert(id, Running { unsent, end });
         Some(RunningCall {
             child: Arc::clone(self),
             id,
@@ -173,7 +179,7 @@ impl Conversation {
         let mut talk = self.talk();
         let call = talk.running.remove(&id)?;
         // A child must not be asked to cancel `initialize`.
-        if call.sent && talk.initialized_at.is_some() && !talk.gone {
+        if call.sent() && talk.initialized_at.is_some() && !talk.gone {
             let _ = self.lines.send(Line::Notice(json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
@@ -188,7 +194,7 @@ impl Conversation {
             }
         }
         self.after_a_call(&mut talk);
-        Some(call.sent)
+        Some(call.sent())
     }
 
     /// Hands an answer to the call that waits for it.
@@ -203,7 +209,7 @@ impl Conversation {
     /// Whether an answer with this id can be one. A child may still answer a
     /// call that was given up, and could name an id it was never sent.
     fn waits_for(&self, id: u64) -> bool {
-        self.talk().running.get(&id).is_some_and(|call| call.sent)
+        self.talk().running.get(&id).is_some_and(Running::sent)
     }
 
     /// The child is gone: ends every call that still runs on it.
@@ -211,7 +217,7 @@ impl Conversation {
         let mut talk = self.talk();
         talk.gone = true;
         for (_, call) in std::mem::take(&mut talk.running) {
-            let end = if call.sent { end } else { CallEnd::NotSent };
+            let end = if call.sent() { end } else { CallEnd::NotSent };
             let _ = call.end.send(Err(end));
         }
         self.after_a_call(&mut talk);
@@ -268,7 +274,7 @@ impl Conversation {
         talk.retired = true;
         let (sent, unsent): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut talk.running)
             .into_iter()
-            .partition(|(_, call)| call.sent);
+            .partition(|(_, call)| call.sent());
         talk.running = sent;
         for (_, call) in unsent {
             let _ = call.end.send(Err(CallEnd::NotSent));
@@ -413,18 +419,24 @@ impl Conversation {
                 Some(reply) = replies.recv() => Line::Notice(reply),
                 else => return None,
             };
-            let (id, message) = match line {
-                Line::Notice(message) => (None, message),
-                Line::Request { id, payload } => {
-                    match self.talk().running.get_mut(&id) {
-                        Some(call) => call.sent = true,
-                        // Its caller stopped waiting before it was sent.
-                        None => continue,
-                    }
-                    (Some(id), child_request(&payload, id))
+            let (id, json) = match line {
+                Line::Notice(message) => (None, serde_json::to_vec(&message)),
+                Line::Request { id } => {
+                    let unsent = self
+                        .talk()
+                        .running
+                        .get_mut(&id)
+                        .and_then(|call| call.unsent.take());
+                    // Without one, its caller stopped waiting before it was sent.
+                    let Some(payload) = unsent else { continue };
+                    let request = ChildRequest {
+                        payload: &payload,
+                        id,
+                    };
+                    (Some(id), serde_json::to_vec(&request))
                 }
             };
-            if write_json_line(&mut stdin, &message).await.is_err() {
+            if write_json_line(&mut stdin, json).await.is_err() {
                 return id;
             }
         }
@@ -491,41 +503,68 @@ impl Drop for RunningCall {
     }
 }
 
-async fn write_json_line(stdin: &mut ChildStdin, value: &Value) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+async fn write_json_line(
+    stdin: &mut ChildStdin,
+    json: serde_json::Result<Vec<u8>>,
+) -> std::io::Result<()> {
+    let mut bytes = json.map_err(std::io::Error::other)?;
     bytes.push(b'\n');
     stdin.write_all(&bytes).await?;
     stdin.flush().await
 }
 
+/// Reads one line without its end, and nothing of the next one.
 async fn read_frame(
-    stdout: &mut BufReader<ChildStdout>,
+    stdout: &mut (impl AsyncBufRead + Unpin),
     ceiling_bytes: u64,
 ) -> Result<Vec<u8>, OutputEnd> {
     let mut frame = Vec::new();
-    let mut byte = [0_u8; 1];
     loop {
-        match stdout.read(&mut byte).await {
-            Ok(0) | Err(_) => return Err(OutputEnd::Closed),
-            Ok(_) if byte[0] == b'\n' => return Ok(frame),
-            Ok(_) => {
-                frame.push(byte[0]);
-                if frame.len() as u64 > ceiling_bytes {
-                    return Err(OutputEnd::Framing {
-                        observed_bytes: frame.len() as u64,
-                    });
-                }
-            }
+        let read = match stdout.fill_buf().await {
+            Ok([]) | Err(_) => return Err(OutputEnd::Closed),
+            Ok(read) => read,
+        };
+        let end = read.iter().position(|byte| *byte == b'\n');
+        let part = &read[..end.unwrap_or(read.len())];
+        if (frame.len() + part.len()) as u64 > ceiling_bytes {
+            // The first byte too many ends the line, however many came with it.
+            return Err(OutputEnd::Framing {
+                observed_bytes: ceiling_bytes + 1,
+            });
+        }
+        frame.extend_from_slice(part);
+        let used = part.len() + usize::from(end.is_some());
+        stdout.consume(used);
+        if end.is_some() {
+            return Ok(frame);
         }
     }
 }
 
-fn child_request(payload: &Value, id: u64) -> Value {
-    let mut request = payload.clone();
-    let object = request
-        .as_object_mut()
-        .expect("validated route payload is an object");
-    object.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
-    object.insert("id".to_string(), Value::from(id));
-    request
+/// A call's `payload` as the JSON-RPC request `id` of a child. The payload is
+/// only borrowed: it can be large, and may have to go to another child.
+struct ChildRequest<'a> {
+    payload: &'a Value,
+    id: u64,
 }
+
+impl Serialize for ChildRequest<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let payload = self
+            .payload
+            .as_object()
+            .expect("validated route payload is an object");
+        let mut request = serializer.serialize_map(None)?;
+        request.serialize_entry("jsonrpc", "2.0")?;
+        request.serialize_entry("id", &self.id)?;
+        for (name, value) in payload {
+            if name != "jsonrpc" && name != "id" {
+                request.serialize_entry(name, value)?;
+            }
+        }
+        request.end()
+    }
+}
+
+#[cfg(test)]
+mod tests;

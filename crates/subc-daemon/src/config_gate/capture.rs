@@ -1520,8 +1520,9 @@ pub(super) fn refusal_code(code: subc_config::RefusalCode) -> &'static str {
 pub(super) fn refuse_expansions(value: &Value, module: &str, path: &str) -> Result<()> {
     match value {
         Value::String(text) if text.contains("{env:") || text.contains("{file:") => {
-            Err(GateError::new("value_invalid", format!("{module}: {path}"))
-                .with_settings_pointer(path.to_owned()))
+            // Never the value itself: it can hold a secret beside the reference.
+            let detail = format!("{module}: {path}: {}", super::file_problem::NOT_FILLED_IN);
+            Err(GateError::new("value_invalid", detail).with_settings_pointer(path.to_owned()))
         }
         Value::Object(values) => {
             for (key, value) in values {
@@ -1667,14 +1668,17 @@ mod tests {
     #[test]
     fn config_capture_refuses_literal_and_expansion_at_field_without_retaining_bytes() {
         let rig = Rig::new();
-        for value in [
-            json!("literal-password-never-retained"),
-            json!("{env:PRIVATE_TOKEN}"),
+        for (value, detail) in [
+            (json!("literal-password-never-retained"), "a: /credential"),
+            (
+                json!("{env:PRIVATE_TOKEN}"),
+                "a: /credential: {env:…} and {file:…} aren't filled in",
+            ),
         ] {
             rig.write(&serde_json::to_vec(&json!({"credential":value})).unwrap());
             let error = rig.capturer.capture(&rig.declarations).err().unwrap();
             assert_eq!(error.code, "value_invalid");
-            assert_eq!(error.detail, "a: /credential");
+            assert_eq!(error.detail, detail);
             assert!(!error.to_string().contains(value.as_str().unwrap()));
         }
     }

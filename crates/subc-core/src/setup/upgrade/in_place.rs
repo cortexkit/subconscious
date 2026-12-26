@@ -271,7 +271,7 @@ pub fn replaces_service_in_place(
         )?
         .is_some_and(|migration| migration.needs_rewrite());
         let runner = &mut crate::setup::runtime::SystemCommandRunner;
-        let lifecycle = crate::setup::protected::Decision::read(&root, platform, &paths, runner);
+        let lifecycle = crate::setup::protected::Decision::read(&root, platform, &paths, runner)?;
         Place {
             platform,
             lifecycle: lifecycle.lifecycle(),

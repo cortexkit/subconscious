@@ -1,0 +1,12 @@
+{
+  "reply": {
+    "code": "person_only",
+    "detail": {
+      "reason": "app_not_released"
+    },
+    "message": "This Alfonso isn't a released one, so it can't turn settings protection on or off or go back to earlier settings. Use a released Alfonso, or `ck config protect` in a terminal."
+  },
+  "request": {
+    "op": "config.unstamp"
+  }
+}

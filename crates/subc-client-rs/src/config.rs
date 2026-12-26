@@ -77,6 +77,7 @@ use std::{
     error::Error,
     fmt,
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -84,7 +85,10 @@ use subc_protocol::{
     fleet_settings::FLEET_DELIVER_OP, session::ModuleControlRequestFromModule, ErrorBody, Frame,
     FrameType,
 };
-use tokio::sync::{oneshot, Notify};
+use tokio::{
+    sync::{oneshot, Notify},
+    time::Instant,
+};
 
 use crate::{
     ModuleHandle, ModuleHandleShared, ModuleHandler, RequestDispatcher, CATALOG_UPDATE_TIMEOUT,
@@ -94,6 +98,11 @@ pub use subc_config::{
 };
 pub use subc_protocol::config::*;
 pub use subc_protocol::fleet_settings::{FleetDeliverRequest, FleetDeliverResponse};
+
+/// A module whose settings request got no answer in time asks again after this
+/// long, then after twice as long each time, up to [`LONGEST_UNANSWERED_WAIT`].
+const FIRST_UNANSWERED_WAIT: Duration = Duration::from_secs(5);
+const LONGEST_UNANSWERED_WAIT: Duration = Duration::from_secs(60);
 
 /// The bytes available after a refusal. Absence is not permission to read files.
 // The view is held inline: boxing it would change this published variant's type.
@@ -152,6 +161,8 @@ impl ConfigState {
 pub enum ConfigError {
     Refused(ErrorBody),
     Protocol(String),
+    /// The daemon didn't answer in time. That isn't a refusal: the request for
+    /// settings is repeated until the daemon answers it.
     Timeout,
     ConnectionClosed,
 }
@@ -331,35 +342,98 @@ async fn run<H: ModuleHandler>(
         return;
     }
     let mut deliveries = BTreeMap::new();
+    // The daemon sends a hint only when settings change. So a request that it
+    // was too busy to answer is repeated here; without that, a module that starts
+    // while the computer is busy would wait for its settings for good.
+    let mut unanswered = BTreeMap::<Option<String>, Unanswered>::new();
     let delivery = deliveries.entry(None).or_insert_with(Delivery::default);
     // A declaration refusal still consumes the one declaration on this
     // connection. Future hints fetch again, never declare a second time.
-    match call(&handle.shared(), &declaration, CONFIG_DECLARE_OP).await {
+    let fetched = match call(&handle.shared(), &declaration, CONFIG_DECLARE_OP).await {
         Ok(body) => {
             // Optional diagnostics must not stop delivery if a peer sends an
             // unrecognized shape. The call already checked the operation tag.
             if let Ok(reply) = decode::<ConfigDeclareReply>(body) {
                 let _ = shared.config.declaration_problems.set(reply.problems);
             }
-            delivery.refresh(&handle, &*handler, None).await;
+            delivery.refresh(&handle, &*handler, None).await
         }
-        Err(error) => delivery.error(&*handler, None, error).await,
-    }
+        Err(error) => {
+            // The daemon reads the requests of a connection in order, so it has
+            // the declaration by the time it reads the next `config.get`.
+            let fetched = Fetched::from(&error);
+            delivery.error(&*handler, None, error).await;
+            fetched
+        }
+    };
+    Unanswered::note(&mut unanswered, None, fetched);
     loop {
-        shared.config.changed.notified().await;
-        let projects = std::mem::take(
+        let next = unanswered.values().map(|request| request.again).min();
+        tokio::select! {
+            () = shared.config.changed.notified() => {}
+            () = async {
+                match next {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+        let mut projects = std::mem::take(
             &mut *shared
                 .config
                 .projects
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
         );
+        let now = Instant::now();
+        projects.extend(
+            unanswered
+                .iter()
+                .filter(|(_, request)| request.again <= now)
+                .map(|(project, _)| project.clone()),
+        );
         for project in projects {
-            deliveries
+            let fetched = deliveries
                 .entry(project.clone())
                 .or_insert_with(Delivery::default)
-                .refresh(&handle, &*handler, project)
+                .refresh(&handle, &*handler, project.clone())
                 .await;
+            Unanswered::note(&mut unanswered, project, fetched);
+        }
+    }
+}
+
+/// Whether the daemon answered a request for settings, with a view or a refusal.
+#[derive(Clone, Copy, PartialEq)]
+enum Fetched {
+    Answered,
+    NoAnswer,
+}
+
+impl From<&ConfigError> for Fetched {
+    fn from(error: &ConfigError) -> Self {
+        match error {
+            ConfigError::Timeout => Self::NoAnswer,
+            _ => Self::Answered,
+        }
+    }
+}
+
+/// A request for settings that the daemon hasn't answered in time.
+struct Unanswered {
+    wait: Duration,
+    again: Instant,
+}
+
+impl Unanswered {
+    fn note(all: &mut BTreeMap<Option<String>, Self>, project: Option<String>, fetched: Fetched) {
+        let before = all.remove(&project);
+        if fetched == Fetched::NoAnswer {
+            let wait = before.map_or(FIRST_UNANSWERED_WAIT, |request| {
+                (request.wait * 2).min(LONGEST_UNANSWERED_WAIT)
+            });
+            let again = Instant::now() + wait;
+            all.insert(project, Self { wait, again });
         }
     }
 }
@@ -531,9 +605,9 @@ impl Delivery {
         handle: &ModuleHandle,
         handler: &H,
         project: Option<&str>,
-    ) -> bool {
+    ) -> Result<(), Fetched> {
         let Some(report) = self.report.as_ref() else {
-            return true;
+            return Ok(());
         };
         match call(&handle.shared(), report, CONFIG_APPLIED_OP).await {
             Ok(_) => {
@@ -544,9 +618,10 @@ impl Delivery {
                     }
                 }
                 self.report = None;
-                true
+                Ok(())
             }
             Err(error) => {
+                let fetched = Fetched::from(&error);
                 // Only anchor_pending explicitly permits replaying the report.
                 // During a module swap, a not-yet-promoted or replaced connection
                 // is not the delivery target. It must wait for config.changed to
@@ -555,7 +630,7 @@ impl Delivery {
                     self.report = None;
                 }
                 self.error(handler, project, error).await;
-                false
+                Err(fetched)
             }
         }
     }
@@ -565,10 +640,10 @@ impl Delivery {
         handle: &ModuleHandle,
         handler: &H,
         project: Option<String>,
-    ) {
+    ) -> Fetched {
         let project_id = project.as_deref();
-        if !self.report(handle, handler, project_id).await {
-            return;
+        if let Err(fetched) = self.report(handle, handler, project_id).await {
+            return fetched;
         }
         let mut request = ConfigGetRequest::new();
         request.project_id = project.clone();
@@ -578,8 +653,9 @@ impl Delivery {
         {
             Ok(reply) => reply,
             Err(error) => {
+                let fetched = Fetched::from(&error);
                 self.error(handler, project_id, error).await;
-                return;
+                return fetched;
             }
         };
         let Some(mut view) = reply.pending.clone().or(reply.active.clone()) else {
@@ -589,7 +665,7 @@ impl Delivery {
                 ConfigError::Protocol("config.get returned no view".into()),
             )
             .await;
-            return;
+            return Fetched::Answered;
         };
         view.declaration_pending = reply.declaration_pending.clone();
         if view.project_id != project
@@ -604,7 +680,7 @@ impl Delivery {
                 ConfigError::Protocol("config.get returned another project".into()),
             )
             .await;
-            return;
+            return Fetched::Answered;
         }
         // A module that boots on its first apply must boot once, on the view it
         // will keep. Try pending first, but keep active for recovery so a refused
@@ -626,7 +702,7 @@ impl Delivery {
                 ConfigError::Protocol("invalid recovery view".into()),
             )
             .await;
-            return;
+            return Fetched::Answered;
         }
         if !matches!(
             view.status,
@@ -643,7 +719,7 @@ impl Delivery {
                 ConfigError::Protocol("config.get returned an unknown status or layer".into()),
             )
             .await;
-            return;
+            return Fetched::Answered;
         }
         let attempt = if reply.pending.is_some()
             || (reply.declaration_pending.is_some() && view.attempt.is_some())
@@ -657,7 +733,7 @@ impl Delivery {
                         ConfigError::Protocol("pending view has no delivery attempt".into()),
                     )
                     .await;
-                    return;
+                    return Fetched::Answered;
                 }
             }
         } else {
@@ -719,7 +795,10 @@ impl Delivery {
                 }
             }
         }
-        self.report(handle, handler, project_id).await;
+        // The settings themselves are here, so a lost reply to the report asks for
+        // nothing again. The daemon starts another attempt if it needs one.
+        let _ = self.report(handle, handler, project_id).await;
+        Fetched::Answered
     }
 }
 

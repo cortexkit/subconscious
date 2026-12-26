@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock,
     },
     task::{Context, Poll},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -32,7 +32,7 @@ pub use subc_protocol::scope::ScopeSelector;
 use subc_protocol::{
     error_codes, manifest::is_valid_capability_identifier, AdmissionClass, BindIdentity, ErrorBody,
     Flags, Frame, FrameBuildError, FrameType, Priority, RouteTarget, FLAG_SUBSCRIPTION,
-    SUBC_MODULE_ID_ENV,
+    MAX_FRAME_BODY_LEN, SUBC_MODULE_ID_ENV,
 };
 
 use crate::{
@@ -42,7 +42,7 @@ use crate::{
 use subc_transport::ConnectionFileError;
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame, FrameIoError};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufWriter},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     net::TcpStream,
     sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
@@ -90,6 +90,7 @@ mod activity_consumer_tests;
 mod cancellation;
 mod error;
 pub use error::{ConsumerError, ReconnectError};
+mod handlers_key;
 mod identity;
 mod liveness_ping;
 use identity::activity_read_body;
@@ -107,9 +108,12 @@ mod slots;
 use slots::*;
 mod pinned;
 mod reservation;
+mod reverse_requests;
+mod service_wait;
 pub use reservation::{
     CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
 };
+use reverse_requests::{dispatch_reverse_request, withdraw_reverse_request, RouteQuestions};
 mod app_ops;
 mod operator_review;
 pub use operator_review::*;
@@ -127,7 +131,11 @@ pub use connection_facts::ConnectionFacts;
 mod supervisor_ops;
 mod updates;
 use catalog::decode_route_open_response;
-pub use {catalog::CatalogSubscription, config_ops::*, updates::UpdatesSubscription};
+pub use {
+    catalog::{CapabilityProvider, CatalogSubscription},
+    config_ops::*,
+    updates::UpdatesSubscription,
+};
 
 #[cfg(test)]
 mod app_trust_tests;
@@ -157,8 +165,12 @@ pub const SPAWN_SUBSCRIBER_LAGGED: &str = "spawn_subscriber_lagged";
 
 type ReverseRequestFuture =
     Pin<Box<dyn Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static>>;
-type ReverseRequestHandler =
-    Arc<dyn Fn(Vec<u8>, ReverseRequestContext) -> ReverseRequestFuture + Send + Sync + 'static>;
+type ReverseRequestHandler = Arc<
+    dyn Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> ReverseRequestFuture
+        + Send
+        + Sync
+        + 'static,
+>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseRequestContext {
@@ -192,6 +204,7 @@ struct ReverseRequestRegistryState {
     handlers: HashMap<String, ReverseRequestHandler>,
     declared_families: Option<BTreeSet<String>>,
     consumer_capabilities: BTreeSet<String>,
+    used_to_open: bool,
 }
 
 /// Handler registry prepared before route.open. It carries the reverse-request
@@ -249,6 +262,23 @@ impl ReverseRequestRegistry {
         F: Fn(Vec<u8>, ReverseRequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
     {
+        self.on_request_cancellable(method_family, move |body, ctx, _withdrawn| {
+            handler(body, ctx)
+        })
+    }
+
+    /// Like [`Self::on_request_fallible`], for a handler that asks a person. The
+    /// token is cancelled when the module takes its question back or the route
+    /// ends. Stop asking then: the module no longer gets the answer.
+    pub fn on_request_cancellable<F, Fut>(
+        &self,
+        method_family: impl Into<String>,
+        handler: F,
+    ) -> Result<(), ReverseRequestRegistrationError>
+    where
+        F: Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
+    {
         let method_family = method_family.into();
         if !is_valid_method_family(&method_family) {
             return Err(ReverseRequestRegistrationError::InvalidFamily(
@@ -268,7 +298,7 @@ impl ReverseRequestRegistry {
         }
         state.handlers.insert(
             method_family,
-            Arc::new(move |body, ctx| Box::pin(handler(body, ctx))),
+            Arc::new(move |body, ctx, withdrawn| Box::pin(handler(body, ctx, withdrawn))),
         );
         Ok(())
     }
@@ -376,7 +406,7 @@ fn is_valid_method_family(value: &str) -> bool {
     })
 }
 
-/// Reverse-request handlers live in a process-global map keyed by an id the
+/// Reverse-request handlers and open questions live in a process-global map keyed by an id the
 /// `RouteHandle` carries, rather than inside the handle itself.
 ///
 /// WHY, so nobody "simplifies" this into the handle later: `RouteHandle` is
@@ -398,10 +428,9 @@ fn is_valid_method_family(value: &str) -> bool {
 /// the handle and delete the map — the indirection exists only to preserve that
 /// property.
 static NEXT_REVERSE_REQUEST_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
-static REVERSE_REQUEST_REGISTRIES: OnceLock<Mutex<HashMap<u64, ReverseRequestRegistry>>> =
-    OnceLock::new();
+static REVERSE_REQUEST_REGISTRIES: OnceLock<Mutex<HashMap<u64, RouteQuestions>>> = OnceLock::new();
 
-fn reverse_request_registries() -> &'static Mutex<HashMap<u64, ReverseRequestRegistry>> {
+fn reverse_request_registries() -> &'static Mutex<HashMap<u64, RouteQuestions>> {
     REVERSE_REQUEST_REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -411,7 +440,7 @@ pub(crate) fn install_reverse_request_registry(registry: ReverseRequestRegistry)
     reverse_request_registries()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(id, registry);
+        .insert(id, RouteQuestions::new(registry));
     id
 }
 
@@ -425,17 +454,20 @@ pub(crate) fn route_reverse_request_registry(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .cloned()
+        .map(|questions| questions.registry.clone())
         .ok_or(ReverseRequestRegistrationError::NotConsumerRoute)
 }
 
 fn release_reverse_request_registry(handle: RouteHandle) {
     let id = handle.reverse_request_registry_id();
     if id != 0 {
-        reverse_request_registries()
+        let ended = reverse_request_registries()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&id);
+        for withdrawn in ended.iter().flat_map(|questions| questions.open.values()) {
+            withdrawn.cancel();
+        }
     }
 }
 
@@ -550,6 +582,8 @@ pub struct CloseRouteOptions {
     pub consumer_identity: Option<ConsumerIdentity>,
     /// Reverse-request handlers plus extra capability strings added through
     /// [`Self::with_consumer_capability`]. Together, they identify the route being closed.
+    /// The registry given to the call, or a clone, closes that call's route. A registry
+    /// that never opened a route closes those opened with the same names.
     pub reverse_requests: ReverseRequestRegistry,
     /// The role versions the route being closed was opened with (see
     /// [`CallOptions::role_versions`]); part of the route's identity.
@@ -610,7 +644,7 @@ pub struct CallOptions {
     /// Defaults to `None`. Methods using an already-open handle reject this option;
     /// select the scope when opening the route instead.
     pub scope: Option<ScopeSelector>,
-    /// Deadline for the whole managed call, including route-open retry and the response wait.
+    /// Deadline for the whole call: the wait for the connection (at most 60 s) and route, and the reply.
     pub timeout: Duration,
     pub priority: Priority,
     /// Admission behavior stamped into the request frame. Defaults to NORMAL.
@@ -630,6 +664,11 @@ pub struct CallOptions {
     /// [`Self::with_consumer_capability`]. For example, `tool-result/v1` declares
     /// tool-provider content-result support. These declarations are unverified
     /// and grant nothing; both sets are merged and omitted when empty.
+    ///
+    /// A registry with handlers has routes of its own, so that its handlers
+    /// answer what the module asks there. Give one registry, or clones of it, to
+    /// the calls that should share a route: a new one for each call opens a new
+    /// route each time. Close the route when you are done with it.
     pub reverse_requests: ReverseRequestRegistry,
     /// The versions of provider roles this consumer speaks on the route, role
     /// name to version (`{"tool-provider": "v1"}`), sent on `route.open` and
@@ -732,6 +771,8 @@ pub struct SubscribeOptions {
     /// [`Self::with_consumer_capability`]. For example, `tool-result/v1` declares
     /// tool-provider content-result support. These declarations are unverified
     /// and grant nothing; both sets are merged and omitted when empty.
+    /// A registry with handlers has routes of its own; see
+    /// [`CallOptions::reverse_requests`].
     pub reverse_requests: ReverseRequestRegistry,
     /// The role versions declared on the subscription's route; see
     /// [`CallOptions::role_versions`].
@@ -1876,6 +1917,9 @@ impl SubcConsumer {
     /// Only explicit capability declarations count, not module ids or role names.
     /// More than one running claimant returns an ambiguity error rather than
     /// selecting an arbitrary module.
+    ///
+    /// `CapabilityUnprovided` also covers an installed provider that restarts at
+    /// this moment. Use [`Self::find_provider`] where that makes a difference.
     pub async fn resolve_provider(&self, capability: &str) -> Result<String, CallError> {
         let claimants = self.resolve_providers(capability).await?;
         match claimants.as_slice() {
@@ -1896,8 +1940,8 @@ impl SubcConsumer {
     /// typo cannot become a network-dependent "unprovided" result.
     pub async fn resolve_providers(&self, capability: &str) -> Result<Vec<String>, CallError> {
         validate_capability_for_resolution(capability)?;
-        let catalog = self.catalog_list().await?;
-        Ok(capability_claimants(&catalog, capability))
+        let catalog = self.catalog_providing(capability).await?;
+        Ok(capability_claimants(&catalog.modules, capability))
     }
 
     /// Send one request using an already-opened route handle.
@@ -2380,7 +2424,8 @@ impl SubcConsumer {
         )
         .with_role_versions(role_versions.as_ref())
         .with_scope(opts.scope.as_ref())
-        .with_expect_target(pin);
+        .with_expect_target(pin)
+        .with_handlers(&opts.reverse_requests);
 
         let route_open = RouteOpenParams {
             target: &target,
@@ -2417,6 +2462,7 @@ impl SubcConsumer {
         history: &mut CallAttemptHistory,
     ) -> Result<CallReply, CallError> {
         let (body, binary) = body;
+        check_request_body(&body)?;
         let call_deadline = Instant::now() + opts.timeout;
         // Preserve the single resend policy even for older daemons whose
         // unmarked refusals cannot prove that the module never saw the request.
@@ -2560,8 +2606,8 @@ impl SubcConsumer {
                         && Instant::now() < call_deadline
                         && !cancel.as_ref().is_some_and(|cancel| cancel.requested()) =>
                 {
-                    self.shared.invalidate_route(route_key, Some(route.handle));
-                    self.shared.ensure_connected_for_call(call_deadline).await?;
+                    self.shared.close_unsent_route(route_key, route.handle);
+                    self.shared.reconnect_unsent_call(call_deadline).await?;
                     continue;
                 }
                 Err(err)
@@ -2579,7 +2625,7 @@ impl SubcConsumer {
 
     /// Open a held-open subscription on a managed route.
     ///
-    /// This opens or reuses the same `(target, identity, consumer_identity, consumer_capabilities, role_versions, scope)` route as
+    /// This opens or reuses the same `(target, identity, consumer_identity, consumer_capabilities, role_versions, scope, handlers)` route as
     /// [`SubcConsumer::call`], sends one Request that the provider keeps open, and
     /// returns a [`Subscription`] whose event receiver yields each matching
     /// `StreamData` payload. The request holds one route flow-control permit until
@@ -2595,6 +2641,7 @@ impl SubcConsumer {
         body: Vec<u8>,
         opts: SubscribeOptions,
     ) -> Result<Subscription, CallError> {
+        check_request_body(&body)?;
         let open_deadline = Instant::now() + opts.route_open_timeout;
         let route_opts = CallOptions {
             scope: opts.scope.clone(),
@@ -2616,7 +2663,8 @@ impl SubcConsumer {
             consumer_capabilities.as_deref(),
         )
         .with_role_versions(role_versions.as_ref())
-        .with_scope(opts.scope.as_ref());
+        .with_scope(opts.scope.as_ref())
+        .with_handlers(&opts.reverse_requests);
 
         let route_open = RouteOpenParams {
             target: &target,
@@ -2669,8 +2717,8 @@ impl SubcConsumer {
             {
                 Ok(subscription) => return Ok(subscription),
                 Err(err) if err.is_not_sent() && Instant::now() < open_deadline => {
-                    self.shared.invalidate_route(&route_key, Some(route.handle));
-                    self.shared.ensure_connected_for_call(open_deadline).await?;
+                    self.shared.close_unsent_route(&route_key, route.handle);
+                    self.shared.reconnect_unsent_call(open_deadline).await?;
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -2678,8 +2726,8 @@ impl SubcConsumer {
         }
     }
 
-    /// Tear down ONE route, keyed by its route-open identity tuple — the parity of the TS
-    /// client's `closeRoute`. For a long-lived consumer that opens unbounded distinct
+    /// Tear down the route with this route-open identity tuple — the parity of the TS
+    /// client's `closeManagedRoute`. For a long-lived consumer that opens unbounded distinct
     /// routes (one per session), this releases a route on session-end without dropping
     /// the whole consumer: it drops the cached route, settles in-flight requests on it
     /// at-most-once (OutcomeUnknown if already sent, NotSent otherwise), and queues a
@@ -2689,6 +2737,12 @@ impl SubcConsumer {
     /// connection died instead, the daemon releases all its routes on disconnect.
     /// `opts.scope` selects only that scope's cache entry; `None` selects only
     /// the unscoped entry. Calls and subscriptions use the same route cache.
+    ///
+    /// To close one route only, pass the [`ReverseRequestRegistry`] that its calls
+    /// carried, or a clone, or use [`Self::close_handle`]. A registry that never opened
+    /// a route stands for every route opened with the same handler and capability names
+    /// and otherwise equal options: all of them are closed, also those still being
+    /// opened, and other callers' requests on them end too.
     ///
     /// Idempotent: a no-op if the route was never opened or is already closed (callers
     /// over-call on session-end). NOT a permanent tombstone — a later `call()` for the
@@ -2740,8 +2794,11 @@ impl SubcConsumer {
         )
         .with_role_versions(route_open_role_versions(opts.role_versions.as_ref()).as_ref())
         .with_scope(opts.scope.as_ref())
-        .with_expect_target(pin);
-        self.shared.close_route(&key, &opts).await;
+        .with_expect_target(pin)
+        .with_handlers(&opts.reverse_requests);
+        let keys = self.shared.routes_to_close(&key, &opts.reverse_requests);
+        futures_util::future::join_all(keys.iter().map(|key| self.shared.close_route(key, &opts)))
+            .await;
     }
 
     /// Close exactly this route handle. A stale connection token fails locally and emits no frame.
@@ -3258,10 +3315,10 @@ struct Shared {
     #[cfg(test)]
     before_wait: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     close_token: CancellationToken,
-    /// Epoch milliseconds of the last frame dispatched from the current connection.
-    /// The liveness probe reads this to distinguish a healthy slow request from a
-    /// socket that has silently stopped delivering inbound traffic.
-    last_inbound_ms: AtomicU64,
+    /// Frames dispatched since the consumer was made. The liveness probe compares two
+    /// readings to distinguish a healthy slow request from a socket that has silently
+    /// stopped delivering inbound traffic. A count, because the clock can be set back.
+    inbound_frames: AtomicU64,
     /// Only one deadline-triggered liveness probe may be active across generations.
     liveness_probe_running: AtomicBool,
     pushes_dropped_no_receiver: AtomicU64,
@@ -3631,7 +3688,7 @@ impl Shared {
             #[cfg(test)]
             before_wait: Mutex::new(None),
             close_token: CancellationToken::new(),
-            last_inbound_ms: AtomicU64::new(0),
+            inbound_frames: AtomicU64::new(0),
             liveness_probe_running: AtomicBool::new(false),
             pushes_dropped_no_receiver: AtomicU64::new(0),
             control_pushes_dropped: AtomicU64::new(0),
@@ -3716,7 +3773,6 @@ impl Shared {
             inner.daemon_origin_trusted = opened.daemon_origin_trusted;
             inner.daemon_ver = opened.daemon_ver;
             inner.route_open_capabilities = None;
-            self.last_inbound_ms.store(0, Ordering::Release);
             (
                 generation,
                 epoch,
@@ -3765,13 +3821,6 @@ impl Shared {
         }
 
         Ok((generation, epoch))
-    }
-
-    async fn ensure_connected_for_call(
-        self: &Arc<Self>,
-        deadline: Instant,
-    ) -> Result<(), CallError> {
-        self.ensure_connected_before(Some(deadline)).await
     }
 
     async fn ensure_connected_before(
@@ -4016,6 +4065,7 @@ impl Shared {
         let route_deadline = (Instant::now() + opts.route_retry_deadline).min(call_deadline);
         let mut attempt = 0usize;
         let mut last_attempt = None;
+        let mut service_wait = service_wait::ServiceWait::new(&self.opts);
         let body = serde_json::to_vec(&ClientControlRequest::RouteOpen {
             busy_refusals: Some(true),
             target: route_open.target.clone(),
@@ -4053,7 +4103,7 @@ impl Shared {
         };
         loop {
             if Instant::now() >= route_deadline {
-                return Err(expired(route_open_deadline_error(), &mut refusals));
+                return Err(expired(self.route_open_deadline_error(), &mut refusals));
             }
             attempt = attempt.saturating_add(1);
             let flight =
@@ -4069,10 +4119,11 @@ impl Shared {
                         self.spawn_liveness_probe();
                         CallError::outcome_unknown("route.open reply deadline elapsed", OutcomeUnknownCause::Deadline)
                     } else {
-                        route_open_deadline_error()
+                        self.route_open_deadline_error()
                     };
                     return Err(expired(err, &mut refusals));
                 },
+                err = service_wait.over(self) => return Err(err),
                 result = flight.result => result.map_err(SharedCallFailure::into_call_error),
             };
             match result {
@@ -4125,6 +4176,7 @@ impl Shared {
                         || err.close_reason() == Some(&RouteEndReason::ConnectionLost))
                         && Instant::now() < route_deadline =>
                 {
+                    service_wait.attempt_failed(&err);
                     let delay = self.jittered(opts.route_retry.delay_after_attempt(attempt));
                     if let Err(err) = self.sleep_until_retry(route_deadline, delay).await {
                         return Err(expired(err, &mut refusals));
@@ -4483,75 +4535,6 @@ impl Shared {
                 Err(classify_failure(accepted, "consumer closed while request was pending", OutcomeUnknownCause::ConsumerClosed))
             }
         }
-    }
-
-    /// Probe a connection retained after an accepted request reaches its reply deadline.
-    ///
-    /// Deadline timeouts deliberately keep a connection because scheduler pressure can delay
-    /// an otherwise healthy reply. A channel-0 Ping plus any later inbound frame separates that
-    /// case from a half-open socket, which would otherwise pin every subsequent request.
-    fn spawn_liveness_probe(self: &Arc<Self>) {
-        if self.liveness_probe_running.swap(true, Ordering::AcqRel) {
-            return;
-        }
-
-        let started = {
-            let mut inner = self.lock_inner();
-            // The service answers a Ping in the loop that reads the connection's
-            // frames one after another. A control request it handles in that loop
-            // can hold the Ping up for seconds, so silence proves nothing while one
-            // is waiting. The next deadline tries again.
-            let ping_may_wait = inner.pending.iter().any(|(key, entry)| {
-                key.generation == inner.generation && key.channel == 0 && entry.may_hold_reader
-            });
-            if inner.closed || ping_may_wait || !matches!(&inner.reconnect, ReconnectState::Idle) {
-                None
-            } else {
-                match (inner.next_corr, inner.writer.clone()) {
-                    (Some(corr), Some(writer)) => {
-                        inner.next_corr = corr.checked_add(1);
-                        let t0 = epoch_millis();
-                        // Every request is registered under this lock before it is
-                        // queued, so one that isn't pending yet is written after the
-                        // Ping and can't hold it up.
-                        Some((inner.generation, t0, liveness_ping::queue(writer, corr)))
-                    }
-                    (None, _) | (_, None) => None,
-                }
-            }
-        };
-        let Some((generation, t0, waiting_send)) = started else {
-            self.liveness_probe_running.store(false, Ordering::Release);
-            return;
-        };
-
-        let window = self.opts.liveness_probe_window;
-        let shared = Arc::clone(self);
-        tokio::spawn(async move {
-            let window_end = Instant::now() + window;
-            // A write failure proves nothing in the healthy direction: it may be the
-            // first sign of the same broken transport. Let the inbound window decide.
-            if let Some(send) = waiting_send {
-                let _ = timeout_at(window_end, send).await;
-            }
-            sleep_until(window_end).await;
-
-            if !shared.close_token.is_cancelled()
-                && shared.generation_is_current(generation)
-                && shared.last_inbound_ms.load(Ordering::Acquire) < t0
-            {
-                shared.handle_generation_drop(
-                    generation,
-                    format!(
-                        "liveness probe convicted a half-open socket: no inbound frame for {}ms after a channel-0 Ping",
-                        window.as_millis()
-                    ),
-                );
-            }
-            shared
-                .liveness_probe_running
-                .store(false, Ordering::Release);
-        });
     }
 
     async fn send_subscription(
@@ -5200,6 +5183,24 @@ impl Shared {
         self.invalidate_route_with_deadline(key, expected_handle, false);
     }
 
+    /// Drop a route whose request never left this client. Unlike a route the
+    /// daemon refused, which is gone there or closed by the module's drain, this
+    /// one stays open in the daemon and the module until its GOODBYE, which is
+    /// sent once nothing waits on the route.
+    fn close_unsent_route(&self, key: &RouteKey, handle: RouteHandle) {
+        {
+            let mut inner = self.lock_inner();
+            if inner
+                .routes
+                .get(key)
+                .is_some_and(|route| route.handle == handle)
+            {
+                inner.retirement_goodbyes.insert(handle);
+            }
+        }
+        self.invalidate_route(key, Some(handle));
+    }
+
     /// An accepted call's response deadline cannot prove non-delivery, so it
     /// must not trigger a resend. Retiring its route instead lets the next call
     /// recover even when the connection-wide Ping still succeeds. A module that
@@ -5742,6 +5743,7 @@ struct RouteKey {
     /// of it) is never reused for another, nor for an unscoped caller.
     scope: Option<ScopeKey>,
     expect_target: Option<RouteTargetPin>,
+    handlers: Option<handlers_key::HandlersKey>,
 }
 
 impl RouteKey {
@@ -5760,6 +5762,7 @@ impl RouteKey {
             role_versions: None,
             scope: None,
             expect_target: None,
+            handlers: None,
         }
     }
 
@@ -6453,101 +6456,10 @@ async fn open_connection_with_info(
     })
 }
 
-fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handle: RouteHandle) {
-    let method = serde_json::from_slice::<serde_json::Value>(&frame.body)
-        .ok()
-        .and_then(|body| body.get("method")?.as_str().map(str::to_string));
-    let method_family = method
-        .as_deref()
-        .and_then(|method| method.split('/').next())
-        .filter(|family| !family.is_empty())
-        .map(str::to_string);
-    let handler = method_family.as_deref().and_then(|family| {
-        route_reverse_request_registry(handle.reverse_request_registry_id())
-            .ok()?
-            .handler(family)
-    });
-    let generation = handle.connection_token();
-    let shared = Arc::clone(shared);
-
-    tokio::spawn(async move {
-        let (frame_type, body) = if let (Some(handler), Some(method)) = (handler, method) {
-            let request_body = frame.body.clone();
-            let corr = frame.header.corr;
-            match tokio::spawn(async move {
-                handler(request_body, ReverseRequestContext { corr, method }).await
-            })
-            .await
-            {
-                Ok(Ok(body)) => (FrameType::Response, body),
-                Ok(Err(err)) => (
-                    FrameType::Error,
-                    serde_json::to_vec(&ErrorBody::new(REVERSE_REQUEST_UNHANDLED, err.to_string()))
-                        .unwrap_or_default(),
-                ),
-                Err(err) => (
-                    FrameType::Error,
-                    serde_json::to_vec(&ErrorBody::new(
-                        REVERSE_REQUEST_UNHANDLED,
-                        join_error_message(err),
-                    ))
-                    .unwrap_or_default(),
-                ),
-            }
-        } else {
-            let message = method_family.map_or_else(
-                || "reverse request has no valid method".to_string(),
-                |family| format!("no reverse-request handler is registered for {family}"),
-            );
-            (
-                FrameType::Error,
-                serde_json::to_vec(&ErrorBody::new(REVERSE_REQUEST_UNHANDLED, message))
-                    .unwrap_or_default(),
-            )
-        };
-
-        if shared.ingress_handle(generation, handle.channel, handle.epoch) != Some(handle) {
-            return;
-        }
-        let reply = match Frame::build_with_version(
-            frame.header.ver,
-            frame_type,
-            Flags::new(false, Priority::Interactive, false),
-            handle.channel,
-            handle.epoch,
-            frame.header.corr,
-            body,
-        ) {
-            Ok(reply) => reply,
-            Err(_) => return,
-        };
-        let writer = shared.lock_inner().writer.clone();
-        if let Some(writer) = writer {
-            let _ = writer
-                .send(WriteCommand {
-                    frame: reply,
-                    pending: None,
-                })
-                .await;
-        }
-    });
-}
-
-fn join_error_message(error: tokio::task::JoinError) -> String {
-    if !error.is_panic() {
-        return error.to_string();
-    }
-    let payload = error.into_panic();
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    "reverse-request handler panicked".to_string()
-}
-
-async fn reader_loop<R: AsyncRead + Unpin>(shared: Arc<Shared>, mut reader: R, generation: u64) {
+async fn reader_loop<R: AsyncRead + Unpin>(shared: Arc<Shared>, reader: R, generation: u64) {
+    // The only reader from here to the end of the connection, so what it reads
+    // ahead of the current frame is never lost.
+    let mut reader = BufReader::new(reader);
     loop {
         match read_frame(&mut reader).await {
             Ok(Some(frame)) => {
@@ -6577,11 +6489,18 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         return true;
     }
 
-    if frame.header.ty == FrameType::Request && frame.header.channel != 0 {
+    // Both are about a question of the module, never about a request of this consumer.
+    if matches!(frame.header.ty, FrameType::Request | FrameType::Cancel)
+        && frame.header.channel != 0
+    {
         if let Some(handle) =
             shared.ingress_handle(generation, frame.header.channel, frame.header.epoch)
         {
-            dispatch_reverse_request(shared, frame, handle);
+            if frame.header.ty == FrameType::Cancel {
+                withdraw_reverse_request(handle, frame.header.corr);
+            } else {
+                dispatch_reverse_request(shared, frame, handle);
+            }
         }
         return true;
     }
@@ -6723,14 +6642,14 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
 }
 
 impl Shared {
-    /// Stamp after holding the same state lock that guards generation changes, so a
+    /// Count while holding the same state lock that guards generation changes, so a
     /// late frame from an older reader can never vouch for a newly installed socket.
     ///
     /// PLACEMENT IS LOAD-BEARING: the single caller sits on the frame-read
     /// return, the one point every inbound frame passes before demux -- which
-    /// is why one stamp suffices. A future fast path or drain-and-dispatch
+    /// is why one count suffices. A future fast path or drain-and-dispatch
     /// refactor that hands frames onward without crossing that point makes the
-    /// stamp skippable, and the liveness watermark quietly stops meaning "the
+    /// count skippable, and the liveness probe's evidence quietly stops meaning "the
     /// link delivered bytes": the cheapest correctness property in this file
     /// and the easiest to lose in a refactor.
     fn record_inbound_if_current(&self, generation: u64) -> bool {
@@ -6738,8 +6657,7 @@ impl Shared {
         if inner.closed || inner.generation != generation || inner.writer.is_none() {
             return false;
         }
-        self.last_inbound_ms
-            .store(epoch_millis(), Ordering::Release);
+        self.inbound_frames.fetch_add(1, Ordering::Release);
         true
     }
 
@@ -6939,6 +6857,7 @@ async fn writer_loop<W>(
 
 fn route_open_consumer_capabilities(opts: &CallOptions) -> Option<Vec<String>> {
     opts.reverse_requests.seal();
+    opts.reverse_requests.mark_used_to_open();
     let mut capabilities = opts.reverse_requests.capabilities();
     capabilities.extend(opts.consumer_capabilities());
     capabilities.sort();
@@ -6977,9 +6896,8 @@ fn validate_capability_for_resolution(capability: &str) -> Result<(), CallError>
     }
 }
 
-fn capability_claimants(catalog: &CatalogList, capability: &str) -> Vec<String> {
-    let mut claimants = catalog
-        .modules
+fn capability_claimants(modules: &[CatalogEntry], capability: &str) -> Vec<String> {
+    let mut claimants = modules
         .iter()
         .filter(|module| module.is_running())
         .filter(|module| {
@@ -6994,16 +6912,6 @@ fn capability_claimants(catalog: &CatalogList, capability: &str) -> Vec<String> 
         .collect::<Vec<_>>();
     claimants.sort();
     claimants
-}
-
-fn epoch_millis() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
 }
 
 /// Reclassify a route-open failure seen by a managed `call` or `subscribe`.
@@ -7037,6 +6945,21 @@ fn request_not_sent_after_route_open_failure(err: CallError) -> CallError {
         ),
         other => other,
     }
+}
+
+/// Refuse a body that no frame can carry before a route is opened for it: a
+/// managed call retries what was not sent, and no new route makes this one fit.
+fn check_request_body(body: &[u8]) -> Result<(), CallError> {
+    if body.len() <= MAX_FRAME_BODY_LEN as usize {
+        return Ok(());
+    }
+    let error = FrameBuildError::BodyExceedsMax {
+        body_len: body.len(),
+        max: MAX_FRAME_BODY_LEN,
+    };
+    Err(CallError::not_sent(format!(
+        "failed to build request frame: {error}"
+    )))
 }
 
 fn classify_failure(
@@ -7149,13 +7072,6 @@ async fn until_deadline<F: Future>(
         Some(deadline) => timeout_at(deadline, future).await,
         None => Ok(future.await),
     }
-}
-
-fn route_open_deadline_error() -> CallError {
-    CallError::not_sent_with_cause(
-        "call deadline elapsed waiting for route.open",
-        NotSentCause::RouteOpenAbandoned,
-    )
 }
 
 fn emit_callbacks(callbacks: Vec<Callback>, state: ConnectionState) {
@@ -7327,8 +7243,11 @@ mod tests {
 
     mod busy_refusals_tests;
     mod not_sent_tests;
+    mod reader_buffer_tests;
+    mod reverse_handler_tests;
     mod route_close_tests;
     mod route_deadline_tests;
+    mod service_wait_tests;
     mod target_pin_tests;
 
     #[derive(Clone)]

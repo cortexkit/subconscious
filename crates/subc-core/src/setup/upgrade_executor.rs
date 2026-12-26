@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use super::{
-    comeback::StillDown,
+    comeback::{StillDown, SEE_WHY},
     model::{UpgradeOperation, UpgradeTarget},
     needs_approval::{replaced_target, NeedsApproval},
     planner::UpgradePlan,
@@ -57,6 +57,7 @@ struct LeftAlone {
     stopped: BTreeSet<&'static str>,
     needs_approval: Vec<NeedsApproval>,
     still_down: Vec<StillDown>,
+    cannot_be_used: Vec<String>,
 }
 
 impl UpgradeExecutionReport {
@@ -104,6 +105,24 @@ impl UpgradeExecutionReport {
             .map_or(&[], |modules| &modules.still_down)
     }
 
+    /// The updated modules that can't be used yet, because another part that they
+    /// need doesn't run. Each is a sentence for the person, and no failure.
+    pub fn cannot_be_used_yet(&self) -> &[String] {
+        self.left_alone
+            .as_ref()
+            .map_or(&[], |modules| &modules.cannot_be_used)
+    }
+
+    /// The last lines of an update in a terminal: every module that isn't well
+    /// without this update being at fault, and what the person can do.
+    pub fn advice(&self) -> Vec<String> {
+        let still_down = self.still_down().iter().map(StillDown::advice);
+        let waiting = self.cannot_be_used_yet().iter();
+        still_down
+            .chain(waiting.map(|line| format!("{line} {SEE_WHY}")))
+            .collect()
+    }
+
     fn note_still_down(&mut self, still_down: Vec<StillDown>) {
         if self.still_down() != still_down {
             self.left_alone.get_or_insert_with(Box::default).still_down = still_down;
@@ -140,6 +159,12 @@ pub trait UpgradeExecutionBackend {
 
     /// The modules that didn't run before the update and don't after it.
     fn still_down(&self) -> Vec<StillDown> {
+        Vec::new()
+    }
+
+    /// Asked at the end, because a later part of the update may have brought what
+    /// an earlier one was waiting for.
+    fn cannot_be_used_yet(&mut self) -> Vec<String> {
         Vec::new()
     }
 
@@ -239,6 +264,11 @@ pub trait UpgradeExecutionBackend {
         None
     }
 
+    /// Why the old version can't come back, in words for the person. Nobody is
+    /// asked then, and the new version stays.
+    fn rollback_refusal(&mut self) -> Option<String> {
+        None
+    }
     fn rollback_decision(&mut self, target: UpgradeTarget) -> RollbackDecision;
     fn pause_rollback_prompt(&mut self) -> Result<(), String> {
         Ok(())
@@ -273,6 +303,25 @@ impl std::error::Error for UpgradeExecutionFailure {}
 /// evidence is appended after a stage returns successfully, so a later-stage
 /// failure can never make an unperformed stage look successful in the report.
 pub fn execute_upgrade<B: UpgradeExecutionBackend>(
+    plan: &UpgradePlan,
+    backend: &mut B,
+) -> Result<UpgradeExecutionReport, UpgradeExecutionFailure> {
+    let mut result = run_operations(plan, backend);
+    let sentences = backend.cannot_be_used_yet();
+    if !sentences.is_empty() {
+        let report = match &mut result {
+            Ok(report) => report,
+            Err(failure) => &mut failure.report,
+        };
+        report
+            .left_alone
+            .get_or_insert_with(Box::default)
+            .cannot_be_used = sentences;
+    }
+    result
+}
+
+fn run_operations<B: UpgradeExecutionBackend>(
     plan: &UpgradePlan,
     backend: &mut B,
 ) -> Result<UpgradeExecutionReport, UpgradeExecutionFailure> {
@@ -620,6 +669,18 @@ fn offer_rollback<B: UpgradeExecutionBackend>(
     report: &mut UpgradeExecutionReport,
     target: UpgradeTarget,
 ) {
+    if let Some(reason) = backend.rollback_refusal() {
+        let detail = match backend.leave_unconfirmed(target) {
+            Ok(()) => format!("not offered: {reason}"),
+            Err(error) => format!("could not seal unconfirmed replacement: {error}"),
+        };
+        report.evidence.push(UpgradeEvidence {
+            target,
+            stage: "rollback-offer",
+            detail,
+        });
+        return;
+    }
     let decision = backend.pause_rollback_prompt().and_then(|()| {
         let decision = backend.rollback_decision(target);
         backend.resume_rollback_prompt(decision)?;
@@ -651,7 +712,7 @@ fn offer_rollback<B: UpgradeExecutionBackend>(
         },
         RollbackDecision::Declined => {
             let detail = match backend.leave_unconfirmed(target) {
-                Ok(()) => "offered; declined; replacement remains in place (set CK_UPGRADE_ROLLBACK=accept to restore)".into(),
+                Ok(()) => "offered; declined; replacement remains in place".into(),
                 Err(error) => format!("could not seal unconfirmed replacement: {error}"),
             };
             report.evidence.push(UpgradeEvidence {

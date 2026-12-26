@@ -12,6 +12,7 @@
 //! | `catalog.update`, `catalog.update_role_declarations`, `activity.record` | yes | yes | yes |
 //! | `claim.mint` | yes | yes | yes |
 //! | `operator.confirm` | yes | yes | yes |
+//! | `config.edit_note` | yes | yes | yes |
 //! | `app.launch_suspended`, `app.launch_settled` | only the verified requesting module | no | no |
 //! | `scope.sync`, `scope.apply` | yes | no | no |
 //! | `scope.describe`, `scope.watch` | yes | yes | yes |
@@ -79,6 +80,7 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     subc_protocol::session::MODULE_DRAIN_READY_OP,
     subc_protocol::session::MODULE_RESTART_SELF_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
+    subc_protocol::session::CONFIG_EDIT_NOTE_OP,
     #[cfg(feature = "key-list")]
     subc_protocol::session::TRUST_KEYS_GET_OP,
 ];

@@ -35,6 +35,12 @@ impl super::super::ModuleControl {
         self.set_enabled("claustrum", running)
             .map_err(|error| error.text)
     }
+
+    /// Whether starting the vault now could ask the person something first.
+    #[doc(hidden)]
+    pub fn vault_start_may_ask(&self) -> bool {
+        self.next_step_may_ask()
+    }
 }
 
 #[derive(Deserialize)]
@@ -263,9 +269,10 @@ impl Auth<'_> {
         };
         if result.exit_code != Some(0) {
             return Err(format!(
-                "{} failed{}",
+                "{} failed{}: {}",
                 description(),
-                exit_description(&result)
+                exit_description(&result),
+                result.explanation()
             ));
         }
         // A lost reply could have added the grant even when the second call
@@ -445,6 +452,37 @@ pub(super) fn report(changed: bool) -> &'static str {
         "ensured"
     } else {
         "no change"
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_vault_grant_includes_what_ck_auth_said() {
+        struct Refused;
+        impl CommandRunner for Refused {
+            fn run(&mut self, _: &str, _: &[String]) -> Result<CommandResult, String> {
+                Ok(CommandResult {
+                    success: false,
+                    exit_code: Some(4),
+                    stdout: String::new(),
+                    stderr: "The system key store could not be opened.\n".into(),
+                })
+            }
+        }
+        let error = Auth {
+            program: Path::new("ck-auth"),
+            runner: &mut Refused,
+            wait: |_| panic!("a vault refusal is not a busy lease"),
+        }
+        .grant("reserved:astrocyte", "category", "llm-provider", "list")
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "ck auth grant (reserved:astrocyte, category, llm-provider, list) failed with exit 4: The system key store could not be opened."
+        );
     }
 }
 

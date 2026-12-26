@@ -78,7 +78,7 @@ use crate::{
     },
     credentials::{
         custody::CREDENTIAL_SUPERSEDED,
-        issue::{sign_user_jwt, IssueError, SignedUserJwt, UserJwtRequest},
+        issue::{IssueError, SignedUserJwt, UserJwtRequest},
         roots::RootCredential,
         vault::VaultError,
         Credentials,
@@ -426,6 +426,7 @@ pub struct Issuance {
     high_water: HighWater,
     spawn: Arc<dyn LiveGenerations>,
     plane: Arc<dyn PlaneSource>,
+    rewinds: crate::bootstrap::module_durables::rewind::Rewinds,
     hub: Mutex<Option<Arc<dyn HubSource>>>,
     held: Mutex<Held>,
     /// Per-module serialization, so two concurrent requests for one module never pick
@@ -453,6 +454,7 @@ impl Issuance {
             high_water,
             spawn,
             plane,
+            rewinds: crate::bootstrap::module_durables::rewind::Rewinds::new(store_root),
             hub: Mutex::new(None),
             held: Mutex::default(),
             module_locks: Mutex::new(HashMap::new()),
@@ -870,10 +872,9 @@ impl Issuance {
             .credential_id()
             .map_err(|error| Refusal::new(code::NAME_REFUSED, error.to_string()))?;
         let issued_at = unix_now();
-        let signed = sign_user_jwt(
-            self.credentials.vault.as_ref(),
-            &self.credentials.key_ids,
-            &UserJwtRequest {
+        let signed = self
+            .credentials
+            .sign_user(&UserJwtRequest {
                 root_credential_id: &root_id,
                 user_public,
                 issuer_account: Some(account),
@@ -881,21 +882,20 @@ impl Issuance {
                 issued_at,
                 expires_at: self.credentials.lifetime.expires_at(issued_at),
                 grant: &grant,
-            },
-        )
-        .await
-        .map_err(|error| {
-            if hub.is_some()
-                && matches!(
-                    error,
-                    IssueError::Vault(VaultError::RootKeyUnreachable { .. })
-                )
-            {
-                Refusal::hub_unreachable(error.to_string())
-            } else {
-                Refusal::new(code::SIGNING_FAILED, error.to_string())
-            }
-        })?;
+            })
+            .await
+            .map_err(|error| {
+                if hub.is_some()
+                    && matches!(
+                        error,
+                        IssueError::Vault(VaultError::RootKeyUnreachable { .. })
+                    )
+                {
+                    Refusal::hub_unreachable(error.to_string())
+                } else {
+                    Refusal::new(code::SIGNING_FAILED, error.to_string())
+                }
+            })?;
         if let Some(hub) = hub {
             let actual = federation_account::ensure_account(
                 hub.system.as_ref(),

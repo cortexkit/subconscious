@@ -112,11 +112,14 @@ pub(super) fn untrusted_desktop_route_body() -> subc_protocol::ErrorBody {
 }
 
 /// A released Alfonso can't be trusted by hand, so `ck app trust` is no help.
-#[cfg(target_os = "macos")]
-fn unverified_release_route_body() -> subc_protocol::ErrorBody {
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn unverified_release_route_body() -> subc_protocol::ErrorBody {
     subc_protocol::ErrorBody::new(
         subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
-        "CortexKit doesn't accept this copy of Alfonso: it is older than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck setup alfonso-desktop`.",
+        format!(
+            "CortexKit doesn't accept this copy of Alfonso: it is older than version {}, or it was changed after it was signed. Install Alfonso again with `ck setup alfonso-desktop`.",
+            crate::operator_apps::effective_release_floor()
+        ),
     )
 }
 
@@ -892,8 +895,8 @@ impl ControlHandler {
             .await
     }
 
-    /// For the name in a question only. It approves nothing.
-    async fn is_alfonso(&self, connection: ConnectionId) -> bool {
+    /// For the words of a question or a refusal only. It approves nothing.
+    pub(crate) async fn is_alfonso(&self, connection: ConnectionId) -> bool {
         self.operator_shortcut_stamp(connection)
             .await
             .is_some_and(|stamp| stamp.is_alfonso())

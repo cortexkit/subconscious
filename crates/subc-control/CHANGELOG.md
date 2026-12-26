@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52.26
+
+- `config::WITHOUT_A_QUESTION_HERE`: what helps a person if this computer can't ask about a whole change of the settings.
+- `operator_prompt::NOT_AUTHENTICATED`, a `detail.reason` of `operator_declined`: the question ended without the right password. `refusal_sentence` has the words for it.
+- `config::APP_NOT_RELEASED`, a `detail.reason` of `person_only`: the Alfonso that asks isn't a released one, so it can't turn Settings protection on or off.
+- `CatalogListRequest`, the whole request of `catalog.list`, with the new optional `provides`: only the modules that declare this capability.
+- No change in behaviour: the documentation of `SupervisorStopForUpdateRequest` says that the module now stops as in a restart.
+- `ConfigPlanView` has the optional members `authors`, `field_authors` and `service_file_authors`: which agents changed the settings files of a plan, for each change and for `subc.jsonc`, and whether somebody else changed them, too. For display only, and outside the plan digest. `config.plan_get` can name an agent that the first reply didn't know yet.
+
 ## 0.52.25
 
 - `ConfigStatus` has `waiting_project_files`: a `ConfigWaitingProjectFile` for each settings file of a project that doesn't say what was approved for it. `pending_proposals` counts them together as one change.

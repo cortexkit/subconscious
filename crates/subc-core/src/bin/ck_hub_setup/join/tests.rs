@@ -15,6 +15,9 @@ struct Fake<'a> {
     commands: Vec<Vec<String>>,
     notices: Vec<String>,
     cannot_confirm: Option<&'static str>,
+    has_nothing: bool,
+    /// Where the hub is after the join.
+    hub_source: Value,
 }
 
 impl<'a> Fake<'a> {
@@ -37,6 +40,8 @@ impl<'a> Fake<'a> {
             commands: Vec::new(),
             notices: Vec::new(),
             cannot_confirm: None,
+            has_nothing: false,
+            hub_source: json!("peer"),
         }
     }
 }
@@ -44,9 +49,11 @@ impl<'a> Fake<'a> {
 impl Join for Fake<'_> {
     async fn read(&mut self, method: &str) -> Option<Value> {
         match method {
-            callosum::DEVICES_READ => Some(json!({"devices":[],"self":{
-                "fingerprint":"fedcba9876543210fedcba9876543210","account_name":"New Mac","rendezvous":self.state,
-            }})),
+            callosum::DEVICES_READ => Some(
+                json!({"devices":[],"hub":{"source":self.hub_source},"self":{
+                    "fingerprint":"fedcba9876543210fedcba9876543210","account_name":"New Mac","rendezvous":self.state,
+                }}),
+            ),
             CANDIDATES_READ => Some(self.candidates.clone()),
             _ => panic!("unexpected method {method}"),
         }
@@ -54,6 +61,10 @@ impl Join for Fake<'_> {
 
     async fn hub(&mut self, _: &Value) -> ck_hub::SetupHub {
         self.hub.take().unwrap_or_default()
+    }
+
+    async fn has_nothing(&mut self) -> bool {
+        self.has_nothing
     }
 
     fn ask(&mut self, question: Question) -> Option<usize> {
@@ -160,6 +171,47 @@ async fn join_pair_exit_codes_leave_only_the_unfinished_steps() {
             assert_eq!(line, "Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.");
         }
     }
+}
+
+/// On a computer with nothing of its own, the pairing is the last thing that the
+/// person confirms.
+#[tokio::test]
+async fn join_right_after_a_pairing_asks_nothing_more_on_a_computer_that_has_nothing() {
+    let unasked = ["hub", "join", BOX, "--after-pairing"];
+    for (source, line) in [
+        (
+            "peer",
+            "Joined your other computers. This computer is on Build box's message hub.",
+        ),
+        (
+            "self",
+            "Joined your other computers. Build box joins this computer's message hub.",
+        ),
+    ] {
+        let mut flow = Fake::new("connected", 1, &[0], &[0, 0]);
+        flow.has_nothing = true;
+        flow.hub_source = json!(source);
+        assert_eq!(join(&mut flow).await, line);
+        assert_eq!(flow.questions.len(), 1, "only the pairing is asked about");
+        assert_eq!(flow.commands[1], unasked);
+    }
+
+    // With projects of its own, the computer is asked as before.
+    let mut flow = Fake::new("connected", 1, &[0, 0], &[0, 0]);
+    join(&mut flow).await;
+    assert_eq!(flow.questions.len(), 2);
+    assert_eq!(flow.commands[1], unasked[..3]);
+
+    // So is one whose pairing is from an earlier run: nobody has just confirmed it.
+    let mut flow = Fake::new("connected", 0, &[0], &[0]);
+    flow.has_nothing = true;
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(BOX.into(), "Build box".into())],
+        ..Default::default()
+    });
+    join(&mut flow).await;
+    assert_eq!(flow.questions.len(), 1);
+    assert_eq!(flow.commands, [&unasked[..3]]);
 }
 
 #[tokio::test]

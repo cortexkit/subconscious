@@ -1,8 +1,9 @@
 //! The app: state, keys and mouse, rendering, and the terminal run loop.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossterm::event::{
@@ -16,7 +17,8 @@ use tokio::sync::watch;
 
 use crate::draw::{tab_spans, Canvas};
 use crate::model::{
-    ActionKind, Daemon, LogView, Module, PaletteCommand, Panel, ServiceStatus, Snapshot, Status,
+    ActionKind, Daemon, LogView, Module, ModuleCommand, PaletteAction, PaletteCommand, Panel,
+    ServiceStatus, Snapshot, Status,
 };
 use crate::pairing::flow::{Flow, Reading};
 use crate::screens::activity::ActivityState;
@@ -105,6 +107,28 @@ pub struct Confirm {
     pub consequence: String,
 }
 
+/// The action a frame highlighted in the palette. Drawing only borrows the
+/// app, so the action sits behind a lock.
+#[derive(Debug, Default)]
+struct Shown(Mutex<Option<PaletteAction>>);
+
+impl Shown {
+    fn set(&self, action: Option<PaletteAction>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = action;
+    }
+
+    fn take(&self) -> Option<PaletteAction> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// A copy of the app hasn't drawn anything yet.
+impl Clone for Shown {
+    fn clone(&self) -> Shown {
+        Shown::default()
+    }
+}
+
 /// Everything the app remembers between frames. The data itself lives in the
 /// [`Snapshot`] it is handed.
 #[derive(Clone, Debug)]
@@ -118,6 +142,11 @@ pub struct App {
     pub mod_sel: usize,
     pub palette_query: String,
     pub palette_sel: usize,
+    /// The action the palette highlights on screen, which is the only one `⏎`
+    /// runs: a new snapshot can put another command in the highlighted row
+    /// before the next frame shows it. `None` once a key changed what the
+    /// palette lists or highlights, until that is drawn.
+    palette_shown: Shown,
     /// Seconds since the app started.
     pub tick: u64,
     pub quit: bool,
@@ -186,6 +215,7 @@ impl App {
             mod_sel: 0,
             palette_query: String::new(),
             palette_sel: 0,
+            palette_shown: Shown::default(),
             tick: 0,
             quit: false,
             setup_requested: false,
@@ -275,20 +305,19 @@ impl App {
     fn palette_commands(&self, snap: &Snapshot) -> Vec<PaletteCommand> {
         let mut commands = overlays::shown_commands(&snap.commands, snap.visible_tabs());
         commands.retain(|cmd| {
-            if cmd.area != "Modules" {
+            let PaletteAction::Module {
+                id,
+                command: ModuleCommand::Act(_),
+            } = &cmd.action
+            else {
                 return true;
-            }
-            ["Start ", "Stop ", "Restart "]
-                .iter()
-                .find_map(|prefix| cmd.title.strip_prefix(prefix))
-                .is_none_or(|id| {
-                    !self.stop_pending(snap, id)
-                        && !snap.modules.data.iter().any(|m| {
-                            m.id == id
-                                && m.action
-                                    .as_ref()
-                                    .is_some_and(|a| a.kind == ActionKind::Stop)
-                        })
+            };
+            !self.stop_pending(snap, id)
+                && !snap.modules.data.iter().any(|m| {
+                    m.id == *id
+                        && m.action
+                            .as_ref()
+                            .is_some_and(|a| a.kind == ActionKind::Stop)
                 })
         });
         commands
@@ -314,26 +343,28 @@ impl App {
 
     /// The log view's data for the selected module, or an empty panel while
     /// its first reading is on the way.
-    fn log_panel(&self, snap: &Snapshot) -> Panel<LogView> {
+    fn log_panel<'a>(&self, snap: &'a Snapshot) -> Cow<'a, Panel<LogView>> {
         let id = self
             .selected(snap)
             .map(|m| m.id.clone())
             .unwrap_or_default();
         match &snap.log_view {
-            Some(p) if p.data.module == id => p.clone(),
-            _ => Panel::waiting(
+            Some(p) if p.data.module == id => Cow::Borrowed(p),
+            _ => Cow::Owned(Panel::waiting(
                 LogView {
                     module: id,
                     lines: Vec::new(),
                     source: String::new(),
                 },
                 None,
-            ),
+            )),
         }
     }
 
     /// Draws the whole frame into `buf`.
     pub fn render(&self, buf: &mut Buffer, snap: &Snapshot, now: Timestamp) {
+        // Something else may take the palette's place in this frame.
+        self.palette_shown.take();
         let mut c = Canvas::new(buf, self.theme);
         if c.w < MIN_W || c.h < MIN_H {
             screens::too_small(&mut c);
@@ -449,13 +480,16 @@ impl App {
             return;
         }
         match self.overlay {
-            Some(Overlay::Palette) => overlays::palette(
-                &mut c,
-                &self.palette_commands(snap),
-                &self.palette_query,
-                self.palette_sel,
-                self.preferred_module(snap),
-            ),
+            Some(Overlay::Palette) => {
+                let shown = overlays::palette(
+                    &mut c,
+                    &self.palette_commands(snap),
+                    &self.palette_query,
+                    self.palette_sel,
+                    self.preferred_module(snap),
+                );
+                self.palette_shown.set(shown);
+            }
             Some(Overlay::Help) => overlays::help(&mut c, snap.serves, snap.visible_tabs()),
             Some(Overlay::Pairing) => screens::pairing::draw(&mut c, &self.pairing, now),
             None => {}
@@ -788,23 +822,40 @@ impl App {
         true
     }
 
-    /// `s` on Modules: a stopped module starts at once; any other is stopped
-    /// after asking first, naming what stopping interrupts.
+    /// `s` on Modules: a stopped module starts and any other stops.
     fn stop_or_start(&mut self, snap: &Snapshot) -> bool {
+        match self.selected(snap) {
+            Some(m) if m.status == Status::Stopped => self.start(snap),
+            _ => self.stop(snap),
+        }
+    }
+
+    /// Starts the selected module at once, if it is stopped.
+    fn start(&mut self, snap: &Snapshot) -> bool {
         let Some(m) = self.selected(snap) else {
             return false;
         };
-        if m.action.is_some() || self.stop_pending(snap, &m.id) {
+        if m.action.is_some() || self.stop_pending(snap, &m.id) || m.status != Status::Stopped {
+            return false;
+        }
+        let module = m.id.clone();
+        self.requests.push(Request::Act {
+            kind: ActionKind::Start,
+            module,
+        });
+        true
+    }
+
+    /// Asks whether to stop the selected module, naming what stopping
+    /// interrupts, unless it is stopped already.
+    fn stop(&mut self, snap: &Snapshot) -> bool {
+        let Some(m) = self.selected(snap) else {
+            return false;
+        };
+        if m.action.is_some() || self.stop_pending(snap, &m.id) || m.status == Status::Stopped {
             return false;
         }
         let id = m.id.clone();
-        if m.status == Status::Stopped {
-            self.requests.push(Request::Act {
-                kind: ActionKind::Start,
-                module: id,
-            });
-            return true;
-        }
         self.confirm = Some(Confirm {
             kind: ActionKind::Stop,
             module: id.clone(),
@@ -1433,54 +1484,17 @@ impl App {
                 let commands = self.palette_commands(snap);
                 let list =
                     overlays::matches(&commands, &self.palette_query, self.preferred_module(snap));
-                let Some(cmd) = list.get(self.palette_sel.min(list.len().saturating_sub(1))) else {
-                    return false;
+                let shown = self
+                    .palette_shown
+                    .take()
+                    .filter(|shown| list.iter().any(|cmd| cmd.action == *shown));
+                // What the person chose is gone, or isn't on screen yet: draw
+                // the list as it is now and let them choose from that.
+                let Some(action) = shown else {
+                    return true;
                 };
-                let (area, title) = (cmd.area.clone(), cmd.title.clone());
                 self.overlay = None;
-                // Commands for Modules open it on the module they name, and
-                // the app's own commands do what their keys do. Commands for
-                // the other areas have no action yet, so the palette just
-                // closes.
-                if area == "Modules" {
-                    let named = snap
-                        .modules
-                        .data
-                        .iter()
-                        .position(|m| title.split_whitespace().any(|w| w == m.id));
-                    if let Some(i) = named {
-                        self.mod_sel = i;
-                    }
-                    self.tab = Tab::Modules;
-                    self.back = None;
-                    // A command naming a module and a verb does what it
-                    // says, through the same path as the key for it.
-                    if named.is_some() {
-                        if title.starts_with("Restart ") {
-                            self.restart(snap);
-                        } else if title.starts_with("Stop ") || title.starts_with("Start ") {
-                            self.stop_or_start(snap);
-                        } else if title.contains(" logs") {
-                            self.log = Some(LogState::default());
-                        } else if title.starts_with("All metrics") {
-                            self.metrics = Some(0);
-                        }
-                    }
-                } else if area == "App" {
-                    // The app's own commands, each what its key does.
-                    match title.as_str() {
-                        "Keys" => self.overlay = Some(Overlay::Help),
-                        "Light or dark" => self.theme = self.theme.toggled(),
-                        "Quit" => self.request_quit(),
-                        // A tab's name switches to it; the list holds only
-                        // the tabs that show.
-                        name => {
-                            if let Some(tab) = Tab::from_name(name) {
-                                self.switch(tab);
-                            }
-                        }
-                    }
-                }
+                self.run_command(action, snap);
             }
             KeyCode::Char(ch) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 self.palette_query.push(ch);
@@ -1488,7 +1502,40 @@ impl App {
             }
             _ => return false,
         }
+        self.palette_shown.take();
         true
+    }
+
+    /// Runs a palette command, each through the same path as its key.
+    fn run_command(&mut self, action: PaletteAction, snap: &Snapshot) {
+        match action {
+            PaletteAction::Switch(tab) => self.switch(tab),
+            PaletteAction::Keys => self.overlay = Some(Overlay::Help),
+            PaletteAction::LightOrDark => self.theme = self.theme.toggled(),
+            PaletteAction::Quit => self.request_quit(),
+            PaletteAction::Module { id, command } => {
+                let Some(i) = snap.modules.data.iter().position(|m| m.id == id) else {
+                    return;
+                };
+                self.mod_sel = i;
+                self.tab = Tab::Modules;
+                self.back = None;
+                match command {
+                    ModuleCommand::Act(ActionKind::Restart) => {
+                        self.restart(snap);
+                    }
+                    ModuleCommand::Act(ActionKind::Stop) => {
+                        self.stop(snap);
+                    }
+                    ModuleCommand::Act(ActionKind::Start) => {
+                        self.start(snap);
+                    }
+                    ModuleCommand::Logs => self.log = Some(LogState::default()),
+                    ModuleCommand::Metrics => self.metrics = Some(0),
+                }
+            }
+            PaletteAction::Unserved => {}
+        }
     }
 
     fn move_by(&mut self, delta: i32, snap: &Snapshot) -> bool {
@@ -1853,7 +1900,7 @@ fn forward_requests(
 }
 
 /// The shortest time between two frames: at most 60 a second.
-const FRAME: Duration = Duration::from_micros(16_667);
+pub(crate) const FRAME: Duration = Duration::from_micros(16_667);
 
 /// How long to wait before asking for input again, `quiet` after the last input:
 /// a sixtieth of a second while the person types, then ten times a second.
@@ -1943,9 +1990,11 @@ async fn answer_in_terminal<W: Write, R: RawMode>(
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut source_open = true;
     loop {
-        let snap = rx.borrow_and_update().clone();
-        app.on_snapshot(&snap, (options.clock)());
-        forward_requests(app, &snap, options.requests.as_ref(), told);
+        {
+            let snap = rx.borrow_and_update();
+            app.on_snapshot(&snap, (options.clock)());
+            forward_requests(app, &snap, options.requests.as_ref(), told);
+        }
         if !app.waits_for_the_person() {
             break;
         }
@@ -1990,8 +2039,11 @@ async fn event_loop<W: Write, R: RawMode>(
     let mut source_open = true;
     let mut last_draw = tokio::time::Instant::now() - FRAME;
     let mut told = Told::default();
+    // The handlers below borrow the snapshot rather than copy it: it holds
+    // every list and log on screen. None may wait for anything while it does,
+    // because the live layer can't send the next one meanwhile.
     {
-        let snap = rx.borrow().clone();
+        let snap = rx.borrow();
         app.on_snapshot(&snap, (options.clock)());
         forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
     }
@@ -2019,9 +2071,8 @@ async fn event_loop<W: Write, R: RawMode>(
             event = next_terminal_event(&mut input) => {
                 let event = event?;
                 let size = terminal.size()?;
-                let snap = rx.borrow().clone();
                 let waited = app.waits_for_the_person();
-                if app.handle_event(&event, &snap, (size.width, size.height)) {
+                if app.handle_event(&event, &rx.borrow(), (size.width, size.height)) {
                     dirty = true;
                 }
                 if !waited
@@ -2031,13 +2082,13 @@ async fn event_loop<W: Write, R: RawMode>(
                     dirty = true;
                     continue;
                 }
-                forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
+                forward_requests(&mut app, &rx.borrow(), options.requests.as_ref(), &mut told);
             },
             _ = ticker.tick() => {
                 app.tick += 1;
                 dirty = true;
                 // The pairing exchange's timeouts run on this clock.
-                let snap = rx.borrow().clone();
+                let snap = rx.borrow();
                 app.on_snapshot(&snap, (options.clock)());
                 forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
             }
@@ -2047,7 +2098,7 @@ async fn event_loop<W: Write, R: RawMode>(
                     source_open = false;
                 } else {
                     dirty = true;
-                    let snap = rx.borrow().clone();
+                    let snap = rx.borrow();
                     app.follow_roster(&snap);
                     app.on_snapshot(&snap, (options.clock)());
                     forward_requests(&mut app, &snap, options.requests.as_ref(), &mut told);
@@ -2070,6 +2121,29 @@ mod tests {
         assert_eq!(input_pause(Duration::from_millis(999)), FRAME);
         assert_eq!(input_pause(Duration::from_secs(1)), slow);
         assert_eq!(input_pause(Duration::from_secs(3600)), slow);
+    }
+
+    #[test]
+    fn the_log_on_screen_is_drawn_without_a_copy() {
+        let mut app = App::new(Theme::test());
+        app.tab = Tab::Modules;
+        let mut snap = Snapshot::fixture();
+        let log = |module: &str| {
+            let view = LogView {
+                module: module.into(),
+                lines: Vec::new(),
+                source: String::new(),
+            };
+            Some(Panel::new(Snapshot::fixture_now(), view))
+        };
+        snap.log_view = log(&snap.modules.data[0].id);
+        assert!(matches!(app.log_panel(&snap), Cow::Borrowed(_)));
+
+        // Another module's log isn't shown for this one.
+        snap.log_view = log("another");
+        let waiting = app.log_panel(&snap);
+        assert!(!waiting.loaded);
+        assert_eq!(waiting.data.module, snap.modules.data[0].id);
     }
 
     #[test]

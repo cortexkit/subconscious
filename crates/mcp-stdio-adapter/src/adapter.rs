@@ -42,6 +42,7 @@ mod process;
 mod room;
 mod server_entry;
 mod server_status;
+mod tools_cache;
 
 pub use connectors::{ConnectorsWatch, CONNECTORS_LIST, CONNECTORS_WATCH};
 use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
@@ -49,6 +50,7 @@ use pool::{ChildLifecycle, ConfiguredServer, NotForwarded, Servers};
 pub(crate) use process::ProcessTree;
 pub(crate) use server_status::Changes;
 use server_status::ServerStatus;
+use tools_cache::CacheBytes;
 
 const BAD_REQUEST: &str = "bad_request";
 const SETTINGS_WARMING: &str = "MCP adapter is waiting for its initial settings";
@@ -229,6 +231,8 @@ pub struct AdapterHandler {
     changes: Changes,
     updating: AsyncMutex<()>,
     lifecycle: Arc<ChildLifecycle>,
+    /// What the cached tools lists of all servers take.
+    cache_bytes: CacheBytes,
     user_settings: Option<UserSettings>,
     config_state: Mutex<Option<&'static str>>,
 }
@@ -280,6 +284,7 @@ impl AdapterHandler {
             lifecycle: Arc::new(ChildLifecycle::new(
                 metrics, resolver, settings, data_dir, changes, registry,
             )),
+            cache_bytes: CacheBytes::default(),
             user_settings: None,
             config_state: Mutex::new(None),
         }
@@ -409,7 +414,7 @@ impl AdapterHandler {
         if connectors::operation(&value) == Some(CONNECTORS_LIST) {
             return self.connectors_list(route, &value).await;
         }
-        let request = match parse_envelope(&value) {
+        let request = match parse_envelope(value) {
             Ok(request) => request,
             Err(error) => return error.into_handler_outcome(),
         };
@@ -487,15 +492,10 @@ impl AdapterHandler {
             };
             // Only a JSON-RPC result is cached. A server's error answer is served
             // once and never replayed, so the next request asks the server again.
-            if request.op == Operation::ToolsList && forwarded.kind == PayloadKind::Result {
-                server.tools().insert(
-                    cursor,
-                    CachedTools {
-                        kind: forwarded.kind,
-                        payload: forwarded.payload.clone(),
-                        observed_at_ms: forwarded.observed_at_ms,
-                    },
-                );
+            if request.op == Operation::ToolsList
+                && forwarded.kind == PayloadKind::Result
+                && server.keep_tools(cursor, &forwarded, &self.cache_bytes)
+            {
                 // A server's row counts the tools its cached list describes.
                 self.changes.note();
             }
@@ -809,17 +809,10 @@ impl SpawnFailureCause {
 }
 
 /// A response carrying `result` is a result, even if it also carries `error`.
-fn child_payload(response: Value) -> Option<(PayloadKind, Value)> {
-    response
-        .get("result")
-        .cloned()
-        .map(|result| (PayloadKind::Result, result))
-        .or_else(|| {
-            response
-                .get("error")
-                .cloned()
-                .map(|error| (PayloadKind::Error, error))
-        })
+fn child_payload(mut response: Value) -> Option<(PayloadKind, Value)> {
+    [PayloadKind::Result, PayloadKind::Error]
+        .into_iter()
+        .find_map(|kind| Some((kind, response.get_mut(kind.as_str())?.take())))
 }
 
 struct FlightGuard {
@@ -964,8 +957,9 @@ fn success_outcome(
         "served_from": served_from,
         "observed_at_ms": observed_at_ms,
         "payload_kind": kind.as_str(),
-        "payload": payload,
     });
+    // `json!` would copy it, and it can be large.
+    body["payload"] = payload;
     if let Some(spawn_elapsed_ms) = spawn_started {
         body["spawn_elapsed_ms"] = Value::from(spawn_elapsed_ms);
     }
@@ -976,17 +970,18 @@ fn parse_route_json(body: &[u8]) -> Result<Value, EnvelopeError> {
     serde_json::from_slice(body).map_err(|_| EnvelopeError::InvalidJson)
 }
 
-fn parse_envelope(value: &Value) -> Result<RouteRequest, EnvelopeError> {
+fn parse_envelope(mut value: Value) -> Result<RouteRequest, EnvelopeError> {
     let object = value
         .as_object()
         .ok_or(EnvelopeError::EnvelopeMustBeObject)?;
     let op = validate_operation(object)?;
     let server = validate_server(object)?;
-    let payload = validate_payload(object, op)?;
+    validate_payload(object, op)?;
     let expect_digest = validate_expect_digest(object)?;
-    if let Some(field) = find_spawn_shaped_field(value) {
+    if let Some(field) = find_spawn_shaped_field(&value) {
         return Err(EnvelopeError::SpawnShapedField { field });
     }
+    let payload = value["payload"].take();
     Ok(RouteRequest {
         server,
         op,
@@ -1032,11 +1027,10 @@ fn validate_server(object: &Map<String, Value>) -> Result<String, EnvelopeError>
 fn validate_payload(
     object: &Map<String, Value>,
     operation: Operation,
-) -> Result<Value, EnvelopeError> {
+) -> Result<(), EnvelopeError> {
     let payload = object
         .get("payload")
         .filter(|payload| payload.is_object())
-        .cloned()
         .ok_or(EnvelopeError::NonObjectPayload)?;
     let expected = match operation {
         Operation::ToolsList => "tools/list",
@@ -1045,7 +1039,7 @@ fn validate_payload(
     if payload.get("method").and_then(Value::as_str) != Some(expected) {
         return Err(EnvelopeError::MethodMismatch);
     }
-    Ok(payload)
+    Ok(())
 }
 
 fn find_spawn_shaped_field(value: &Value) -> Option<String> {
@@ -1089,12 +1083,53 @@ mod tests {
     use serde_json::{json, Value};
     use subc_client_rs::{HandlerOutcome, ModuleHandler};
 
-    use super::{parse_route_json, AdapterHandler, EnvelopeError, RouteRequest};
+    use super::{
+        child_payload, parse_route_json, AdapterHandler, EnvelopeError, PayloadKind, RouteRequest,
+    };
     use crate::registry::parse_document;
 
     fn parse_envelope(body: &[u8]) -> Result<RouteRequest, EnvelopeError> {
         let value = parse_route_json(body)?;
-        super::parse_envelope(&value)
+        super::parse_envelope(value)
+    }
+
+    /// Where the text of the first content block lies in memory.
+    fn text_of(message: &Value) -> *const u8 {
+        let text = message.pointer("/content/0/text").and_then(Value::as_str);
+        text.expect("the message has a text").as_ptr()
+    }
+
+    #[test]
+    fn a_call_and_its_answer_are_passed_on_without_a_copy() {
+        let content = json!({ "content": [{ "text": "large" }] });
+        let mut payload = content.clone();
+        payload["method"] = "tools/call".into();
+        let before = text_of(&payload);
+        let mut envelope = json!({ "server": "github", "op": "tools/call" });
+        envelope["payload"] = payload;
+        let request = super::parse_envelope(envelope).unwrap();
+        assert_eq!(text_of(&request.payload), before);
+
+        for (member, kind) in [
+            ("result", PayloadKind::Result),
+            ("error", PayloadKind::Error),
+        ] {
+            let mut response = json!({ "id": 1 });
+            response[member] = content.clone();
+            let before = text_of(&response[member]);
+            let (found, payload) = child_payload(response).unwrap();
+            assert_eq!((found, text_of(&payload)), (kind, before));
+        }
+    }
+
+    #[test]
+    fn an_answer_with_a_result_is_one_whatever_else_it_carries() {
+        let both = json!({ "result": null, "error": { "code": 1 } });
+        assert_eq!(
+            child_payload(both),
+            Some((PayloadKind::Result, Value::Null))
+        );
+        assert_eq!(child_payload(json!({ "id": 1 })), None);
     }
 
     fn handler() -> AdapterHandler {

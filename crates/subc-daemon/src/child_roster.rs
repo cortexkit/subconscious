@@ -34,9 +34,9 @@ use crate::live_children::{
 
 /// One live supervised process.
 ///
-/// Signalled only by the Unix shutdown stop; Windows child lifetime is a
-/// job-object concern, so there the entry only feeds the live-children record.
-#[cfg_attr(not(unix), allow(dead_code))]
+/// Signalled only by the Unix shutdown stop. On Windows a job object ends the
+/// child, so there the entry tells shutdown whom to wait for and feeds the
+/// live-children record.
 #[derive(Debug, Clone)]
 pub(crate) struct RosterEntry {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -46,6 +46,7 @@ pub(crate) struct RosterEntry {
     pub(crate) protocol: ModuleProtocol,
     /// Kernel start time where the platform exposes one, used to refuse a
     /// signal to a different process that has reused a reaped child's pid.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) start_time: Option<u64>,
     /// What the live-children record says about this process, for the next
     /// daemon's orphan sweep if this one dies without stopping it.
@@ -107,7 +108,6 @@ impl DaemonShutdownFlag {
         self.0.load(Ordering::SeqCst)
     }
 
-    #[cfg(unix)]
     fn set(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
@@ -1711,7 +1711,6 @@ impl ChildRoster {
             .upgrade()
     }
 
-    #[cfg(unix)]
     fn live(&self) -> Vec<(u64, RosterEntry)> {
         lock(&self.inner.live)
             .iter()
@@ -1744,7 +1743,6 @@ impl ChildRoster {
     /// The gate is taken on a thread of its own because a write can hang on a
     /// stuck disk. Tokio would wait for one of its own blocking tasks when the
     /// runtime is dropped, but not for this thread.
-    #[cfg(unix)]
     pub(crate) async fn finish_record_writes(&self) {
         let Some(record) = self.inner.record.get() else {
             return;
@@ -1755,7 +1753,7 @@ impl ChildRoster {
         ) {
             return;
         }
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         self.inner.record_wait_started.notify_one();
         let inner = Arc::clone(&self.inner);
         let (done, finished) = tokio::sync::oneshot::channel();
@@ -1778,7 +1776,6 @@ impl ChildRoster {
     }
 
     /// The record this roster writes, if it has one.
-    #[cfg(unix)]
     pub(crate) fn record_path(&self) -> Option<&std::path::Path> {
         self.inner.record.get().map(|record| record.path.as_path())
     }
@@ -1794,7 +1791,6 @@ impl ChildRoster {
     /// Called at the very start of the announced shutdown, before the notice
     /// and before any connection is closed: from then on no module is
     /// respawned, and every exit is recorded as `daemon_shutdown`.
-    #[cfg(unix)]
     pub(crate) fn close(&self) {
         self.cancel_catalog_probes();
         self.inner.closed.set();
@@ -2104,6 +2100,39 @@ mod resume_hash_tests {
     }
 }
 
+/// The longest any one child is waited on before escalation. 25 s covers
+/// Model Runner's teardown (10 s run grace, then a seal, inside a 20 s
+/// budget; 12 s measured) with room to spare. The daemon's overall
+/// graceful-stop deadline (`DAEMON_SHUTDOWN_SIGNAL_BUDGET` in
+/// supervise/drain.rs) can shorten it after a long drain: modules run
+/// outside the daemon's process group, so if the service manager kills the
+/// daemon mid-stop, a `protocol: "none"` child it has not ended is orphaned.
+const CHILD_SHUTDOWN_CAP: Duration = Duration::from_secs(25);
+
+/// The longest wait for any one child of a daemon that is told to be done by
+/// `signal_deadline`.
+fn shutdown_cap(
+    started: tokio::time::Instant,
+    signal_deadline: Option<tokio::time::Instant>,
+) -> Duration {
+    signal_deadline.map_or(CHILD_SHUTDOWN_CAP, |deadline| {
+        deadline
+            .saturating_duration_since(started)
+            .clamp(Duration::from_secs(1), CHILD_SHUTDOWN_CAP)
+    })
+}
+
+fn shutdown_budget(entry: &RosterEntry, cap: Duration) -> Duration {
+    // The child is ending, not finishing long work, so the longer limit of
+    // an accepting drain never applies here.
+    lock(&entry.drain_limit).resolve(false).min(cap)
+}
+
+#[cfg(windows)]
+mod windows_shutdown;
+#[cfg(windows)]
+pub(crate) use windows_shutdown::end_children_for_daemon_shutdown;
+
 #[cfg(unix)]
 pub(crate) use unix_shutdown::{end_children_for_daemon_shutdown, TERM_TO_KILL};
 
@@ -2119,18 +2148,10 @@ mod unix_shutdown {
     use tokio::time::{sleep, Instant};
     use tracing::{debug, info, warn};
 
-    use super::{lock, ChildRoster, RosterEntry};
+    use super::{lock, shutdown_budget as budget, shutdown_cap, ChildRoster, RosterEntry};
     use crate::supervise::plain_group::TERM_GRACE;
     use subc_control::ModuleProtocol;
 
-    /// The longest any one child is waited on before escalation. 25 s covers
-    /// Model Runner's teardown (10 s run grace, then a seal, inside a 20 s
-    /// budget; 12 s measured) with room to spare. The daemon's overall
-    /// graceful-stop deadline (`DAEMON_SHUTDOWN_SIGNAL_BUDGET` in
-    /// supervise/drain.rs) can shorten it after a long drain: modules run
-    /// outside the daemon's process group, so if the service manager kills the
-    /// daemon mid-stop, a `protocol: "none"` child it has not ended is orphaned.
-    const CHILD_SHUTDOWN_CAP: Duration = Duration::from_secs(25);
     /// For a subc module still running at its deadline: the time between the
     /// SIGTERM sent then and the SIGKILL. Long enough for a handler to write a
     /// last line and exit.
@@ -2176,11 +2197,7 @@ mod unix_shutdown {
     ) {
         roster.close();
         let started = Instant::now();
-        let cap = signal_deadline.map_or(CHILD_SHUTDOWN_CAP, |deadline| {
-            deadline
-                .saturating_duration_since(started)
-                .clamp(Duration::from_secs(1), CHILD_SHUTDOWN_CAP)
-        });
+        let cap = shutdown_cap(started, signal_deadline);
         let (signal, mut children_signal) = tokio::sync::watch::channel(already_escalated);
         let mut probes_signal = signal.subscribe();
         let wait_children = end_live_children(roster, started, cap, already_escalated, async {
@@ -2422,12 +2439,6 @@ mod unix_shutdown {
             child_stop_elapsed_ms = started.elapsed().as_millis() as u64,
             "supervised child shutdown wait complete"
         );
-    }
-
-    fn budget(entry: &RosterEntry, cap: Duration) -> Duration {
-        // The child is ending, not finishing long work, so the longer limit of
-        // an accepting drain never applies here.
-        lock(&entry.drain_limit).resolve(false).min(cap)
     }
 
     fn shutdown_signal(

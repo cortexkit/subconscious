@@ -5,7 +5,6 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
-pub(super) use subc_daemon::log_reader::compare_log_entries;
 use subc_daemon::log_reader::{rotation_generation, stream_log_source, NewestEntries};
 
 use super::{

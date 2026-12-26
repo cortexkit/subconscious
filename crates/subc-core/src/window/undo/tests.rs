@@ -29,6 +29,135 @@ fn doctor_undo_refuses_an_offer_superseded_by_a_newer_update() {
 }
 
 #[test]
+fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
+    use crate::window::{
+        journal::{Entry, SnapshotTransfer, Step},
+        update::Change,
+    };
+
+    let root = ScratchDir::new("undo-vault-recovery-key");
+    let windows = Windows::at(&root, None).unwrap();
+    let dir = windows.root().join("windows").join(OLDER);
+    fs::create_dir_all(&dir).unwrap();
+    journal::create(&dir, OLDER, 0, None).unwrap();
+    let target = root.join("store.db");
+    fs::write(&target, b"new store").unwrap();
+    let mut candidate = UndoCandidate {
+        snapshot: windows.snapshot(OLDER).unwrap(),
+        metadata: None,
+        holders: BTreeSet::new(),
+    };
+    candidate.snapshot.steps.push(Entry {
+        step: Step {
+            target,
+            action: Action::Store {
+                snapshot_sha256: "00".repeat(32),
+                snapshot_transfer: SnapshotTransfer::Copied,
+                floors: Vec::new(),
+            },
+            owner: Owner::current().unwrap(),
+            module: Some("broca".into()),
+            role: None,
+            config_generation: None,
+        },
+        done: true,
+        undone: false,
+    });
+    assert!(!candidate
+        .prompt(false, false, false)
+        .contains("recovery key"));
+    candidate.snapshot.steps[0].step.module = Some("claustrum".into());
+    assert!(candidate.prompt(false, false, false).contains(
+        "If you made a new recovery key since the update, the old one counts again. Make a new one afterwards."
+    ));
+
+    candidate.snapshot.steps.clear();
+    let mut metadata = UpdateMetadata::new("Update".into(), None);
+    metadata.changes.push(Change {
+        transaction: None,
+        state: ChangeState::Done,
+        action: ChangeAction::AbsentStore {
+            data_folder: root.to_path_buf(),
+            relative: "store.db".into(),
+            module: "claustrum".into(),
+            captured_ms: 0,
+            anchor: None,
+        },
+    });
+    candidate.metadata = Some(metadata);
+    let prompt = candidate.prompt(false, false, false);
+    assert!(prompt.contains(CHANGES_UNDONE));
+    assert!(!prompt.contains("recovery key"));
+}
+
+/// The service is stopped here: only its file says who keeps permissions.
+#[test]
+fn undo_says_once_which_permissions_and_questions_come_back() {
+    let root = ScratchDir::new("undo-permissions");
+    permissions::write_manifests(
+        &root,
+        &[
+            ("lists", &["doctor/v1", "permissions/v1"]),
+            ("revokes", &["grant-revoke/v1"]),
+            ("plain", &["bind-no-project/v1"]),
+        ],
+    );
+    fs::write(root.join("store.db"), b"new store").unwrap();
+    let windows = Windows::at(&root, None).unwrap();
+    let dir = windows.root().join("windows").join(OLDER);
+    fs::create_dir_all(&dir).unwrap();
+    journal::create(&dir, OLDER, 0, None).unwrap();
+    // `unchanged` had no store and still has none, so nothing of it goes back.
+    let say = |modules: &[&str], unchanged: &[&str]| {
+        let mut metadata = UpdateMetadata::new("Update".into(), None);
+        metadata.finished_ms = Some(1);
+        let stores = modules.iter().map(|module| (module, "store.db"));
+        let absent = unchanged.iter().map(|module| (module, "none.db"));
+        for (module, store) in stores.chain(absent) {
+            metadata.changes.push(crate::window::update::Change {
+                transaction: None,
+                state: ChangeState::Done,
+                action: ChangeAction::AbsentStore {
+                    data_folder: root.to_path_buf(),
+                    relative: store.into(),
+                    module: module.to_string(),
+                    captured_ms: 0,
+                    anchor: None,
+                },
+            });
+        }
+        metadata.write(&dir).unwrap();
+        let candidate = windows.undo_candidates().unwrap().remove(0);
+        let mut report = UndoReport::new(UndoAction::Undo);
+        report.updates.push(candidate.summary());
+        (candidate.prompt(false, false, false), report.human())
+    };
+    const COUNT_AGAIN: &str = "Permissions you removed on this computer since then count again. Look at Permissions afterwards.";
+    const ASKED_AGAIN: &str = "Questions you answered since then may be asked again. To take back a yes, remove it under Permissions.";
+    let beside = CHANGES_UNDONE_BESIDE_PERMISSIONS;
+    for (modules, unchanged, end) in [
+        (
+            &["plain", "lists", "revokes"][..],
+            &["cingulate"][..],
+            format!("\n{beside}\n{COUNT_AGAIN}"),
+        ),
+        (
+            &["lists", "cingulate"],
+            &[],
+            format!("\n{beside}\n{COUNT_AGAIN}\n{ASKED_AGAIN}"),
+        ),
+        (&["plain"], &["lists"], format!("\n{CHANGES_UNDONE}")),
+    ] {
+        let (question, answer) = say(modules, unchanged);
+        for text in [question, answer] {
+            assert!(text.ends_with(&end), "{modules:?}: {text}");
+            assert_eq!(text.matches("are undone, too").count(), 1, "{text}");
+            assert!(text.matches(COUNT_AGAIN).count() <= 1, "{text}");
+        }
+    }
+}
+
+#[test]
 fn forget_closes_older_open_updates_and_only_keeps_abandoned_copies() {
     for (begun, interrupted) in [(false, false), (true, false), (true, true)] {
         let root = ScratchDir::new("upgrade-forget");

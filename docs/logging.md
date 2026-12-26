@@ -190,9 +190,8 @@ See [Durable state](data-model.md) for how the daemon resolves `<data home>`.
 - **No size cap within a day.** This is the cost of never renaming and it is
   accepted: a segment that grows past a threshold (default 256 MiB) is an
   **alarm** — the crate reports it once through the same first-failure-to-
-  stderr channel it uses for swallowed writes, and `fleet-pulse` reads
-  oversized segments as a finding — because a module writing that much in a
-  day has a defect worth surfacing, and truncating it would hide the defect.
+  stderr channel it uses for swallowed writes — because a module writing that much in
+  a day has a defect worth surfacing, and truncating it would hide the defect.
 - The data dir is `module_data_dir(module_id)` from `cortexkit-store-types` /
   `@cortexkit/store` — the crate takes the module id and resolves the path;
   callers never assemble it (the doubled-path incident).
@@ -206,7 +205,7 @@ See [Durable state](data-model.md) for how the daemon resolves `<data home>`.
   `run/logs/<id>.stderr.log`, the daemon-owned capture of anything a module
   still emits on stderr/stdout. **A module on the crate writes nothing there,
   so an adopted module's capture containing a line THAT BUILD COULD EMIT is a
-  defect, and `fleet-pulse` reports it.**
+  defect.**
 
   NOT "non-empty" — that check flags every adopted module forever, because
   NOTHING TRUNCATES THESE FILES: the pre-adoption history stays on disk and the

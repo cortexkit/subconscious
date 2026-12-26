@@ -7,6 +7,7 @@ use hpke::{
 use rand_core::{CryptoRng, RngCore};
 
 use super::{
+    new_epoch,
     production::start_when_possible,
     store::{unix_secs, ClockWatch, Source, Store},
     wire::{self, Envelope, Frame, Refusal, SizeLimit, Stamp},
@@ -23,7 +24,7 @@ fn handoff_purge_journal_preserves_gaps_and_saves_each_sources_cut() {
     let path = directory.path().join("handoff.sqlite3");
     let (old, new) = ("old-source", "new-source");
     {
-        let mut store = Store::open(&path).unwrap();
+        let mut store = Store::open(&path, 7).unwrap();
         store.initialize_inbox_prefix(15).unwrap();
         assert_eq!(
             store
@@ -36,7 +37,7 @@ fn handoff_purge_journal_preserves_gaps_and_saves_each_sources_cut() {
             .unwrap()
             .is_empty());
     }
-    let mut store = Store::open(&path).unwrap();
+    let mut store = Store::open(&path, 7).unwrap();
     store.initialize_inbox_prefix(999).unwrap();
     assert_eq!(store.purge_cut(old).unwrap(), 101);
     assert_eq!(store.purge_cut(new).unwrap(), 0);
@@ -66,7 +67,62 @@ fn handoff_purge_journal_preserves_gaps_and_saves_each_sources_cut() {
 }
 
 #[test]
-fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
+fn handoff_purge_journal_passes_a_gap_once_the_inbox_dropped_the_frame() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("handoff.sqlite3");
+    let source = "hub-source";
+    let active = |name: &str| name == source;
+    let mut store = Store::open(&path, 7).unwrap();
+    store.initialize_inbox_prefix(15).unwrap();
+    for (local, cut) in [(16, 101), (18, 103), (20, 105)] {
+        store
+            .confirm_purge_receipt(local, source, Some(cut), active)
+            .unwrap();
+    }
+    let open = || -> (u64, Vec<u64>) {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let prefix = db
+            .query_row("SELECT finished FROM inbox_prefix", [], |row| row.get(0))
+            .map(u64::from_be_bytes)
+            .unwrap();
+        let mut statement = db
+            .prepare("SELECT sequence FROM inbox_acked ORDER BY sequence")
+            .unwrap();
+        let acked = statement
+            .query_map([], |row| row.get(0).map(u64::from_be_bytes))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (prefix, acked)
+    };
+
+    // The inbox still holds 17, so its acknowledgement can still come.
+    assert!(store.pass_expired_gaps(17, active).unwrap().is_empty());
+    assert_eq!(open(), (16, vec![18, 20]));
+    // 17 is gone. 19 is still there.
+    assert_eq!(
+        store.pass_expired_gaps(18, active).unwrap(),
+        [(source.to_owned(), 103)]
+    );
+    assert_eq!(open(), (18, vec![20]));
+    // An empty inbox names the sequence it gives next. Everything before it is passed.
+    assert_eq!(
+        store.pass_expired_gaps(23, active).unwrap(),
+        [(source.to_owned(), 105)]
+    );
+    assert_eq!(open(), (22, vec![]));
+    assert_eq!(store.purge_cut(source).unwrap(), 105);
+    assert!(store.pass_expired_gaps(18, active).unwrap().is_empty());
+    assert_eq!(
+        store
+            .confirm_purge_receipt(23, source, Some(108), active)
+            .unwrap(),
+        [(source.to_owned(), 108)]
+    );
+}
+
+#[test]
+fn handoff_journal_keeps_retry_bytes_and_late_receipts_across_restart_and_counts_anew() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("handoff.sqlite3");
     let a = BoxId::parse(A).unwrap();
@@ -74,9 +130,10 @@ fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
     let source = Source::new(42, "original", Some("id"));
     let other_subject = Source::new(42, "other", Some("id"));
     let other_id = Source::new(42, "original", Some("different id"));
-    let epoch = {
-        let mut store = Store::open(&path).unwrap();
-        assert_ne!(store.epoch(), 0);
+    let epoch = 7;
+    {
+        let mut store = Store::open(&path, epoch).unwrap();
+        assert_eq!(store.epoch(), epoch);
         assert_eq!(store.next(&a).unwrap(), 1);
         store.save_seal(&source, &a, 1, b"sealed-one").unwrap();
         assert_eq!(store.next(&b).unwrap(), 1);
@@ -84,11 +141,15 @@ fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
         assert!(store
             .quarantine(&source, "original", Some(&a), "open_failed", b"tampered")
             .unwrap());
-        store.epoch()
-    };
-    let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.epoch(), epoch);
-    assert_eq!(store.next(&a).unwrap(), 2);
+    }
+    // The same start of the module opens the file more than once.
+    assert_eq!(Store::open(&path, epoch).unwrap().next(&a).unwrap(), 2);
+
+    let mut store = Store::open(&path, 8).unwrap();
+    assert_eq!(store.epoch(), 8);
+    assert_eq!(store.next(&a).unwrap(), 1);
+    // Its outbox can still hold messages from before.
+    assert_eq!(store.recipients().unwrap(), std::slice::from_ref(&a));
     assert_eq!(store.next(&b).unwrap(), 1);
     assert_eq!(
         store.sealed(&source).unwrap().as_deref(),
@@ -100,7 +161,7 @@ fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
     }
     store.forget_seal(&source).unwrap();
     assert!(store.sealed(&source).unwrap().is_none());
-    assert_eq!(store.next(&a).unwrap(), 2);
+    assert_eq!(store.next(&a).unwrap(), 1);
     assert!(store.seen(&a, 71, 3).unwrap());
     assert!(!store.seen(&a, 71, 2).unwrap());
     assert!(!store.seen(&a, 72, 3).unwrap());
@@ -119,12 +180,100 @@ fn handoff_journal_keeps_epoch_retry_bytes_and_late_receipts_across_restart() {
     assert_eq!(store.received(&a, 71, 6).unwrap(), None);
 }
 
+/// The home folder is put back from a backup, or a second computer goes on with a copy of it.
+/// Neither may give a number out that the original gave out after the copy was made.
+#[test]
+fn handoff_a_restored_or_copied_journal_gives_out_no_number_twice() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("handoff.sqlite3");
+    let copy = directory.path().join("copy.sqlite3");
+    let sender = BoxId::parse(A).unwrap();
+    let receiver = BoxId::parse(B).unwrap();
+    let mut source = 0;
+    let mut send = |store: &mut Store| {
+        source += 1;
+        let number = (store.epoch(), store.next(&receiver).unwrap());
+        store
+            .save_seal(
+                &Source::new(source, "subject", None),
+                &receiver,
+                number.1,
+                b"",
+            )
+            .unwrap();
+        number
+    };
+    let mut sent = Vec::new();
+    {
+        let mut original = Store::open(&path, new_epoch()).unwrap();
+        sent.push(send(&mut original));
+    }
+    std::fs::copy(&path, &copy).unwrap();
+    for file in [&path, &copy, &copy] {
+        let mut store = Store::open(file, new_epoch()).unwrap();
+        sent.push(send(&mut store));
+        sent.push(send(&mut store));
+    }
+    let mut inbox = Store::open(&directory.path().join("receiver.sqlite3"), 1).unwrap();
+    for (epoch, sequence) in sent {
+        assert!(!inbox.seen(&sender, epoch, sequence).unwrap());
+        // A new start is no gap.
+        assert_eq!(inbox.received(&sender, epoch, sequence).unwrap(), None);
+        assert!(inbox.seen(&sender, epoch, sequence).unwrap());
+    }
+}
+
+/// A message that was sealed before a restart of its sender can come after the first one of
+/// the new epoch.
+#[test]
+fn handoff_journal_takes_several_epochs_of_a_sender_and_forgets_the_old_ones() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("handoff.sqlite3");
+    let mut store = Store::open(&path, 1).unwrap();
+    let a = BoxId::parse(A).unwrap();
+    let b = BoxId::parse(B).unwrap();
+    let mut take = |sender, epoch, sequence| {
+        assert!(!store.seen(sender, epoch, sequence).unwrap());
+        assert_eq!(store.received(sender, epoch, sequence).unwrap(), None);
+        assert!(store.seen(sender, epoch, sequence).unwrap());
+    };
+    take(&a, 71, 1);
+    take(&a, 72, 1);
+    take(&a, 71, 2);
+    take(&a, 72, 2);
+    take(&b, 71, 1);
+
+    let marks = || {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mut statement = db
+            .prepare("SELECT peer, epoch FROM receive_watermarks ORDER BY peer, epoch")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, u64::from_be_bytes(row.get(1)?)))
+            })
+            .unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let now = unix_secs();
+    store.prune(now).unwrap();
+    assert_eq!(marks().len(), 3);
+    // Nine days later only the newest epoch of A was in use. B has sent nothing, so its
+    // place in the count stays.
+    let nine_days = 9 * 86_400;
+    store.clock_set_forward(-nine_days, now).unwrap();
+    store.received(&a, 73, 1).unwrap();
+    store.prune(now).unwrap();
+    assert_eq!(marks(), [(A.to_owned(), 73), (B.to_owned(), 71)]);
+    assert_eq!(store.received(&b, 71, 2).unwrap(), None);
+}
+
 /// A receipt is kept for eight days. A clock that is set forward by years doesn't make it
 /// eight days old, so a message that comes again is still known.
 #[test]
 fn handoff_receipts_survive_a_clock_set_forward() {
     let directory = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&directory.path().join("handoff.sqlite3")).unwrap();
+    let mut store = Store::open(&directory.path().join("handoff.sqlite3"), 7).unwrap();
     let a = BoxId::parse(A).unwrap();
     store.received(&a, 71, 1).unwrap();
     let before = unix_secs();

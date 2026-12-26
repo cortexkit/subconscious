@@ -3,13 +3,15 @@
 
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use cortexkit_bus_naming::federation::BoxId;
-use rand_core::{OsRng, TryRngCore as _};
-use rusqlite::{params, Connection, OptionalExtension as _};
+use rand_core::{OsRng, RngCore as _, TryRngCore as _};
+use rusqlite::{params, Connection, OptionalExtension as _, Transaction};
 use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
 
 // Retain receipt identities beyond every hand-off stream's seven-day max age.
 const RECEIPT_RETENTION_SECS: i64 = 8 * 24 * 60 * 60;
@@ -19,6 +21,45 @@ pub(super) struct Store {
     epoch: u64,
 }
 
+/// The number that a start of this module puts on the messages it sends, besides their own
+/// count. It is made up anew at every start: a file that came back from a backup, or that a
+/// second computer got a copy of, looks to itself like the newest one. If its epoch went on,
+/// its counts would be given out a second time, and other computers drop such messages as
+/// repeats.
+pub(crate) fn new_epoch() -> u64 {
+    let mut random = OsRng.unwrap_err();
+    loop {
+        let epoch = random.next_u64();
+        // Zero isn't a valid epoch on the wire.
+        if epoch != 0 {
+            return epoch;
+        }
+    }
+}
+
+/// The one owner of the store in a running mover. Each commit waits for the disk, so the
+/// calls run on a blocking thread: the mover drives all its lanes in one task, and none of
+/// them could go on while that task waited. Calls run one at a time, in the order they were
+/// made. One that has begun runs to its end, even when its caller is dropped.
+pub(super) struct Journal(Arc<Mutex<Store>>);
+
+impl Journal {
+    pub(super) fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    pub(super) async fn run<T: Send + 'static>(
+        &self,
+        call: impl FnOnce(&mut Store) -> rusqlite::Result<T> + Send + 'static,
+    ) -> rusqlite::Result<T> {
+        let mut store = self.0.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || call(&mut store))
+            .await
+            .unwrap_or_else(|error| Err(rusqlite::Error::ToSqlConversionFailure(Box::new(error))))
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Source {
     pub(super) sequence: u64,
     hash: [u8; 32],
@@ -41,7 +82,8 @@ impl Source {
 }
 
 impl Store {
-    pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
+    /// `epoch` is the one of this start of the module, from [`new_epoch`].
+    pub(super) fn open(path: &Path, epoch: u64) -> rusqlite::Result<Self> {
         let mut db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA synchronous = FULL;
@@ -87,27 +129,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let epoch = match saved.map(u64::from_be_bytes) {
-            Some(0) => return Err(rusqlite::Error::InvalidQuery),
-            Some(epoch) => epoch,
-            None => {
-                let epoch = loop {
-                    let n = OsRng.try_next_u64().map_err(|error| {
-                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
-                            error.to_string(),
-                        )))
-                    })?;
-                    if n != 0 {
-                        break n;
-                    }
-                };
-                tx.execute(
-                    "INSERT INTO sender_epoch VALUES (1, ?)",
-                    [epoch.to_be_bytes()],
-                )?;
-                epoch
-            }
-        };
+        if saved.map(u64::from_be_bytes) != Some(epoch) {
+            tx.execute(
+                "INSERT INTO sender_epoch VALUES (1, ?)
+                 ON CONFLICT(singleton) DO UPDATE SET epoch = excluded.epoch",
+                [epoch.to_be_bytes()],
+            )?;
+            // The rows stay, because they also name the computers for which sealed messages
+            // may still wait. A sealed message keeps the epoch and the number inside it.
+            tx.execute("UPDATE sent SET sequence = ?", [0_u64.to_be_bytes()])?;
+        }
         tx.commit()?;
         Ok(Self { db, epoch })
     }
@@ -137,8 +168,8 @@ impl Store {
     }
 
     /// Advance only through a contiguous prefix of journaled ACKs. An ACK that
-    /// wasn't journaled or a deferred frame that expired leaves a gap; max-age
-    /// remains the bound rather than purging past either unconfirmed sequence. An ACK
+    /// wasn't journaled or a deferred frame leaves a gap; the cut waits there until
+    /// [`Self::pass_expired_gaps`] finds the missing frame gone. An ACK
     /// from a source no longer attached can fill a local gap but cannot set a hub cut.
     pub(super) fn confirm_purge_receipt(
         &mut self,
@@ -148,11 +179,7 @@ impl Store {
         active: impl Fn(&str) -> bool,
     ) -> rusqlite::Result<Vec<(String, u64)>> {
         let tx = self.db.transaction()?;
-        let mut finished = tx.query_row(
-            "SELECT finished FROM inbox_prefix WHERE singleton = 1",
-            [],
-            |row| row.get(0).map(u64::from_be_bytes),
-        )?;
+        let finished = inbox_prefix(&tx)?;
         if local_sequence <= finished {
             return Ok(Vec::new());
         }
@@ -164,44 +191,31 @@ impl Store {
                 verified_cut.map(u64::to_be_bytes)
             ],
         )?;
-        let mut advanced = std::collections::BTreeMap::new();
-        if finished.checked_add(1) == Some(local_sequence) {
-            let mut statement = tx.prepare_cached(
-                "SELECT sequence, stream, cut FROM inbox_acked ORDER BY sequence",
-            )?;
-            let mut pending = statement.query([])?;
-            while let Some(row) = pending.next()? {
-                let local = u64::from_be_bytes(row.get(0)?);
-                if finished.checked_add(1) != Some(local) {
-                    break;
-                }
-                finished = local;
-                let stream: String = row.get(1)?;
-                if let Some(cut) = row
-                    .get::<_, Option<[u8; 8]>>(2)?
-                    .filter(|_| active(&stream))
-                {
-                    let changed = tx.execute(
-                        "INSERT INTO hub_purge_cuts VALUES (?, ?) ON CONFLICT(stream)
-                         DO UPDATE SET cut = excluded.cut WHERE excluded.cut > hub_purge_cuts.cut",
-                        params![stream, cut],
-                    )?;
-                    if changed != 0 {
-                        advanced.insert(stream, u64::from_be_bytes(cut));
-                    }
-                }
-            }
-        }
-        tx.execute(
-            "DELETE FROM inbox_acked WHERE sequence <= ?",
-            [finished.to_be_bytes()],
-        )?;
-        tx.execute(
-            "UPDATE inbox_prefix SET finished = ? WHERE singleton = 1",
-            [finished.to_be_bytes()],
-        )?;
+        let advanced = if finished.checked_add(1) == Some(local_sequence) {
+            advance_inbox_prefix(&tx, finished, active)?
+        } else {
+            Vec::new()
+        };
         tx.commit()?;
-        Ok(advanced.into_iter().collect())
+        Ok(advanced)
+    }
+
+    /// `first_held` is the oldest sequence that the local inbox stream still holds. Frames
+    /// below it are gone from the stream, so no ACK can close a gap down there any more, and
+    /// the prefix goes on above it. A gap at or after `first_held` stays a gap.
+    pub(super) fn pass_expired_gaps(
+        &mut self,
+        first_held: u64,
+        active: impl Fn(&str) -> bool,
+    ) -> rusqlite::Result<Vec<(String, u64)>> {
+        let gone = first_held.saturating_sub(1);
+        let tx = self.db.transaction()?;
+        if gone <= inbox_prefix(&tx)? {
+            return Ok(Vec::new());
+        }
+        let advanced = advance_inbox_prefix(&tx, gone, active)?;
+        tx.commit()?;
+        Ok(advanced)
     }
 
     pub(super) fn sealed(&self, source: &Source) -> rusqlite::Result<Option<Vec<u8>>> {
@@ -313,12 +327,24 @@ impl Store {
         Ok(expected.filter(|expected| sequence > *expected))
     }
 
-    pub(super) fn prune(&self, now: i64) -> rusqlite::Result<()> {
-        self.db.execute(
+    pub(super) fn prune(&mut self, now: i64) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
             "DELETE FROM received WHERE stored_at < ?",
             [now.saturating_sub(RECEIPT_RETENTION_SECS)],
         )?;
-        Ok(())
+        // Every start of a sender brings a new epoch, so marks of old ones would pile up. One
+        // without receipts goes when the sender has another epoch in use. A sender that was
+        // only quiet keeps its mark, or its next message would be reported as a gap.
+        tx.execute(
+            "DELETE FROM receive_watermarks AS mark
+             WHERE EXISTS (SELECT 1 FROM received WHERE peer = mark.peer)
+               AND NOT EXISTS (
+                   SELECT 1 FROM received WHERE peer = mark.peer AND epoch = mark.epoch
+               )",
+            [],
+        )?;
+        tx.commit()
     }
 
     /// The clock was set forward by `seconds`, to `now`. Receipts are pruned by their age,
@@ -367,6 +393,61 @@ impl Store {
             .optional()
             .map(|v| v.is_some())
     }
+}
+
+fn inbox_prefix(tx: &Transaction<'_>) -> rusqlite::Result<u64> {
+    tx.query_row(
+        "SELECT finished FROM inbox_prefix WHERE singleton = 1",
+        [],
+        |row| row.get(0).map(u64::from_be_bytes),
+    )
+}
+
+/// Moves the prefix to `finished` and on through the ACKs that follow it without a gap.
+/// Returns the hub cuts which that raised.
+fn advance_inbox_prefix(
+    tx: &Transaction<'_>,
+    mut finished: u64,
+    active: impl Fn(&str) -> bool,
+) -> rusqlite::Result<Vec<(String, u64)>> {
+    let mut advanced = std::collections::BTreeMap::new();
+    {
+        let mut statement =
+            tx.prepare_cached("SELECT sequence, stream, cut FROM inbox_acked ORDER BY sequence")?;
+        let mut pending = statement.query([])?;
+        while let Some(row) = pending.next()? {
+            let local = u64::from_be_bytes(row.get(0)?);
+            if local > finished {
+                if finished.checked_add(1) != Some(local) {
+                    break;
+                }
+                finished = local;
+            }
+            let stream: String = row.get(1)?;
+            if let Some(cut) = row
+                .get::<_, Option<[u8; 8]>>(2)?
+                .filter(|_| active(&stream))
+            {
+                let changed = tx.execute(
+                    "INSERT INTO hub_purge_cuts VALUES (?, ?) ON CONFLICT(stream)
+                     DO UPDATE SET cut = excluded.cut WHERE excluded.cut > hub_purge_cuts.cut",
+                    params![stream, cut],
+                )?;
+                if changed != 0 {
+                    advanced.insert(stream, u64::from_be_bytes(cut));
+                }
+            }
+        }
+    }
+    tx.execute(
+        "DELETE FROM inbox_acked WHERE sequence <= ?",
+        [finished.to_be_bytes()],
+    )?;
+    tx.execute(
+        "UPDATE inbox_prefix SET finished = ? WHERE singleton = 1",
+        [finished.to_be_bytes()],
+    )?;
+    Ok(advanced.into_iter().collect())
 }
 
 /// Notices that somebody set the clock, by comparing it with the time since the computer

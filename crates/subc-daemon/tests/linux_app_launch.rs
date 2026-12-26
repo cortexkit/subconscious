@@ -610,6 +610,16 @@ async fn an_app_that_ends_right_after_its_start_isnt_reported_as_open() {
     assert_eq!(body["code"], "app_ended_at_start", "{body}");
     let message = body["message"].as_str().unwrap();
     assert!(message.contains("(exit code 3)"), "{message}");
+    // A missing package isn't cured by opening it once more.
+    rig.install(&ending(78));
+    let (_, body) = open(&mut client).await;
+    assert_eq!(body["code"], "app_ended_at_start", "{body}");
+    let message = body["message"].as_str().unwrap();
+    assert!(message.contains("a package is missing"), "{message}");
+    assert!(
+        message.contains("/alfonso-desktop --check-start`"),
+        "{message}"
+    );
     // One that found another copy of itself ends without an error.
     rig.install(&ending(0));
     launched(open(&mut client).await);

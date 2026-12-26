@@ -152,6 +152,11 @@ make_binary_rollback() {
   (cd "$STAGING" && shasum -a 256 "ck-demo.rollback-$STAMP" >"ck-demo.rollback-$STAMP.sha256")
 }
 
+make_store_rollback() {
+  printf '%s\n' "$1" >"$STAGING/demo.store.db.rollback-$STAMP"
+  (cd "$STAGING" && shasum -a 256 "demo.store.db.rollback-$STAMP" >"demo.store.db.rollback-$STAMP.sha256")
+}
+
 invoke_script() {
   CK_BIN_DIR="$BIN_DIR" \
   CK_STAGING="$STAGING" \
@@ -278,7 +283,7 @@ case_bad_store_restores_current_files() {
   printf 'CURRENT_WAL_BYTES\n' >"$store-wal"
   printf 'CURRENT_SHM_BYTES\n' >"$store-shm"
   printf 'CURRENT_JOURNAL_BYTES\n' >"$store-journal"
-  printf 'GARBAGE_DATABASE\n' >"$STAGING/demo.store.db.rollback-$STAMP"
+  make_store_rollback GARBAGE_DATABASE
   before=$(shasum -a 256 "$DEST" | awk '{print $1}')
   if output=$(invoke --place --restore-store "$store" 2>&1); then fail "garbage store snapshot unexpectedly succeeded"; fi
   assert_contains "$output" "failed PRAGMA integrity_check"
@@ -292,6 +297,35 @@ case_bad_store_restores_current_files() {
   printf 'PASS: %s\n' "$CASE_NAME"
 }
 
+# Another whole database passes integrity_check, so only the checksum tells it apart.
+case_unproven_store_refused_before_stop() {
+  local variant store before output listing words
+  for variant in changed no-checksum; do
+    new_sandbox "unproven-store-$variant"
+    make_binary_rollback
+    make_store_rollback VALID_DATABASE_SNAPSHOT
+    store="$CASE_DIR/data/demo.store.db"
+    printf 'CURRENT_DATABASE_BYTES\n' >"$store"
+    case "$variant" in
+      changed)
+        printf 'ANOTHER_VALID_DATABASE\n' >"$STAGING/demo.store.db.rollback-$STAMP"
+        words='its checksum differs' ;;
+      no-checksum)
+        rm "$STAGING/demo.store.db.rollback-$STAMP.sha256"
+        words='write the file and run the rollback again' ;;
+    esac
+    before=$(shasum -a 256 "$DEST" | awk '{print $1}')
+    listing=$(ls -A "$STAGING")
+    if output=$(invoke --place --restore-store "$store" 2>&1); then fail "unproven store snapshot was restored"; fi
+    assert_contains "$output" "$words"
+    assert test "$(<"$store")" = CURRENT_DATABASE_BYTES
+    assert test "$(shasum -a 256 "$DEST" | awk '{print $1}')" = "$before"
+    assert test "$(ls -A "$STAGING")" = "$listing"
+    assert test "$(<"$CASE_DIR/ck-calls")" = ''
+    printf 'PASS: %s\n' "$CASE_NAME"
+  done
+}
+
 case_good_store_restarts_module() {
   new_sandbox good-store-restarts-module
   make_binary_rollback
@@ -300,7 +334,7 @@ case_good_store_restarts_module() {
   printf 'CURRENT_WAL_BYTES\n' >"$store-wal"
   printf 'CURRENT_SHM_BYTES\n' >"$store-shm"
   printf 'CURRENT_JOURNAL_BYTES\n' >"$store-journal"
-  printf 'VALID_DATABASE_SNAPSHOT\n' >"$STAGING/demo.store.db.rollback-$STAMP"
+  make_store_rollback VALID_DATABASE_SNAPSHOT
   output=$(invoke --place --restore-store "$store" 2>&1) \
     || { printf '%s\n' "$output" >&2; fail "valid store rollback failed"; }
   assert test "$(<"$store")" = VALID_DATABASE_SNAPSHOT
@@ -858,6 +892,7 @@ run_case() {
     missing-stamp-refused) case_missing_stamp_refused ;;
     restart-without-store-uses-daemon) case_restart_without_store_uses_daemon ;;
     bad-store-restores-current-files) case_bad_store_restores_current_files ;;
+    unproven-store-refused-before-stop) case_unproven_store_refused_before_stop ;;
     good-store-restarts-module) case_good_store_restarts_module ;;
     dry-run-changes-nothing) case_dry_run_changes_nothing ;;
     companion-card-*) case_companion_card "$1" ;;
@@ -886,6 +921,7 @@ if [ "$#" -eq 0 ] || [ "$1" = all ]; then
     missing-stamp-refused \
     restart-without-store-uses-daemon \
     bad-store-restores-current-files \
+    unproven-store-refused-before-stop \
     good-store-restarts-module \
     dry-run-changes-nothing \
     companion-card-published \

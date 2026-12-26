@@ -15,7 +15,7 @@
 {"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":31457280,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":62914560,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
-{"phase":"backup","schema":"ck.setup.event/v1","seq":18,"text":"Saving a backup, so that you can go back until the new version has run well for a day.","type":"phase"}
+{"phase":"backup","schema":"ck.setup.event/v1","seq":18,"text":"Saving a backup.","type":"phase"}
 {"phase":"install","schema":"ck.setup.event/v1","seq":19,"text":"Installing.","type":"phase"}
 {"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":20,"state":"working","text":"installing","total_bytes":null,"type":"part"}
 {"phase":"restart","schema":"ck.setup.event/v1","seq":21,"text":"CortexKit restarts now. Your chats wait until it's back.","type":"phase"}
@@ -23,7 +23,7 @@
 {"phase":"install","schema":"ck.setup.event/v1","seq":23,"text":"Installing.","type":"phase"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"installing","total_bytes":null,"type":"part"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
-{"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"failed","text":"The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.","type":"part"}
+{"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"failed","text":"The new version is installed, but it isn't running properly yet. Run the check of CortexKit to see why. If that doesn't help, send us the log.","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":27,"state":"skipped","text":"not updated","type":"part"}
 {"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":28,"state":"skipped","text":"not updated","type":"part"}
 {"code":"partly_updated","detail":"ck-mc: no healthy answer in 180 seconds","retry":true,"schema":"ck.setup.event/v1","sentence":"The new version of Context and Memory Manager doesn't work. CortexKit is updated. Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":29,"type":"error"}

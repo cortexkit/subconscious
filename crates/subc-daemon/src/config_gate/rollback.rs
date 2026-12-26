@@ -28,7 +28,7 @@ pub(super) fn prepare(
         .iter()
         .filter_map(|(module, connection)| {
             let (_, admitted) = state.declarations.get(connection)?;
-            (delivery.declarations.get(module) != Some(admitted)).then_some(module.as_str())
+            (delivery.declarations.get(module) != Some(&**admitted)).then_some(module.as_str())
         })
         .collect();
     if !incompatible.is_empty() {

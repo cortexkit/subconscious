@@ -374,3 +374,51 @@ fn an_app_with_a_broken_signature_is_refused_before_anything_changes() {
     assert_eq!(journal.next_index(), 0);
     rig.assert_complete(&["1.0.0"], "a refused app");
 }
+
+/// Hands everything to [`MacTools`] and keeps the apps that macOS is told about.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Introductions(Vec<PathBuf>);
+
+#[cfg(target_os = "macos")]
+impl CommandRunner for Introductions {
+    fn run(
+        &mut self,
+        program: &str,
+        args: &[String],
+    ) -> Result<crate::setup::runtime::CommandResult, String> {
+        if !program.ends_with("/lsregister") {
+            return MacTools.run(program, args);
+        }
+        self.0.push(args.last().unwrap().into());
+        Ok(crate::setup::runtime::CommandResult {
+            success: true,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_hears_of_the_app_that_a_placement_brings_and_not_of_the_old_one() {
+    let scratch = cortexkit_test_support::ScratchDir::new("module-program-known");
+    let home = fs::canonicalize(scratch.path()).unwrap();
+    let root = home.join(".local/share/cortexkit");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    let rig = Rig {
+        root,
+        _scratch: scratch,
+    };
+    rig.install("1.0.0", Some(FIRST));
+    let candidate = rig.candidate("2.0.0", Some(SECOND));
+    let mut journal = Journal::create(&rig.manifest()).unwrap();
+    let mut runner = Introductions::default();
+    prepare(&mut journal, &rig.launch(), &candidate, &mut runner)
+        .unwrap()
+        .unwrap()
+        .apply_for(&mut journal, Some(&home), &mut runner)
+        .unwrap();
+    assert_eq!(runner.0, [rig.root.join("apps/callosum").join(SECOND)]);
+}

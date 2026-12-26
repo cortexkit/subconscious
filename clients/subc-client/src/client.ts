@@ -22,6 +22,7 @@ import {
   DAEMON_ORIGIN_FLAG,
   buildFrame,
   buildFlags,
+  DecodeError,
   encodeFrame,
   FrameType,
   hasBinary,
@@ -288,6 +289,23 @@ export interface CatalogEntry {
   nonce_verified?: true;
 }
 
+/**
+ * The answer of `findProvider`.
+ * - `running`: this module offers it and runs. It can still be warming up.
+ * - `away`: these installed modules offer it, and none runs now: it restarts, was stopped
+ *   or has failed. Waiting can help, for example with `catalogWatch`.
+ * - `not_offered`: no installed module offers it, or the ones that do are switched off in
+ *   the settings.
+ * - `unknown`: the service can't say. It is still adding or removing modules, it doesn't know
+ *   yet what a new one offers, or it is older and lists only what runs. Don't take this for
+ *   `not_offered`.
+ */
+export type CapabilityProvider =
+  | { status: "running"; moduleId: string }
+  | { status: "away"; modules: { moduleId: string; state: string }[] }
+  | { status: "not_offered" }
+  | { status: "unknown" };
+
 /** An unchecked `catalog.list` reply. */
 interface CatalogReply {
   generation?: unknown;
@@ -349,7 +367,12 @@ export interface ManagedCallOptions extends RequestOptions {
   targetKind?: ManagedRouteKind;
   /** Optional override for the consumer identity; by default the SUBC_MODULE_ID environment variable and the process's launch nonce (see `launchNonce`) are used when both are non-empty; a refused launch-nonce descriptor counts as no nonce. Set null to send route.open without consumer_identity. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** Reverse-request handlers used by the managed route, also when a later call opens it again after a reconnect. */
+  /**
+   * Reverse-request handlers used by the managed route, also when a later call
+   * opens it again after a reconnect. Calls share a route only when they carry
+   * the same registry, so keep one registry for the calls that belong together
+   * and close its route with `closeManagedRoute` when you're done with it.
+   */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -428,7 +451,11 @@ export interface ManagedCloseRouteOptions extends CloseRouteOptions {
   scope?: RouteScope;
   /** Consumer identity used by the cached managed route. */
   consumerIdentity?: ConsumerIdentity | null;
-  /** The registry whose derived capability set identifies the cached route. */
+  /**
+   * The registry that the calls on the route carried. A registry with handlers
+   * that no managed call has carried closes every cached route that otherwise
+   * matches and declared the same method families.
+   */
   reverseRequests?: ReverseRequestRegistry;
 }
 
@@ -548,6 +575,11 @@ function subscriptionErrorEnd(error: SubcError | SubcCallError): SubscriptionEnd
   };
 }
 
+/** The end of a subscription whose request this client could not encode, such as an oversized one. */
+function subscriptionRefusedEnd(error: Error): SubscriptionEnd {
+  return { kind: "error", code: errorCode(error), message: error.message };
+}
+
 /**
  * A live subscription to a provider's event stream, riding a single held-open
  * request. `onEvent` fires for each StreamData frame; `closed` resolves when the
@@ -614,7 +646,7 @@ interface Pending {
   subscription?: boolean;
   /** True once an interim frame has answered this request. */
   answered?: boolean;
-  /** When a subscription's request was sent; it has no timer of its own. */
+  /** When a subscription's request was sent, by `performance.now()`; it has no timer of its own. */
   sentAtMs?: number;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
   onSettle?: () => void;
@@ -887,8 +919,16 @@ class RouteOpenRefusals {
 // open, so a call that shared such an opening and has time left tries again.
 const expiredOpenings = new WeakMap<SubcCallError, RouteOpenRefusals>();
 
+// Numbers the registries with handlers that managed calls carried, for the route
+// cache key. A question on a route is answered by the registry that opened it, so
+// calls with different registries must not share one.
+const registryIds = new WeakMap<ReverseRequestRegistry, number>();
+let nextRegistryId = 1;
+
 interface CachedRoute {
   key: string;
+  /** The key without the registry. It names the declared method families instead. */
+  familiesKey: string;
   moduleId: string;
   target: Extract<RouteTarget, { kind: ManagedRouteKind }>;
   identity: BindIdentity;
@@ -960,6 +1000,13 @@ export class SubcClient {
 
   private get gates(): Map<RouteHandle, RequestGate> { return (this.requestGates ??= new Map()); }
   private get slots(): Map<string, { handle: RouteHandle; slot: RequestSlot }> { return (this.wireSlots ??= new Map()); }
+  /**
+   * Questions of modules that a handler is answering, by route and the module's
+   * number. The numbers are the module's own, so an equal one in `pending` is
+   * another request.
+   */
+  private openQuestions?: Map<string, { handle: RouteHandle; withdrawn: AbortController }>;
+  private get questions(): Map<string, { handle: RouteHandle; withdrawn: AbortController }> { return (this.openQuestions ??= new Map()); }
   // True while the read loop is actively reading/dispatching a frame off the
   // current socket (between reading a header and finishing its dispatch). The
   // timeout arbitration reads it to decide whether a just-fired timeout should
@@ -1003,12 +1050,12 @@ export class SubcClient {
    * say whether an unlisted module is missing for good; `catalogSnapshot` does.
    */
   async catalogList(moduleId?: string): Promise<CatalogEntry[]> {
-    return catalogEntries((await this.readCatalog(moduleId)).modules ?? []);
+    return catalogEntries((await this.readCatalog(moduleId === undefined ? {} : { module_id: moduleId })).modules ?? []);
   }
 
   /** Read the catalog, optionally narrowed to one module, with its completeness. */
   async catalogSnapshot(moduleId?: string): Promise<CatalogSnapshot> {
-    const reply = await this.readCatalog(moduleId);
+    const reply = await this.readCatalog(moduleId === undefined ? {} : { module_id: moduleId });
     const { generation, modules, catalog_complete: complete } = reply;
     // An unreadable list must not pass for an empty one.
     if (!Array.isArray(modules) || typeof generation !== "number" ||
@@ -1022,10 +1069,8 @@ export class SubcClient {
     };
   }
 
-  private async readCatalog(moduleId?: string): Promise<CatalogReply> {
-    const body = this.encode(
-      moduleId === undefined ? { op: "catalog.list" } : { op: "catalog.list", module_id: moduleId },
-    );
+  private async readCatalog(only: { module_id?: string; provides?: string }): Promise<CatalogReply> {
+    const body = this.encode({ op: "catalog.list", ...only });
     return this.parseJson(await this.controlRpc(body)) as CatalogReply;
   }
 
@@ -1077,12 +1122,18 @@ export class SubcClient {
    *
    * This expresses singular intent even when the fleet permits plural claims;
    * ambiguity is returned instead of selecting an arbitrary module.
+   * `capability_unprovided` also covers an installed provider that restarts at this
+   * moment. Use `findProvider` where that makes a difference.
    */
   async resolveProvider(capability: string): Promise<string> {
     const claimants = await this.resolveProviders(capability);
     if (claimants.length === 0) {
       throw new SubcError(`no catalog claimant for capability ${capability}`, "capability_unprovided");
     }
+    return this.sole(capability, claimants);
+  }
+
+  private sole(capability: string, claimants: string[]): string {
     if (claimants.length > 1) {
       throw new SubcError(
         `multiple catalog claimants for capability ${capability}: ${claimants.join(", ")}`,
@@ -1090,6 +1141,32 @@ export class SubcClient {
       );
     }
     return claimants[0]!;
+  }
+
+  /**
+   * Who offers `capability` on this computer, whether or not it runs now.
+   *
+   * Use this instead of `resolveProvider` when "nobody has it here" leads to another
+   * decision than "it is away for a moment", for example to go on without it.
+   * `resolveProvider` answers `capability_unprovided` in both cases, also in the seconds
+   * in which an update restarts the provider. Several running providers are an error, as there.
+   */
+  async findProvider(capability: string): Promise<CapabilityProvider> {
+    const running = await this.resolveProviders(capability);
+    if (running.length > 0) return { status: "running", moduleId: this.sole(capability, running) };
+    // The narrowed list leaves out a module whose declaration nobody knows yet, and it
+    // could be the one. Only the whole list shows it.
+    const { modules, catalog_complete: complete } = await this.catalogSnapshot();
+    const enabled = modules.filter((module) => module.configured_enabled !== false);
+    const offering = enabled.filter((module) => module.capabilities?.provides.includes(capability));
+    const started = offering.filter(isCatalogEntryRunning).map((module) => module.module_id);
+    if (started.length > 0) return { status: "running", moduleId: this.sole(capability, started) };
+    if (offering.length > 0) {
+      const away = offering.map((module) => ({ moduleId: module.module_id, state: module.state as string }));
+      return { status: "away", modules: away.sort((a, b) => (a.moduleId < b.moduleId ? -1 : 1)) };
+    }
+    const undeclared = enabled.some((module) => !isCatalogEntryRunning(module) && !module.capabilities);
+    return { status: complete === true && !undeclared ? "not_offered" : "unknown" };
   }
 
   /** Resolve every running catalog claimant in deterministic module-id order. */
@@ -1100,7 +1177,8 @@ export class SubcClient {
         "invalid_capability_identifier",
       );
     }
-    const modules = await this.catalogList();
+    // An older daemon answers with all modules, so each row is still looked at.
+    const modules = catalogEntries((await this.readCatalog({ provides: capability })).modules ?? []);
     return modules
       .filter(isCatalogEntryRunning)
       .filter((module) => module.capabilities?.provides.includes(capability) ?? false)
@@ -1309,25 +1387,31 @@ export class SubcClient {
     // One resend per call after a refusal that proves the module never
     // received the request (route dead, or the module draining).
     let retriedUnknownChannel = false;
+    let bytes: Uint8Array | undefined;
     const reconnect: ManagedReconnect = {
       signal: opts.signal,
       callDeadline: opts.timeoutMs === undefined ? undefined : this.opts.now() + opts.timeoutMs,
     };
-    let attemptOpts = opts;
     for (;;) {
-      const routeHandle = await this.cachedRouteHandle(moduleId, attemptOpts, reconnect);
-      let requestOpts = attemptOpts;
-      if (reconnect.waited) {
-        if (opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
-        if (reconnect.callDeadline !== undefined) {
-          const remaining = reconnect.callDeadline - this.opts.now();
-          if (remaining <= 0) throw this.notSentCallError("the call deadline passed before the request was sent",
-            new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
-          requestOpts = { ...attemptOpts, timeoutMs: remaining };
-        }
+      const routeHandle = await this.cachedRouteHandle(moduleId, opts, reconnect);
+      if (reconnect.waited && opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
+      // Before the remaining time is measured, because a large body takes time too.
+      // A resend uses the same bytes.
+      try {
+        bytes ??= opts.binary ? requireBinaryBody(body) : body instanceof Uint8Array ? body : this.encode(body);
+      } catch (error) {
+        throw this.terminalCallError("managed call failed", error);
+      }
+      // Opening the route spends the call's time too. The request gets what is left.
+      let requestOpts = opts;
+      if (reconnect.callDeadline !== undefined) {
+        const remaining = reconnect.callDeadline - this.opts.now();
+        if (remaining < MIN_REQUEST_BUDGET_MS) throw this.notSentCallError("the call deadline passed before the request was sent",
+          new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
+        requestOpts = { ...opts, timeoutMs: remaining };
       }
       try {
-        return await this.managedRequest(routeHandle, body, requestOpts);
+        return await this.managedRequest(routeHandle, bytes, requestOpts);
       } catch (err) {
         if (!(err instanceof SubcCallError)) throw this.terminalCallError("managed call failed", err);
         // unknown_channel is the daemon ROUTER refusing an unrouted channel — the
@@ -1354,18 +1438,14 @@ export class SubcClient {
         // daemon's drain refusal: see isDataPlaneDrainRefusal. It shares the
         // single resend above, so a call resends at most once whichever code
         // arrives. Unlike a dead bind, the reopen waits out route.open refusals
-        // while the old process drains and the new one starts, so the resend
-        // runs on what is left of the call's own timeoutMs, and a call whose
-        // signal was aborted is not resent.
-        if (isDataPlaneDrainRefusal(err.code) && !retriedUnknownChannel && !this.closeStarted && !opts.signal?.aborted) {
-          const remainingMs = reconnect.callDeadline === undefined ? undefined : reconnect.callDeadline - this.opts.now();
-          if (remainingMs === undefined || remainingMs > 0) {
-            reconnect.sent = true;
-            retriedUnknownChannel = true;
-            this.evictRouteHandle(routeHandle);
-            attemptOpts = remainingMs === undefined ? opts : { ...opts, timeoutMs: remainingMs };
-            continue;
-          }
+        // while the old process drains and the new one starts, so a call whose
+        // time has run out or whose signal was aborted is not resent.
+        if (isDataPlaneDrainRefusal(err.code) && !retriedUnknownChannel && !this.closeStarted && !opts.signal?.aborted
+          && (reconnect.callDeadline === undefined || reconnect.callDeadline > this.opts.now())) {
+          reconnect.sent = true;
+          retriedUnknownChannel = true;
+          this.evictRouteHandle(routeHandle);
+          continue;
         }
         if (deadBindCode && retriedUnknownChannel) {
           this.evictRouteHandle(routeHandle);
@@ -1441,6 +1521,24 @@ export class SubcClient {
         reject(this.closedErr);
         return;
       }
+      let encoded: Uint8Array;
+      try {
+        // Mark held subscriptions so that a draining module doesn't wait for them to finish.
+        encoded = encodeFrame(buildFrame(
+          FrameType.Request,
+          buildFlags(false, priority, false, admission) | SUBSCRIPTION_FLAG,
+          handle?.channel ?? 0,
+          handle?.epoch ?? 0,
+          corr,
+          bytes,
+        ));
+      } catch (error) {
+        // Nothing is registered or sent yet, so no answer would ever end this subscription.
+        const refused = error instanceof Error ? error : new SubcError(String(error));
+        resolveEnded(subscriptionRefusedEnd(refused));
+        reject(refused);
+        return;
+      }
       resolveClosed = resolve;
       subscriptionPending = {
         handle,
@@ -1457,19 +1555,10 @@ export class SubcClient {
         onProgress: onEvent,
         timer: null,
         subscription: true,
-        sentAtMs: this.opts?.now?.() ?? Date.now(),
+        sentAtMs: performance.now(),
       };
       this.pending.set(key, subscriptionPending);
-      // Mark held subscriptions so module drains leave them out of the quiescence wait.
-      const frame = buildFrame(
-        FrameType.Request,
-        buildFlags(false, priority, false, admission) | SUBSCRIPTION_FLAG,
-        handle?.channel ?? 0,
-        handle?.epoch ?? 0,
-        corr,
-        bytes,
-      );
-      writeBorrowed(this.sock, encodeFrame(frame), Date.now() + DEFAULT_REQUEST_TIMEOUT_MS).catch((err) => {
+      writeBorrowed(this.sock, encoded, Date.now() + DEFAULT_REQUEST_TIMEOUT_MS).catch((err) => {
         const pending = this.pending.get(key);
         if (pending) this.rejectPending(key, pending, err instanceof Error ? err : new SubcError(String(err)));
       });
@@ -1479,7 +1568,8 @@ export class SubcClient {
     const unsubscribe = (): void => {
       if (cancelled) return;
       cancelled = true;
-      if (subscriptionPending && resolveClosed) this.settle(key, subscriptionPending, () => {
+      if (!subscriptionPending) return;
+      if (resolveClosed) this.settle(key, subscriptionPending, () => {
         resolveEnded({ kind: "cancelled" });
         resolveClosed?.();
       });
@@ -1589,20 +1679,24 @@ export class SubcClient {
     identity: BindIdentity,
     opts: ManagedCloseRouteOptions = {},
   ): Promise<void> {
-    const key = routeCacheKey(
+    const familiesKey = routeCacheKey(
       target,
       identity,
       await routeOpenConsumerIdentity(opts),
       (opts.reverseRequests ?? new ReverseRequestRegistry()).capabilities(),
       validatedRouteScope(opts.scope),
     );
-    const cached = this.routes.get(key);
-    if (!cached) return;
-    cached.closed = true;
-    this.routes.delete(key);
-    const handle = cached.handle;
-    cached.handle = null;
-    if (handle) await this.closeRoute(handle, opts);
+    const registryId = opts.reverseRequests && registryIds.get(opts.reverseRequests);
+    const key = registryId === undefined ? undefined : `${familiesKey}\0${registryId}`;
+    const handles: RouteHandle[] = [];
+    for (const cached of [...this.routes.values()]) {
+      if (key === undefined ? cached.familiesKey !== familiesKey : cached.key !== key) continue;
+      cached.closed = true;
+      this.routes.delete(cached.key);
+      if (cached.handle) handles.push(cached.handle);
+      cached.handle = null;
+    }
+    await Promise.all(handles.map((handle) => this.closeRoute(handle, opts)));
   }
 
     /** Alias retained for callers that name the operation by protocol channel; it still requires a full handle. */
@@ -1793,6 +1887,9 @@ export class SubcClient {
         if (error instanceof SubcError && error.closeReason) resolveEnded(error.closeReason === "connection_lost"
           ? { kind: "connection_lost" } : { kind: "route_closed", reason: error.closeReason });
         else if (error instanceof SubcError || error instanceof SubcCallError) resolveEnded(subscriptionErrorEnd(error));
+        // The reader closes the connection with this error too. Only an error from
+        // before the request was registered is about the request itself.
+        else if (error instanceof DecodeError && !current && !this.closedErr) resolveEnded(subscriptionRefusedEnd(error));
         else resolveEnded({ kind: "connection_lost" });
         rejectClosed(error);
       });
@@ -1828,6 +1925,8 @@ export class SubcClient {
   ): Promise<Frame> {
     if (handle) this.assertLiveHandle(handle);
     if (this.closedErr) return Promise.reject(this.closedErr);
+    const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const deadline = this.opts.now() + ms;
     let corr: bigint;
     try {
       corr = this.allocateCorr();
@@ -1837,17 +1936,21 @@ export class SubcClient {
     const key = pendingKey(handle, corr);
     const channel = handle?.channel ?? 0;
     const epoch = handle?.epoch ?? 0;
-    const frame = buildFrame(
+    const encoded = encodeFrame(buildFrame(
       FrameType.Request,
       buildFlags(binary, priority, false, admission) | (subscription ? SUBSCRIPTION_FLAG : 0),
       channel,
       epoch,
       corr,
       body,
-    );
+    ));
+    // Copying a large body into its frame spends the request's time too.
+    const remaining = deadline - this.opts.now();
+    if (remaining < MIN_REQUEST_BUDGET_MS) {
+      return Promise.reject(new SubcError(this.timeoutMessage(channel, corr, ms), REQUEST_DEADLINE_MARKER));
+    }
 
     return new Promise<Frame>((resolve, reject) => {
-      const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
       const pending: Pending = {
         handle,
         resolve,
@@ -1859,11 +1962,11 @@ export class SubcClient {
         slot,
         subscription,
       };
-      if (!subscription) this.armRequestTimeout(key, pending, channel, corr, ms, sleepGraceMs);
+      if (!subscription) this.armRequestTimeout(key, pending, channel, corr, ms, remaining, sleepGraceMs);
       this.pending.set(key, pending);
       registered?.(key, pending, corr);
       if (slot && handle) { slot.inFlight = true; this.slots.set(key, { handle, slot }); }
-      const write = writeTrackedBorrowed(this.sock, encodeFrame(frame), Date.now() + ms);
+      const write = writeTrackedBorrowed(this.sock, encoded, Date.now() + remaining);
       if (slot && !write.queued) { this.slots.delete(key); slot.inFlight = false; slot.release(); }
       write.completed.catch((error) => {
         // Preserve the socket's public error shape. Slot ownership above uses
@@ -1882,9 +1985,10 @@ export class SubcClient {
     });
   }
 
-  private armRequestTimeout(key: string, pending: Pending, channel: number, corr: bigint, ms: number, sleepGraceMs: number): void {
+  /** The timer runs for `remaining`. The error names `ms`, the time that the caller gave. */
+  private armRequestTimeout(key: string, pending: Pending, channel: number, corr: bigint, ms: number, remaining: number, sleepGraceMs: number): void {
     pending.sleepGrace = { wallStartMs: Date.now(), awakeStartMs: performance.now(), ms: sleepGraceMs, used: false };
-    pending.timer = setTimeout(() => this.arbitrateTimeout(key, pending, channel, corr, ms), ms);
+    pending.timer = setTimeout(() => this.arbitrateTimeout(key, pending, channel, corr, ms), remaining);
   }
 
   /**
@@ -1938,9 +2042,8 @@ export class SubcClient {
     setImmediate(arbitrate);
   }
 
-  private async managedRequest(handle: RouteHandle, body: unknown, opts: ManagedCallOptions): Promise<unknown> {
+  private async managedRequest(handle: RouteHandle, bytes: Uint8Array, opts: ManagedCallOptions): Promise<unknown> {
     const binary = opts.binary ?? false;
-    const bytes = binary ? requireBinaryBody(body) : body instanceof Uint8Array ? body : this.encode(body);
     const priority = opts.priority ?? Priority.Interactive;
     const admission = opts.admissionClass ?? AdmissionClass.Normal;
     try {
@@ -1994,6 +2097,8 @@ export class SubcClient {
       );
     }
 
+    const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const deadline = this.opts.now() + ms;
     let corr: bigint;
     try {
       corr = this.allocateCorr();
@@ -2001,14 +2106,20 @@ export class SubcClient {
       return Promise.reject(this.notSentCallError("request correlation allocator was exhausted", error));
     }
     const key = pendingKey(handle, corr);
-    const frame = buildFrame(
+    const encoded = encodeFrame(buildFrame(
       FrameType.Request,
       buildFlags(binary, priority, false, admission),
       handle.channel,
       handle.epoch,
       corr,
       body,
-    );
+    ));
+    // Copying a large body into its frame spends the call's time too.
+    const remaining = deadline - this.opts.now();
+    if (remaining < MIN_REQUEST_BUDGET_MS) {
+      return Promise.reject(this.notSentCallError("the call deadline passed before the request was sent",
+        new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER)));
+    }
     let handedToSocket = false;
 
     const classifyFailure = (error: Error): SubcCallError => {
@@ -2025,7 +2136,6 @@ export class SubcClient {
     };
 
     return new Promise<Frame>((resolve, reject) => {
-      const ms = timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
       const pending: Pending = {
         handle,
         resolve,
@@ -2035,10 +2145,10 @@ export class SubcClient {
         classifyFailure,
         slot,
       };
-      this.armRequestTimeout(key, pending, handle.channel, corr, ms, sleepGraceMs);
+      this.armRequestTimeout(key, pending, handle.channel, corr, ms, remaining, sleepGraceMs);
       this.pending.set(key, pending);
       if (slot) { slot.inFlight = true; this.slots.set(key, { handle, slot }); }
-      const write = writeTrackedBorrowed(this.sock, encodeFrame(frame), Date.now() + ms);
+      const write = writeTrackedBorrowed(this.sock, encoded, Date.now() + remaining);
       handedToSocket = write.queued;
       if (slot && !write.queued) { this.slots.delete(key); slot.inFlight = false; slot.release(); }
       write.completed.catch((error) => {
@@ -2067,7 +2177,9 @@ export class SubcClient {
     const consumerIdentity = await routeOpenConsumerIdentity(opts);
     const reverseRequests = opts.reverseRequests ?? new ReverseRequestRegistry();
     reverseRequests.seal();
-    const key = routeCacheKey(target, identity, consumerIdentity, reverseRequests.capabilities(), scope);
+    const families = reverseRequests.capabilities();
+    const familiesKey = routeCacheKey(target, identity, consumerIdentity, families, scope);
+    const key = families.length === 0 ? familiesKey : `${familiesKey}\0${registryIdOf(reverseRequests)}`;
     // The retries end at the retry deadline or at the call's own timeoutMs,
     // whichever comes first. Without timeoutMs the call has no overall deadline
     // here: the default request timeout bounds only the response wait.
@@ -2081,6 +2193,7 @@ export class SubcClient {
       if (!cached) {
         cached = {
           key,
+          familiesKey,
           moduleId,
           target,
           identity,
@@ -2279,8 +2392,9 @@ export class SubcClient {
     return exhausted;
   }
 
-  // Stamped by dispatch() on every inbound frame; read by the liveness probe.
-  private lastInboundAtMs = 0;
+  // Frames received so far; read by the liveness probe. A count and not a time,
+  // because the computer's clock can be set back between a Ping and its Pong.
+  private inboundFrames = 0;
   // Single-flight guard: overlapping deadline-no-drop settles share one probe.
   private livenessProbe: Promise<void> | null = null;
 
@@ -2328,7 +2442,7 @@ export class SubcClient {
    * the daemon still answers the Ping, so the connection stays.
    */
   private hasRequestHoldingDaemonLoop(): boolean {
-    const now = this.opts.now?.() ?? Date.now();
+    const now = performance.now();
     for (const pending of this.pending.values()) {
       if (pending.handle !== null) continue;
       if (pending.onLateResponse) continue; // set only for route.open
@@ -2350,7 +2464,7 @@ export class SubcClient {
     } catch {
       return; // allocator exhausted: the next reconnect resets it
     }
-    const t0 = Date.now();
+    const framesBefore = this.inboundFrames;
     const ping = buildFrame(
       FrameType.Ping,
       buildFlags(false, Priority.Interactive, false, AdmissionClass.Normal),
@@ -2363,10 +2477,10 @@ export class SubcClient {
       // A failed WRITE is not exonerating: swallow it and let the window
       // check run — a socket that cannot carry a Ping will not produce an
       // inbound frame either, and conviction is the right verdict.
-      await writeBorrowed(sock, encodeFrame(ping), t0 + this.opts.livenessProbeWindowMs).catch(() => {});
+      await writeBorrowed(sock, encodeFrame(ping), Date.now() + this.opts.livenessProbeWindowMs).catch(() => {});
       await this.opts.sleep(this.opts.livenessProbeWindowMs);
       if (this.sock !== sock || this.generation !== generation || this.closeStarted) return;
-      if (this.lastInboundAtMs >= t0) return; // link proven — keep the socket
+      if (this.inboundFrames !== framesBefore) return; // link proven — keep the socket
       this.fail(
         new SocketClosedError(
           `liveness probe convicted a half-open socket: no inbound frame for ${this.opts.livenessProbeWindowMs}ms after a channel-0 Ping (deadline-no-drop settles preceded this); closing so the next call reconnects`,
@@ -2594,17 +2708,17 @@ export class SubcClient {
 
   private dispatch(frame: Frame): void {
     // Every dispatched frame proves the socket delivers inbound bytes; the
-    // post-deadline liveness probe reads this stamp. Stamped after readLoop's
+    // post-deadline liveness probe reads this count. Counted after readLoop's
     // generation gate, so a stale socket's late frames never vouch for the
     // live one.
     //
     // PLACEMENT IS LOAD-BEARING: every inbound frame passes this one point
-    // before demux, which is the whole reason a single stamp works. A future
+    // before demux, which is the whole reason a single count works. A future
     // fast path or drain-and-dispatch refactor that routes frames around
-    // dispatch() makes the stamp skippable, and the liveness watermark
-    // quietly stops meaning "the link delivered bytes" -- the cheapest
+    // dispatch() makes the count skippable, and it quietly stops meaning
+    // "the link delivered bytes" -- the cheapest
     // correctness property here is also the easiest to lose in a refactor.
-    this.lastInboundAtMs = Date.now();
+    this.inboundFrames += 1;
     if (frame.header.channel === 0 && frame.header.ty === FrameType.Push) {
       // Daemon-originated control push (route.closing / route.closed / future
       // ops). Never matches a pending (corr is daemon-chosen), never an error
@@ -2643,6 +2757,10 @@ export class SubcClient {
 
     if (frame.header.ty === FrameType.Request && handle) {
       this.dispatchReverseRequest(frame, handle);
+      return;
+    }
+    if (frame.header.ty === FrameType.Cancel && handle) {
+      this.withdrawQuestion(frame, handle);
       return;
     }
 
@@ -2797,13 +2915,19 @@ export class SubcClient {
         return;
       }
 
+      const key = pendingKey(handle, frame.header.corr);
+      const question = { handle, withdrawn: new AbortController() };
+      this.questions.set(key, question);
+      // False when the module took the question back or the route has ended.
+      const stillOpen = (): boolean => this.questions.get(key) === question && this.questions.delete(key);
       let body: Uint8Array;
       try {
-        body = await handler(frame.body, { corr: frame.header.corr, method });
+        body = await handler(frame.body, { corr: frame.header.corr, method, signal: question.withdrawn.signal });
         if (!(body instanceof Uint8Array)) {
           throw new TypeError("reverse-request handler must return a Uint8Array");
         }
       } catch (error) {
+        if (!stillOpen()) return;
         await this.sendReverseError(
           frame,
           handle,
@@ -2815,6 +2939,7 @@ export class SubcClient {
         return;
       }
 
+      if (!stillOpen()) return;
       await this.sendReverseReply(frame, handle, FrameType.Response, body, sock, generation);
     };
 
@@ -2823,6 +2948,26 @@ export class SubcClient {
         debug("failed to answer reverse request: %s", causeMessage(error));
       }
     });
+  }
+
+  /** The module no longer waits for its question. Its Cancel never means a request of this client. */
+  private withdrawQuestion(cancel: Frame, handle: RouteHandle): void {
+    const key = pendingKey(handle, cancel.header.corr);
+    const question = this.questions.get(key);
+    if (!question) return;
+    this.questions.delete(key);
+    question.withdrawn.abort();
+    void this.sendReverseError(cancel, handle, "cancelled", "the question was withdrawn", this.sock, this.generation)
+      .catch((error) => debug("failed to answer a withdrawn reverse request: %s", causeMessage(error)));
+  }
+
+  /** Tell the handlers that nobody waits for their answers: the route has ended, or all have. */
+  private dropQuestions(handle?: RouteHandle): void {
+    for (const [key, question] of this.questions) {
+      if (handle && question.handle !== handle) continue;
+      this.questions.delete(key);
+      question.withdrawn.abort();
+    }
   }
 
   private async sendReverseError(
@@ -2942,6 +3087,7 @@ export class SubcClient {
     for (const [key, pending] of this.pending) {
       if (pending.handle && sameRouteHandle(pending.handle, handle)) this.rejectPending(key, pending, error);
     }
+    this.dropQuestions(handle);
   }
 
   private fail(err: Error): void {
@@ -2968,6 +3114,7 @@ export class SubcClient {
     for (const [key, pending] of this.pending) {
       this.rejectPending(key, pending, pending.handle ? routeError : err);
     }
+    this.dropQuestions();
   }
 
   private notSentCallError(message: string, cause?: unknown): SubcCallError {
@@ -3275,6 +3422,15 @@ export function isValidCapabilityIdentifier(identifier: string): boolean {
   if (!/^\d+$/u.test(version) || (version.length > 1 && version.startsWith("0"))) return false;
   const numericVersion = Number(version);
   return Number.isSafeInteger(numericVersion) && numericVersion >= 1 && numericVersion <= 0xffff_ffff;
+}
+
+function registryIdOf(registry: ReverseRequestRegistry): number {
+  let id = registryIds.get(registry);
+  if (id === undefined) {
+    id = nextRegistryId++;
+    registryIds.set(registry, id);
+  }
+  return id;
 }
 
 function routeCacheKey(

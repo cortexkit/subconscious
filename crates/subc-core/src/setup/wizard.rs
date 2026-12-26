@@ -563,7 +563,6 @@ impl SetupUpgradeService {
             let refused = report.app_needs_newer_system().map(str::to_owned);
             let settings = backend.approve_settings_lines();
             let left_out = report.needs_approval().iter();
-            let still_down = report.still_down().iter();
             let protection =
                 (error.is_none() && !decision.person_stopped() && report.app_failure().is_none())
                     .then(|| {
@@ -582,7 +581,7 @@ impl SetupUpgradeService {
                 .chain(super::waiting_app::place_after_upgrade())
                 .chain(settings)
                 .chain(protection)
-                .chain(still_down.map(super::StillDown::advice))
+                .chain(report.advice())
             {
                 super::messages::notice(line);
             }
@@ -812,7 +811,7 @@ fn refusal_for(plan: &UpgradePlan, target: UpgradeTarget) -> Option<String> {
 ///
 /// When the engine offers a rollback, the person decides through `ask`, if
 /// there is one. The inner backend then isn't asked: it decides for `ck
-/// upgrade`, which has nobody to ask.
+/// upgrade`, which asks nobody and goes back by itself.
 struct Reporting<'a, B> {
     inner: B,
     report: &'a mut dyn FnMut(UpgradeEvent),
@@ -876,7 +875,7 @@ impl<B> Reporting<'_, B> {
     }
 }
 
-type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>;
+pub(super) type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>;
 
 /// Run `plan` as `ck upgrade` does and tell `report` about each stage. The
 /// backend comes back for what is left to do.
@@ -889,10 +888,24 @@ pub fn execute_reported(
     Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
     SystemUpgradeBackend,
 ) {
+    execute_with(plan, backend, report, None)
+}
+
+/// Run the plan and report each step. `ask` answers whether a part that doesn't
+/// work goes back to its old version; without it, the backend decides.
+pub(super) fn execute_with<'a>(
+    plan: &UpgradePlan,
+    backend: SystemUpgradeBackend,
+    report: &'a mut dyn FnMut(UpgradeEvent),
+    ask: Option<Ask<'a>>,
+) -> (
+    Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
+    SystemUpgradeBackend,
+) {
     let mut reporting = Reporting {
         inner: backend,
         report,
-        ask: None,
+        ask,
         daemon: daemon_target(plan),
         versions: BTreeMap::new(),
         previous: BTreeMap::new(),
@@ -927,6 +940,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
 
     fn still_down(&self) -> Vec<super::StillDown> {
         self.inner.still_down()
+    }
+
+    fn cannot_be_used_yet(&mut self) -> Vec<String> {
+        self.inner.cannot_be_used_yet()
     }
 
     fn abort_before_activation(&mut self) -> Result<bool, String> {
@@ -1110,6 +1127,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         self.inner.failure_rollback_target()
     }
 
+    fn rollback_refusal(&mut self) -> Option<String> {
+        self.inner.rollback_refusal()
+    }
+
     fn rollback_decision(&mut self, target: UpgradeTarget) -> RollbackDecision {
         let Some(ask) = self.ask.as_mut() else {
             return self.inner.rollback_decision(target);
@@ -1123,8 +1144,8 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         };
         match ask(question) {
             Some(RollbackChoice::RollBack) => RollbackDecision::Accepted,
-            // Without an answer the new version stays, as `ck upgrade`
-            // keeps it unless told to roll back.
+            // The terminal closed before the person answered. A question that
+            // nobody answered decides nothing, so the new version stays.
             Some(RollbackChoice::Keep) | None => RollbackDecision::Declined,
         }
     }
@@ -1558,6 +1579,41 @@ mod tests {
                 ran.events
             );
         }
+    }
+
+    /// Going back would start the old version on data that the new one changed,
+    /// and this update has no copy of it. So the person isn't asked at all.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_does_not_ask_about_a_way_back_that_does_not_exist() {
+        use crate::setup::upgrade::way_back_tests::{Keeps, World};
+
+        let (after, said) = super::super::messages::keep(|| {
+            World::new().update(Keeps::Nothing, |plan, backend| {
+                let mut report = |_| ();
+                let mut ask = |question: RollbackQuestion| -> Option<RollbackChoice> {
+                    panic!("asked: {question:?}")
+                };
+                let mut reporting = Reporting {
+                    inner: backend,
+                    report: &mut report,
+                    ask: Some(&mut ask),
+                    daemon: None,
+                    versions: BTreeMap::new(),
+                    previous: BTreeMap::new(),
+                    failure: None,
+                    installed: Vec::new(),
+                };
+                super::super::execute_upgrade(plan, &mut reporting).unwrap_err();
+            })
+        });
+        assert!(!after.has_old_program());
+        assert_eq!(after.starts(), []);
+        assert!(
+            said.iter()
+                .any(|line| line.contains("keeps its new version")),
+            "{said:?}"
+        );
     }
 
     /// The engine's ck replacement step, reached through the wizard's

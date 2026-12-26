@@ -174,7 +174,15 @@ fn take_fresh() -> Vec<Run> {
         .map(|&(pin, args)| Run {
             pin,
             args,
-            output: kit.ck(args),
+            // Credit dates are local, but the expected output must not depend on the machine.
+            output: kit
+                .ck_command()
+                .env("TZ", "UTC")
+                .arg("--subc")
+                .arg(kit.connection())
+                .args(args)
+                .output()
+                .unwrap(),
         })
         .collect()
 }

@@ -17,10 +17,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// givenPorts are the ports that freeHubPort has returned: until its server
+// listens, a port still looks free.
+var givenPorts sync.Map
 
 // freeHubPort returns a port below the range from which systems hand out
 // random ports. Otherwise the server's own random client port, or another
@@ -29,6 +34,9 @@ func freeHubPort(t *testing.T) int {
 	t.Helper()
 	for range 200 {
 		port := 20000 + mathrand.IntN(12000)
+		if _, given := givenPorts.LoadOrStore(port, true); given {
+			continue
+		}
 		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 			_ = l.Close()
 			return port

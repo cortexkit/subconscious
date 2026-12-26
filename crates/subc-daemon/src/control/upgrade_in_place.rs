@@ -484,6 +484,19 @@ impl ControlHandler {
         frame: Frame,
         intent: serde_json::Value,
     ) -> Result<Vec<Frame>, RouterError> {
+        #[cfg(windows)]
+        if intent.as_str() == Some("end") {
+            info!("a client asked the service to finish its work and end");
+            self.supervisor.request_end();
+            return Ok(vec![control_response_body_frame(
+                &frame,
+                &ClientControlResponse::DaemonShutdownIntent {
+                    intent: "end".to_owned(),
+                    expires_at_ms: crate::supervise::requested_end_deadline_ms(),
+                },
+                "ClientControlResponse::DaemonShutdownIntent",
+            )?]);
+        }
         if intent.as_str() != Some("restart") {
             return Ok(vec![control_error_frame(
                 &frame,

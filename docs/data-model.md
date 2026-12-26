@@ -90,14 +90,18 @@ stale one.
 - General transport discovery finds the file this way (`discovery_candidates` in
   `crates/subc-transport/src/connection_file.rs`): an explicit `--subc` path is
   the only candidate; otherwise `SUBC_CONNECTION_FILE`, when set and non-empty, is the only
-  candidate; otherwise it tries `$XDG_RUNTIME_DIR/subc-connection.json`,
+  candidate; otherwise it tries `$XDG_RUNTIME_DIR/subc-connection.json`, on
+  macOS and Linux `<data home>/cortexkit/run/subc-connection.json`,
   `$HOME/.local/share/cortexkit/run/subc-connection.json` and the
-  temporary-directory name above, in that order. On Linux, when
+  temporary-directory name above, in that order. Where `XDG_DATA_HOME` isn't
+  set, `<data home>` is the one that the definition of the installed service
+  names (`ServiceHomes` in `crates/subc-transport/src/service_homes.rs`). On Linux, when
   `XDG_RUNTIME_DIR` isn't set (after `su` or `sudo -u`) and `HOME` is the
   account's own home folder, it last tries `/run/user/<uid>`. It never searches the Windows
   profile file, so a run isolated through these variables can't reach the
   account's real daemon through it. Tests:
-  `set_and_wrong_environment_path_fails_without_fallback` (`crates/subc-transport/src/connection_file.rs`) and
+  `set_and_wrong_environment_path_fails_without_fallback` (`crates/subc-transport/src/connection_file.rs`),
+  `discovery_follows_the_service_to_another_data_home` (`crates/subc-transport/src/connection_file.rs`) and
   `discovery_without_overrides_keeps_three_rung_order_and_deduplicates` (`crates/subc-transport/src/connection_file.rs`).
 - `ck` chooses among the default files (`discover_reachable` in
   `crates/subc-transport/src/connection_file.rs`): a readable file whose
@@ -200,9 +204,10 @@ disposition). A `daemon_shutdown` line marks where a daemon began an announced
 shutdown. Retention: 1 MiB per file, three rotated files, 30 days
 (`crates/subc-daemon/src/terminal_journal.rs`).
 
-The journal is best-effort. If it cannot be opened the daemon keeps an
-in-memory ring and continues; a torn final line is skipped on read and the line
-boundary is repaired on the next append. `journal_write_failures` includes
+The journal is best-effort. If it cannot be opened or written the daemon keeps an
+in-memory ring and continues. A torn final line is skipped on read. The next append
+opens the file again, at most every five seconds while that fails, and ends the
+torn line first. `journal_write_failures` includes
 records dropped when the writer queue fills or filesystem writes stall.
 `supervisor.terminals` and
 `ck module terminals` merge the journal with the in-memory ring, so exits from

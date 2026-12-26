@@ -26,6 +26,8 @@ pub enum LeftOver {
     /// CortexKit is installed, and its vault isn't.
     NoVault,
     VaultLocked,
+    /// The vault reports a reason that can't be fixed by entering a password.
+    VaultClosed(String),
     /// "Verify it's you" can't be asked, or not everywhere. See [`LeftOver::confirm`].
     Confirm(Missing),
     /// Other programs may look into a running one. `app`: Alfonso is on this
@@ -39,8 +41,10 @@ pub enum LeftOver {
     PowerShell,
     SafetyLevel,
     RecoveryKey(RecoveryKey),
-    /// Local AI Engine runs and has none of its search models.
+    /// Local AI Engine runs but has no model for finding results by meaning.
     SearchModels,
+    /// The embedding model works, but the ranking model is still missing.
+    RankingModel,
 }
 
 /// Why this computer has no finished recovery key.
@@ -68,20 +72,24 @@ impl LeftOver {
     pub fn component(&self) -> &'static str {
         match self {
             Self::CutOff => Component::Core.label(),
-            Self::NoVault | Self::VaultLocked => Component::Claustrum.label(),
+            Self::NoVault | Self::VaultLocked | Self::VaultClosed(_) => {
+                Component::Claustrum.label()
+            }
             Self::Confirm(_) | Self::Protection { .. } | Self::Limits | Self::PowerShell => {
                 OPERATOR_PROMPT
             }
             Self::SafetyLevel => "safety_level",
             Self::RecoveryKey(_) => "recovery_key",
-            Self::SearchModels => Component::Synapse.label(),
+            Self::SearchModels | Self::RankingModel => Component::Synapse.label(),
         }
     }
 
     pub fn name(&self) -> &'static str {
         match self {
             Self::CutOff => part_plain_name(Component::Core),
-            Self::NoVault | Self::VaultLocked => part_plain_name(Component::Claustrum),
+            Self::NoVault | Self::VaultLocked | Self::VaultClosed(_) => {
+                part_plain_name(Component::Claustrum)
+            }
             Self::Confirm(_) => VERIFY,
             Self::Protection { app: true } => "Alfonso and saved keys",
             Self::Protection { app: false } => "Saved keys",
@@ -89,7 +97,7 @@ impl LeftOver {
             Self::PowerShell => "PowerShell 7",
             Self::SafetyLevel => "Safety level",
             Self::RecoveryKey(_) => "Recovery key",
-            Self::SearchModels => part_plain_name(Component::Synapse),
+            Self::SearchModels | Self::RankingModel => part_plain_name(Component::Synapse),
         }
     }
 
@@ -99,6 +107,7 @@ impl LeftOver {
             Self::CutOff => "Setup was cut off before it was finished, so parts of CortexKit can be missing.",
             Self::NoVault => "The Credential Vault isn't set up yet, so your Fonsos can't sign in or use saved keys on this computer.",
             Self::VaultLocked => VAULT_LOCKED,
+            Self::VaultClosed(summary) => return summary.clone(),
             Self::Confirm(missing) if missing.rule && missing.outdated => {
                 "You can confirm things only at this computer's own screen, not from another computer."
             }
@@ -115,8 +124,9 @@ impl LeftOver {
             Self::SafetyLevel => "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.",
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",
             Self::RecoveryKey(RecoveryKey::Conflict) => "Your computers keep different recovery keys.",
-            Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when a computer is lost.",
+            Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.",
             Self::SearchModels => "Search works by exact words only, because the models that search by meaning aren't downloaded yet.",
+            Self::RankingModel => "Search finds by meaning, but doesn't sort its results by a second model yet.",
         }
         .into()
     }
@@ -126,7 +136,7 @@ impl LeftOver {
     pub fn in_setup(&self) -> bool {
         match self {
             Self::Confirm(missing) => missing.rule,
-            Self::VaultLocked | Self::RecoveryKey(_) => false,
+            Self::VaultLocked | Self::VaultClosed(_) | Self::RecoveryKey(_) => false,
             _ => true,
         }
     }
@@ -270,6 +280,7 @@ mod tests {
             LeftOver::RecoveryKey(RecoveryKey::ChangePending),
             LeftOver::RecoveryKey(RecoveryKey::Conflict),
             LeftOver::SearchModels,
+            LeftOver::RankingModel,
         ]
     }
 
@@ -289,6 +300,24 @@ mod tests {
             }
             assert_eq!(item.elsewhere().is_some(), !item.in_setup(), "{text}");
         }
+    }
+
+    /// The vault can't be opened on another computer from a backup.
+    #[test]
+    fn a_missing_recovery_key_promises_nothing_for_a_lost_computer() {
+        let text = LeftOver::RecoveryKey(RecoveryKey::Nowhere).problem();
+        assert_eq!(text, "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.");
+    }
+
+    #[test]
+    fn a_closed_vault_has_no_terminal_command_or_setup_action() {
+        let summary = "The vault's key is missing.";
+        let item = LeftOver::VaultClosed(summary.into());
+        assert_eq!(item.text(), summary);
+        assert_eq!(
+            terminal_block(&[item]).as_deref(),
+            Some("Not finished yet:\n- Credential Vault: The vault's key is missing.")
+        );
     }
 
     #[test]

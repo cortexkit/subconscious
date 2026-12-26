@@ -22,7 +22,7 @@ Then update:
 ck upgrade
 ```
 
-`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. A module that wasn't running before the update gets its new version and a start; if it still doesn't run, the update says so and goes on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
+`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy and ready before it moves on. If a module waits for something that the update didn't cause, such as a locked vault, the update says so and goes on. A module that wasn't running before the update gets its new version and a start; if it still doesn't run, the update says so and goes on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
 
 On macOS and Linux, `ck upgrade` can exchange the service without stopping it, and your chats go on. `ck upgrade --dry-run` says so if it's possible this time. On Windows, CortexKit restarts, and your chats wait until it's back.
 
@@ -44,4 +44,4 @@ An update brings new versions of what you have. It doesn't add new parts. If you
 Back up before upgrading? It takes about <size>. [Y/n]
 ```
 
-Press Enter to take it. If there isn't enough free space, `ck` says so and asks whether to update without a backup or stop. If an update damages something, support can bring the state from before it back with this backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself. To answer in advance, add `--backup` or `--no-backup`.
+Press Enter to take it. If there isn't enough free space, `ck` says so and asks whether to update without a backup or stop. If an update damages something, support can bring the state from before it back with this backup, until the new version has run well for a day. Then CortexKit deletes the old programs and the backup by itself. While a part that worked before the update isn't well, it keeps them longer, for 30 days at most. To answer in advance, add `--backup` or `--no-backup`.

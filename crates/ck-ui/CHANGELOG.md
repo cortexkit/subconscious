@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.57
+
+- When a provider doesn't say whose key it is, the account shows the name under which the key was saved, for example `apikey:deepseek:server`. Two keys of one provider had the same name in the list. The screenshot view hides it.
+- When Usage Limits can't read an account and has no email for it, the account shows the stored sign-in label, if available. The screenshot view hides it. In `ck quota`, credit resets and expiries show the local date rather than the date in the provider's reply.
+- The app uses less of the processor on Home, Modules and Activity. A new reading draws up only the parts of the app that show it, and the last exits of all modules arrive together instead of one module after the other.
+- The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.
+- Credit that remains in one unit and is limited in another, for example dollars and credits, shows both units. The limit was shown in the unit of the rest, so 20 credits read as $20.
+- A module that is slow to answer when the app starts no longer holds up the others.
+- After an older version of the service ran for a while, two entries of the Activity list can have the same number. The app could leave one of them out. It now shows both.
+- No change in behaviour: `live::LOG_KEEP` says how many lines the log view keeps, so a program doesn't have to hand over more.
+- A command to Connected Devices, for example confirming a pairing or turning on a switch for another computer, is sent only once. When its answer gets lost, the app says that the outcome isn't known, and for another computer it reads the state again. When the answer to opening a code for a phone gets lost, it no longer says that this failed, but that a code may have opened and that a new one replaces it. A restart or start whose answer gets lost is no longer called refused.
+- After the service restarted twice while the app was away, the Activity list could leave out an entry whose number another entry has too. When reading the list again failed halfway, it could leave out the entries it hadn't read yet. It now shows them.
+- A command from the palette acts on the module it names, also when another module is called like a verb, for example `Stop`, or when the name has spaces.
+- Enter in the palette runs only the command that is highlighted on the screen. When a module started or stopped just before you pressed Enter, another module's command could move into that row and run instead. Now nothing runs, and you see the new list first.
+- The app uses less of the processor while many events or log lines arrive.
+
 ## 0.9.56
 
 - No change in behaviour: its dependencies are newer.

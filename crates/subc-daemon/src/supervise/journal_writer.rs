@@ -1,7 +1,6 @@
 use std::{
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    io,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -10,22 +9,25 @@ use std::{
 };
 
 use tokio::sync::mpsc;
-#[cfg(unix)]
 use tokio::sync::oneshot;
 
-#[cfg(unix)]
 use super::DaemonMarker;
 use super::{JournalEntry, RETENTION};
+use crate::line_file::LineFile;
 
 const CAPACITY: usize = 64;
 const STALL_BUDGET: Duration = Duration::from_secs(5);
 
 enum Job {
     Append(JournalEntry),
-    #[cfg(unix)]
     Marker(DaemonMarker),
-    #[cfg(unix)]
-    Flush(oneshot::Sender<()>),
+    Flush(oneshot::Sender<Result<(), String>>),
+}
+
+pub(super) enum FlushError {
+    MarkerWriteFailed(String),
+    WriterStopped,
+    TimedOut,
 }
 
 struct Progress {
@@ -46,7 +48,6 @@ impl Failures {
 pub(super) struct JournalWriter {
     send: mpsc::Sender<Job>,
     // Ordinary records cannot fill the slot reserved for the shutdown marker.
-    #[cfg(unix)]
     marker: Mutex<Option<mpsc::OwnedPermit<Job>>>,
     progress: Arc<Mutex<Progress>>,
     failures: Arc<Failures>,
@@ -54,8 +55,7 @@ pub(super) struct JournalWriter {
 
 impl JournalWriter {
     pub(super) fn open(path: PathBuf, file_gate: Arc<Mutex<()>>) -> Self {
-        let (send, mut receive) = mpsc::channel(CAPACITY + usize::from(cfg!(unix)));
-        #[cfg(unix)]
+        let (send, mut receive) = mpsc::channel(CAPACITY + 1);
         let marker = Mutex::new(Some(send.clone().try_reserve_owned().expect("empty queue")));
         let progress = Arc::new(Mutex::new(Progress {
             pending: 1,
@@ -65,43 +65,55 @@ impl JournalWriter {
         let failures = Arc::new(Failures::default());
         let writer_progress = progress.clone();
         let writer_failures = failures.clone();
-        if let Err(error) = std::thread::Builder::new().name("terminal-journal".into()).spawn(move || {
-            subc_os::protect_current_thread().expect("protect terminal journal writer thread");
-            let mut sink = {
-                let _files = file_gate.lock().unwrap_or_else(|p| p.into_inner());
-                open_sink(&path)
-            };
-            complete(&writer_progress);
-            while let Some(job) = receive.blocking_recv() {
-                let line = match job {
-                    Job::Append(entry) => serde_json::to_vec(&entry),
-                    #[cfg(unix)]
-                    Job::Marker(marker) => serde_json::to_vec(&marker),
-                    #[cfg(unix)]
-                    Job::Flush(ack) => {
-                        let _ = ack.send(());
-                        continue;
-                    }
-                };
-                let result = line.map_err(io::Error::other).and_then(|line| {
+        if let Err(error) = std::thread::Builder::new()
+            .name("terminal-journal".into())
+            .spawn(move || {
+                subc_os::protect_current_thread().expect("protect terminal journal writer thread");
+                let started = Instant::now();
+                let now_ms = || started.elapsed().as_millis() as u64;
+                let mut file = {
                     let _files = file_gate.lock().unwrap_or_else(|p| p.into_inner());
-                    sink.as_mut()
-                        .ok_or_else(|| io::Error::other("terminal journal was not opened"))?
-                        .write_line(&line)
-                });
-                if let Err(error) = result {
-                    writer_failures.count();
-                    tracing::warn!(path = %path.display(), %error, "terminal journal append failed");
-                }
+                    LineFile::open("terminal journal", path, RETENTION, now_ms())
+                };
                 complete(&writer_progress);
-            }
-        }) {
+                // There is one marker per writer. Keep its failure for later
+                // checkpoints even if a subsequent exit can be written again.
+                let mut marker_error: Option<String> = None;
+                while let Some(job) = receive.blocking_recv() {
+                    let (what, line, is_marker) = match job {
+                        Job::Append(entry) => {
+                            let line = serde_json::to_vec(&entry);
+                            (entry.module_id, line, false)
+                        }
+                        Job::Marker(marker) => {
+                            ("daemon_shutdown".into(), serde_json::to_vec(&marker), true)
+                        }
+                        Job::Flush(ack) => {
+                            let _ = ack.send(marker_error.clone().map_or(Ok(()), Err));
+                            continue;
+                        }
+                    };
+                    let result = line.map_err(io::Error::other).and_then(|line| {
+                        let _files = file_gate.lock().unwrap_or_else(|p| p.into_inner());
+                        file.ensure_open(now_ms())?;
+                        file.write(&line)
+                    });
+                    if let Err(error) = result {
+                        if is_marker {
+                            marker_error = Some(error.to_string());
+                        }
+                        writer_failures.count();
+                        file.lose(&what, &error);
+                    }
+                    complete(&writer_progress);
+                }
+            })
+        {
             complete(&progress);
             tracing::warn!(%error, "could not start the terminal journal writer");
         }
         Self {
             send,
-            #[cfg(unix)]
             marker,
             progress,
             failures,
@@ -126,7 +138,6 @@ impl JournalWriter {
             .sequence
     }
 
-    #[cfg(unix)]
     pub(super) fn stamp_shutdown(&self, marker: DaemonMarker) {
         if let Some(permit) = self.marker.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let mut progress = self.progress.lock().unwrap_or_else(|p| p.into_inner());
@@ -160,14 +171,20 @@ impl JournalWriter {
 
     /// Wait for one FIFO checkpoint, not for the thread to exit. Exits
     /// observed during teardown can still be queued after a checkpoint.
-    #[cfg(unix)]
-    pub(super) async fn flush(&self, budget: Duration) -> bool {
+    pub(super) async fn flush(&self, budget: Duration) -> Result<(), FlushError> {
         let (ack, result) = oneshot::channel();
         tokio::time::timeout(budget, async {
-            self.send.send(Job::Flush(ack)).await.is_ok() && result.await.is_ok()
+            self.send
+                .send(Job::Flush(ack))
+                .await
+                .map_err(|_| FlushError::WriterStopped)?;
+            result
+                .await
+                .map_err(|_| FlushError::WriterStopped)?
+                .map_err(FlushError::MarkerWriteFailed)
         })
         .await
-        .unwrap_or(false)
+        .map_err(|_| FlushError::TimedOut)?
     }
 
     #[cfg(test)]
@@ -191,31 +208,4 @@ fn complete(progress: &Mutex<Progress>) {
     let mut progress = progress.lock().unwrap_or_else(|p| p.into_inner());
     progress.pending -= 1;
     progress.since = Instant::now();
-}
-
-fn open_sink(path: &Path) -> Option<cortexkit_log::LineSink> {
-    let mut sink = match cortexkit_log::LineSink::open(path, RETENTION) {
-        Ok(sink) => sink,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "terminal journal unavailable; keeping the in-memory ring");
-            return None;
-        }
-    };
-    // Frame off a torn line so it cannot swallow the next valid record.
-    let boundary = (|| -> io::Result<()> {
-        let mut file = File::open(path)?;
-        if file.metadata()?.len() > 0 {
-            file.seek(SeekFrom::End(-1))?;
-            let mut last = [0];
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                sink.write_line(b"")?;
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = boundary {
-        tracing::warn!(path = %path.display(), %error, "terminal journal boundary check failed");
-    }
-    Some(sink)
 }

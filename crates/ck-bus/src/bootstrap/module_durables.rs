@@ -14,10 +14,13 @@
 //! on their own durable but no create, so ck-bus is the only party that can create them.
 //!
 //! Event-reader settings come from the naming crate's shared builder. The ROOM reader
-//! uses the same pull settings. Reconciliation may update a durable, but never deletes
-//! one: deleting it would discard the module's acknowledgement floor.
+//! uses the same pull settings. Ordinary reconciliation updates durables in place so
+//! it retains their acknowledgement floors. An explicitly requested rewind is the only
+//! reason bootstrap will replace a reader.
 //! Reliable command readers on INBOX and CORE_WORK and diagnostics on both dead-letter
 //! streams come from the naming crate's delivery-consumer table.
+
+pub mod rewind;
 
 use cortexkit_bus_naming::{
     delivery_consumer_specs, event_consumer_specs, federation_consumer_specs,

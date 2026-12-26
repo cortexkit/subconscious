@@ -1,4 +1,5 @@
-//! Setup saves the proxy of its terminal for the parts that the service starts. The
+//! Setup saves the proxy of its terminal, or else the computer's fixed one, for the
+//! parts that the service starts. The
 //! release list and its programs are on this computer and always go direct.
 
 use std::process::Stdio;
@@ -115,7 +116,7 @@ fn a_setup_that_fails_leaves_no_proxy_behind() {
 }
 
 #[test]
-fn setup_saves_no_sign_in_and_no_proxy_of_the_computer() {
+fn setup_saves_no_sign_in() {
     let rig = Rig::new("setup-proxy-sign-in", true);
     let sign_in = ("HTTPS_PROXY", "http://me:tr0ub4dor@proxy.test:8080");
     let (went_well, said) = rig.setup(ADD, &[sign_in]);
@@ -123,10 +124,41 @@ fn setup_saves_no_sign_in_and_no_proxy_of_the_computer() {
     let sentence = "The proxy needs a name and password, and CortexKit doesn't save those. Its parts go online only if the service gets HTTPS_PROXY, too.";
     assert_eq!(said.matches(sentence).count(), 1, "{said}");
     assert!(!rig.settings().exists());
+}
 
-    // The parts find that one by themselves.
-    let computer = [("HTTPS_PROXY", PROXY), ("CK_TEST_COMPUTER_PROXY", "1")];
-    let (went_well, said) = rig.setup(ADD, &computer);
+/// Not every part reads the network settings of macOS and Windows by itself.
+#[test]
+fn setup_saves_the_fixed_proxy_of_the_computer() {
+    let rig = Rig::new("setup-computers-proxy", true);
+    let variables = [
+        ("HTTPS_PROXY", PROXY),
+        ("NO_PROXY", "intranet.test"),
+        ("CK_TEST_COMPUTER_PROXY", "1"),
+    ];
+    let (went_well, said) = rig.setup(ADD, &variables);
     assert!(went_well, "{said}");
-    assert!(!rig.settings().exists(), "{said}");
+    let sentence = "CortexKit's parts use the proxy http://proxy.test:8080, as this computer does.";
+    assert_eq!(said.matches(sentence).count(), 1, "{said}");
+    assert_eq!(
+        rig.proxy(),
+        json!({"address": PROXY, "direct": ["intranet.test"]})
+    );
+}
+
+#[test]
+fn setup_says_that_a_script_for_the_proxy_does_not_count() {
+    let rig = Rig::new("setup-proxy-script", true);
+    let script = ("CK_TEST_PROXY_SCRIPT", "1");
+    let (went_well, said) = rig.setup(ADD, &[script]);
+    assert!(went_well, "{said}");
+    let sentence =
+        "This computer uses a script to choose its proxy, and CortexKit can't use that yet.";
+    assert_eq!(said.matches(sentence).count(), 1, "{said}");
+    assert!(!rig.settings().exists());
+
+    // The terminal's own proxy wins, and then nobody needs the script.
+    let (went_well, said) = rig.setup(ADD, &[script, ("HTTPS_PROXY", PROXY)]);
+    assert!(went_well, "{said}");
+    assert!(!said.contains("uses a script"), "{said}");
+    assert_eq!(rig.proxy()["address"], PROXY);
 }

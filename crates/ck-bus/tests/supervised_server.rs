@@ -19,7 +19,6 @@ async fn a1_supervised_server_lifecycle() {
     let started = Instant::now();
     let _gate = harness::acceptance_gate().await;
     harness::install_tracing();
-    support::version_floor();
     support::standin_preconditions();
     let operator = data_home::operator_module_dir();
     let before = data_home::fingerprint(operator.as_deref());

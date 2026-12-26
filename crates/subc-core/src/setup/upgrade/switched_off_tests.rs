@@ -11,18 +11,35 @@ use serde_json::{json, Map};
 pub(super) const OLD: &[u8] = b"#!/bin/sh\necho 'fixture 0.1.0'\n";
 const NEW: &[u8] = b"#!/bin/sh\necho 'fixture 0.2.0'\n";
 
+/// With this file in the root, the service itself is off.
+pub(super) const SERVICE_OFF: &str = "service-off";
+
+/// The arguments of `ck` without the service that they name.
+pub(super) fn without_connection(args: &[String]) -> Vec<&str> {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["--subc", _, rest @ ..] => rest.to_vec(),
+        _ => args,
+    }
+}
+
 struct Runner(PathBuf);
+
+/// The service of a [`Fixture`] in `root`.
+pub(super) fn service(root: &Path) -> Box<dyn CommandRunner> {
+    Box::new(Runner(root.to_owned()))
+}
 
 impl CommandRunner for Runner {
     fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let args = without_connection(args);
         let row = |id: &str| {
             let state = fs::read_to_string(self.0.join(id)).unwrap();
             let state = state.trim();
             json!({
                 "module_id": id,
                 "state": match state {
-                    "late" | "reject" | "new" => "running",
+                    "late" | "reject" | "new" | "again" => "running",
                     "broken" | "repairable" => "failed",
                     other => other,
                 },
@@ -31,20 +48,42 @@ impl CommandRunner for Runner {
                 "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting" | "broken" | "repairable"),
             })
         };
+        // A test can write the module's entry in the catalog to these files. The
+        // first one counts until the second module has started again.
+        let entry = |id: &str| {
+            let first = self.0.join(format!("catalog-{id}-until-restart"));
+            let text = (!self.0.join("restart-magic-context").exists())
+                .then(|| fs::read(first).ok())
+                .flatten()
+                .or_else(|| fs::read(self.0.join(format!("catalog-{id}"))).ok());
+            let mut entry =
+                text.map_or_else(|| json!({}), |text| serde_json::from_slice(&text).unwrap());
+            entry["module_id"] = json!(id);
+            entry
+        };
         let stdout = match args.as_slice() {
+            ["--json", ..] | ["module", ..] if self.0.join(SERVICE_OFF).exists() => {
+                return Ok(CommandResult {
+                    stderr: "CortexKit doesn't run".into(),
+                    ..Default::default()
+                })
+            }
             ["--json", "module", "list"] => {
                 json!({"modules": [row("aft"), row("magic-context")]}).to_string()
             }
+            ["--json", "catalog"] => json!([entry("aft"), entry("magic-context")]).to_string(),
             ["--json", "module", "status", id] => {
                 fs::write(self.0.join(format!("poll-{id}")), []).unwrap();
-                json!({"module":row(id), "health":{"status":"healthy"}}).to_string()
+                json!({"module":row(id), "health":{"status":"healthy"}, "catalog":entry(id)})
+                    .to_string()
             }
             ["--json", "provenance", id] => {
                 let observed = if row(id)["live"] == true {
-                    let pid = if fs::read_to_string(self.0.join(id)).unwrap().trim() == "new" {
-                        2
-                    } else {
-                        1
+                    let pid = match fs::read_to_string(self.0.join(id)).unwrap().trim() {
+                        "new" => 2,
+                        // The service has started it after a restart of the computer.
+                        "again" => 3,
+                        _ => 1,
                     };
                     json!({"pid":pid,"spawned_at_ms":pid,"running_image":{"status":"match"}})
                 } else {
@@ -65,8 +104,16 @@ impl CommandRunner for Runner {
                 .unwrap();
                 String::new()
             }
+            ["--user", "is-active", ..] if self.0.join(SERVICE_OFF).exists() => {
+                return Ok(CommandResult {
+                    stdout: "inactive".into(),
+                    ..Default::default()
+                })
+            }
             ["--user", "is-active", ..] => "active".into(),
             ["--user", "is-enabled", ..] => "enabled".into(),
+            ["--user", "show", ..] => String::new(),
+            ["print", ..] if self.0.join(SERVICE_OFF).exists() => "state = exited".into(),
             ["print", ..] => "state = running".into(),
             ["print-disabled", ..] => "{}".into(),
             _ => panic!("unexpected command {args:?}"),
@@ -138,6 +185,11 @@ impl Fixture {
         backend.set_supervised_modules(BTreeSet::from(["aft".into(), "magic-context".into()]));
         fs::write(root.join("aft"), aft_state).unwrap();
         fs::write(root.join("magic-context"), "running").unwrap();
+        // These releases leave the data as it is.
+        for module in ["aft", "magic-context"] {
+            let same = crate::setup::upgrade_backup::DataChange::Same;
+            backend.rollback.data_changes.insert(module.into(), same);
+        }
         backend.runner = Box::new(Runner(root.path().to_owned()));
         write_executable(
             &backend.executable,
@@ -236,7 +288,7 @@ fn switched_off_restart_refusal_during_the_call_keeps_the_module_down() {
     Fixture::new("late").assert_off_upgrade(true);
 }
 
-fn assert_recovery_left_stopped(fixture: Fixture) {
+fn assert_recovery_finished_without_a_start(fixture: Fixture) {
     let paths = fixture.backend.runtime_paths().unwrap();
     let manifest = fixture.backend.inventory.manifest().to_owned();
     let ck = fixture.backend.executable.clone();
@@ -270,7 +322,7 @@ fn assert_recovery_left_stopped(fixture: Fixture) {
     })
     .unwrap();
     assert!(!Journal::exists(&manifest).unwrap());
-    assert_eq!(fs::read(fixture.root.join("bin/ck-aft")).unwrap(), OLD);
+    assert_eq!(fs::read(fixture.root.join("bin/ck-aft")).unwrap(), NEW);
     assert!(!fixture.root.join("start-aft").exists());
     assert!(!fixture.root.join("stop-aft").exists());
     assert_eq!(
@@ -295,7 +347,7 @@ fn switched_off_crashed_module_still_restarts_and_rolls_back_on_failure() {
 }
 
 #[test]
-fn switched_off_recovery_restores_the_original_without_starting_it() {
+fn switched_off_recovery_finishes_the_update_without_starting_the_module() {
     let mut fixture = Fixture::new("running");
     let backup = crate::setup::upgrade_backup::plan_backup_at(
         fixture.root.path().to_owned(),
@@ -324,7 +376,7 @@ fn switched_off_recovery_restores_the_original_without_starting_it() {
             fs::write(fixture.root.join("aft"), "stopped").unwrap();
         })
         .unwrap();
-    assert_recovery_left_stopped(fixture);
+    assert_recovery_finished_without_a_start(fixture);
 }
 
 #[test]

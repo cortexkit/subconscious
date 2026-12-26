@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- A member that is added to an object goes into the last copy where the object's key is written more than once. JSON readers keep that copy; the member went into the first one and had no effect. `jsonc_object_span` and `jsonc_member_span` follow the same rule.
+
 ## 0.1.7
 
 - Add `jsonc_duplicate_keys` and `JsoncDuplicateKey`: finds keys written more than once in the same object by walking the existing JSONC tokens once. Each result carries the key's JSON Pointer (built from unescaped names, with `~` and `/` escaped) and the one-based line of its second occurrence in the file as written, in the order second occurrences appear. No setting values are returned.

@@ -203,7 +203,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
     assert_eq!(reply["asked"], false);
     assert_eq!(reply["default"], "balanced");
     assert_eq!(reply["never_changes"], json!([
-        "Deleting backups, retiring a Fonso, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always need Approve in Alfonso.",
+        "Deleting backups, retiring a Fonso, a secret's first use, a bot's permissions, adding a device or a computer, and moving keys always ask you to verify it's you.",
         "Secrets and keys live only in the vault, never in a file.",
         "Only you answer an approval, and silence never approves anything.",
         "Backups are encrypted before they leave your computer.",
@@ -485,7 +485,7 @@ impl crate::operator_confirm::OperatorProvider for Declines {
 
 /// A released Alfonso that the service opened applies stricter settings without
 /// a question, as on macOS and Windows. For anybody else, a test build included,
-/// this change needs a review on a paired phone, which this computer has not.
+/// a person has to confirm the question that names every changed setting.
 #[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
 #[tokio::test]
 async fn config_apply_takes_a_tightening_only_from_a_released_alfonso_on_linux() {
@@ -551,10 +551,10 @@ async fn config_apply_takes_a_tightening_only_from_a_released_alfonso_on_linux()
             .await
             .unwrap();
         let reply: Value = serde_json::from_slice(&replies[0].body).unwrap();
-        let refused = (!trusted).then(|| json!("approval_surface_unavailable"));
+        let refused = (!trusted).then(|| json!("approval_declined"));
         assert_eq!(reply.get("code"), refused.as_ref(), "{case}: {reply}");
         let asked = provider.0.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(asked, 0, "{case}: {reply}");
+        assert_eq!(asked, usize::from(!trusted), "{case}: {reply}");
     }
 }
 

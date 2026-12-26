@@ -972,6 +972,45 @@ fn deserialize_optional_attestation_integer<'de, D: Deserializer<'de>>(
     Ok(value)
 }
 
+/// The whole `catalog.list` request. It stays outside the exhaustive control
+/// enums, whose `CatalogList` variant lacks `provides`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename = "catalog.list")]
+pub struct CatalogListRequest {
+    /// Only this module. Its row also carries its provider declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_id: Option<String>,
+    /// Only the modules whose manifest says that they provide this capability,
+    /// running or not. Without effect next to `module_id`. A daemon that
+    /// predates it answers with the whole list, so narrow the reply yourself,
+    /// too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provides: Option<String>,
+}
+
+impl CatalogListRequest {
+    pub const OP: &'static str = ops::CATALOG_LIST;
+
+    pub fn all() -> Self {
+        Self::default()
+    }
+
+    pub fn of_module(module_id: impl Into<String>) -> Self {
+        Self {
+            module_id: Some(module_id.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn providing(capability: impl Into<String>) -> Self {
+        Self {
+            provides: Some(capability.into()),
+            ..Self::default()
+        }
+    }
+}
+
 /// The whole `catalog.list` reply. It stays outside the exhaustive control
 /// enums, whose `CatalogList` variant lacks `catalog_complete`.
 #[non_exhaustive]
@@ -989,7 +1028,7 @@ pub struct CatalogListReply {
     ///   modules; `catalog.watch` pushes when this value changes.
     /// - `None`: unknown. The daemon predates this field.
     ///
-    /// A reply narrowed to one module carries the value of the whole catalog.
+    /// A narrowed reply carries the value of the whole catalog.
     /// Use it only together with the rows of the same reply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog_complete: Option<bool>,

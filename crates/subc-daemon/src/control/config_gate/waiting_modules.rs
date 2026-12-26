@@ -2,7 +2,7 @@
 //! itself can check its settings, so its changed files wait, and the plan goes
 //! on without them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use subc_control::config::ConfigPlanView;
 
@@ -33,7 +33,9 @@ impl ControlHandler {
                 row.state = state.into();
                 row.message = message;
             }
-            let prepared = runtime.judge_installation(prepared).await?;
+            let prepared = runtime
+                .judge_installation(prepared, self.ready_modules()?)
+                .await?;
             let error = match self.review_config_plan(runtime.clone(), prepared).await {
                 Err(error) if error.code == "module_review_unavailable" => error,
                 result => return result,
@@ -46,6 +48,13 @@ impl ControlHandler {
                 _ => return Err(error),
             }
         }
+    }
+
+    /// The connection of each module that is ready.
+    pub(super) fn ready_modules(&self) -> Result<BTreeMap<String, ConnectionId>, GateError> {
+        self.registry
+            .ready_connections()
+            .map_err(|_| GateError::new("config_unavailable", "registry is unavailable"))
     }
 
     /// The modules that can be asked. `None` if every one can.

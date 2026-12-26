@@ -19,6 +19,10 @@ use live_upgrade::registration_channel_exit_code;
 pub use live_upgrade::{ResumeRefused, ResumeScopeSync, UpgradeNotice};
 pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
 pub mod consumer;
+mod edit_note;
+pub use edit_note::{
+    ConfigAuthorBy, ConfigAuthorRow, ConfigEditBy, ConfigEditNote, ConfigPlanAuthor,
+};
 mod operator_app;
 mod operator_review;
 mod permission_setup;
@@ -52,29 +56,30 @@ pub use config::ConfigFleetDeliverError;
 pub use consumer::{
     is_retryable_route_open_code, AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError,
     AppTrustConnection, AppTrustError, CallError, CallOptions, CallReply, CancelHandle,
-    CancelOutcome, CatalogList, CatalogSubscription, CloseRouteOptions, ConfigApplyResponse,
-    ConfigApproval, ConfigDifference, ConfigEdit, ConfigEditAction, ConfigFileError,
-    ConfigFileErrorLayer, ConfigModule, ConfigModuleSet, ConfigModulesResponse, ConfigNewProgram,
-    ConfigPlanRefusal, ConfigPlanView, ConfigProgram, ConfigProgramChange, ConfigProgramCheck,
-    ConfigProgramCheckResponse, ConfigProgramOrigin, ConfigProgramSigner, ConfigProgramVerdict,
-    ConfigSafetyLevelDifference, ConfigSafetyLevelEntry, ConfigSafetyLevelText,
-    ConfigSafetyLevelValue, ConfigSafetyLevelValues, ConfigSafetyLevelsResponse,
-    ConfigSafetyQuestionResponse, ConfigSchemaResponse, ConfigSettingsLayer, ConfigShowResponse,
-    ConfigSignerState, ConfigStatus, ConfigSubscription, ConfigThrough, ConfigWaitingModule,
-    ConfigWatchEvent, ConnectionFacts, ConnectionState, ConsumerCapabilityError, ConsumerError,
-    ConsumerOptions, ControlPush, CorrelationId, Digest, HealthProbeResponse, NotSentCause,
-    OutcomeUnknownCause, PendingCallReply, PendingReply, PushEvent, ReconnectError, RequestBody,
-    RequestReservation, RetryBackoff, ReverseRequestContext, ReverseRequestError,
-    ReverseRequestRegistrationError, ReverseRequestRegistry, RouteCloseDisposition,
-    RouteCloseReason, RouteEndReason, RouteOpenTarget, RouteOpenTargetKind, RoutePollResult,
-    RouteTargetPin, SafetyLevel, ScopeBindProofRefusal, ScopeSelector, ServerDescription,
-    SpawnStreamError, SpawnSubscription, StderrTailResponse, SubcConsumer, SubscribeOptions,
-    Subscription, SubscriptionClosed, SubscriptionEnd, SupervisorAck, SupervisorEntry,
-    SupervisorHealthResponse, SupervisorListResponse, SupervisorLogsResponse,
-    SupervisorLogsSubscription, SupervisorProcessesResponse, SupervisorProvenanceResponse,
-    UpdatesSubscription, ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT,
-    DEFAULT_LIVENESS_PROBE_WINDOW, DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH,
-    SPAWN_CURSOR_TOO_OLD, SPAWN_SUBSCRIBER_LAGGED,
+    CancelOutcome, CapabilityProvider, CatalogList, CatalogSubscription, CloseRouteOptions,
+    ConfigApplyResponse, ConfigApproval, ConfigDifference, ConfigEdit, ConfigEditAction,
+    ConfigFileError, ConfigFileErrorLayer, ConfigModule, ConfigModuleSet, ConfigModulesResponse,
+    ConfigNewProgram, ConfigPlanRefusal, ConfigPlanView, ConfigProgram, ConfigProgramChange,
+    ConfigProgramCheck, ConfigProgramCheckResponse, ConfigProgramOrigin, ConfigProgramSigner,
+    ConfigProgramVerdict, ConfigSafetyLevelDifference, ConfigSafetyLevelEntry,
+    ConfigSafetyLevelText, ConfigSafetyLevelValue, ConfigSafetyLevelValues,
+    ConfigSafetyLevelsResponse, ConfigSafetyQuestionResponse, ConfigSchemaResponse,
+    ConfigSettingsLayer, ConfigShowResponse, ConfigSignerState, ConfigStatus, ConfigSubscription,
+    ConfigThrough, ConfigWaitingModule, ConfigWatchEvent, ConnectionFacts, ConnectionState,
+    ConsumerCapabilityError, ConsumerError, ConsumerOptions, ControlPush, CorrelationId, Digest,
+    HealthProbeResponse, NotSentCause, OutcomeUnknownCause, PendingCallReply, PendingReply,
+    PushEvent, ReconnectError, RequestBody, RequestReservation, RetryBackoff,
+    ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
+    ReverseRequestRegistry, RouteCloseDisposition, RouteCloseReason, RouteEndReason,
+    RouteOpenTarget, RouteOpenTargetKind, RoutePollResult, RouteTargetPin, SafetyLevel,
+    ScopeBindProofRefusal, ScopeSelector, ServerDescription, SpawnStreamError, SpawnSubscription,
+    StderrTailResponse, SubcConsumer, SubscribeOptions, Subscription, SubscriptionClosed,
+    SubscriptionEnd, SupervisorAck, SupervisorEntry, SupervisorHealthResponse,
+    SupervisorListResponse, SupervisorLogsResponse, SupervisorLogsSubscription,
+    SupervisorProcessesResponse, SupervisorProvenanceResponse, UpdatesSubscription,
+    ACCEPTED_CLOSE_REASONS, DEFAULT_CALL_TIMEOUT, DEFAULT_LIVENESS_PROBE_WINDOW,
+    DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD,
+    SPAWN_SUBSCRIBER_LAGGED,
 };
 pub use operator_app::{operator_app_candidates, operator_app_path, OperatorAppPathError};
 pub use policy_cache::{
@@ -121,7 +126,9 @@ use std::{
 pub use async_trait::async_trait;
 pub use subc_control::{CatalogEntry, CatalogState, ConsumerIdentity};
 mod restart_self;
-pub use restart_self::{RestartSelfError, RESTART_SELF_DECLARATION_CHANGED};
+pub use restart_self::{
+    RestartSelfError, RESTART_SELF_DECLARATION_CHANGED, RESTART_SELF_OS_PERMISSION_GRANTED,
+};
 mod scope_served_by;
 pub use scope_served_by::{ScopeServedByAnswer, ScopeServedByReply};
 pub mod registration;
@@ -183,7 +190,7 @@ use subc_transport::{
     FrameIoError,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter},
     net::TcpStream,
     sync::{mpsc, oneshot},
     time::{timeout, timeout_at, Instant},
@@ -248,7 +255,8 @@ impl RouteHandle {
     /// [`SubcConsumer::request`], [`SubcConsumer::subscribe_route`],
     /// [`SubcConsumer::poll_route`], [`SubcConsumer::push_events`] and
     /// [`SubcConsumer::close_handle`] return [`CallError::StaleRouteHandle`];
-    /// [`Self::on_request`] and [`Self::on_request_fallible`] return
+    /// [`Self::on_request`], [`Self::on_request_fallible`] and
+    /// [`Self::on_request_cancellable`] return
     /// [`ReverseRequestRegistrationError::NotConsumerRoute`].
     pub fn detached(channel: u16, epoch: u32) -> Self {
         Self::new(channel, epoch, DETACHED_CONNECTION_TOKEN)
@@ -308,6 +316,20 @@ impl RouteHandle {
     {
         consumer::route_reverse_request_registry(self.reverse_request_registry_id)?
             .on_request_fallible(method_family, handler)
+    }
+
+    /// See [`ReverseRequestRegistry::on_request_cancellable`].
+    pub fn on_request_cancellable<F, Fut>(
+        &self,
+        method_family: impl Into<String>,
+        handler: F,
+    ) -> Result<(), ReverseRequestRegistrationError>
+    where
+        F: Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
+    {
+        consumer::route_reverse_request_registry(self.reverse_request_registry_id)?
+            .on_request_cancellable(method_family, handler)
     }
 
     pub(crate) fn reverse_request_registry_id(self) -> u64 {
@@ -414,6 +436,7 @@ enum ModuleControlReply {
     Control(Box<ModuleControlResponseToModule>),
     RouteAuthorize(RouteAuthorizeResponse),
     OperatorReviewReady(OperatorReviewReady),
+    EditNote(subc_protocol::session::ConfigEditNoteReply),
 }
 
 impl ModuleControlReply {
@@ -709,6 +732,7 @@ struct ModuleHandleShared {
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
     supports_fleet_deliver: bool,
+    supports_edit_note: bool,
     supports_activity: bool,
     connection_runtime: tokio::runtime::Handle,
     connection_token: u64,
@@ -852,6 +876,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::fleet_settings::FLEET_DELIVER_OP),
+            supports_edit_note: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::session::CONFIG_EDIT_NOTE_OP),
             supports_activity: ack
                 .subc_capabilities
                 .iter()
@@ -966,17 +994,20 @@ impl ModuleHandle {
         trust_keys::get(self, refresh).await
     }
 
-    /// Ask the daemon for one planned restart of this module, because what it
-    /// declared at its start no longer fits: a person installed an add-on, and
-    /// the module now has settings for it. The reason for that is
-    /// [`RESTART_SELF_DECLARATION_CHANGED`]; others are free text of at most 64
-    /// bytes. The restart's record keeps it as the module's own words.
+    /// Ask the daemon for one planned restart of this module. Use
+    /// [`RESTART_SELF_DECLARATION_CHANGED`] for new settings, or
+    /// [`RESTART_SELF_OS_PERMISSION_GRANTED`] when only a new process can use
+    /// a permission a person granted. Reasons are open strings of at most 64
+    /// bytes. The restart's record keeps the latest reason.
     ///
     /// `true` means that the restart is scheduled. The module goes on working
     /// and must not exit by itself: the daemon drains and restarts it when
-    /// nothing stands in the way, at most once in ten minutes. A later request
-    /// waits, and several become one. `false` means that the daemon is too old
-    /// to do this. Nothing was sent then, and the module goes on as before.
+    /// nothing stands in the way. Permission requests allow three restarts in
+    /// ten minutes, apart from the one allowed for other reasons. Several
+    /// waiting requests become one restart that counts toward each limit they
+    /// use. Older daemons that support the operation accept the permission reason
+    /// but apply the old limit of one restart in ten minutes for all reasons.
+    /// `false` means that the daemon doesn't support the operation. Nothing was sent.
     ///
     /// Don't use this to get rid of a fault. Exit instead, so that the daemon
     /// counts it.
@@ -2580,6 +2611,11 @@ pub trait ModuleHandler: Send + Sync + 'static {
 
     /// Observe transport, malformed-reply and other config errors. These never
     /// authorize a file fallback or end the module connection.
+    ///
+    /// After [`config::ConfigError::Timeout`] the library asks for the settings
+    /// again by itself, after 5 seconds at first and after a minute at most, until
+    /// the daemon answers. A module that waits for its first settings can go on
+    /// waiting.
     async fn on_config_error(&self, error: config::ConfigError) {
         tracing::warn!(%error, "module configuration request failed");
     }
@@ -2785,6 +2821,7 @@ pub struct RequestCtx {
     cancelled: CancellationToken,
     binary_reply: Arc<AtomicBool>,
     request_flags: Flags,
+    /// Kept for [`RequestCtx::request_payload`], so empty unless the request is binary.
     request_body: Arc<[u8]>,
     /// True until the terminal frame is queued. [`RequestCtx::push`] checks and
     /// sends under this lock, and the terminal path clears it under the same
@@ -3705,7 +3742,7 @@ where
         cancelled: cancellation,
         binary_reply: Arc::new(AtomicBool::new(false)),
         request_flags: frame.header.flags,
-        request_body: if admission.is_ok() {
+        request_body: if admission.is_ok() && frame.header.flags.is_binary() {
             Arc::from(frame.body.as_slice())
         } else {
             Arc::default()

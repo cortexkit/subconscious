@@ -256,7 +256,11 @@ impl Limits {
             }
         }
         match stage {
-            Budget::Manager | Budget::Cpu => self.local,
+            // As long as `modules`, which the pass waits for anyway. Windows' Task
+            // Scheduler can need more than five seconds after a start of the
+            // computer, and doctor then called a healthy service a problem.
+            Budget::Manager => self.modules,
+            Budget::Cpu => self.local,
             Budget::List => self.rpc,
         }
     }
@@ -265,10 +269,11 @@ impl Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            // As long as `local`, which the pass waits for anyway. The checks beside
-            // it can fill a small computer so that a healthy service needs more
-            // than two seconds, and doctor then called it unreachable.
-            describe: Duration::from_secs(5),
+            // The checks beside it can fill a small computer, and right after an install
+            // all modules start at once. A healthy service then needed more than five
+            // seconds, and doctor called it unreachable. One that is down refuses the
+            // connection at once.
+            describe: Duration::from_secs(10),
             rpc: Duration::from_secs(3),
             sweep: Duration::from_secs(30),
             window: Duration::from_secs(3),

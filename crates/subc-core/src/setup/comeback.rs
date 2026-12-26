@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
+use subc_control::NotReadyReason;
 
 use super::{local_mcp, Component};
 
@@ -15,6 +16,7 @@ use super::{local_mcp, Component};
 /// before. Modules often report trouble for a moment while they start.
 pub(super) const SETTLED: Duration = Duration::from_secs(20);
 
+pub(super) const SEE_WHY: &str = "Run ck doctor to see why and what you can do.";
 const NOT_RUNNING: &str = "isn't running, as before the update";
 const NOT_WORKING: &str = "isn't working properly, as before the update";
 
@@ -62,7 +64,7 @@ impl StillDown {
     /// What the person reads at the end of an update in a terminal.
     pub fn advice(&self) -> String {
         let sentence = self.sentence.trim_end_matches(", as before the update.");
-        format!("{sentence}. Run ck doctor to see why and what you can do.")
+        format!("{sentence}. {SEE_WHY}")
     }
 
     /// What the person reads as soon as this module is done.
@@ -75,6 +77,43 @@ impl StillDown {
         [NOT_RUNNING, NOT_WORKING]
             .into_iter()
             .find(|words| detail.ends_with(words))
+    }
+}
+
+/// Why the service sends a running module no calls yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NotReady {
+    /// `None` from a service that doesn't say why.
+    reason: Option<String>,
+    capability: Option<String>,
+}
+
+impl NotReady {
+    /// Reads a module's entry in the service's catalog. `None` means that the
+    /// module is ready. That is also so for an entry of an older service, which
+    /// lacks the member, and for a module that has no entry because it doesn't
+    /// speak the service's protocol.
+    pub(super) fn read(entry: &Value) -> Option<Self> {
+        let text = |key: &str| entry["not_ready"][key].as_str().map(str::to_owned);
+        (entry["ready"] == false).then(|| Self {
+            reason: text("reason"),
+            capability: text("capability"),
+        })
+    }
+
+    /// The module itself hasn't said that it is ready, for example because it
+    /// still opens its store. Its health can be `ok` all that time, since a slow
+    /// answer would get it stopped. Every other reason is the service's own, and
+    /// it looks for one only after the module has said that it is ready.
+    pub(super) fn still_starting(&self) -> bool {
+        self.reason
+            .as_deref()
+            .is_none_or(|reason| reason == NotReadyReason::DECLARED_NOT_READY)
+    }
+
+    /// The capability that the module requires and that no running module provides.
+    pub(super) fn missing_capability(&self) -> Option<&str> {
+        self.capability.as_deref()
     }
 }
 
@@ -108,7 +147,12 @@ impl Seen {
             (Some("restarting"), _) if !crashed => Self::NotTried,
             (Some("unresponsive"), _) => Self::Down { process_runs: true },
             (_, health) if module["live"] == true => match health {
-                Some("ok" | "healthy") => Self::Healthy,
+                Some("ok" | "healthy") => match NotReady::read(&status["catalog"]) {
+                    None => Self::Healthy,
+                    Some(why) if why.still_starting() => Self::Starting { registered: true },
+                    // It works, but another module that it needs doesn't run.
+                    Some(_) => Self::Degraded,
+                },
                 Some("degraded") => Self::Degraded,
                 Some("failing" | "unresponsive") => Self::Down { process_runs: true },
                 _ => Self::Starting { registered: true },
@@ -294,6 +338,30 @@ mod tests {
             wait(&[(0, registers_late), (60, crashed)]),
             Some((60, GONE))
         );
+    }
+
+    #[test]
+    fn a_module_that_opens_its_store_is_still_starting() {
+        let not_ready = |reason: &str| {
+            let mut status = status("running", true, Some("ok"), 0);
+            status["catalog"] = json!({"ready": false, "not_ready": {"reason": reason}});
+            status
+        };
+        let opening = not_ready("declared_not_ready");
+        let ready = status("running", true, Some("ok"), 0);
+        assert_eq!(
+            wait(&[(0, opening.clone()), (150, ready)]),
+            Some((150, Verdict::Healthy))
+        );
+        let mut comeback = Comeback::new(SETTLE);
+        assert_eq!(comeback.look(Some(&opening), Instant::now()), None);
+        assert_eq!(
+            comeback.at_deadline(),
+            Some(Verdict::Down { process_runs: true })
+        );
+        // Another module is missing. This one runs, which is more than before.
+        let alone = not_ready("required_capability_unprovided");
+        assert_eq!(wait(&[(0, alone)]), Some((20, Verdict::Degraded)));
     }
 
     #[test]

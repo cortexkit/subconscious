@@ -852,6 +852,7 @@ impl Supervisor {
             recovery_is_daemon: true,
             start_requester: None,
             pending_activity_restart: false,
+            hosts_wait_for_update: false,
             provenance_probe: self.provenance_probe.clone(),
             scheduled_respawn: Arc::default(),
             deferred_reload_reply: Arc::default(),

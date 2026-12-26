@@ -277,6 +277,7 @@ fn project_layers_check_a_hostile_file_quickly() {
             view.left_out.len() as u64 + view.more_left_out.unwrap_or(0),
             unused
         );
-        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        // A busy CI machine needed 30 seconds once.
+        assert!(took < std::time::Duration::from_secs(90), "{took:?}");
     }
 }

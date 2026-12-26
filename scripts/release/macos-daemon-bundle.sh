@@ -127,6 +127,9 @@ info = {
     "CFBundleShortVersionString": match[1],
     "LSUIElement": True,
     "LSMinimumSystemVersion": sys.argv[2],
+    # The service itself asks only where the way to the internet is a proxy in
+    # the home or company network.
+    "NSLocalNetworkUsageDescription": "CortexKit looks for updates through the proxy that's set on this Mac.",
 }
 with open(sys.argv[3], "wb") as dest:
     plistlib.dump(info, dest)

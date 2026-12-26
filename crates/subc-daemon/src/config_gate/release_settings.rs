@@ -125,7 +125,7 @@ impl RuntimeOwner {
             .get(&placement::last_approved_generation(body))
             .and_then(|entry| entry.delivery.as_ref())
             .and_then(|delivery| delivery.declarations.get(module))
-            == Some(&declaration);
+            == Some(&*declaration);
         if known {
             let mut records = body.releases.clone();
             if let Some(releases) = records.modules.get_mut(module) {

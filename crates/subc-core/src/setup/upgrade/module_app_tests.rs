@@ -69,6 +69,7 @@ impl CommandRunner for Service {
         let running = self.file("running").exists();
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let stdout = match args.as_slice() {
+            ["--json", "catalog"] => "[]".into(),
             ["--json", "module", "list"] => json!({"modules": [{
                 "module_id": self.module, "enabled": running, "live": running,
                 "configured_enabled": true, "state": if running { "running" } else { "stopped" },

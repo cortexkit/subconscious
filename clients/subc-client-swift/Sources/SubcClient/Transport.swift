@@ -25,11 +25,17 @@ protocol CapabilityProbeTransport: AnyObject, Transport {
 
 public final class POSIXTransport: Transport, CapabilityProbeTransport {
     private var fd: Int32
-    var capabilityProbeDeadline: TimeInterval?
+    var capabilityProbeDeadline: TimeInterval? {
+        didSet { try? restoreBlockingMode() }
+    }
     private(set) var operationDeadline: TimeInterval?
     private(set) var wroteDuringOperation = false
     private var bufferedRead = Data()
     private var frameCheckpoint: Data?
+    // The descriptor's own flags while a deadline keeps it in nonblocking mode.
+    private var blockingFlags: Int32?
+    /// How often this transport switched the descriptor's mode after connecting.
+    private(set) var modeSwitches = 0
 
     init(connectedSocket: Int32) { fd = connectedSocket }
 
@@ -104,7 +110,10 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         wroteDuringOperation = false
     }
 
-    func endOperation() { operationDeadline = nil }
+    func endOperation() throws {
+        operationDeadline = nil
+        try restoreBlockingMode()
+    }
 
     func checkOperationDeadline() throws {
         if let operationDeadline, ProcessInfo.processInfo.systemUptime >= operationDeadline {
@@ -163,16 +172,24 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         guard operationDeadline != nil || capabilityProbeDeadline != nil else { return try run(false) }
         // Poll can indicate room for less than a full frame. Use descriptor-level
         // nonblocking mode so a large send cannot wait for the remaining space.
-        let flags = try Self.enableNonblocking(fd)
-        let result = Result { try run(true) }
-        if Darwin.fcntl(fd, F_SETFL, flags) != 0 {
+        // It stays on until the last deadline ends, because one operation reads
+        // and writes in several steps.
+        if blockingFlags == nil {
+            blockingFlags = try Self.enableNonblocking(fd)
+            modeSwitches += 1
+        }
+        return try run(true)
+    }
+
+    private func restoreBlockingMode() throws {
+        guard operationDeadline == nil, capabilityProbeDeadline == nil, let flags = blockingFlags else { return }
+        blockingFlags = nil
+        guard Darwin.fcntl(fd, F_SETFL, flags) == 0 else {
             let code = errno
             close()
-            // Report the original error (including a deadline) if I/O already failed.
-            _ = try result.get()
             throw TransportError(message: "fcntl(restore flags) failed errno \(code)")
         }
-        return try result.get()
+        modeSwitches += 1
     }
 
     private func waitForCurrentIO(events: Int16) throws {
@@ -216,6 +233,7 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         guard fd >= 0 else { return }
         Darwin.close(fd)
         fd = -1
+        blockingFlags = nil
     }
 
     deinit {

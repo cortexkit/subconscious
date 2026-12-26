@@ -8,6 +8,11 @@
 //! recognizes the service's start file, the settings and the shell profile as
 //! its own. Then `ck setup` starts again from there.
 //!
+//! What `ck account` noted about its sign-in lies in another folder and names a
+//! key of the old vault, so that folder moves aside, too. It goes first: a run
+//! that is killed between the two moves leaves the old installation, and starting
+//! from the beginning once more then finishes the work.
+//!
 //! The new folder is complete before it gets the usual name. A run that is
 //! killed at any moment therefore leaves either the old installation, stopped,
 //! or a new one in which `ck setup` and the install script both work.
@@ -80,6 +85,15 @@ pub struct FreshStart {
     to: PathBuf,
     /// The settings file of Model Runner, which can name a key of the vault.
     broca: PathBuf,
+    /// The folder of `ck account`, if there is one.
+    account: Option<Account>,
+}
+
+/// Where the folder with the sign-in to the CortexKit account goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Account {
+    from: PathBuf,
+    to: PathBuf,
 }
 
 /// Why there is no fresh start.
@@ -87,6 +101,8 @@ struct Failure {
     sentence: String,
     /// The old folder has its usual name.
     in_place: bool,
+    /// The folder with the account's sign-in couldn't be put back.
+    changed: bool,
 }
 
 impl From<String> for Failure {
@@ -94,6 +110,7 @@ impl From<String> for Failure {
         Self {
             sentence,
             in_place: true,
+            changed: false,
         }
     }
 }
@@ -115,26 +132,38 @@ impl FreshStart {
     pub fn plan() -> Result<Self, String> {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let settings = subc_daemon::daemon_config::default_config_path();
-        Self::with_stamp(data_directory()?, &settings, &stamp.to_string())
+        let stamp = stamp.to_string();
+        Ok(Self::with_stamp(data_directory()?, &settings, &stamp)?
+            .with_account(account_folder()?, &stamp))
     }
 
     fn with_stamp(from: PathBuf, settings: &Path, stamp: &str) -> Result<Self, String> {
         let from = std::path::absolute(&from)
             .map_err(|error| format!("could not resolve {}: {error}", from.display()))?;
-        let mut name = from
-            .file_name()
-            .ok_or_else(|| format!("{} has no name", from.display()))?
-            .to_owned();
-        name.push(format!(".before-{stamp}"));
         Ok(Self {
-            to: from.with_file_name(name),
+            to: aside(&from, stamp)?,
             from,
             broca: settings.with_file_name("broca.jsonc"),
+            account: None,
         })
+    }
+
+    fn with_account(mut self, from: PathBuf, stamp: &str) -> Self {
+        self.account = fs::symlink_metadata(&from)
+            .ok()
+            .and_then(|_| aside(&from, stamp).ok())
+            .map(|to| Account { from, to });
+        self
     }
 
     pub fn moves_to(&self) -> &Path {
         &self.to
+    }
+
+    /// Where the folder with the sign-in to the CortexKit account goes, if there
+    /// is one.
+    pub fn account_moves_to(&self) -> Option<&Path> {
+        self.account.as_ref().map(|account| account.to.as_path())
     }
 
     /// Do it, and start `ck setup` again with the arguments `args`. Returns only
@@ -148,6 +177,9 @@ impl FreshStart {
             self.from.display(),
             self.to.display()
         ));
+        if let Some(Account { from, to }) = &self.account {
+            presentation::log(format!("{} moves to {}", from.display(), to.display()));
+        }
         let stack = match Stack::current(connection) {
             Ok(stack) => stack,
             Err(error) => return nothing_changed(NOT_STOPPED, &error),
@@ -197,11 +229,17 @@ impl FreshStart {
         programs: &mut impl Programs,
         start_setup: impl FnOnce(&Path) -> io::Error,
     ) -> String {
-        let Err(Failure { sentence, in_place }) = self.steps(ck, programs, start_setup);
+        let Err(Failure {
+            sentence,
+            in_place,
+            changed,
+        }) = self.steps(ck, programs, start_setup);
         if !in_place {
             return sentence;
         }
         match programs.start() {
+            Ok(true) if changed => format!("{sentence} CortexKit runs again."),
+            Ok(false) if changed => sentence,
             Ok(true) => format!("{sentence} Nothing was changed, and CortexKit runs again."),
             Ok(false) => format!("{sentence} Nothing was changed."),
             Err(error) => {
@@ -228,7 +266,10 @@ impl FreshStart {
             .into());
         }
         let new = self.prepare(ck)?;
-        exchange(&self.from, &self.to).map_err(because(NOT_MOVED))?;
+        let account = self.move_account()?;
+        if let Err(error) = exchange(&self.from, &self.to) {
+            return Err(put_back(account, because(NOT_MOVED)(error)));
+        }
         let error = start_setup(&bootstrap::destination(&self.from));
         // Back again. The new folder holds only what this run put into it.
         if let Err(back) = exchange(&self.from, &self.to) {
@@ -241,9 +282,26 @@ impl FreshStart {
                     self.to.display()
                 ),
                 in_place: false,
+                changed: true,
             });
         }
-        Err(because(NOT_CONTINUED)(error).into())
+        Err(put_back(account, because(NOT_CONTINUED)(error)))
+    }
+
+    /// Returns the folder that was moved, if there was one.
+    fn move_account(&self) -> Result<Option<&Account>, String> {
+        let Some(account) = &self.account else {
+            return Ok(None);
+        };
+        match move_to_free_name(&account.from, &account.to) {
+            Ok(()) => Ok(Some(account)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "There is already something at {}.",
+                account.to.display()
+            )),
+            Err(error) => Err(because(NOT_MOVED)(error)),
+        }
     }
 
     /// Make the new data folder, under the name that the old one gets.
@@ -321,6 +379,49 @@ impl FreshStart {
     }
 }
 
+/// The folder in which `ck account` notes its sign-in.
+fn account_folder() -> Result<PathBuf, String> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    Ok(match state {
+        Some(state) => state,
+        None => super::user_home()?.join(".local/state"),
+    }
+    .join("cortexkit/account"))
+}
+
+/// The name beside `folder` under which it stays.
+fn aside(folder: &Path, stamp: &str) -> Result<PathBuf, String> {
+    let mut name = folder
+        .file_name()
+        .ok_or_else(|| format!("{} has no name", folder.display()))?
+        .to_owned();
+    name.push(format!(".before-{stamp}"));
+    Ok(folder.with_file_name(name))
+}
+
+/// The failure with `sentence`, after the account's folder went back.
+fn put_back(account: Option<&Account>, sentence: String) -> Failure {
+    let Some(Account { from, to }) = account else {
+        return sentence.into();
+    };
+    match move_to_free_name(to, from) {
+        Ok(()) => sentence.into(),
+        Err(error) => {
+            presentation::log(format!("moving the account's folder back: {error}"));
+            Failure {
+                sentence: format!(
+                    "{sentence} The folder with your account's sign-in is in {}.",
+                    to.display()
+                ),
+                in_place: true,
+                changed: true,
+            }
+        }
+    }
+}
+
 fn nothing_changed(sentence: &str, error: &str) -> String {
     presentation::log(format!("starting from the beginning: {error}"));
     format!("{sentence} Nothing was changed. Run `ck setup` again.")
@@ -354,6 +455,20 @@ fn exchange(first: &Path, second: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     {
         let _ = (first, second);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Move a folder and replace nothing.
+fn move_to_free_name(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (from, to);
         Err(io::ErrorKind::Unsupported.into())
     }
 }

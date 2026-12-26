@@ -195,6 +195,48 @@ async fn run_set(path: &Path) -> Outcome {
 }
 
 #[tokio::test]
+async fn safety_set_approval_timeout_is_unanswered() {
+    let plan = view("daemon", 1);
+    let root = ScratchDir::new("safety-unanswered");
+    let (path, task) = script(
+        &root,
+        vec![vec![
+            reply(read_request(), levels(vec![setting("daemon", 1)], None)),
+            reply(
+                plan_request(LOCKED),
+                plan_reply(std::slice::from_ref(&plan)),
+            ),
+            (
+                apply(&plan),
+                Some((
+                    FrameType::Error,
+                    json!({
+                        "code": "approval_declined",
+                        "message": "Nobody answered before the question ended.",
+                        "detail": {"reason": "timeout"},
+                    }),
+                )),
+            ),
+            discard(&plan),
+        ]],
+    );
+    let result = run_set(&path).await;
+    assert_eq!(result.json()["safety_level_reason"], "timeout");
+    assert!(!result.answered());
+    assert!(result.unfinished());
+    let lines = std::cell::RefCell::new(Vec::new());
+    result.finish(&|line| lines.borrow_mut().push(line.to_owned()));
+    assert_eq!(
+        lines.borrow()[0],
+        "Nobody answered before the question ended."
+    );
+    assert!(result
+        .app_sentence()
+        .starts_with("Nobody answered before the question ended."));
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn safety_set_wire_outcomes_keep_refusal_codes_distinct() {
     let initial = levels(vec![setting("daemon", 1)], None);
     for (code, reason) in [
@@ -929,4 +971,213 @@ async fn safety_setup_yes_defaults_to_balanced_but_explicit_level_ignores_marker
         (LOCKED, None, Some(true))
     );
     task.await.unwrap();
+}
+
+const AFT_FILE: &str = "/srv/cortexkit/aft.jsonc";
+const AFT_SENTENCE: &str = "Agent Foundational Toolkit isn't included: CortexKit doesn't accept `format_on_edits` in /srv/cortexkit/aft.jsonc.";
+const WHAT_HELPS: &str = "Correct the file or remove that entry, then run: ck safety set locked";
+
+/// A setting of a module whose settings file the service refuses.
+fn refused_setting(path: &str) -> Value {
+    let mut entry = row("aft", path, Value::Null, json!(3), &[]);
+    entry["file_error"] = json!({"code":"value_invalid", "message":"aft: /format_on_edits",
+        "path":AFT_FILE, "pointer":"/format_on_edits"});
+    entry
+}
+
+/// The plan that the service makes for such a module: a refusal and nothing to
+/// change.
+fn refused_plan() -> Value {
+    let mut plan = view("aft", 1);
+    plan["plan"]["changeset"]["fields"] = json!([]);
+    plan["refusals"] = json!([{"module_id":"aft", "path":"/format_on_edits",
+        "code":"value_invalid", "message":"aft: /format_on_edits"}]);
+    plan
+}
+
+fn finished(outcome: &Outcome) -> Vec<String> {
+    let lines = RefCell::new(Vec::new());
+    outcome.finish(&|line| lines.borrow_mut().push(line.to_owned()));
+    lines.into_inner()
+}
+
+/// People who already use a plugin have its settings file, and it can hold a
+/// line that CortexKit doesn't know. The other modules get the level.
+#[tokio::test]
+async fn safety_set_leaves_out_a_module_with_a_refused_settings_file() {
+    let root = ScratchDir::new("safety-left-out");
+    let (first, refused, last) = (view("daemon", 1), refused_plan(), view("module", 2));
+    let (path, task) = script(
+        &root,
+        vec![vec![
+            reply(
+                read_request(),
+                levels(
+                    vec![
+                        setting("daemon", 1),
+                        refused_setting("/a"),
+                        refused_setting("/b"),
+                        setting("module", 2),
+                    ],
+                    None,
+                ),
+            ),
+            reply(
+                plan_request(LOCKED),
+                plan_reply(&[first.clone(), refused.clone(), last.clone()]),
+            ),
+            discard(&refused),
+            ack(&first),
+            ack(&last),
+        ]],
+    );
+    let outcome = run_set(&path).await;
+    task.await.unwrap();
+    assert_eq!((outcome.reason, outcome.changed), (None, Some(true)));
+    assert!(outcome.answered() && !outcome.unfinished());
+    assert_eq!(
+        outcome.json(),
+        json!({"safety_level":"locked", "safety_level_changed":true, "safety_level_left_out":[
+            {"module_id":"aft", "file":AFT_FILE, "setting":"/format_on_edits"}]})
+    );
+    assert_eq!(
+        finished(&outcome),
+        ["Safety level: Locked (applied)", AFT_SENTENCE, WHAT_HELPS]
+    );
+    let SetupEvent::StreamNote { line, lines, .. } = outcome.app_note(vec!["Of the level.".into()])
+    else {
+        panic!("expected the closing note")
+    };
+    assert_eq!(
+        line,
+        "Safety level: Locked. You can change it later in Settings."
+    );
+    assert_eq!(lines, ["Of the level.", AFT_SENTENCE, WHAT_HELPS]);
+}
+
+/// The list that the person chose from has the refused module, and the plans
+/// don't. That is no change since then, so nobody is asked again.
+#[tokio::test]
+async fn safety_choice_goes_through_beside_a_refused_settings_file() {
+    let root = ScratchDir::new("safety-left-out-choice");
+    let (plan, refused) = (view("daemon", 1), refused_plan());
+    let (path, task) = script_offer(
+        &root,
+        vec![vec![
+            reply(
+                read_request(),
+                levels(vec![setting("daemon", 1), refused_setting("/a")], None),
+            ),
+            reply(
+                plan_request(LOCKED),
+                plan_reply(&[plan.clone(), refused.clone()]),
+            ),
+            discard(&refused),
+            ack(&plan),
+        ]],
+        false,
+    );
+    let data = Ok(root.join("data"));
+    let mut picks = 0;
+    let pick = |_: &[SafetyChoice], _, _| {
+        picks += 1;
+        Pick::Level(3)
+    };
+    let outcome = offer(Some(&path), &data, None, false, true, pick, &|_| {})
+        .await
+        .unwrap();
+    task.await.unwrap();
+    assert_eq!((outcome.reason, outcome.left_out.len()), (None, 1));
+    assert_eq!(picks, 1);
+    assert!(root.join("data/safety-level-asked").exists());
+}
+
+/// A plan is applied as a whole or not at all, and a level that changes nothing
+/// isn't set. The person still reads which file it is.
+#[tokio::test]
+async fn safety_set_fails_when_a_refusal_leaves_nothing_to_apply() {
+    let mut mixed = refused_plan();
+    mixed["plan"]["changeset"]["fields"] = view("daemon", 1)["plan"]["changeset"]["fields"].clone();
+    for plans in [vec![refused_plan()], vec![view("module", 2), mixed]] {
+        let root = ScratchDir::new("safety-nothing-left");
+        let shown = levels(vec![setting("daemon", 1), refused_setting("/a")], None);
+        let mut steps = vec![
+            reply(read_request(), shown),
+            reply(plan_request(LOCKED), plan_reply(&plans)),
+        ];
+        steps.extend(plans.iter().map(discard));
+        let (path, task) = script(&root, vec![steps]);
+        let outcome = run_set(&path).await;
+        task.await.unwrap();
+        assert!(!outcome.answered() && outcome.unfinished());
+        assert_eq!(
+            outcome.json(),
+            json!({"safety_level":null, "safety_level_changed":false, "safety_level_reason":"failed"})
+        );
+        assert_eq!(
+            finished(&outcome),
+            ["Safety level Locked: failed", AFT_SENTENCE, WHAT_HELPS]
+        );
+    }
+}
+
+/// The service names no level while a module is left out, so the settings of
+/// the others tell whether the lost request was carried out.
+#[tokio::test]
+async fn safety_lost_reply_counts_beside_a_left_out_module() {
+    for (other, reason) in [(3, None), (2, Some(Reason::Failed))] {
+        let root = ScratchDir::new("safety-left-out-lost");
+        let (plan, refused) = (view("daemon", 1), refused_plan());
+        let shown = |value| {
+            let entries = vec![
+                setting("daemon", value),
+                refused_setting("/a"),
+                setting("module", other),
+            ];
+            reply(read_request(), levels(entries, None))
+        };
+        let (path, task) = script(
+            &root,
+            vec![
+                vec![
+                    shown(1),
+                    reply(
+                        plan_request(LOCKED),
+                        plan_reply(&[plan.clone(), refused.clone()]),
+                    ),
+                    discard(&refused),
+                    (apply(&plan), None),
+                ],
+                vec![shown(3)],
+            ],
+        );
+        let outcome = run_set(&path).await;
+        task.await.unwrap();
+        assert_eq!((outcome.reason, outcome.changed), (reason, Some(true)));
+    }
+}
+
+#[test]
+fn safety_names_a_refused_settings_file_once_for_all_its_settings() {
+    let entries = ["/a", "/b", "/c"].map(refused_setting);
+    let status = Levels::new(
+        entries
+            .into_iter()
+            .map(|entry| serde_json::from_value(entry).unwrap())
+            .collect(),
+        false,
+        None,
+        None,
+        vec![],
+    );
+    let shown = RefCell::new(Vec::new());
+    text::status(&status, &|line| shown.borrow_mut().push(line.to_owned()));
+    assert_eq!(
+        shown.into_inner(),
+        [
+            "Safety level: Custom",
+            "Settings protection: off",
+            "  CortexKit doesn't accept `format_on_edits` in /srv/cortexkit/aft.jsonc.",
+        ]
+    );
 }

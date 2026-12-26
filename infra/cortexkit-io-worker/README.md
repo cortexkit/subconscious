@@ -90,7 +90,8 @@ Create an organization webhook on `cortexkit`:
 Daily rebuild at `0 4 * * *` (04:00 UTC), in addition to the webhook and
 `POST /releases/v1/reingest` (`Authorization: Bearer <ADMIN_TOKEN>`). All three
 sources queue the same single-flight coordinator; reingest starts immediately,
-while webhook and cron requests use a 30-second debounce.
+while a webhook or cron request waits 30 seconds, so that a burst makes one
+rebuild. A later request never postpones a rebuild that is already planned.
 
 ## Publishing several components together
 

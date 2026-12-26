@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, watch, Notify};
 use super::{
     in_durable,
     mover::{Inputs, Mover},
+    new_epoch,
     store::Store as Journal,
     Health, OpenError, Opener, Peer, PeerKeys, Peers, RECEIVE_FAMILIES,
 };
@@ -36,7 +37,7 @@ use crate::{
         Ready,
     },
     credentials::{
-        issue::{sign_user_jwt, UserJwtRequest},
+        issue::UserJwtRequest,
         refusal::{KeyFailure, RefusalWait},
         renewal::{self, OwnRenewal, RenewalTask},
         roots::RootCredential,
@@ -68,6 +69,8 @@ pub(crate) fn start(
     let health = Arc::new(Health::default());
     let report = health.clone();
     let mut route = leaf.subscribe_inbox();
+    // Made here and not for each mover: a new hub makes a new mover in the same start.
+    let epoch = new_epoch();
     tokio::spawn(async move {
         let plane = match ready.wait_for(Option::is_some).await {
             Ok(ready) => ready.as_ref().cloned().expect("waited for bootstrap"),
@@ -84,7 +87,8 @@ pub(crate) fn start(
                 let (credentials, store, plane, report) = (&credentials, &store, &plane, &report);
                 let linked = leaf.subscribe_link();
                 async move {
-                    let connection = connect(credentials, store, plane, pinned.as_ref()).await?;
+                    let connection =
+                        connect(credentials, store, plane, pinned.as_ref(), epoch).await?;
                     let mover = Mover::new(
                         Inputs {
                             machine: connection.machine.clone(),
@@ -95,6 +99,7 @@ pub(crate) fn start(
                             signing: credentials.vault.clone(),
                             opener,
                             health: report.clone(),
+                            epoch,
                             hub: pinned.map(|route| route.hub),
                             linked,
                             sources: connection.sources.clone(),
@@ -196,6 +201,7 @@ async fn connect(
     store: &Store,
     ready: &Ready,
     route: Option<&InboxRoute>,
+    epoch: u64,
 ) -> Result<Connection, KeyFailure> {
     let machine = BoxId::parse(&ready.account.machine_id).map_err(|error| error.to_string())?;
     let names = AccountNames::derive(&ready.account.acct).map_err(|error| error.to_string())?;
@@ -237,10 +243,8 @@ async fn connect(
         drain_inbox.as_ref().map(|(hub, _)| hub),
     );
     let result = async {
-        let signed = sign_user_jwt(
-            credentials.vault.as_ref(),
-            &credentials.key_ids,
-            &UserJwtRequest {
+        let signed = credentials
+            .sign_user(&UserJwtRequest {
                 root_credential_id: &root,
                 user_public: &user,
                 issuer_account: Some(issuer),
@@ -248,9 +252,8 @@ async fn connect(
                 issued_at,
                 expires_at: credentials.lifetime.expires_at(issued_at),
                 grant: &grant,
-            },
-        )
-        .await?;
+            })
+            .await?;
         // The mover's connection rides out restarts of the local server for as long as the
         // mover keeps it; the renewal task below keeps its JWT current.
         let open = broker
@@ -265,7 +268,7 @@ async fn connect(
             .map_err(|error| error.to_string())?;
         let js = jetstream::new(open.client);
         let inbox_floor = ensure_inbox(&js, &machine, &sources, |floor| {
-            Journal::open(&journal_path(store, &machine))
+            Journal::open(&journal_path(store, &machine), epoch)
                 .and_then(|journal| journal.initialize_inbox_prefix(floor))
                 .map_err(|error| format!("initialize hand-off journal: {error}"))
         })

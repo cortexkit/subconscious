@@ -24,6 +24,8 @@ use cortexkit_tls::proxy::{
 use subc_daemon::proxy_setting::{self, FileError, ProxySetting};
 use ureq::http::Uri;
 
+mod computer;
+
 const FOR_HTTP: [&str; 4] = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
 const FOR_HTTPS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
 const EXCEPTIONS: [&str; 2] = ["NO_PROXY", "no_proxy"];
@@ -164,18 +166,67 @@ pub(crate) fn of_terminal() -> Option<OfTerminal> {
     let Place::Variable(variable) = set.place else {
         return None;
     };
-    let direct = first_set(&EXCEPTIONS).map_or_else(Vec::new, |(_, list)| {
-        list.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-            .filter(|entry| !entry.is_empty())
-            .map(str::to_owned)
-            .collect()
-    });
     Some(OfTerminal {
         address: set.proxy.address().clone(),
         variable,
         has_sign_in: set.has_sign_in(),
-        direct,
+        direct: exceptions_of_variables(),
     })
+}
+
+fn exceptions_of_variables() -> Vec<String> {
+    first_set(&EXCEPTIONS).map_or_else(Vec::new, |(_, list)| {
+        list.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+/// A proxy that Setup can save for CortexKit's parts.
+pub(crate) struct ToSave {
+    pub(crate) address: String,
+    pub(crate) has_sign_in: bool,
+    /// The servers that go direct, as in `NO_PROXY`.
+    pub(crate) direct: Vec<String>,
+    /// Whose proxy it is, for the sentence that says that it was saved.
+    pub(crate) owner: &'static str,
+}
+
+#[derive(Default)]
+pub(crate) enum Found {
+    #[default]
+    Nothing,
+    Proxy(ToSave),
+    /// The computer leaves the choice to a script, which CortexKit doesn't run.
+    Script,
+}
+
+/// The proxy of this terminal, or the fixed one in the computer's network settings.
+/// CortexKit's parts don't all read those settings.
+pub(crate) fn to_save() -> Found {
+    if let Some(proxy) = of_terminal() {
+        return Found::Proxy(ToSave {
+            address: proxy.address.to_string(),
+            has_sign_in: proxy.has_sign_in,
+            direct: proxy.direct,
+            owner: "this terminal",
+        });
+    }
+    // This terminal wants no proxy at all.
+    if is_switched_off() {
+        return Found::Nothing;
+    }
+    match computer::read() {
+        computer::OfComputer::Nothing => Found::Nothing,
+        computer::OfComputer::Script => Found::Script,
+        computer::OfComputer::Fixed(fixed) => Found::Proxy(ToSave {
+            address: fixed.address,
+            has_sign_in: fixed.has_sign_in,
+            direct: fixed.direct,
+            owner: "this computer",
+        }),
+    }
 }
 
 /// Why nobody can use the proxy in CortexKit's settings file.

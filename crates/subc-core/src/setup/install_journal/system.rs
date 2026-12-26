@@ -95,7 +95,7 @@ impl<R: CommandRunner> SystemRecovery<'_, R> {
 }
 
 impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
-    fn module_stop_to_preserve(&mut self, step: &Step) -> Option<String> {
+    fn module_is_switched_off(&mut self, step: &Step, known: bool) -> bool {
         use crate::setup::model::PlatformObservation;
 
         let Action::Activation {
@@ -104,26 +104,23 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
             ..
         } = &step.action
         else {
-            return None;
+            return false;
         };
-        let mut upgrade = false;
-        crate::window::upgrade_recording::record(|_| {
-            upgrade = true;
-            Ok(())
-        })
-        .ok()?;
         let PlatformObservation::Supported(platform) = PlatformObservation::current() else {
-            return None;
+            return false;
         };
-        let component =
-            crate::setup::components::upgrade_roster(crate::setup::model::Component::ALL)
-                .into_iter()
-                .find(|target| target.module_id() == Some(module))?
-                .component;
-        (upgrade
-            && !component.stops_before_upgrade_on(platform)
-            && self.step_control(step).module_is_off(module))
-        .then(|| module.clone())
+        // An older `ck` stopped these modules for their update without a note.
+        crate::setup::components::upgrade_roster(crate::setup::model::Component::ALL)
+            .into_iter()
+            .find(|target| target.module_id() == Some(module))
+            .is_some_and(|target| known || !target.component.stops_before_upgrade_on(platform))
+            && self.step_control(step).module_is_off(module)
+    }
+
+    fn start_if_draining(&mut self, step: &Step) {
+        if !self.lifecycle.person_stopped() {
+            activation::start_if_draining(step, &mut self.step_control(step));
+        }
     }
 
     fn is_applied(&mut self, step: &Step) -> Result<bool, String> {
@@ -147,9 +144,6 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
-        if self.module_stop_to_preserve(step).is_some() {
-            return Ok(false);
-        }
         match step.action {
             Action::Directory(_) => super::directory::can_replay(id, step),
             Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
@@ -166,9 +160,6 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String> {
-        if let Some(module) = self.module_stop_to_preserve(step) {
-            return Err(format!("{module} is off; it will be left stopped"));
-        }
         match step.action {
             Action::Directory(_) => super::directory::replay(id, step),
             Action::Activation { .. } => activation::replay(step, &mut self.step_control(step)),
@@ -184,7 +175,7 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
     }
 
     fn start_new_again(&mut self, step: &Step) -> Result<(), String> {
-        if self.lifecycle.person_stopped() || self.module_stop_to_preserve(step).is_some() {
+        if self.lifecycle.person_stopped() {
             return Ok(());
         }
         activation::start_new_again(step, &mut self.step_control(step))
@@ -326,11 +317,11 @@ pub(in crate::setup) fn recover_with_module_control(
             let root = manifest
                 .parent()
                 .ok_or("installer manifest has no parent")?;
-            decision
-                .unwrap_or_else(|| {
-                    crate::setup::protected::Decision::read(root, platform, paths, runner)
-                })
-                .lifecycle()
+            match decision {
+                Some(decision) => decision,
+                None => crate::setup::protected::Decision::read(root, platform, paths, runner)?,
+            }
+            .lifecycle()
         } else {
             Lifecycle::Normal
         };

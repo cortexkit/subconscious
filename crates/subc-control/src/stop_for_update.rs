@@ -3,10 +3,12 @@
 //! standalone bodies, kept out of the exhaustive control enums so adding them
 //! changes no existing match.
 //!
-//! The module stops exactly as `supervisor.set_enabled` with `enabled: false`
-//! stops it. In addition the daemon holds an update window: until it ends, a
-//! refused `route.open` to the module reports `expected_back: true` with
-//! `reason: "updating"` and `until_ms`.
+//! The module stops as in a restart: running work gets the same time, and
+//! `route.closing` and `route.closed` have the reason `restart`. It then stays
+//! down until it is started. An older daemon stops it exactly as
+//! `supervisor.set_enabled` with `enabled: false` does. In addition the daemon
+//! holds an update window: until it ends, a refused `route.open` to the module
+//! reports `expected_back: true` with `reason: "updating"` and `until_ms`.
 //!
 //! The window ends when the module is started or enabled again, or at its
 //! deadline. At the deadline the module stays stopped and refusals report

@@ -3,13 +3,16 @@
 //!
 //! The user manager searches `$XDG_CONFIG_HOME/systemd/user` when that
 //! variable is set to an absolute path and `$HOME/.config/systemd/user`
-//! otherwise; a unit written anywhere else is never found by name.
+//! otherwise; a unit written anywhere else is never found by name. What counts
+//! is the variable of the user manager, which can differ from the shell's.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
 };
+
+use subc_transport::ServiceHomes;
 
 use super::{inventory::Inventory, runtime::CommandRunner};
 
@@ -24,9 +27,69 @@ pub(super) fn unit_directory(user_home: &Path, xdg_config_home: Option<&OsStr>) 
     }
 }
 
-/// The unit path for this process's environment.
-pub(super) fn session_unit_path(user_home: &Path) -> PathBuf {
-    unit_directory(user_home, std::env::var_os("XDG_CONFIG_HOME").as_deref()).join(UNIT_NAME)
+/// The unit path for this process's environment, or the one where the user
+/// manager looks when it doesn't have the variable that this process has.
+pub(super) fn session_unit_path<R: CommandRunner + ?Sized>(
+    user_home: &Path,
+    runner: &mut R,
+) -> PathBuf {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME");
+    unit_path(user_home, config_home.as_deref(), runner)
+}
+
+fn unit_path<R: CommandRunner + ?Sized>(
+    user_home: &Path,
+    config_home: Option<&OsStr>,
+    runner: &mut R,
+) -> PathBuf {
+    let here = unit_directory(user_home, config_home).join(UNIT_NAME);
+    let usual = unit_directory(user_home, None).join(UNIT_NAME);
+    if here == usual {
+        return here;
+    }
+    if let Some(of_manager) = manager_config_home(user_home, runner) {
+        return unit_directory(user_home, of_manager.as_deref()).join(UNIT_NAME);
+    }
+    // The unit that setup wrote for a shell with this folder says so. And a unit
+    // in the usual place, with none here, is the one that is installed: the
+    // shell names another folder than it did then.
+    let is_usual = fs::read_to_string(&usual).is_ok_and(|unit| {
+        !here.is_file()
+            || ServiceHomes::in_definition(&unit).config.as_deref() == config_home.map(Path::new)
+    });
+    if is_usual {
+        usual
+    } else {
+        here
+    }
+}
+
+/// The user manager's own `XDG_CONFIG_HOME`, or `None` when no manager of the
+/// account with this home folder answers.
+fn manager_config_home<R: CommandRunner + ?Sized>(
+    user_home: &Path,
+    runner: &mut R,
+) -> Option<Option<OsString>> {
+    let args = ["--user", "show-environment"].map(str::to_owned);
+    let result = runner
+        .run("systemctl", &args)
+        .ok()
+        .filter(|result| result.success)?;
+    let value = |name: &str| {
+        result
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
+    if Path::new(value("HOME")?) != user_home {
+        return None;
+    }
+    match value("XDG_CONFIG_HOME") {
+        // systemctl quotes unusual characters for a shell.
+        Some(quoted) if quoted.starts_with("$'") => None,
+        value => Some(value.map(OsString::from)),
+    }
 }
 
 /// The file the user manager says it loads the unit from: `Ok(None)` when it
@@ -132,5 +195,64 @@ pub(super) fn regular_contents(path: &Path) -> Result<Option<Vec<u8>>, String> {
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::setup::runtime::CommandResult;
+    use cortexkit_test_support::ScratchDir;
+
+    /// The answer to `systemctl --user show-environment`, if there is one.
+    struct Manager(Option<String>);
+
+    impl CommandRunner for Manager {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+            assert_eq!(
+                (program, args.join(" ").as_str()),
+                ("systemctl", "--user show-environment")
+            );
+            Ok(CommandResult {
+                success: self.0.is_some(),
+                stdout: self.0.clone().unwrap_or_default(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[test]
+    fn the_unit_lies_where_the_user_manager_looks() {
+        let home = ScratchDir::new("unit-place");
+        let shell = OsStr::new("/etc/ada");
+        let here = Path::new("/etc/ada/systemd/user").join(UNIT_NAME);
+        let usual = home.join(".config/systemd/user").join(UNIT_NAME);
+        let place =
+            |answer: Option<String>| unit_path(home.path(), Some(shell), &mut Manager(answer));
+        let own = format!("HOME={}\nLANG=C\n", home.path().display());
+
+        assert_eq!(place(Some(own.clone())), usual);
+        assert_eq!(
+            place(Some(format!("{own}XDG_CONFIG_HOME=/etc/ada\n"))),
+            here
+        );
+        // Without an answer for this account, the shell's folder counts.
+        for unknown in [
+            None,
+            Some(String::new()),
+            Some("HOME=/home/other\n".into()),
+            Some(format!("{own}XDG_CONFIG_HOME=$'/a\\tb'\n")),
+        ] {
+            assert_eq!(place(unknown), here);
+        }
+        fs::create_dir_all(usual.parent().unwrap()).unwrap();
+        fs::write(
+            &usual,
+            "[Service]\nEnvironment=\"XDG_CONFIG_HOME=/etc/ada\"\n",
+        )
+        .unwrap();
+        assert_eq!(place(None), usual);
+        fs::write(&usual, "[Service]\nExecStart=/x/ck-subc\n").unwrap();
+        assert_eq!(place(None), usual, "no unit is in the shell's folder");
     }
 }

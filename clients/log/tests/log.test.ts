@@ -429,6 +429,58 @@ describe("retention", () => {
     }
   });
 
+  test("an out-of-range number in the environment is reported once and the default is used", async () => {
+    for (const [name, value, fallback] of [
+      ["CK_LOG_MAX_AGE_DAYS", "-1", 14],
+      ["CK_LOG_MAX_AGE_DAYS", "1.5", 14],
+      ["CK_LOG_ALARM_SEGMENT_MB", "0", 256],
+    ] as const) {
+      const logsDir = temporaryDirectory();
+      fs.writeFileSync(path.join(logsDir, "test-module.2026-08-01.log"), "older than the default window\n");
+      const previous = process.env[name];
+      process.env[name] = value;
+      try {
+        const loggers: Logger[] = [];
+        const captured = captureStderr(() => {
+          for (let index = 0; index < 2; index += 1) loggers.push(createLogger(configFor(logsDir)));
+          loggers[0]!.info("still logging");
+        });
+        for (const logger of loggers) await logger.close();
+        check(
+          "warnings",
+          captured.output.split("\n").filter((line) => line.includes(name)),
+          [`@cortexkit/log: unusable ${name}="${value}"; using ${fallback}`],
+        );
+        check("oversize alarm", captured.output.includes("segment oversized"), false);
+        check("survivors", fs.readdirSync(logsDir), [`test-module.${FIXED_DAY}.log`]);
+        check(
+          "the message is written",
+          fs.readFileSync(path.join(logsDir, `test-module.${FIXED_DAY}.log`), "utf8").includes("still logging"),
+          true,
+        );
+      } finally {
+        if (previous === undefined) delete process.env[name];
+        else process.env[name] = previous;
+      }
+    }
+  });
+
+  test("an out-of-range number from code still throws, names itself and creates nothing", () => {
+    for (const [config, message] of [
+      [{ maxAgeDays: -1 }, "maxAgeDays must be a non-negative whole number of days"],
+      [{ maxAgeDays: 1.5 }, "maxAgeDays must be a non-negative whole number of days"],
+      [{ alarmSegmentMb: 0 }, "alarmSegmentMb must be a positive number"],
+    ] as const) {
+      const logsDir = temporaryDirectory();
+      const captured = captureStderr(() => {
+        expect(() => createLogger(configFor(logsDir, config))).toThrow(message);
+      });
+      // Only a number from the environment is reported and replaced.
+      check("stderr", captured.output, "");
+      check("log files", fs.readdirSync(logsDir), []);
+    }
+  });
+
   test("an oversized segment is reported once and never truncated", async () => {
     const logsDir = temporaryDirectory();
     const logger = createLogger(configFor(logsDir, { alarmSegmentMb: 1 / 1024 }));

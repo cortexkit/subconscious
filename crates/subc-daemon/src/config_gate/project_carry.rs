@@ -187,6 +187,11 @@ impl RuntimeOwner {
         running: Option<BTreeSet<String>>,
         refused: BTreeMap<ProjectFile, String>,
     ) -> Result<Option<CarryLook>> {
+        #[cfg(test)]
+        if let Some(fails) = &self.project_carry_test.lock().unwrap().fails {
+            let _ = fails.send(());
+            return Err(GateError::new("store_unverified", "the keychain is locked"));
+        }
         let looked = noted.clone();
         let first = self
             .on_blocking(move |owner| {
@@ -542,6 +547,11 @@ pub(crate) struct ProjectCarryTest {
     pub(crate) look: Option<Duration>,
     pub(crate) pause: Option<Duration>,
     pub(crate) limit: Option<Duration>,
+    /// Every look fails as with a store that can't be read, and is told here.
+    pub(crate) fails: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// Told when the job begins a wait, after it has looked which modules run:
+    /// until when, and whether the start of a module can end it early.
+    pub(crate) waits: Option<tokio::sync::mpsc::UnboundedSender<(tokio::time::Instant, bool)>>,
     /// Gets what the log says at the end.
     pub(crate) ended: Option<tokio::sync::mpsc::UnboundedSender<CarryReport>>,
 }

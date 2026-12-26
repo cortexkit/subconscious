@@ -30,6 +30,7 @@ import {
   type RouteScope,
 } from "../src/index.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../src/client.js";
+import { SocketReader, writeAll } from "./fake-daemon-socket.js";
 import { rejectionOf } from "./settle.js";
 
 const KEY = Uint8Array.from(Array(32).fill(0x4c));
@@ -63,6 +64,8 @@ interface FakeStats {
   dataFlags: number[];
   reverseReplies: Frame[];
   requestFrames: { channel: number; controlOp?: string }[];
+  // The capability that each catalog.list asked for, in order.
+  catalogProvides: unknown[];
   // The consumer_identity sent on each route.open, in order (undefined when absent),
   // so a test can assert the principal survives a reconnect reopen.
   routeOpenConsumerIdentities: (unknown | undefined)[];
@@ -147,8 +150,16 @@ interface FakeDaemonOptions {
   // unanswered is explained by OUR own in-flight control op.
   holdCatalogList?: boolean;
   catalogModules?: CatalogEntry[];
+  // Answer as a current service does: with these members, and narrowed by `provides`.
+  catalogReply?: { generation: number; catalog_complete?: boolean };
   onHeldData?: (reply: () => Promise<void>) => void;
-  reverseRequest?: { body: Uint8Array; corr: bigint };
+  // Ask this during the given data request of a connection, the first by default.
+  // Without a `corr`, the question has the same number as that data request.
+  reverseRequest?: { body: Uint8Array; corr?: bigint; atDataRequest?: number };
+  // Called once the question is sent. `withdraw` takes it back with a Cancel.
+  onReverseRequest?: (withdraw: () => Promise<void>) => void;
+  // Grant this request window with every route.open.
+  requestWindow?: number;
 }
 
 interface FakeDaemon {
@@ -164,6 +175,7 @@ function newStats(): FakeStats {
     dataFlags: [],
     reverseReplies: [],
     requestFrames: [],
+    catalogProvides: [],
     routeOpenConsumerIdentities: [],
     routeOpenBodies: [],
     connections: 0,
@@ -828,12 +840,47 @@ describe("SubcClient capability resolution", () => {
         code: "capability_unprovided",
       });
       expect(await client.resolveProvider("single-provider/v1")).toBe("single-provider");
+      // This daemon is an older one and answers with every module.
+      expect(stats.catalogProvides.at(-1)).toBe("single-provider/v1");
+      await client.catalogList();
+      expect(stats.catalogProvides.at(-1)).toBeUndefined();
       expect(await client.resolveProviders("many-provider/v1")).toEqual(["a-provider", "z-provider"]);
       expect(await rejectionOf(client.resolveProvider("many-provider/v1"))).toMatchObject({
         code: "capability_ambiguous",
       });
     } finally {
       client.close();
+    }
+  });
+
+  test("tells a provider that restarts from one that nobody has here", async () => {
+    const claim = ["routing/v1"];
+    const router = (state: string, configured_enabled = true) =>
+      ({ ...catalogEntry("router", claim), state, configured_enabled });
+    const other = { ...catalogEntry("other", ["other/v1"]), state: "running" };
+    const undeclared = { ...catalogEntry("new", undefined), state: "starting", configured_enabled: true };
+    for (const [modules, catalog_complete, expected] of [
+      [[other, router("running")], true, { status: "running", moduleId: "router" }],
+      [[other, router("restarting")], true, { status: "away", modules: [{ moduleId: "router", state: "restarting" }] }],
+      [[other, router("disabled", false)], true, { status: "not_offered" }],
+      [[other], true, { status: "not_offered" }],
+      [[other], false, { status: "unknown" }],
+      [[other], undefined, { status: "unknown" }],
+      [[other, undeclared], true, { status: "unknown" }],
+    ] as const) {
+      const { connFile } = tempConnectionFile();
+      const daemon = await startFakeDaemon({
+        stats: newStats(),
+        catalogModules: [...modules] as CatalogEntry[],
+        catalogReply: { generation: 3, ...(catalog_complete === undefined ? {} : { catalog_complete }) },
+      });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile });
+      try {
+        expect(await client.findProvider("routing/v1")).toEqual(expected as never);
+      } finally {
+        client.close();
+      }
     }
   });
 
@@ -960,6 +1007,54 @@ describe("reverse-request lane", () => {
     }
   });
 
+  test("a question goes to the handlers of the call it belongs to, not to an earlier call's", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({
+      stats,
+      reverseRequest: { body: encodeJson({ method: "elicitation/create" }), corr: 903n, atDataRequest: 2 },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const answering = (name: string): ReverseRequestRegistry => {
+      const registry = new ReverseRequestRegistry();
+      registry.onRequest("elicitation", () => encodeJson({ answeredBy: name }));
+      return registry;
+    };
+    const first = answering("first");
+    const second = answering("second");
+    const target = { kind: "management_surface", module_id: "m" } as const;
+
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      await client.call("m", "echo", { n: 1 }, { reverseRequests: first });
+      await client.call("m", "echo", { n: 2 }, { reverseRequests: second });
+      await waitFor(() => stats.reverseReplies.length === 1, "the question's answer");
+      expect(parseJson(stats.reverseReplies[0]!.body)).toEqual({ answeredBy: "second" });
+
+      // The same registry shares its route, and so do calls without handlers.
+      await client.call("m", "echo", { n: 3 }, { reverseRequests: first });
+      expect(stats.routeOpens).toBe(2);
+      await client.call("m", "echo", { n: 4 });
+      await client.call("m", "echo", { n: 5 }, { reverseRequests: new ReverseRequestRegistry() });
+      expect(stats.routeOpens).toBe(3);
+
+      // A registry closes its own route only, however often it is asked.
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: second });
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: second });
+      await waitFor(() => stats.goodbyes.length === 1, "the second registry's route to close");
+      expect(stats.goodbyes).toEqual([42]);
+      // One that no call has carried closes what declared the same families.
+      await client.closeManagedRoute(target, IDENTITY, { reverseRequests: answering("closer") });
+      await waitFor(() => stats.goodbyes.length === 2, "the first registry's route to close");
+      expect(stats.goodbyes).toEqual([42, 41]);
+      await client.closeManagedRoute(target, IDENTITY);
+      await waitFor(() => stats.goodbyes.length === 3, "the route without handlers to close");
+      expect(stats.goodbyes).toEqual([42, 41, 43]);
+    } finally {
+      client.close();
+    }
+  });
+
   test("throwing handler returns typed refusal while sibling in-flight requests still resolve", async () => {
     const { connFile } = tempConnectionFile();
     const stats = newStats();
@@ -988,6 +1083,75 @@ describe("reverse-request lane", () => {
         message: "person prompt exploded",
       });
       expect(stats.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a question the module takes back ends its handler, and the call with the same number goes on", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const reverseRequests = new ReverseRequestRegistry();
+    let seen: { signal: AbortSignal; corr: bigint } | undefined;
+    // Answers only when it hears of the withdrawal, which is too late to count.
+    reverseRequests.onRequest("elicitation", (_body, { signal, corr }) => {
+      seen = { signal, corr };
+      return new Promise<Uint8Array>((resolve) => {
+        signal.addEventListener("abort", () => resolve(encodeJson({ action: "accept" })), { once: true });
+      });
+    });
+    let withdraw: (() => Promise<void>) | undefined;
+    let answerHeld: (() => Promise<void>) | undefined;
+    const daemon = await startFakeDaemon({
+      stats,
+      reverseRequest: { body: encodeJson({ method: "elicitation/create" }) },
+      onReverseRequest: (cancel) => { withdraw = cancel; },
+      onHeldData: (reply) => { answerHeld = reply; },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      const call = client.call<unknown>("m", "hold", undefined, { reverseRequests });
+      call.catch(() => undefined);
+      await waitFor(() => seen !== undefined && answerHeld !== undefined, "the call and its question");
+      // The call and the question have the same number.
+      expect([...client["pending"].keys()]).toEqual([`41:1:${seen!.corr}`]);
+      expect(seen!.signal.aborted).toBe(false);
+
+      await withdraw!();
+      await waitFor(() => stats.reverseReplies.length === 1, "the answer to the withdrawn question");
+      expect(seen!.signal.aborted).toBe(true);
+      expect(stats.reverseReplies[0]!.header.ty).toBe(FrameType.Error);
+      expect(parseJson(stats.reverseReplies[0]!.body)).toMatchObject({ code: "cancelled" });
+
+      await answerHeld!();
+      expect(await call).toEqual({ method: "hold" });
+      // The service reads in order, so this call shows that no second answer came.
+      await client.call("m", "echo", undefined, { reverseRequests });
+      expect(stats.reverseReplies).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("the end of the route ends a handler that is still answering", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const reverseRequests = new ReverseRequestRegistry();
+    let seen: AbortSignal | undefined;
+    reverseRequests.onRequest("elicitation", (_body, { signal }) => {
+      seen = signal;
+      return new Promise<Uint8Array>(() => undefined);
+    });
+    const daemon = await startFakeDaemon({
+      stats, reverseRequest: { body: encodeJson({ method: "elicitation/create" }) }, onHeldData: () => undefined,
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      expect(await rejectionOf(client.call("m", "close", undefined, { reverseRequests }))).toMatchObject({ code: "route_closed" });
+      expect(seen!.aborted).toBe(true);
+      expect(stats.reverseReplies).toEqual([]);
     } finally {
       client.close();
     }
@@ -1603,6 +1767,69 @@ describe("tool provider calls", () => {
     }
   });
 
+  for (const dataMode of ["unknown-channel-once", "module-reloading-once"] as const) {
+    test(`each send after ${dataMode} gets only what is left of the call's time`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const clock = fakeClock();
+      const openTimes = [100, 800];
+      const daemon = await startFakeDaemon({
+        stats,
+        dataMode,
+        onRouteOpen: (_moduleId, answer) => {
+          void clock.sleep(openTimes.shift()!).then(() => answer());
+        },
+      });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({
+        connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF, now: clock.now, sleep: clock.sleep,
+      });
+      const arm = client["armRequestTimeout"].bind(client);
+      const budgets: number[] = [];
+      client["armRequestTimeout"] = (...args) => {
+        const [, , channel, , ms] = args;
+        if (channel !== 0) {
+          budgets.push(ms);
+          expect(ms).toBe(1_000 - clock.now());
+        }
+        arm(...args);
+      };
+      try {
+        expect(await client.call<unknown>("m", "echo", {}, { timeoutMs: 1_000 })).toEqual({ method: "echo", params: {} });
+        expect(budgets).toHaveLength(2);
+        expect(budgets[0]).toBe(900);
+        expect(budgets[1]).toBeLessThanOrEqual(100);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  test("a resend whose time ran out while its route opened is not sent", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const clock = fakeClock();
+    const daemon = await startFakeDaemon({
+      stats,
+      dataMode: "unknown-channel-once",
+      onRouteOpen: (_moduleId, answer) => {
+        void clock.sleep(stats.routeOpens === 1 ? 100 : 900).then(() => answer());
+      },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+    try {
+      expect(await rejectionOf(client.call("m", "echo", {}, { timeoutMs: 1_000 }))).toMatchObject({
+        kind: "not_sent",
+        code: "request_deadline",
+      });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
   test("throws a second module_reloading instead of resending again", async () => {
     const { connFile } = tempConnectionFile();
     const stats = newStats();
@@ -1995,6 +2222,108 @@ describe("tool provider calls", () => {
       client.close();
     }
   });
+
+  test("a clock that is set back between Ping and Pong doesn't cost the connection", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, dataMode: "silent-hold" });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({
+      connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF,
+      timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40,
+    });
+    const realNow = Date.now.bind(Date);
+    // The service has the Ping, so its Pong comes after the change.
+    const clock = spyOn(Date, "now").mockImplementation(() => realNow() - (stats.pings > 0 ? 3_600_000 : 0));
+    try {
+      expect(await rejectionOf(client.call("m", "mutate", {}, { timeoutMs: 60 }))).toMatchObject({
+        code: "deadline_exceeded_no_drop_observed",
+      });
+      await waitFor(() => stats.pings === 1, "the check of the connection");
+      // Outlast the 40 ms the check takes, so a wrong verdict would have closed the connection.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(clientClosedErr(client)).toBeNull();
+      expect(stats.closedConnections).toBe(0);
+    } finally {
+      clock.mockRestore();
+      client.close();
+    }
+  });
+
+  for (const requestWindow of [undefined, 1]) {
+    const route = requestWindow === undefined ? "a route" : "a route with a request window";
+    test(`on ${route}, a call whose body takes the rest of its time to encode isn't sent`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, requestWindow });
+      writeConnectionFile(connFile, daemon.port);
+      const clock = { now: 0 };
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: () => clock.now });
+      try {
+        const params = { toJSON: () => { clock.now += 1_000; return { n: 1 }; } };
+        expect(await rejectionOf(client.call("m", "mutate", params, { timeoutMs: 1_000 }))).toMatchObject({
+          kind: "not_sent", code: "request_deadline",
+        });
+        expect(stats.routeOpens).toBe(1);
+        expect(stats.dataRequests).toBe(0);
+      } finally {
+        client.close();
+      }
+    });
+
+    for (const managed of [true, false]) {
+      const what = managed ? "a managed call" : "a request";
+      test(`on ${route}, ${what} whose frame takes the rest of its time to copy isn't sent`, async () => {
+        const { connFile } = tempConnectionFile();
+        const stats = newStats();
+        const daemon = await startFakeDaemon({ stats, requestWindow });
+        writeConnectionFile(connFile, daemon.port);
+        const clock = { now: 0 };
+        const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: () => clock.now });
+        const body = encodeJson({ n: 1 });
+        const realSet = Uint8Array.prototype.set;
+        let copies = 0;
+        const copy = spyOn(Uint8Array.prototype, "set").mockImplementation(function (this: Uint8Array, source, offset) {
+          if (source === body) {
+            copies += 1;
+            clock.now += 1_000;
+          }
+          realSet.call(this, source, offset);
+        });
+        try {
+          const opts = { binary: true, timeoutMs: 1_000 };
+          const failure = await rejectionOf(managed
+            ? client.callBinary("m", body, opts)
+            : client.request(await client.routeOpen({ kind: "management_surface", module_id: "m" }, IDENTITY), body, opts));
+          expect(failure).toMatchObject(managed ? { kind: "not_sent", code: "request_deadline" } : { code: "request_deadline" });
+          expect(copies).toBe(1);
+          // This one follows on the same socket, and on a route with a window it needs the only slot.
+          await client.call("m", "mutate", { n: 2 });
+          expect(stats.dataBodies).toEqual([{ method: "mutate", params: { n: 2 } }]);
+        } finally {
+          copy.mockRestore();
+          client.close();
+        }
+      });
+    }
+
+    test(`on ${route}, a resend uses the bytes of the first send`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const daemon = await startFakeDaemon({ stats, requestWindow, dataMode: "unknown-channel-once" });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+      try {
+        let encoded = 0;
+        const params = { toJSON: () => { encoded += 1; return { n: encoded }; } };
+        expect(await client.call<unknown>("m", "mutate", params)).toEqual({ method: "mutate", params: { n: 1 } });
+        expect(stats.dataBodies).toEqual([{ method: "mutate", params: { n: 1 } }, { method: "mutate", params: { n: 1 } }]);
+        expect(encoded).toBe(1);
+      } finally {
+        client.close();
+      }
+    });
+  }
 
   test("an in-flight channel-0 request suspends conviction: silence is self-explained", async () => {
     // The daemon works on catalog.list inside its connection loop. A probe Ping
@@ -2471,14 +2800,19 @@ describe("a route.open without an answer", () => {
     const daemon = await startFakeDaemon({ stats, deafAtWatchOnConnection: 1 });
     writeConnectionFile(connFile, daemon.port);
     let ahead = 0;
+    let clockAhead = 0;
     const client = await SubcClient.connect({
-      connectionFile: connFile, identity: IDENTITY, ...FAST, now: () => Date.now() + ahead,
+      connectionFile: connFile, identity: IDENTITY, ...FAST, now: () => Date.now() + clockAhead,
     });
+    const realNow = performance.now.bind(performance);
+    const elapsed = spyOn(performance, "now").mockImplementation(() => realNow() + ahead);
     try {
       // One call while the service still answers, so that the calls below ask only for a route.
       await client.call("earlier", "echo", {});
       const watch = client.catalogWatch(() => {});
       watch.closed.catch(() => undefined);
+      // A clock that is set forward doesn't make the watch any older.
+      clockAhead = DEFAULT_REQUEST_TIMEOUT_MS;
       expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({ code: "request_deadline" });
       // Outlast the 40 ms a check would take: the watch may still be answered.
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -2490,6 +2824,7 @@ describe("a route.open without an answer", () => {
       expect(await watch.ended).toEqual({ kind: "connection_lost" });
       expect(stats.connections).toBe(2);
     } finally {
+      elapsed.mockRestore();
       client.close();
     }
   });
@@ -2983,6 +3318,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
   // NOTHING (Pings included) — TCP stays open, the peer is effectively gone.
   let deaf = false;
   let reverseRequestSent = false;
+  let reverseCorr = options.reverseRequest?.corr;
   // Set by "module-reloading-once": how many more route.opens to refuse with
   // module_reloading, as the daemon does while a module drains and restarts.
   let drainRouteOpenRefusals = 0;
@@ -2999,8 +3335,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
       continue;
     }
     if (
-      options.reverseRequest &&
-      frame.header.corr === options.reverseRequest.corr &&
+      frame.header.corr === reverseCorr &&
       (frame.header.ty === FrameType.Response || frame.header.ty === FrameType.Error)
     ) {
       options.stats.reverseReplies.push(frame);
@@ -3038,9 +3373,17 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
             deadline,
           );
         }
+        options.stats.catalogProvides.push((request as { provides?: unknown }).provides);
         await writeFrame(
           socket,
-          responseFrame(frame, { op: "catalog.list", modules: options.catalogModules ?? [] }),
+          responseFrame(frame, {
+            op: "catalog.list",
+            ...options.catalogReply,
+            modules: (options.catalogModules ?? []).filter((module) => {
+              const wanted = (request as { provides?: string }).provides;
+              return !options.catalogReply || !wanted || module.capabilities?.provides.includes(wanted);
+            }),
+          }),
           deadline,
         );
       } else if (request.op === "catalog.watch") {
@@ -3122,7 +3465,10 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
           } else {
             await writeFrame(
               socket,
-              responseFrame(frame, { op: "route.open", route_channel: routeChannel++, route_epoch: 1 }),
+              responseFrame(frame, {
+                op: "route.open", route_channel: routeChannel++, route_epoch: 1,
+                ...(options.requestWindow === undefined ? {} : { request_window: options.requestWindow }),
+              }),
               deadline,
             );
           }
@@ -3136,20 +3482,14 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
     const body = parseJson(frame.body);
     options.stats.dataBodies.push(body);
 
-    if (options.reverseRequest && !reverseRequestSent) {
+    if (options.reverseRequest && !reverseRequestSent && options.stats.dataRequests >= (options.reverseRequest.atDataRequest ?? 1)) {
       reverseRequestSent = true;
-      await writeFrame(
-        socket,
-        buildFrame(
-          FrameType.Request,
-          buildFlags(false, Priority.Interactive, false),
-          frame.header.channel,
-          frame.header.epoch,
-          options.reverseRequest.corr,
-          options.reverseRequest.body,
-        ),
-        deadline,
-      );
+      const corr = reverseCorr ??= frame.header.corr;
+      const { channel, epoch } = frame.header;
+      const flags = buildFlags(false, Priority.Interactive, false);
+      await writeFrame(socket, buildFrame(FrameType.Request, flags, channel, epoch, corr, options.reverseRequest.body), deadline);
+      options.onReverseRequest?.(() =>
+        writeFrame(socket, buildFrame(FrameType.Cancel, flags, channel, epoch, corr, new Uint8Array()), Date.now() + 5_000));
     }
 
     if (options.onHeldData && (body as { method?: string }).method === "hold") {
@@ -3323,96 +3663,6 @@ function encodeJson(value: unknown): Uint8Array {
 
 function parseJson(body: Uint8Array): unknown {
   return JSON.parse(Buffer.from(body).toString("utf8"));
-}
-
-async function writeAll(socket: Socket, bytes: Uint8Array, deadline: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timed out writing fake daemon bytes")), Math.max(0, deadline - Date.now()));
-    socket.write(Buffer.from(bytes), (err) => {
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve();
-    });
-  });
-}
-
-interface Waiter {
-  need: number;
-  resolve: (bytes: Uint8Array) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout> | null;
-}
-
-class SocketReader {
-  private chunks: Buffer[] = [];
-  private buffered = 0;
-  private waiter: Waiter | null = null;
-  private closedErr: Error | null = null;
-
-  constructor(socket: Socket) {
-    socket.on("data", (chunk: Buffer) => {
-      this.chunks.push(chunk);
-      this.buffered += chunk.length;
-      this.tryServe();
-    });
-    const fail = (err: Error) => {
-      if (!this.closedErr) this.closedErr = err;
-      this.tryServe();
-    };
-    socket.on("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
-    socket.on("end", () => fail(new Error("fake daemon socket ended")));
-    socket.on("close", () => fail(new Error("fake daemon socket closed")));
-  }
-
-  readExact(n: number, deadline: number): Promise<Uint8Array> {
-    if (this.waiter) return Promise.reject(new Error("concurrent readExact is not supported"));
-    if (n === 0) return Promise.resolve(new Uint8Array(0));
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.waiter = null;
-        reject(new Error(`timed out waiting for ${n} fake daemon bytes`));
-      }, Math.max(0, deadline - Date.now()));
-      this.waiter = { need: n, resolve, reject, timer };
-      this.tryServe();
-    });
-  }
-
-  private tryServe(): void {
-    const waiter = this.waiter;
-    if (!waiter) return;
-    if (this.buffered >= waiter.need) {
-      const out = this.take(waiter.need);
-      this.waiter = null;
-      if (waiter.timer) clearTimeout(waiter.timer);
-      waiter.resolve(out);
-      return;
-    }
-    if (this.closedErr) {
-      this.waiter = null;
-      if (waiter.timer) clearTimeout(waiter.timer);
-      waiter.reject(this.closedErr);
-    }
-  }
-
-  private take(n: number): Uint8Array {
-    const out = Buffer.allocUnsafe(n);
-    let off = 0;
-    while (off < n) {
-      const head = this.chunks[0]!;
-      const want = n - off;
-      if (head.length <= want) {
-        head.copy(out, off);
-        off += head.length;
-        this.chunks.shift();
-      } else {
-        head.copy(out, off, 0, want);
-        this.chunks[0] = head.subarray(want);
-        off += want;
-      }
-    }
-    this.buffered -= n;
-    return out;
-  }
 }
 
 function tempConnectionFile(): { dir: string; connFile: string } {

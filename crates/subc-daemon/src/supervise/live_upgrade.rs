@@ -622,7 +622,28 @@ impl SupervisorHandle {
 
     /// Preserve normal operation serialization, but do not queue behind an
     /// upgrade or admit an operation that would touch a pending/held child.
+    ///
+    /// An operation on a module that stops for an update waits here for the end
+    /// of the stop. It doesn't have the lock meanwhile, so that the operations on
+    /// other modules go on.
     pub(crate) async fn lifecycle_operation(
+        &self,
+        module: Option<&str>,
+    ) -> Result<OwnedMutexGuard<()>, LifecycleRefusal> {
+        loop {
+            let guard = self.next_lifecycle_operation(module).await?;
+            let Some(stopping) = module
+                .and_then(|module| self.get(module))
+                .and_then(|module| module.update_stop_underway())
+            else {
+                return Ok(guard);
+            };
+            drop(guard);
+            drop(stopping.lock().await);
+        }
+    }
+
+    async fn next_lifecycle_operation(
         &self,
         module: Option<&str>,
     ) -> Result<OwnedMutexGuard<()>, LifecycleRefusal> {
@@ -817,6 +838,14 @@ mod unix {
             })?;
             if !self.pending_adoptions.is_empty() || self.unresolved_dispositions() {
                 return Err(UpgradeBusy::Upgrade);
+            }
+            // A stop for an update goes on without the lock.
+            if self
+                .list()
+                .iter()
+                .any(|module| module.update_stop_underway().is_some())
+            {
+                return Err(UpgradeBusy::ModuleLifecycle);
             }
             let background = self
                 .upgrade_state

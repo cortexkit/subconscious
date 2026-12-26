@@ -17,7 +17,7 @@ use super::{
     app_bundle::AppBundle,
     config,
     desktop_session::{self, DesktopSession},
-    file_modes,
+    download_watch, file_modes,
     inspected_network::{self, Obstacle},
     inventory::Inventory,
     local_mcp,
@@ -636,10 +636,16 @@ impl ReleaseArtifactSource {
                 )
             }))
         };
+        let mut say_still = |seen| {
+            if seen == download_watch::Seen::StandsStill {
+                super::messages::progress(download_watch::STANDS_STILL.into());
+            }
+        };
         let first = thread::scope(|scope| {
             let first = scope.spawn(download);
             meanwhile(self).inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
             progress(0);
+            download_watch::follow(&archive, || first.is_finished(), &mut say_still);
             Ok::<_, String>(first.join().unwrap_or_else(|_| {
                 let stopped = DownloadError::Network("it stopped".into());
                 (Vec::new(), Err(stopped))
@@ -650,7 +656,9 @@ impl ReleaseArtifactSource {
         if let Some(damaged) = finish(self, first)? {
             super::presentation::log(format!("{damaged}. Downloading it again."));
             progress(0);
-            if let Some(damaged) = finish(self, download())? {
+            let again = download_watch::watched(&archive, download, &mut say_still)
+                .map_err(|_| self.network_download_error(binary, "it stopped"))?;
+            if let Some(damaged) = finish(self, again)? {
                 return Err(damaged);
             }
         }
@@ -1108,7 +1116,7 @@ pub(super) fn digest_only_binary(binary: &str) -> bool {
 }
 
 pub(super) fn is_new_component_module(component: Component, binary: &str) -> bool {
-    component.plain_name().is_some() && module_program(component) == Some(binary)
+    component.is_installed_by_module_program() && module_program(component) == Some(binary)
 }
 
 fn extra_required_assets(component: Component, target: AlphaTarget) -> &'static [&'static str] {
@@ -2198,8 +2206,19 @@ pub(super) enum ProbeSubject {
     Unowned,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Replaces the time limit for the probe of a placed program, so that a test
+    /// with a program that hangs ends soon.
+    pub(super) static PLACED_BOUND: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
 impl ProbeSubject {
     fn bound(self) -> std::time::Duration {
+        #[cfg(test)]
+        if let (Self::PlacedBySetup, Some(bound)) = (self, PLACED_BOUND.get()) {
+            return bound;
+        }
         match self {
             ProbeSubject::PlacedBySetup => PLACED_PROBE_BOUND,
             ProbeSubject::Unowned => UNOWNED_PROBE_BOUND,
@@ -4242,7 +4261,7 @@ mod tests {
             .0;
         for component in Component::ALL
             .into_iter()
-            .filter(|component| component.plain_name().is_some())
+            .filter(|component| component.is_installed_by_module_program())
         {
             let id = component.label();
             let row = format!("{{ id: \"{id}\", repository: \"cortexkit/{id}\",");

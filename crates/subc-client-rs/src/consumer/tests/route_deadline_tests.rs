@@ -256,3 +256,30 @@ async fn response_deadline_flow_control_not_sent_does_not_retire_route() {
     drop(permits);
     assert_cached_call_succeeds(&shared, &consumer, &mut receiver, old).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn liveness_probe_counts_frames_and_does_not_compare_clock_times() {
+    // The paused time doesn't stop the computer's clock. In one round it could tick
+    // between the earlier frame and the Ping, and a comparison of times would pass.
+    for answered in [true].into_iter().chain([false; 50]) {
+        let (shared, _consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+        let pong = || {
+            let flags = Flags::new(false, Priority::Interactive, false);
+            Frame::build(FrameType::Pong, flags, 0, 0, 1, Vec::new()).unwrap()
+        };
+        // This frame and the Ping get the same time on the clock. Only their
+        // order says that the frame doesn't answer the Ping.
+        assert!(dispatch_frame(&shared, 1, pong()).await);
+        shared.spawn_liveness_probe();
+        assert_eq!(
+            receiver.try_recv().unwrap().frame.header.ty,
+            FrameType::Ping
+        );
+        if answered {
+            assert!(dispatch_frame(&shared, 1, pong()).await);
+        }
+        tokio::time::sleep(DEFAULT_LIVENESS_PROBE_WINDOW * 2).await;
+        assert_eq!(shared.generation_is_current(1), answered);
+        shared.close_sync("test complete");
+    }
+}

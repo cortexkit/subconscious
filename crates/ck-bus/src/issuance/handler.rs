@@ -10,6 +10,7 @@
 //! `epoch_high_water.json` overrides health to down.
 
 mod event_probe;
+mod module_rewind;
 
 use std::{
     collections::HashMap,
@@ -27,6 +28,7 @@ use subc_client_rs::{
     RouteBindRequest, RouteHandle, ScopeCallError, ScopeSyncReply, UpgradeNotice,
 };
 use subc_protocol::{
+    call_mode::CallMode,
     manifest::{
         CapabilityDeclarations, Concurrency, ManagementOperation, ManagementOperationKind,
         ModuleManifest, ModuleManifestBuilder, ProviderRole,
@@ -60,7 +62,7 @@ pub const HIGH_WATER_DAMAGED_CAUSE: &str = "epoch-high-water-damaged";
 /// bus credentials.
 pub const MESSAGE_BUS_CAPABILITY: &str = "message-bus/v1";
 
-/// Adds the issuance, agent-durable and event probe ops to the module's manifest
+/// Adds the issuance, durable management and event probe ops to the module's manifest
 /// as a management surface, which is how a client's `route.open` reaches ck-bus.
 ///
 /// It also declares `bind-no-project/v1`: ck-bus never reads a project from a route's
@@ -93,11 +95,18 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
     });
     let operations = issuance
         .chain(agent_durables)
-        .chain([(
-            event_probe::OP,
-            ManagementOperationKind::Query,
-            "verify the newest stored event on an exact subject without reading its payload",
-        )])
+        .chain([
+            (
+                event_probe::OP,
+                ManagementOperationKind::Query,
+                "verify the newest stored event on an exact subject without reading its payload",
+            ),
+            (
+                module_rewind::OP,
+                ManagementOperationKind::Mutate,
+                "rewind a local module reader owned by the calling module",
+            ),
+        ])
         .map(|(name, kind, description)| ManagementOperation {
             name: name.to_string(),
             kind,
@@ -116,6 +125,7 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
             provides: vec![
                 BIND_NO_PROJECT_CAPABILITY.to_string(),
                 MESSAGE_BUS_CAPABILITY.to_string(),
+                module_rewind::CAPABILITY.to_string(),
                 "doctor/v1".into(),
             ],
             requires: vec![],
@@ -131,12 +141,29 @@ pub fn advertise(builder: ModuleManifestBuilder) -> ModuleManifest {
         .build()
 }
 
-/// Wraps the module's handler with the issuance and agent-durable ops.
+/// Wraps the module's handler with issuance and durable management.
 pub struct IssuanceHandler<H> {
     inner: H,
     issuance: Arc<Issuance>,
     membership: Membership,
-    principals: Mutex<HashMap<RouteHandle, Option<Principal>>>,
+    callers: Mutex<HashMap<RouteHandle, RouteCaller>>,
+}
+
+#[derive(Clone, Default)]
+struct RouteCaller {
+    principal: Option<Principal>,
+    unscoped_classic: bool,
+}
+
+impl From<&RouteBindRequest> for RouteCaller {
+    fn from(request: &RouteBindRequest) -> Self {
+        Self {
+            principal: request.principal.clone(),
+            // A legacy relay from another computer without a scope stamp counts as the
+            // carrier itself. Its reserved principal can only rewind the carrier's own readers.
+            unscoped_classic: request.scope.is_none() && request.call_mode == CallMode::Classic,
+        }
+    }
 }
 
 impl<H> IssuanceHandler<H> {
@@ -149,26 +176,40 @@ impl<H> IssuanceHandler<H> {
             inner,
             membership: Membership::new(issuance.plane_source()),
             issuance,
-            principals: Mutex::new(HashMap::new()),
+            callers: Mutex::new(HashMap::new()),
         }
     }
 
-    fn principals(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, Option<Principal>>> {
-        self.principals
+    fn callers(&self) -> std::sync::MutexGuard<'_, HashMap<RouteHandle, RouteCaller>> {
+        self.callers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Answers one issuance request. `None` when `body` names an op this area does not
-    /// serve, so the wrapped handler answers it.
+    #[cfg(test)]
     pub async fn answer(
         &self,
         principal: Option<&Principal>,
         body: &[u8],
     ) -> Option<HandlerOutcome> {
+        self.answer_for_route(principal, true, body).await
+    }
+
+    /// `None` when the request names an op that the wrapped handler should answer.
+    async fn answer_for_route(
+        &self,
+        principal: Option<&Principal>,
+        unscoped_classic: bool,
+        body: &[u8],
+    ) -> Option<HandlerOutcome> {
         let request: Value = serde_json::from_slice(body).ok()?;
         let method = request.get("method").and_then(Value::as_str)?;
         let params = request.get("params").unwrap_or(&Value::Null);
+        if method == module_rewind::OP {
+            return Some(frame(
+                module_rewind::answer(principal, unscoped_classic, params, &self.issuance).await,
+            ));
+        }
         if method == event_probe::OP {
             let source = self.issuance.plane_source();
             return Some(frame(
@@ -305,12 +346,15 @@ pub fn principal_label(principal: Option<&Principal>) -> String {
 #[async_trait]
 impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
-        let principal = self
-            .principals()
+        let caller = self
+            .callers()
             .get(&ctx.route_handle())
             .cloned()
-            .flatten();
-        match self.answer(principal.as_ref(), &body).await {
+            .unwrap_or_default();
+        match self
+            .answer_for_route(caller.principal.as_ref(), caller.unscoped_classic, &body)
+            .await
+        {
             Some(outcome) => outcome,
             None => self.inner.handle(ctx, body).await,
         }
@@ -325,7 +369,7 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     /// are dropped here. A `RouteHandle` also names its connection, so a request left
     /// over from an old route can never be read as a new route's caller.
     async fn check_resume(&self, handle: &ModuleHandle) -> Result<(), ResumeRefused> {
-        self.principals().clear();
+        self.callers().clear();
         self.inner.check_resume(handle).await
     }
 
@@ -342,8 +386,7 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     }
 
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
-        self.principals()
-            .insert(request.handle, request.principal.clone());
+        self.callers().insert(request.handle, request.into());
         self.inner.on_bind(request).await
     }
 
@@ -378,7 +421,7 @@ impl<H: ModuleHandler> ModuleHandler for IssuanceHandler<H> {
     }
 
     async fn on_route_gone(&self, handle: &RouteHandle) {
-        self.principals().remove(handle);
+        self.callers().remove(handle);
         self.inner.on_route_gone(handle).await;
     }
 }
@@ -690,7 +733,7 @@ mod advertise_tests {
     use super::*;
 
     #[test]
-    fn manifest_declares_no_project_binds_message_bus_and_doctor() {
+    fn manifest_declares_no_project_binds_message_bus_rewind_and_doctor() {
         let manifest = advertise(ModuleManifest::builder("ckbus", "0.0.0"));
         let provides = manifest
             .capabilities
@@ -702,6 +745,7 @@ mod advertise_tests {
             vec![
                 BIND_NO_PROJECT_CAPABILITY.to_string(),
                 "message-bus/v1".to_string(),
+                "module-reader-rewind/v1".to_string(),
                 "doctor/v1".to_string(),
             ]
         );
@@ -714,5 +758,42 @@ mod advertise_tests {
         assert_eq!(manifest.module_name.as_deref(), Some("ck-bus"));
         assert_eq!(manifest.icon.as_deref(), Some("network"));
         assert_eq!(manifest.hosts_third_party_code, Some(false));
+    }
+}
+
+#[cfg(test)]
+mod rewind_route_tests {
+    use super::*;
+    use subc_protocol::{
+        scope::{ScopeAttributes, ScopeKind, ScopeStamp},
+        BindIdentity, RouteTarget,
+    };
+
+    #[test]
+    fn rewind_distinguishes_the_attested_module_from_its_local_scopes() {
+        let principal = Principal::Reserved {
+            module_id: "prefrontal".into(),
+        };
+        let request = RouteBindRequest::new(
+            RouteHandle::detached(2, 1),
+            RouteTarget::ManagementSurface {
+                module_id: "ckbus".into(),
+            },
+            BindIdentity::new("test", "route"),
+        )
+        .with_principal(principal.clone());
+        assert!(RouteCaller::from(&request).unscoped_classic);
+
+        let scope = ScopeStamp::new(principal, "test", 1, ScopeKind::Head);
+        let agent = scope
+            .clone()
+            .with_attributes(ScopeAttributes::new().with_agent_id(Some("agent".into())));
+        let flow = scope.with_attributes(ScopeAttributes::new().with_flow_id(Some("flow".into())));
+        for scoped in [agent, flow] {
+            let caller = RouteCaller::from(&request.clone().with_scope(scoped));
+            assert!(!caller.unscoped_classic);
+        }
+        let unknown = request.with_call_mode(CallMode::Unknown("future".into()));
+        assert!(!RouteCaller::from(&unknown).unscoped_classic);
     }
 }

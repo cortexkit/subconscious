@@ -89,6 +89,9 @@ pub(super) enum Failure {
         /// Its data was updated already, so the old version can't use it.
         data_updated: bool,
     },
+    /// The service didn't say whether its new version took over. The next update
+    /// finds out.
+    Unknown,
 }
 
 impl Failure {
@@ -98,10 +101,23 @@ impl Failure {
             Self::Untouched => "not updated; the old version runs",
             Self::NotApproved => "not approved; the old version runs",
             Self::PutBack => "The new version didn't work here, so the old version runs again.",
-            Self::KeptNew { data_updated: true } => "The new version doesn't run, and the old one can't use the data any more because it was updated. Start the update again. If that doesn't help, send us the log.",
-            Self::KeptNew { data_updated: false } => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
+            Self::KeptNew { data_updated: true } => "The new version is installed, but it doesn't run yet, and the old one can't use the data any more. Run the check of CortexKit to see why. If that doesn't help, send us the log.",
+            Self::KeptNew { data_updated: false } => "The new version is installed, but it isn't running properly yet. Run the check of CortexKit to see why. If that doesn't help, send us the log.",
+            Self::Unknown => "The new version is installed, but it didn't prove that it works. Start the update again. If that doesn't help, send us the log.",
         }
     }
+}
+
+/// The part that the error of a run begins with, by its row.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum StoppedAt {
+    /// Its new version stays although it doesn't work.
+    Broken(usize),
+    /// Its old version is back.
+    PutBack(usize),
+    /// Nothing of its own is to be said about the part.
+    #[default]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,6 +164,10 @@ pub struct Recorder {
     /// Modules that the engine passed over.
     pub(super) left_out: Vec<NeedsApproval>,
     pub(super) not_running: Vec<StillDown>,
+    /// A sentence for each updated module that waits for another part.
+    cannot_be_used: Vec<String>,
+    /// What going back did to permissions.
+    pub(super) permissions: Option<String>,
 }
 
 impl Recorder {
@@ -193,6 +213,8 @@ impl Recorder {
             app_held: false,
             left_out: Vec::new(),
             not_running: Vec::new(),
+            cannot_be_used: Vec::new(),
+            permissions: None,
         }
     }
 
@@ -334,6 +356,7 @@ impl Recorder {
         self.app_refused = report.app_needs_newer_system().map(str::to_owned);
         self.left_out = report.needs_approval().to_vec();
         self.not_running = report.still_down().to_vec();
+        self.cannot_be_used = report.cannot_be_used_yet().to_vec();
         let result = match result {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
                 self.unchanged()
@@ -341,6 +364,7 @@ impl Recorder {
             Ok(report) => self.succeeded(app.as_ref(), report.app_failure()),
             Err(failure) => {
                 let what = failure_of(failure, backend);
+                self.permissions = backend.permissions_for_run();
                 self.failed(failure.target.label(), what, &failure.to_string())
             }
         };
@@ -415,10 +439,13 @@ impl Recorder {
         }
     }
 
-    /// Name the modules that don't run, with what the person can do.
+    /// Name the modules that don't run or can't be used yet.
     fn name_not_running(&self) {
         for down in &self.not_running {
             self.run.notice(&down.sentence);
+        }
+        for sentence in &self.cannot_be_used {
+            self.run.notice(sentence);
         }
     }
 
@@ -464,7 +491,7 @@ impl Recorder {
         }
         self.name_not_running();
         if app_failed.is_some() {
-            self.unfinished(None, None)
+            self.unfinished(StoppedAt::Other, None)
         } else {
             UpdateRunResult::Updated
         }
@@ -499,7 +526,11 @@ impl Recorder {
             }
         }
         self.name_not_running();
-        let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. }));
+        let stopped_at = part.map(|part| match failure {
+            Failure::KeptNew { .. } | Failure::Unknown => StoppedAt::Broken(part),
+            Failure::PutBack => StoppedAt::PutBack(part),
+            _ => StoppedAt::Other,
+        });
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
             let advice = proxy::explained(detail)
                 .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
@@ -511,34 +542,54 @@ impl Recorder {
             );
             return UpdateRunResult::Failed;
         }
-        self.unfinished(broken, Some(detail))
+        self.unfinished(stopped_at.unwrap_or_default(), Some(detail))
     }
 
-    /// Write the error of a run that didn't update everything. `broken` is a part
-    /// whose new version stays although it doesn't work.
-    fn unfinished(&self, broken: Option<usize>, detail: Option<&str>) -> UpdateRunResult {
+    /// Write the error of a run that didn't update everything.
+    fn unfinished(&self, stopped_at: StoppedAt, detail: Option<&str>) -> UpdateRunResult {
         // A part counts as updated as soon as its main program is: for
         // CortexKit itself that is the service, long before the last tool.
         let updated = |row: &Row| row.progress == Progress::Done || row.proved;
+        // The sentence begins with this part.
+        let named = match stopped_at {
+            StoppedAt::Broken(part) | StoppedAt::PutBack(part) => Some(part),
+            StoppedAt::Other => None,
+        };
         let rows = |wanted: bool| {
             self.rows
                 .iter()
                 .enumerate()
-                .filter(move |(at, row)| broken != Some(*at) && updated(row) == wanted)
+                .filter(move |(at, row)| named != Some(*at) && updated(row) == wanted)
                 .map(|(_, row)| row)
         };
         let done = names(rows(true));
-        let mut sentence = String::new();
-        if let Some(broken) = broken {
-            sentence = format!(
-                "The new version of {} doesn't work. ",
-                self.rows[broken].name
-            );
-        }
+        let permissions = self
+            .permissions
+            .as_ref()
+            .map_or_else(String::new, |said| format!("{said} "));
+        let mut sentence = match stopped_at {
+            StoppedAt::Broken(part) => {
+                format!("The new version of {} doesn't work. ", self.rows[part].name)
+            }
+            StoppedAt::PutBack(part) if done.is_none() => {
+                let sentence = format!(
+                    "The new version of {} didn't work here, so every part has its old version again. {permissions}Try again later.",
+                    self.rows[part].name
+                );
+                self.run.error("update_failed", &sentence, true, detail);
+                return UpdateRunResult::Failed;
+            }
+            StoppedAt::PutBack(part) => format!(
+                "The new version of {name} didn't work here, so {name} has its old version again. ",
+                name = self.rows[part].name
+            ),
+            StoppedAt::Other => String::new(),
+        };
+        sentence += &permissions;
         if let Some((names, one)) = &done {
             sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
         }
-        if done.is_none() && broken.is_none() {
+        if done.is_none() && named.is_none() {
             let sentence =
                 "The update failed, and every part still has its old version. Try again later.";
             self.run.error("update_failed", sentence, true, detail);
@@ -571,6 +622,8 @@ fn failure_of(failure: &UpgradeExecutionFailure, backend: &SystemUpgradeBackend)
         Failure::NotApproved
     } else if stage("rollback").is_some_and(|step| !step.detail.starts_with("failed: ")) {
         Failure::PutBack
+    } else if backend.is_left_open() {
+        Failure::Unknown
     } else if stage("rollback").or(stage("rollback-offer")).is_some() {
         Failure::KeptNew {
             data_updated: backend.kept_new_because_of_data(),

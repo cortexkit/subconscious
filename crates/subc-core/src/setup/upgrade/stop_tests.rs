@@ -20,6 +20,7 @@ impl CommandRunner for Service {
         let module = self.module;
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let stdout = match args.as_slice() {
+            ["--json", "catalog"] => "[]".into(),
             ["--json", "module", "list"] => {
                 serde_json::json!({"modules": [{"module_id": module, "enabled": !*stopped}]})
                     .to_string()

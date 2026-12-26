@@ -41,7 +41,7 @@ stored record, the values and their sources are still shown.
 
 ## How settings are checked
 
-Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the module's name and, when it can, the setting at fault. To see the current state, including any file problems:
+Each module tells the CortexKit service which settings it has and what values they accept. The service checks your files against that description. If a file can't be read or a value isn't allowed, the service reports it with the file and, when it can, the setting at fault. For example, it doesn't fill in `{env:…}` or `{file:…}`. To see the current state, including any file problems:
 
 ```sh
 ck config status
@@ -63,7 +63,7 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 
 - a part of the setup or the update didn't finish;
 - nobody can confirm anything on this computer yet (see [Verify it's you](./approvals.md#verify-its-you));
-- something isn't as CortexKit sets it up, such as a module of your own, a saved proxy, or the safety level Open;
+- something isn't as CortexKit sets it up, such as a module of your own, a settings file with an entry that CortexKit doesn't accept, a saved proxy, or the safety level Open. The settings file of a plugin doesn't count if the plugin's module takes no settings from CortexKit;
 - somebody turned it off before.
 
 ### What happens when something changes
@@ -73,11 +73,13 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 | You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. At the [safety levels](#safety-levels) Careful and Locked, it asks more often. At Open, it asks only when a change to a workspace's or project's settings allows more than before. |
 | A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
 | You, in a settings file | The same. CortexKit can't tell who saved a file. |
-| Anybody, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. `ck config apply <digest>` approves it. |
+| Anybody, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. `ck config apply <digest>` sends it to your paired phone, where you approve it. You can also approve it in Alfonso. |
 | `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
 | `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
 
 The card shows the old and the new values. Approve it, and the change counts. Decline it, and CortexKit puts the approved settings back into the files. As long as you don't answer, the change waits and the old settings stay in use.
+
+You can also approve in a terminal. `ck config plan` shows the change, and `ck config apply <digest>` asks whether it's you. On Linux, one question can list up to ten changed settings of one module, or of `subc.jsonc`; on macOS and Windows, it holds one. The small question leaves changes that could look the same, such as a second space in a value, for fuller review. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with `ck config revert <digest>`. `ck config revert` doesn't change `subc.jsonc`; edit that file yourself.
 
 To see whether settings protection is on and what waits:
 
@@ -129,7 +131,7 @@ ck module rescan             # apply it
 
 ## Safety levels
 
-Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
+Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. If CortexKit doesn't accept a module's settings file, that module keeps its settings, and the command names the file. Correct it and set the level again. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
 
 ### Declaring a setting for a preset
 

@@ -29,7 +29,7 @@ installation (`scripts/install/install.sh`, `scripts/install/install.ps1`):
 
 | Platform | `ck` goes to | PATH change |
 | --- | --- | --- |
-| macOS, Linux | `<data home>/cortexkit/cmd/ck` | A block between `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in `~/.zshrc` (or `.zshrc` in the startup-file directory selected by zsh's `ZDOTDIR`), `~/.bashrc` or Fish `config.fish`. |
+| macOS, Linux | `<data home>/cortexkit/cmd/ck` | A block between `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in `~/.zshrc` (or `.zshrc` in the startup-file directory selected by zsh's `ZDOTDIR`), `~/.bashrc` or Fish `config.fish`. For bash on macOS it is `~/.bash_profile`, or an existing `~/.bash_login` or `~/.profile` if there is no `~/.bash_profile`, because Terminal opens login shells. |
 | Windows | `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` | The user `PATH` in `HKCU\Environment`. |
 
 On macOS and Linux, `<data home>` is `$XDG_DATA_HOME`, else `~/.local/share`.
@@ -113,7 +113,24 @@ with the account's own SID. CortexKit never changes another account's task.
 
 On Linux the unit file goes where the user manager looks for it:
 `$XDG_CONFIG_HOME/systemd/user/` when `XDG_CONFIG_HOME` is set to an absolute
-path, otherwise `~/.config/systemd/user/`. After reloading the manager, setup
+path, otherwise `~/.config/systemd/user/`. Where the manager lists its own
+environment for this account, its `XDG_CONFIG_HOME` counts, not the shell's.
+
+When setup's shell sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another place
+than the usual one, setup writes the value into the service's definition
+(`EnvironmentVariables` in the launchd agent, `Environment=` in the unit),
+because launchd and systemd don't read the shell's start files. `ck` and the
+desktop app read it there where their own environment doesn't have it. An update
+keeps the folders that the definition has, and so does setup. Setup doesn't move an
+installed service that already has data or settings in the usual folder.
+
+The folders of an installed service win over the variables of a terminal. When
+`XDG_CONFIG_HOME` or `XDG_DATA_HOME` names another folder than the service uses,
+setup stops before it changes anything and says which variable to remove. The
+backup before an update holds the data in the service's folder, too, unless the
+settings name one in `storage.data_home`.
+
+After reloading the manager, setup
 checks that `systemctl --user show -p FragmentPath cortexkit-subc.service`
 names that file, and refuses with both paths if the manager loads the unit from
 anywhere else (for example when the manager's `XDG_CONFIG_HOME` differs from
@@ -315,9 +332,10 @@ service then recognises CortexKit's own modules, also those that already run.
 `ck upgrade` upgrades the daemon first, then modules, then `ck` itself. For
 each target it verifies the archive's SHA-256, keeps a rollback copy, places
 the new binary, restarts the target, and checks that it came back healthy at
-the new version. If that check fails, the update stops. An app's update and the
-full-screen `ck` can put the kept copy back; a plain `ck upgrade` leaves the new
-version in place unless `CK_UPGRADE_ROLLBACK=accept` is set.
+the new version. If that check fails, the update stops and puts the kept copy
+back, whether you started it in a terminal or in Alfonso. The full-screen `ck`
+asks you first. The new version stays when it may have changed data that the
+update has no copy of; the update says so then.
 
 - The daemon restarts through the service manager, with a 30-second drain.
   Windows and macOS wait for the old daemon PID (checked against the daemon
@@ -348,6 +366,8 @@ version in place unless `CK_UPGRADE_ROLLBACK=accept` is set.
   If a Windows process still holds a backup, the completed journal moves to
   `installer.retired/` so it does not block the next operation. Applying
   commands report the retained file and clean it up after the process exits.
+  `ck upgrade --undo` tries that first as well. What is still in use then keeps
+  its journal, in a form that the older `ck` can read.
 - The first applying command reconciles a verified `installer-manifest.bootstrap.json`
   (the older install script's separate executable ownership record) and
   recorded backup files left by released installers. It leaves a backup in

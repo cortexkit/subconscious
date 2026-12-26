@@ -173,7 +173,10 @@ public actor SubcFedClient {
     private var recoveryLifetime: UInt64 = 0
     private weak var lostRecoverySource: FedSessionEngine?
     private var handlingRecoverableLoss = false
-    private var reconnectScheduled = false
+    /// The reconnect that waits out its delay, if any. Only this one may publish
+    /// the wait and dial at its end. The outcome of any other dial replaces it,
+    /// because `connect()` can be called during the wait.
+    private var pendingReconnect: UUID?
     private weak var timedOutReconciliation: FedSessionEngine?
     /// The session whose fence last started a recovery, so that one session
     /// does it at most once.
@@ -2137,7 +2140,7 @@ public actor SubcFedClient {
     private func startRecoveryDialIfNeeded(_ recovery: MutationRecovery) {
         // Session loss already owns carrier teardown and may schedule the
         // ordinary reconnect. Don't replace that attempt with another dial.
-        guard !handlingRecoverableLoss, !reconnectScheduled,
+        guard !handlingRecoverableLoss, pendingReconnect == nil,
               activeDialGeneration != dialGeneration, recovery.dialTask == nil else { return }
         let id = recovery.id
         recovery.dialTask = Task { [weak self] in await self?.runRecoveryDial(id) }
@@ -2146,7 +2149,7 @@ public actor SubcFedClient {
     private func runRecoveryDial(_ id: UUID) async {
         guard let recovery = automaticRecovery, recovery.id == id else { return }
         defer { recovery.dialTask = nil }
-        guard !handlingRecoverableLoss, !reconnectScheduled else {
+        guard !handlingRecoverableLoss, pendingReconnect == nil else {
             // The carrier failed before this task could replace it. Let
             // session-loss handling choose the reconnect now.
             return
@@ -2176,7 +2179,7 @@ public actor SubcFedClient {
 
     private func expireMutationRecovery(_ id: UUID) async {
         guard let recovery = automaticRecovery, recovery.id == id else { return }
-        let retireDial = recovery.dialTask != nil && activeSession == nil && !reconnectScheduled
+        let retireDial = recovery.dialTask != nil && activeSession == nil && pendingReconnect == nil
         timedOutReconciliation = recovery.replacement
         finishMutationRecovery()
         if retireDial {
@@ -2694,7 +2697,7 @@ public actor SubcFedClient {
                 if establishingSession?.engine === dialed.engine { establishingSession = nil }
                 activeSession = dialed
                 handlingRecoverableLoss = false
-                reconnectScheduled = false
+                pendingReconnect = nil
                 negotiatedFeatures = features
                 peerAdvertisedFeatures = advertisedFeatures
                 peerMachineID = machineID
@@ -3171,6 +3174,7 @@ public actor SubcFedClient {
 
     private func finishPreCarrier(with failure: FedFailure) -> FedFailure {
         lastAttemptID = nil
+        pendingReconnect = nil
         publish(.disconnected(reason: failure))
         activatePendingProfileIfNeeded()
         return failure
@@ -3200,6 +3204,7 @@ public actor SubcFedClient {
         scheduleReconnect: Bool = false
     ) -> FedFailure {
         if failure == .accountDeleted { finishMutationRecovery() }
+        pendingReconnect = nil
         publish(.disconnected(reason: failure))
         activatePendingProfileIfNeeded()
         if scheduleReconnect && !explicitlyDisconnected {
@@ -3233,36 +3238,43 @@ public actor SubcFedClient {
         // .reconnectWaiting over a state a disconnect already owns, nor starts a
         // dial cycle that was superseded. Task cancellation alone is not enough:
         // cancelling a running task with no cancellation checks does not stop it.
+        // The generation stays the same when another dial finishes meanwhile, so
+        // the body also checks that it is still the pending reconnect.
         let generation = dialGeneration
+        let id = UUID()
         reconnectTask?.cancel()
-        reconnectScheduled = true
+        pendingReconnect = id
         reconnectTask = Task { [weak self] in
             guard let self else { return }
             // Deterministic midpoint jitter for production path; tests inject clocks.
             let delay = await self.nextReconnectDelay()
-            if await self.isDialStale(generation) { return }
+            if await self.isReconnectStale(id, generation: generation) { return }
             let now = await self.currentClockNanoseconds()
-            if await self.isDialStale(generation) { return }
+            if await self.isReconnectStale(id, generation: generation) { return }
             let deadline = now &+ delay
             await self.runReconnectBarrier()
-            if await self.isDialStale(generation) { return }
-            await self.publishReconnectWaiting(deadline: deadline, failure: failure, generation: generation)
+            if await self.isReconnectStale(id, generation: generation) { return }
+            await self.publishReconnectWaiting(id, deadline: deadline, failure: failure, generation: generation)
             do {
                 try await self.clock.sleep(untilNanoseconds: deadline)
                 // A disconnect during the sleep must not start a fresh dial cycle.
                 // beginDialCycle also guards on the generation, but bailing here
                 // avoids spinning up a doomed cycle at all.
-                if await self.isDialStale(generation) { return }
-                try await self.runScheduledReconnect(generation: generation)
+                if await self.isReconnectStale(id, generation: generation) { return }
+                try await self.runScheduledReconnect(id, generation: generation)
             } catch {
                 // The dial handled the failure, including any further backoff.
             }
         }
     }
 
-    private func runScheduledReconnect(generation: UInt64) async throws {
-        guard !isDialStale(generation), reconnectScheduled else { return }
-        reconnectScheduled = false
+    private func isReconnectStale(_ id: UUID, generation: UInt64) -> Bool {
+        pendingReconnect != id || isDialStale(generation)
+    }
+
+    private func runScheduledReconnect(_ id: UUID, generation: UInt64) async throws {
+        guard !isReconnectStale(id, generation: generation) else { return }
+        pendingReconnect = nil
         try await beginDialCycle()
     }
 
@@ -3280,16 +3292,19 @@ public actor SubcFedClient {
         reconnectTestBarrier = barrier
     }
 
+    /// Test seam: returns when the latest scheduled reconnect has run or given up.
+    func waitForReconnect() async { await reconnectTask?.value }
+
     private func runReconnectBarrier() async {
         if let barrier = reconnectTestBarrier {
             await barrier()
         }
     }
 
-    private func publishReconnectWaiting(deadline: UInt64, failure: FedFailure, generation: UInt64) {
+    private func publishReconnectWaiting(_ id: UUID, deadline: UInt64, failure: FedFailure, generation: UInt64) {
         // Runs on the actor, so this check is race-free: refuse to stomp a state a
-        // concurrent disconnect/suspend already owns.
-        guard !isDialStale(generation) else { return }
+        // concurrent disconnect/suspend, a finished dial or a running one owns.
+        guard !isReconnectStale(id, generation: generation), activeDialGeneration != dialGeneration else { return }
         publish(.reconnectWaiting(deadlineNanoseconds: deadline, lastFailure: failure))
     }
 
@@ -3444,7 +3459,7 @@ public actor SubcFedClient {
     private func cancelBackgroundWork() {
         reconnectTask?.cancel()
         reconnectTask = nil
-        reconnectScheduled = false
+        pendingReconnect = nil
         candidateAcquisition?.task.cancel()
         candidateAcquisition = nil
     }

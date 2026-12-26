@@ -29,7 +29,7 @@ pub fn operator_module_dir() -> Option<PathBuf> {
 /// state-file constant in ck-bus's source (named beside it);
 /// `every_ckbus_state_file_is_classified` fails if a new one is added there
 /// without being listed here or in [`CONTENT_COMPARED`].
-pub const LIVE_REWRITTEN: [&str; 9] = [
+pub const LIVE_REWRITTEN: [&str; 10] = [
     "activity_cursor.json",  // activity_mirror::cursor::CURSOR_FILE
     "spawn_cursor.json",     // spawn_consumer::cursor::CURSOR_FILE
     "sentinel_verdict.json", // sentinel::verdict::VERDICT_FILE
@@ -38,6 +38,7 @@ pub const LIVE_REWRITTEN: [&str; 9] = [
     "fed_account.json",      // bootstrap::store::FED_ACCOUNT_FILE (written when a hub is named)
     "last_linked_hub.json",  // bootstrap::store::LAST_LINKED_HUB_FILE (changes after a link)
     "leaf_connection.json",  // bootstrap::store::LEAF_CONNECTION_FILE (each connect to the hub)
+    "latest_issue.json",     // bootstrap::store::LATEST_ISSUE_FILE (each user JWT that is signed)
     "hub.json",              // federation::hub::record::HUB_RECORD_FILE (issues, removals)
 ];
 

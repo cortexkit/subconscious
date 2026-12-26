@@ -183,7 +183,7 @@ impl RuntimeOwner {
         else {
             return Ok(None);
         };
-        if module != "callosum" || delivery.declarations.get("callosum") != Some(&declaration) {
+        if module != "callosum" || delivery.declarations.get("callosum") != Some(&*declaration) {
             return Ok(None);
         }
         let Some(bytes) = delivery

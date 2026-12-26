@@ -18,6 +18,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::computer::NO_ANSWER;
 use crate::pairing::flow::{
     Command, ConfirmFailure, Event, Opened, Refusal, Verdict, WatchEvent, CLASS,
 };
@@ -37,6 +38,15 @@ pub enum CallFailure {
     Lost,
 }
 
+/// Whether `method` only reads. Everything else asks callosum to do
+/// something, so it is sent once, however its answer gets lost.
+pub(super) fn only_reads(method: &str) -> bool {
+    matches!(
+        method,
+        "callosum.devices_read" | "callosum.pairing_candidates_read"
+    )
+}
+
 /// Pairing operations and subscriptions, as ck sends them.
 pub trait Callosum: Send + Sync + 'static {
     /// Watches one computer-pairing window (the six-digit-code ceremony),
@@ -47,7 +57,8 @@ pub trait Callosum: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Box<dyn WatchStream>, CallFailure>> {
         Box::pin(async { Err(CallFailure::Lost) })
     }
-    /// One `{"method", "params"}` request on callosum's shared route.
+    /// One `{"method", "params"}` request on callosum's shared route. Only a
+    /// method that just reads may be sent again when its route ends.
     fn call(
         &self,
         method: &'static str,
@@ -248,7 +259,7 @@ pub fn open_result(
     let reply = match reply {
         Ok(v) => v,
         Err(CallFailure::Refused(r)) => return Err(r),
-        Err(CallFailure::Lost) => return Err(Refusal::code("callosum unreachable")),
+        Err(CallFailure::Lost) => return Err(Refusal::code(NO_ANSWER)),
     };
     if let Some(r) = reply_refusal(&reply) {
         return Err(r);

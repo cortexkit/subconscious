@@ -349,15 +349,23 @@ impl ControlHandler {
         }
         // Legacy per-process diagnostics keep their shared optional budget.
         // The cached tree and accounting export below does not spend it.
-        let mut process_resources = BTreeMap::new();
-        for module in &supervised {
-            process_resources.insert(
-                module.module_id().to_owned(),
-                crate::subtree_resources::read_process(module.clone()).await,
-            );
-        }
+        let mut process_resources: BTreeMap<_, _> = list_diagnostics::two_at_once(
+            supervised.clone(),
+            |module: crate::supervise::SupervisedModule| async move {
+                let id = module.module_id().to_owned();
+                (id, crate::subtree_resources::read_process(module).await)
+            },
+        )
+        .await
+        .into_iter()
+        .collect();
         // Image evidence uses the same optional deadline, but an exhausted
         // budget must not suppress the committed resource view.
+        //
+        // One after another: on Linux these reads share a lock, and a list
+        // answers "not measured yet" at once where another read holds it. Two
+        // reads of one list would take that answer from each other, and
+        // `ck upgrade` asks only once after a restart.
         let mut image_readings = BTreeMap::new();
         for module in &supervised {
             image_readings.insert(
@@ -1406,9 +1414,9 @@ impl ControlHandler {
         )?])
     }
 
-    /// `supervisor.stop_for_update`: the stop `supervisor.set_enabled` with
-    /// `enabled: false` performs, plus an update window during which route.open
-    /// refusals report the module as coming back.
+    /// `supervisor.stop_for_update`: the first half of a restart, after which
+    /// the module stays down until it is started, plus an update window during
+    /// which route.open refusals report the module as coming back.
     pub(super) async fn handle_supervisor_stop_for_update(
         &self,
         frame: Frame,
@@ -1427,7 +1435,7 @@ impl ControlHandler {
                 ),
             )?]);
         }
-        let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
+        let operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
             Ok(guard) => guard,
             Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
         };
@@ -1440,10 +1448,18 @@ impl ControlHandler {
         };
 
         self.route_outages.mark_operator_action(&module_id);
-        let (applied, until_ms) = match module
-            .stop_for_update(Duration::from_millis(within_ms), Some(requester))
-            .await
-        {
+        let stop = module
+            .begin_stop_for_update(Duration::from_millis(within_ms), Some(requester))
+            .await;
+        // Running work can get ten minutes. Until then only the operations on
+        // this module wait, and not those on all others.
+        drop(operation_guard);
+        let stopped = stop.await.unwrap_or_else(|_| {
+            Err(crate::supervise::SuperviseError::CommandClosed {
+                module_id: module_id.clone(),
+            })
+        });
+        let (applied, until_ms) = match stopped {
             Ok(stopped) => stopped,
             Err(err) => {
                 self.route_outages

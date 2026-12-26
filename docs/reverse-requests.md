@@ -56,6 +56,14 @@ forwards these like any other frame. Tests:
 8. Body bytes are opaque to subc (thin-core). The elicitation JSON shape is a
    module↔consumer contract; for the MCP gateway it is the MCP
    `elicitation/create` / `sampling/createMessage` / `roots/list` passthrough.
+9. A module takes back a question with a `Cancel` that carries the question's
+   own corr. The consumer withdraws that question only and answers it with an
+   `Error`. By rule 2 the corr never names a request of the consumer, even if
+   one with the same number is running: a module ends a forward call with its
+   terminal frame, not with a `Cancel`. The TypeScript client's
+   `SubcProvider.request` sends it when its time is over. As consumers, the
+   TypeScript and Rust clients tell the handler with an `AbortSignal` or a
+   `CancellationToken` and send the `Error`; an answer that comes later is dropped.
 
 ## 2. What subc-core does NOT add
 
@@ -125,6 +133,11 @@ repeated call. The module sees no difference.
   action.
 - One question per call at a time; a second while the first is outstanding
   is answered with an Error frame.
+- A question that the module withdraws with a `Cancel` (section 1, rule 9)
+  makes room for its next one.
+  If the host has it already, it can't be taken back there; the host's answer
+  then goes nowhere. Each question of a call has its own key in
+  `inputRequests`, so a late answer is never taken for another question's.
 - A host that never comes back within the relay TTL
   (`SUBC_MCP_REVERSE_RELAY_TTL_MS`, 10 minutes by default) is treated as a
   decline: the module receives `{"action": "decline"}`.
@@ -142,7 +155,11 @@ An unanswered question is declined to the module after the relay TTL, and
 the task keeps running.
 
 Hosts that sent `initialize` (2025-11-25 and older) keep the server→client
-relay above; `in_reply_to` changes nothing for them.
+relay above. For them `in_reply_to` decides which questions go when a
+tools/call ends, whether it was answered or cancelled: the ones that name it.
+If the call it names has already ended, the module gets an Error frame. A
+question that names no call is withdrawn once no call is waiting on the route
+any more. If none was waiting when the module asked, it stays open.
 
 ### 5.2 Fail-closed relay boundary
 
@@ -163,7 +180,7 @@ Before the MCP host completes `initialize`, or when it has not declared the requ
   second host prompt, the original resolves normally.
 - shim death mid-ask: pending relay settles as Error; aft resolves; no leak.
 - Cancel of the enclosing forward call mid-ask: entry removed, host prompt
-  cancelled, module receives Error.
+  cancelled, module receives Error. Questions of other calls stay open.
 - bounded pending: the N+1th concurrent ask on one session answers Error.
 - TTL expiry: an unanswered entry past TTL is dropped + rmcp request
   cancelled, without disturbing other pending relays.

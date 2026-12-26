@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     journal::{self, durable, id, Action, Liveness, Owner, Record, Snapshot, State},
+    permissions,
     sweep::{closed_by_sweep, EXPIRED},
     update::{ChangeAction, ChangeState, UpdateMetadata},
     RevertResult, Windows,
@@ -21,9 +23,19 @@ use crate::{
     },
 };
 
+pub(super) mod kept;
+
 const PREFIX: &str = "upgrade-undo-";
 pub(super) const CHANGED: &str =
     "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";
+
+/// Pairings and permissions are in the databases too, so an older copy brings
+/// back what the person has taken away since. This one is for an undo of which
+/// nobody knows that permissions go back.
+const CHANGES_UNDONE: &str = "Changes you made since the update are undone, too. If you unpaired a device or took a permission away, do it again.";
+/// This one has a sentence of its own about permissions behind it.
+const CHANGES_UNDONE_BESIDE_PERMISSIONS: &str =
+    "Changes you made since the update are undone, too. If you unpaired a device, do it again.";
 
 /// What an undo came to, ready to print.
 #[derive(Debug, Deserialize, Serialize)]
@@ -169,6 +181,9 @@ struct Update {
     state: String,
     modules: Vec<String>,
     stores: Vec<SavedStore>,
+    /// What the person has to know about the data that goes back.
+    #[serde(skip)]
+    changes_undone: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -177,11 +192,28 @@ struct SavedStore {
     snapshot_time: u64,
     #[serde(skip)]
     module: Option<String>,
+    #[serde(skip)]
+    change: StoreChange,
+}
+
+enum StoreChange {
+    Restore,
+    /// There was no store at backup time, so undo moves the new one aside.
+    Remove,
+    Unchanged,
+}
+
+impl SavedStore {
+    fn goes_back(&self) -> bool {
+        !matches!(self.change, StoreChange::Unchanged)
+    }
 }
 
 pub(super) struct UndoCandidate {
     pub snapshot: Snapshot,
     pub metadata: Option<UpdateMetadata>,
+    /// The modules that keep permissions.
+    pub holders: BTreeSet<String>,
 }
 
 impl UndoCandidate {
@@ -259,8 +291,31 @@ impl UndoCandidate {
                 // the one in the older copy may no longer work.
                 text.push_str("\nSign-ins renewed since then may need to be done again.");
             }
+            if let Some(changes) = self.changes_undone(&stores) {
+                text.push('\n');
+                text.push_str(&changes);
+            }
+            if stores.iter().any(|store| {
+                store.module.as_deref() == Some("claustrum")
+                    && matches!(store.change, StoreChange::Restore)
+            }) {
+                text.push_str("\nIf you made a new recovery key since the update, the old one counts again. Make a new one afterwards.");
+            }
         }
         text
+    }
+
+    fn changes_undone(&self, stores: &[SavedStore]) -> Option<String> {
+        let back = || stores.iter().filter(|store| store.goes_back());
+        back().next()?;
+        let modules = back().filter_map(|store| store.module.as_deref());
+        let permissions = permissions::sentences(modules, &self.holders);
+        if permissions.is_empty() {
+            return Some(CHANGES_UNDONE.into());
+        }
+        let mut lines = vec![CHANGES_UNDONE_BESIDE_PERMISSIONS];
+        lines.extend(permissions);
+        Some(lines.join("\n"))
     }
 
     fn stores(&self) -> Vec<SavedStore> {
@@ -285,12 +340,14 @@ impl UndoCandidate {
                         path: entry.step.target.clone(),
                         snapshot_time,
                         module: entry.step.module.clone(),
+                        change: StoreChange::Restore,
                     }),
                     Some(_) => None,
                     None => Some(SavedStore {
                         path: entry.step.target.clone(),
                         snapshot_time: self.snapshot.began_ms,
                         module: entry.step.module.clone(),
+                        change: StoreChange::Restore,
                     }),
                 }
             })
@@ -306,6 +363,11 @@ impl UndoCandidate {
                             captured_ms,
                             ..
                         } if change.state == ChangeState::Done => Some(SavedStore {
+                            change: if data_folder.join(relative).exists() {
+                                StoreChange::Remove
+                            } else {
+                                StoreChange::Unchanged
+                            },
                             path: data_folder.join(relative),
                             snapshot_time: *captured_ms,
                             module: Some(module.clone()),
@@ -317,6 +379,7 @@ impl UndoCandidate {
     }
 
     fn summary(&self) -> Update {
+        let stores = self.stores();
         Update {
             id: self.snapshot.id.clone(),
             title: self.title(),
@@ -328,13 +391,14 @@ impl UndoCandidate {
                         .steps
                         .iter()
                         .filter_map(|entry| entry.step.module.clone())
-                        .collect::<std::collections::BTreeSet<_>>()
+                        .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect()
                 },
                 |item| item.modules.clone(),
             ),
-            stores: self.stores(),
+            changes_undone: self.changes_undone(&stores),
+            stores,
         }
     }
 
@@ -362,9 +426,14 @@ impl UndoCandidate {
 impl Windows {
     pub(super) fn undo_candidates(&self) -> Result<Vec<UndoCandidate>, String> {
         self.open_upgrade_updates().map(|items| {
+            let holders = permissions::holders(&self.root);
             items
                 .into_iter()
-                .map(|(snapshot, metadata)| UndoCandidate { snapshot, metadata })
+                .map(|(snapshot, metadata)| UndoCandidate {
+                    snapshot,
+                    metadata,
+                    holders: holders.clone(),
+                })
                 .collect()
         })
     }
@@ -765,6 +834,10 @@ impl UndoReport {
                     text.push_str("\nStores rolled back:");
                 }
                 append_stores(&mut text, &item.stores);
+                if let Some(changes) = &item.changes_undone {
+                    text.push('\n');
+                    text.push_str(changes);
+                }
                 if let Some(message) = &self.message {
                     text.push('\n');
                     text.push_str(message);

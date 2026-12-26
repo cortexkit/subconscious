@@ -47,16 +47,28 @@ fn default_engine() -> std::io::Result<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    subc_os::protect_current_thread().expect("protect main thread");
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
     // The engine inherits this, so its message store is private, too.
     subc_os::keep_new_files_private();
-    serve();
+    runtime(subc_os::protect_current_thread)
+        .expect("build the runtime")
+        .block_on(serve());
     ExitCode::SUCCESS
 }
 
-#[tokio::main]
+/// The async runtime, in which every thread runs `protect` before anything
+/// else. On Windows, another program of the same account could otherwise take
+/// over one of them.
+fn runtime(protect: fn() -> std::io::Result<()>) -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .on_thread_start(move || protect().expect("protect runtime thread"))
+        .enable_all()
+        .build()
+}
+
 async fn serve() {
     if std::env::args_os().any(|arg| arg == "--version") {
         println!("ck-nats-server {}", env!("CARGO_PKG_VERSION"));
@@ -76,5 +88,30 @@ async fn serve() {
     if let Err(error) = result {
         eprintln!("ck-nats-server: {error}\n{USAGE}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use std::cell::Cell;
+
+    thread_local!(static PROTECTED: Cell<bool> = const { Cell::new(false) });
+
+    #[test]
+    fn every_thread_of_the_runtime_is_protected_before_it_works() {
+        let runtime = super::runtime(|| {
+            PROTECTED.set(true);
+            Ok(())
+        })
+        .unwrap();
+        let (task, blocking) = runtime.block_on(async {
+            (
+                tokio::spawn(async { PROTECTED.get() }).await.unwrap(),
+                tokio::task::spawn_blocking(|| PROTECTED.get())
+                    .await
+                    .unwrap(),
+            )
+        });
+        assert!(task && blocking);
     }
 }

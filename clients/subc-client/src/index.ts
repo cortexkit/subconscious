@@ -32,6 +32,7 @@ export {
   type CatalogRichUiDescriptor,
   type CatalogEntry,
   type CatalogSnapshot,
+  type CapabilityProvider,
   type RequestOptions,
   type ManagedCallOptions,
   type ManagedToolCallOptions,
@@ -203,3 +204,4 @@ export type { ClaimPurpose, ClaimMintRequest, ClaimMintReply, ClaimPresentReques
 export type {
   OperatorReview, OperatorReviewSection, OperatorReviewEntry, OperatorReviewConfirmation, OperatorReviewReadyReply,
 } from "./operator-review.js";
+export type { ConfigEditNote } from "./edit-note.js";

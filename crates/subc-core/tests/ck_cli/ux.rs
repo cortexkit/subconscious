@@ -54,7 +54,10 @@ fn ck_ux_every_path_has_its_own_offline_help() {
                 spec.detail.is_empty() || help.contains(spec.detail.trim_end()),
                 "{args:?}: {help}"
             );
-            for option in spec.options {
+            for option in spec.options.iter().filter(|option| option.hidden) {
+                assert!(!help.contains(option.names), "{args:?}: {help}");
+            }
+            for option in spec.options.iter().filter(|option| !option.hidden) {
                 for alias in option.names.split('|') {
                     assert!(option.matches(alias));
                     assert!(
@@ -90,6 +93,19 @@ fn ck_ux_every_path_has_its_own_offline_help() {
             }
         }
     }
+}
+
+/// A key file is a key in plain text on the disk. It keeps working for those who have
+/// one, and nobody is led to make another.
+#[test]
+fn ck_ux_setup_takes_a_key_file_and_no_help_speaks_of_it() {
+    let run = |args: &[&str]| {
+        let output = ck_command().args(args).output().unwrap();
+        format!("{}{}", text(&output.stderr), text(&output.stdout))
+    };
+    assert!(!run(&["setup", "--help"]).contains("--key-path"));
+    let taken = run(&["setup", "--key-path"]);
+    assert!(taken.contains("--key-path requires a value"), "{taken}");
 }
 
 #[test]

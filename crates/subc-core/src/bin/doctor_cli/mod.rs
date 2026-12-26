@@ -763,6 +763,37 @@ mod tests {
         assert!(!out.contains("ck stack start"), "{out}");
     }
 
+    /// A count alone doesn't tell a team member why the project's setting does nothing.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_project_setting_that_is_left_out_is_named_without_verbose() {
+        use subc_core::doctor::{Finding, Layer, Severity};
+        let note = |id: &'static str, summary: &str| {
+            Finding::sample_observation(
+                id,
+                Layer::Module,
+                Severity::Info,
+                "aft",
+                summary,
+                serde_json::json!({}),
+            )
+        };
+        let left_out = "in the settings file of project pj-1, `/later`: This version doesn't know this setting.";
+        let more = "this computer doesn't use 3 more lines of projects' settings files.";
+        let mut report = diagnostic(0).document;
+        report.findings = vec![
+            note("module.project_setting_unused", left_out),
+            note("module.project_settings_unused_partial", more),
+            note("module.another_note", "only with --verbose"),
+        ];
+        let mut out = Vec::new();
+        plain::write_summary(&mut out, &report, plain::Options::default(), &"09:00").unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(left_out) && out.contains(more), "{out}");
+        assert!(!out.contains("only with --verbose"), "{out}");
+        assert!(!out.contains("needs attention"), "{out}");
+    }
+
     #[test]
     fn doctor_problem_report_outputs_omit_account_deletion_but_live_outputs_keep_it() {
         use subc_core::doctor::{Finding, Layer, Severity};
@@ -982,6 +1013,18 @@ mod tests {
         open.document.findings.remove(0);
         let text = shown(open, false, false);
         assert!(text.contains("5 things need attention"), "{text}");
+    }
+
+    #[test]
+    fn a_closed_vault_shows_its_summary_and_hides_what_waits_for_it() {
+        let mut run = locked_vault_run();
+        run.document.findings[0].summary = "The vault's key is missing.".into();
+        run.document.findings[0].evidence = serde_json::json!({"locked": "key_missing"});
+        let text = shown(run, false, false);
+        assert!(text.contains("3 things need attention"), "{text}");
+        assert!(text.contains("The vault's key is missing."), "{text}");
+        assert!(!text.contains("ck auth unlock"), "{text}");
+        assert!(!text.contains("Model Runner"), "{text}");
     }
 
     #[tokio::test]

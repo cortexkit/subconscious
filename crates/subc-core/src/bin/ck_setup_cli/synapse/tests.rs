@@ -121,6 +121,71 @@ fn model_catalog_counts_only_missing_downloads_and_skips_a_complete_offer() {
 }
 
 #[test]
+fn model_catalog_only_offers_the_missing_role_and_status_names_it() {
+    let mut catalog = catalog("not_installed", true, true);
+    catalog["models"][2]["install_state"] = json!("installed");
+    let options = models::offers(&catalog, false).unwrap();
+    assert_eq!(
+        missing_model(&options).unwrap().problem(),
+        "Search finds by meaning, but doesn't sort its results by a second model yet."
+    );
+    let offers = available(&catalog, false);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(pair(&offers[0]), (GTE_EMBEDDING, Some(QWEN_RERANKER)));
+    assert_eq!(
+        offers[0]
+            .downloads()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        [QWEN_RERANKER]
+    );
+    let question = download_question(&offers);
+    assert!(question
+        .body
+        .iter()
+        .any(|line| line.contains("Qwen3 Reranker")));
+    assert!(!question
+        .body
+        .iter()
+        .any(|line| line.contains("GTE ModernBERT")));
+    assert_eq!(question.choices.last().unwrap(), "Not now");
+
+    // On Linux the recommended reranker isn't installed, but another one is.
+    catalog["models"][2]["install_state"] = json!("not_installed");
+    catalog["models"][3]["install_state"] = json!("installed");
+    let options = models::offers(&catalog, false).unwrap();
+    assert_eq!(missing_model(&options), Some(LeftOver::SearchModels));
+    let offers = available(&catalog, false);
+    assert!(offers
+        .iter()
+        .all(|offer| offer.reranker.as_ref().unwrap().id == GTE_RERANKER));
+    assert_eq!(
+        offers
+            .iter()
+            .flat_map(Offer::downloads)
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        [QWEN_EMBEDDING, GTE_EMBEDDING]
+    );
+    assert!(!download_question(&offers)
+        .body
+        .iter()
+        .any(|line| line.contains("GTE Reranker")));
+
+    catalog["models"][2]["install_state"] = json!("installed");
+    assert!(matches!(
+        models::offers(&catalog, false).unwrap(),
+        ModelOptions::Installed
+    ));
+    catalog["models"][1]["backends"][0]["runnable"] = json!(false);
+    catalog["models"][3]["backends"][0]["runnable"] = json!(false);
+    assert!(matches!(
+        models::offers(&catalog, false).unwrap(),
+        ModelOptions::Installed
+    ));
+}
+
+#[test]
 fn deferred_model_download_shows_one_plain_command_per_missing_model() {
     let offers = available(&catalog("not_installed", true, true), false);
     let (terminal, app): (Vec<_>, Vec<_>) = deferred_download_lines(&offers[0]).unzip();
@@ -198,6 +263,83 @@ impl ModelCalls for FakeSynapse {
         assert_eq!(params, expected_params);
         wire::operation_result(json!({"result": body}))
     }
+}
+
+struct StartingCatalog {
+    refusals: usize,
+    reason: &'static str,
+    calls: usize,
+}
+
+impl ModelCalls for StartingCatalog {
+    async fn model_call(&mut self, method: &str, params: Value) -> Result<Value, CkError> {
+        assert_eq!(method, "models.catalog");
+        assert_eq!(params, json!({"runnable_here": true}));
+        self.calls += 1;
+        if self.calls <= self.refusals {
+            return Err(CkError::Rejected {
+                code: Some(self.reason.into()),
+                message: self.reason.into(),
+            });
+        }
+        Ok(catalog("not_installed", true, true))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_catalog_retries_a_warming_route_but_not_other_refusals() {
+    let mut client = StartingCatalog {
+        refusals: 2,
+        reason: "module_warming",
+        calls: 0,
+    };
+    let offers = catalog_check(
+        catalog_while_warming(&mut client, false),
+        std::future::pending(),
+    )
+    .await;
+    assert!(matches!(offers.unwrap(), ModelOptions::Available(_)));
+    assert_eq!(client.calls, 3);
+
+    client.calls = 0;
+    client.reason = "owner_required";
+    let error = catalog_while_warming(&mut client, false).await.unwrap_err();
+    assert!(
+        matches!(error, CkError::Rejected { code: Some(code), .. } if code == "owner_required")
+    );
+    assert_eq!(client.calls, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_catalog_stops_on_interrupt_or_after_thirty_seconds() {
+    let mut client = StartingCatalog {
+        refusals: usize::MAX,
+        reason: "module_warming",
+        calls: 0,
+    };
+    let start = time::Instant::now();
+    let interrupted = catalog_check(
+        catalog_while_warming(&mut client, false),
+        time::sleep(Duration::from_millis(1500)),
+    )
+    .await;
+    assert!(matches!(
+        interrupted,
+        Err(CkError::RenderedExit { exit_code: 130 })
+    ));
+    assert_eq!(client.calls, 2);
+    assert_eq!(start.elapsed(), Duration::from_millis(1500));
+
+    let start = time::Instant::now();
+    let timeout = catalog_check(
+        catalog_while_warming(&mut client, false),
+        std::future::pending(),
+    )
+    .await;
+    assert!(
+        matches!(timeout, Err(CkError::Message(message)) if message == "model catalog check timed out")
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
 }
 
 fn status(state: &str) -> Value {

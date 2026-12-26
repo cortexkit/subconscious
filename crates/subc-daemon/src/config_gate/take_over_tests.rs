@@ -306,7 +306,10 @@ impl Service {
     async fn approve(&self, kind: PlanKind, before: impl FnOnce()) -> (bool, u64) {
         let prepared = self.owner.prepare_capture(kind).await.unwrap();
         let prepared = if kind == PlanKind::Stamp {
-            self.owner.judge_installation(prepared).await.unwrap()
+            self.owner
+                .judge_installation(prepared, self.registry.ready_connections().unwrap())
+                .await
+                .unwrap()
         } else {
             prepared
         };
@@ -326,7 +329,10 @@ impl Service {
         };
         let challenge = begin(&self.owner, &view, &facts).unwrap();
         let attempt = challenge.attempt();
-        self.owner.recheck_standard(attempt).await.unwrap();
+        self.owner
+            .recheck_standard(attempt, self.registry.ready_connections().unwrap())
+            .await
+            .unwrap();
         before();
         let reply = match challenge {
             ApplyChallenge::WithoutPresence { .. } => ApplyReply::WithoutPresence,
@@ -532,6 +538,35 @@ async fn a_standard_computer_keeps_its_processes_and_answers_open_requests() {
     let answered = next(&mut person, |frame| frame.header.channel == channel).await;
     assert_eq!(answered.body, b"answer");
     assert_eq!(answered.header.ty, FrameType::Response);
+    service.stop().await;
+}
+
+/// The registry and the health check together say that the chat works, and it
+/// never said which settings it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_a_running_module_without_settings_keeps_nothing_from_going_on() {
+    let service = service!(a_file_of_a_running_module_without_settings_keeps_nothing_from_going_on);
+    service
+        .computer
+        .write_settings(CHAT, r#"{"plugin": "its own"}"#);
+    let service = service.start_all().await;
+    let connection = service.running[CHAT].connection;
+    let spawn = service.handle.registration_spawn(connection).unwrap();
+    spawn.authority.note_ready();
+    let says_ready = |ready| {
+        let registration = service.registry.get_module(CHAT).unwrap().unwrap();
+        let provides = registration.manifest.provides;
+        service
+            .registry
+            .replace_catalog_for_connection(connection, provides, None, Some(ready))
+            .unwrap()
+            .unwrap();
+        service.registry.ready_connections().unwrap().get(CHAT) == Some(&connection)
+    };
+    assert!(!says_ready(false));
+    assert!(says_ready(true));
+    assert!(service.turn_on().await, "this is a standard installation");
+    service.assert_replaced(&[]);
     service.stop().await;
 }
 

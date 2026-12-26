@@ -53,7 +53,9 @@ CortexKit's parts, such as the one that talks to your AI provider, don't start f
 
 ### Save the proxy for CortexKit
 
-Set the variable and run `ck setup`. On macOS and Linux, type `export HTTPS_PROXY=http://proxy.example:8080` with your proxy's address. In PowerShell on Windows, type `$env:HTTPS_PROXY = "http://proxy.example:8080"`. Setup saves the proxy and says so. If CortexKit ran before, run `ck stack restart` afterwards, because each part uses the proxy from its next start.
+On macOS and Windows, `ck setup` saves a fixed proxy from the system's network settings by itself, with its exceptions. It has to be the one for encrypted websites (HTTPS) and an HTTP proxy.
+
+If the proxy isn't in those settings, set the variable and run `ck setup`. A variable of your terminal comes first. On macOS and Linux, type `export HTTPS_PROXY=http://proxy.example:8080` with your proxy's address. In PowerShell on Windows, type `$env:HTTPS_PROXY = "http://proxy.example:8080"`. Setup saves the proxy and says so. If CortexKit ran before, run `ck stack restart` afterwards, because each part uses the proxy from its next start.
 
 You can also set it yourself in Alfonso, in the settings of the CortexKit service, or in the file `daemon.jsonc` in CortexKit's settings folder:
 

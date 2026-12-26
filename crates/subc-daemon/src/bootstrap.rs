@@ -20,7 +20,7 @@ use subc_transport::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    task::{JoinError, JoinHandle},
+    task::JoinError,
     time::{sleep, timeout},
 };
 use tracing::{error, info, warn};
@@ -39,10 +39,12 @@ use std::sync::Arc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::control::upgrade_in_place::UpgradeStartup;
 
+mod abort_on_drop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod resume;
 #[cfg(windows)]
 mod windows_connection_copy;
+use abort_on_drop::AbortOnDrop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use resume::{ResumeBootstrap, HANDOVER_VERSIONS};
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2068,10 +2070,6 @@ async fn serve_bound_daemon(
         router,
         auth,
     )));
-    // On Unix the task is dropped below to stop accepting at shutdown. Windows
-    // leaves it to the process exit; naming it keeps the binding uniform.
-    #[cfg(windows)]
-    let _local_serve_task = local_serve_task;
     // The connection file promises clients can authenticate immediately, even
     // while individual modules are still preparing to resume.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2291,9 +2289,20 @@ async fn serve_bound_daemon(
     }
     #[cfg(not(unix))]
     {
-        let result = serve_task.join().await;
+        let served = tokio::select! {
+            served = serve_task.join() => Some(served),
+            () = supervisor_handle.end_requested() => None,
+        };
         if let Some(checks) = running_checks {
             checks.shutdown().await;
+        }
+        if served.is_none() {
+            let stop_accepting_connections = || {
+                drop((_watchdog_task, serve_task, local_serve_task));
+            };
+            supervisor
+                .finish_requested_end(stop_accepting_connections)
+                .await;
         }
         #[cfg(windows)]
         if let Some(manager) = &control.pending_app_launches {
@@ -2304,6 +2313,10 @@ async fn serve_bound_daemon(
         }
         supervisor.finish_catalog_probes().await;
         let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
+        let Some(result) = served else {
+            info!("daemon exiting: requested shutdown complete");
+            return Ok(());
+        };
         result
             .map_err(BootstrapError::ServeJoin)?
             .map_err(BootstrapError::Serve)
@@ -3085,28 +3098,6 @@ fn ipv6_loopback_unavailable(err: &io::Error) -> bool {
     ) || matches!(err.raw_os_error(), Some(47) | Some(49) | Some(97))
 }
 
-struct AbortOnDrop<T> {
-    handle: JoinHandle<T>,
-}
-
-impl<T> AbortOnDrop<T> {
-    fn new(handle: JoinHandle<T>) -> Self {
-        Self { handle }
-    }
-
-    async fn join(&mut self) -> Result<T, JoinError> {
-        (&mut self.handle).await
-    }
-}
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        if !self.handle.is_finished() {
-            self.handle.abort();
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct StartLock {
     // Service boots keep the file holding the startup lock open for handover.
@@ -3179,7 +3170,13 @@ pub(crate) async fn upgrade_runtime_for_test(
     )
     .await
     .with_fixture_probe(root.join("must-not-exec"));
-    boot.wait_for_digest().await.expect("fixture image hash");
+    // The service gives up after a moment, but a test program is large and the
+    // computer that tests it is busy.
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while boot.wait_for_digest().await.is_none() {}
+    })
+    .await
+    .expect("fixture image hash");
     let runtime = Arc::new(Runtime::for_settings_cutover_test(
         boot,
         crate::supervise::handover::required_lock_roles(&config),

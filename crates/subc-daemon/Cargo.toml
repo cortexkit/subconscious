@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.75.7"
+version = "0.76.0"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -9,7 +9,6 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 bench-harness = []
-loom = []
 key-list = ["subc-protocol/key-list"]
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-presence/test-support"]
 dev-desktop-approval = []
@@ -55,12 +54,13 @@ base64 = "0.22"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-project-identity = "0.1.7"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.3" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.4" }
 ed25519-dalek = "2"
 fs4 = "1"
 getrandom = "0.2"
 hmac = "0.12"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 memchr = "2"
 regex = "1"
 rlimit = "0.11"
@@ -72,11 +72,11 @@ semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.2.18" }
-subc-control = { path = "../subc-control", version = "0.52.25" }
-subc-jsonc = { path = "../subc-jsonc", version = "0.1.7" }
-subc-os = { path = "../subc-os", version = "0.1.93", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.15" }
-subc-transport = { path = "../subc-transport", version = "0.20.3" }
+subc-control = { path = "../subc-control", version = "0.52.26" }
+subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
+subc-os = { path = "../subc-os", version = "0.1.94", features = ["tokio"] }
+subc-protocol = { path = "../subc-protocol", version = "0.40.16" }
+subc-transport = { path = "../subc-transport", version = "0.20.4" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
 tracing = "0.1"
@@ -92,7 +92,7 @@ subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 # Platform bindings stay out of the module SDKs. The CLI shares the Linux
 # policy renderer, but authorization decisions belong only to the daemon.
-subc-presence = { path = "../subc-presence", version = "0.2.14" }
+subc-presence = { path = "../subc-presence", version = "0.2.15" }
 
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
 # The daemon reads whole programs to know what it starts, over two gigabytes at the start of a full installation. On Arm,
@@ -109,14 +109,12 @@ sha2 = { version = "0.10", features = ["asm"] }
 rustix = { version = "1", default-features = false, features = ["event", "process", "fs", "net", "system"] }
 
 [dev-dependencies]
-subc-os = { path = "../subc-os", version = "0.1.93", features = ["test-support"] }
+subc-os = { path = "../subc-os", version = "0.1.94", features = ["test-support"] }
 cortexkit-test-support = "0.1.3"
 # Signs fleet setting records in tests with a fixed P-256 device key.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-loom = "0.7"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }

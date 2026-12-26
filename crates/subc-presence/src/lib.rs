@@ -32,6 +32,11 @@ pub enum LocalAuthenticationFailure {
 /// has set a password.
 pub const ACCOUNT_WITHOUT_PASSWORD: &str = "account_without_password";
 
+/// `reason` of [`Outcome::ProviderErrorWithReason`]: the question was shown and
+/// ended without the right password, and without the system saying that the person
+/// closed it. That is no "no", so it must not count as one.
+pub const NOT_AUTHENTICATED: &str = "not_authenticated";
+
 /// Only an explicit OS authorization approves a request.
 /// Authorization without an interactive prompt is reported separately.
 /// Treat unknown outcomes as provider unavailability, never approval.

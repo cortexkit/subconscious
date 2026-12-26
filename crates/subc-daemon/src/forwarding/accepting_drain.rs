@@ -20,7 +20,6 @@ pub(crate) enum AcceptingDrainFinish {
     DaemonShutdown,
 }
 
-#[cfg(unix)]
 pub(super) fn wake_accepting_drains_for_shutdown_locked(inner: &ForwardingInner) {
     for drain in inner.accepting_drains.values() {
         drain.phase_ended.send_replace(true);
@@ -30,7 +29,6 @@ pub(super) fn wake_accepting_drains_for_shutdown_locked(inner: &ForwardingInner)
 impl ForwardingTable {
     /// Track readiness without closing route admission. A primary already in
     /// another drain owns that drain's `module.drain_ready` context.
-    #[cfg(unix)]
     pub(crate) fn begin_daemon_shutdown_wait(
         &self,
         endpoint: ModuleEndpointId,
@@ -49,7 +47,6 @@ impl ForwardingTable {
         Ok(Some(wait))
     }
 
-    #[cfg(unix)]
     pub(crate) fn end_daemon_shutdown_waits(&self) -> Result<(), ForwardingError> {
         self.write_inner()?.daemon_shutdown_waits.clear();
         Ok(())
@@ -74,7 +71,6 @@ impl ForwardingTable {
         {
             return Ok(None);
         }
-        #[cfg(unix)]
         if inner.daemon_shutdown_waits.contains_key(&endpoint) {
             return Ok(None);
         }
@@ -110,7 +106,6 @@ impl ForwardingTable {
         let Some(&endpoint) = inner.endpoint_by_connection.get(&connection_id) else {
             return Ok(false);
         };
-        #[cfg(unix)]
         if inner.daemon_shutdown_waits.contains_key(&endpoint) {
             let module = module_connection_for_endpoint_locked(&inner, endpoint)
                 .expect("a shutdown wait belongs to a registered endpoint");

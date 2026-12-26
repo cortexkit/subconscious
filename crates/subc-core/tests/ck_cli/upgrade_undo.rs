@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
-use subc_core::window::update::{ChangeAction, UpdateMetadata};
+use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 
 #[cfg(unix)]
 pub(super) const STORE_PROGRAM: &str = "ck-mc";
@@ -659,26 +659,47 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
     assert_eq!(directories.len(), 1);
     let directory = &directories[0];
     let metadata = UpdateMetadata::read(directory).unwrap().unwrap();
+    // The copy from before the update gave way to one made after the module had stopped.
     let index = metadata
         .changes
         .iter()
+        .filter(|change| change.state != ChangeState::Undone)
         .find_map(|change| match change.action {
             ChangeAction::Snapshot { index, .. } => Some(index),
             _ => None,
-        })
-        .expect("format change captured a store snapshot");
-    let saved = directory
-        .join("saved")
-        .join(index.to_string())
-        .join("snapshot");
-    let snapshot = Connection::open_with_flags(&saved, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        });
+    // On Windows, only a companion of the module changes, which opens no database.
+    // So the update keeps no copy, and undo leaves the database alone.
     assert_eq!(
-        contents(&snapshot),
-        expected,
-        "the snapshot includes the WAL transaction"
+        index.is_some(),
+        cfg!(unix),
+        "copy of the store: {:#?}\n{}\n{}",
+        metadata.changes,
+        text(&upgrade.stdout),
+        text(&upgrade.stderr)
     );
-    drop(snapshot);
+    let saved = index.map(|index| {
+        let saved = directory
+            .join("saved")
+            .join(index.to_string())
+            .join("snapshot");
+        let snapshot =
+            Connection::open_with_flags(&saved, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            contents(&snapshot),
+            expected,
+            "the snapshot includes the WAL transaction"
+        );
+        drop(snapshot);
+        let sha256 = sha256_hex(&fs::read(&saved).unwrap());
+        (saved, sha256)
+    });
     writer.execute_batch("ALTER TABLE notes ADD COLUMN upgraded INTEGER; INSERT INTO notes VALUES (3, 'lost on undo', 1);").unwrap();
+    let expected = if saved.is_some() {
+        expected
+    } else {
+        contents(&writer)
+    };
     drop(writer);
 
     keep();
@@ -686,10 +707,12 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .output()
         .unwrap();
     assert_exit(&list, 0);
-    assert_eq!(
-        report(&list, "list")["updates"][0]["stores"][0],
-        json!({"path":db.canonicalize().unwrap(), "snapshot_time":NOW})
-    );
+    let stores = if saved.is_some() {
+        json!([{"path":db.canonicalize().unwrap(), "snapshot_time":NOW}])
+    } else {
+        json!([])
+    };
+    assert_eq!(report(&list, "list")["updates"][0]["stores"], stores);
     assert!(kept.join("pair/app.zip").is_file());
     let forget = command(&fixture, &new, &["--json", "upgrade", "--undo", "--forget"])
         .stdin(std::process::Stdio::null())
@@ -721,6 +744,9 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             report(&list, "list")["updates"][0]["state"],
             "revert-interrupted"
         );
+        if let Some((saved, _)) = &saved {
+            assert!(saved.is_file(), "the next try needs it");
+        }
     }
 
     let undone = command(&fixture, &new, &["upgrade", "--undo"])
@@ -759,27 +785,27 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .with_timezone(&chrono::Local)
         .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string();
+    let path = db
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string()
+        .escape_debug()
+        .to_string();
     for output in [&undone.stderr, &undone.stdout] {
         let output = text(output);
-        assert!(
-            output.contains(
-                &db.canonicalize()
-                    .unwrap()
-                    .display()
-                    .to_string()
-                    .escape_debug()
-                    .to_string()
-            ),
-            "{output}"
-        );
-        assert!(output.contains(&timestamp), "{output}");
+        assert_eq!(output.contains(&path), saved.is_some(), "{output}");
+        assert!(saved.is_none() || output.contains(&timestamp), "{output}");
     }
     let after = installation(&fixture, &root, Some(&db));
     assert_same_install(&expected_after_undo, &after);
     assert!(!companion.exists());
-    assert_eq!(
-        sha256_hex(&fs::read(&db).unwrap()),
-        sha256_hex(&fs::read(saved).unwrap())
+    if let Some((_, sha256)) = &saved {
+        assert_eq!(&sha256_hex(&fs::read(&db).unwrap()), sha256);
+    }
+    assert!(
+        !directory.join("saved").exists(),
+        "nobody needs it any more"
     );
     for suffix in ["sqlite-wal", "sqlite-shm", "sqlite-journal"] {
         assert!(
@@ -1001,6 +1027,21 @@ fn assert_no_undo_launch(trace: &Path) {
     );
 }
 
+/// Without an answer from the service manager, nobody knows whether the service
+/// runs, also when a marker says that the person stopped it once.
+#[cfg(unix)]
+fn assert_not_asked(output: &std::process::Output) {
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(
+            "This computer didn't say whether CortexKit is running, so nothing was changed."
+        ) && said.contains("try again"),
+        "{said}"
+    );
+    assert!(!said.contains("Done."), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn protected_cli_upgrade_installs_with_unavailable_authorization_daemon() {
@@ -1040,9 +1081,16 @@ fn protected_cli_upgrade_installs_with_unavailable_authorization_daemon() {
                 .env_remove("CK_TEST_UPGRADE_INITIAL_RUNNING")
                 .output()
                 .unwrap();
-        assert_exit(&upgraded, 0);
-        assert!(text(&upgraded.stdout).contains("The new version runs at the next ck stack start."));
-        assert_ne!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        if manager == "failed" {
+            assert_not_asked(&upgraded);
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        } else {
+            assert_exit(&upgraded, 0);
+            assert!(
+                text(&upgraded.stdout).contains("The new version runs at the next ck stack start.")
+            );
+            assert_ne!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        }
         assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
         assert_no_undo_launch(&trace);
     }
@@ -1065,7 +1113,8 @@ fn protected_upgrade_undo_restores_files_without_waking_the_stack() {
             &upgrade_backup::run(&fixture, &index, &["--backup"], 2 << 30),
             0,
         );
-        assert_ne!(before, fs::read(root.join("bin/ck-auth")).unwrap());
+        let updated = fs::read(root.join("bin/ck-auth")).unwrap();
+        assert_ne!(before, updated);
         let marker = root.join("stack-stopped");
         fs::write(&marker, "person's marker").unwrap();
         fs::remove_file(&fixture.connection_file).unwrap();
@@ -1080,9 +1129,16 @@ fn protected_upgrade_undo_restores_files_without_waking_the_stack() {
                 .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK")
                 .output()
                 .unwrap();
-        assert_exit(&undone, 0);
-        assert!(text(&undone.stdout).contains("The new version runs at the next ck stack start."));
-        assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        if manager == "failed" {
+            assert_not_asked(&undone);
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), updated);
+        } else {
+            assert_exit(&undone, 0);
+            assert!(
+                text(&undone.stdout).contains("The new version runs at the next ck stack start.")
+            );
+            assert_eq!(fs::read(root.join("bin/ck-auth")).unwrap(), before);
+        }
         assert_eq!(fs::read_to_string(marker).unwrap(), "person's marker");
         assert_no_undo_launch(&trace);
     }
@@ -1284,12 +1340,16 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
             let mut metadata = UpdateMetadata::new("Added a companion".into(), None);
             metadata.finished_ms = Some(NOW);
             metadata.modules.push("mc".into());
+            // It worked before, so an undo can help.
+            metadata.down_before = Some(Default::default());
             metadata.health.insert(
                 "mc".into(),
                 Observation {
                     status: Health::Unhealthy,
                     sampled_ms: NOW,
                     first_unhealthy_ms: Some(NOW),
+                    failing: true,
+                    data_changed: false,
                     healthy_ms: 0,
                 },
             );
@@ -1349,10 +1409,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     "CK_TEST_PROTECTED_LOGIN",
                     if native { "on" } else { "unknown" },
                 )
-                .env(
-                    "CK_TEST_PROTECTED_MANAGER",
-                    if native { "known" } else { "failed" },
-                )
+                .env("CK_TEST_PROTECTED_MANAGER", "known")
                 .env_remove("CK_TEST_UPGRADE_UNDO_STACK_OK");
             (marker, trace)
         });

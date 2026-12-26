@@ -98,13 +98,17 @@ async fn connection(
                 let capabilities = body["subc_capabilities"].as_array_mut().unwrap();
                 capabilities.push(json!("config.gate"));
                 send(&mut *writer, &frame, FrameType::HelloAck, body).await?;
-            } else if frame.header.channel == 0
-                && frame.header.ty == FrameType::Response
-                && projects
-            {
+            } else if frame.header.channel == 0 && frame.header.ty == FrameType::Response {
                 let body = serde_json::from_slice::<Value>(&frame.body);
                 if let Ok(mut body) = body {
-                    if body["op"] == "server.describe" {
+                    // This daemon starts its modules one by one and reads no
+                    // settings that name them, so it never calls its list complete.
+                    if body["op"] == "catalog.list" {
+                        body["catalog_complete"] = json!(true);
+                        send(&mut *writer, &frame, FrameType::Response, body).await?;
+                        continue;
+                    }
+                    if projects && body["op"] == "server.describe" {
                         body["capabilities"]
                             .as_array_mut()
                             .unwrap()

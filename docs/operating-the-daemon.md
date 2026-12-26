@@ -66,9 +66,10 @@ ck module stop aft --for-update --within 5m  # the same, telling callers to wait
 ck module start aft                    # enable and start in the running daemon only
 ```
 
-`--for-update` stops the module the same way, but while it is down callers that
-try to reach it are told it is coming back, so they wait instead of treating it
-as gone. The window is 10 minutes unless `--within` names another, and at most 30
+`--for-update` stops the module as a restart does, so it can finish long work
+first and open connections are told that it comes back. While it is down, callers
+that try to reach it are told the same, so they wait instead of treating it as
+gone. The window is 10 minutes unless `--within` names another, and at most 30
 minutes. `ck module start` ends it. If the module is not started in time it stays
 stopped, callers are told it is gone, and the daemon log has a warning naming it.
 The window does not survive a daemon restart. `ck module list` and `ck health`
@@ -269,7 +270,9 @@ their defaults match Balanced. No level touches `question_details` or `proxy`.
   `ck` reads the same file, also while the daemon doesn't run and before a waiting
   change is approved. For `ck`, a variable of its terminal comes first, then this
   setting, then the network settings of macOS or Windows. `ck setup` writes the
-  setting when its terminal has a proxy in a variable and the file names none.
+  setting when the file names none and its terminal has a proxy in a variable, or else
+  when the network settings of macOS or Windows have a fixed HTTP proxy for HTTPS. It
+  runs no script that chooses a proxy, and says so.
 
 Approving a project folder or installing from the catalog through `ck` still
 requires the computer's check at every level. So does `ck app trust`; device
@@ -304,7 +307,9 @@ the desktop app or have a trusted phone available when you apply from `ck`.
 If a touched file has unapproved edits, settle them before applying the level.
 A stamped apply commits one generation; unstamped plans apply one file at a
 time, so a later failure can leave earlier files changed. Run `ck safety` to
-see where you ended up. When an agent runs it while settings approval is on, the
+see where you ended up. A module whose settings file CortexKit doesn't accept is
+left out: the other modules get the level, and the command names the file and the
+setting and ends with exit code 0. When an agent runs it while settings approval is on, the
 level waits for your card and the command says so. `ck safety set` exits nonzero if declined, if approval
 is unavailable, or if it fails. Its JSON reports `safety_level` (or `null`),
 `safety_level_changed` (`null` if a write could not be confirmed), and a

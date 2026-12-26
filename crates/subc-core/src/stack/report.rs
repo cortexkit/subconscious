@@ -1,4 +1,5 @@
 use serde::Serialize;
+use subc_control::{SupervisorEntry, SupervisorHealthStatus};
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
 use crate::setup::left_over::{terminal_block, LeftOver};
@@ -120,6 +121,41 @@ pub struct ModuleStatus {
     pub detail: Option<String>,
 }
 
+/// What the CortexKit menu needs beyond the status itself, so that it doesn't
+/// have to start `ck module list` as well.
+#[derive(Debug, Serialize)]
+pub struct MenuView {
+    pub modules: Vec<MenuModule>,
+}
+
+/// A module as the service reports it, with the names and values that
+/// `ck module list --json` uses. [`ModuleStatus`] says less: it leaves out
+/// whether the module is switched on and that it is just starting or stopping.
+#[derive(Debug, Serialize)]
+pub struct MenuModule {
+    pub module_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<&'static str>,
+    pub state: String,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_enabled: Option<bool>,
+    pub health: SupervisorHealthStatus,
+}
+
+impl From<&SupervisorEntry> for MenuModule {
+    fn from(module: &SupervisorEntry) -> Self {
+        Self {
+            module_id: module.module_id.clone(),
+            display_name: subc_daemon::cortexkit_modules::display_name(&module.module_id),
+            state: module.state.clone(),
+            enabled: module.enabled,
+            configured_enabled: module.configured_enabled,
+            health: module.health,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct StackStatus {
     schema: &'static str,
@@ -137,6 +173,10 @@ pub struct StackStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_in_use: Option<String>,
     pub modules: Vec<ModuleStatus>,
+    /// Absent when the service didn't answer. `ck` shows it only with `--quick`,
+    /// which is what the menu asks with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu: Option<MenuView>,
     /// What a setup left undone, or `None` when nobody looked or nobody can say.
     /// `ck` fills it in, because it asks more than the service manager and the
     /// service.
@@ -163,6 +203,7 @@ impl StackStatus {
             manager_error: None,
             port_in_use: None,
             modules: Vec::new(),
+            menu: None,
             unfinished: None,
         }
     }
@@ -196,6 +237,8 @@ impl StackStatus {
         // Nobody stopped the service, so starting it again would only fail again.
         let summary = match &self.port_in_use {
             Some(reason) if self.stopped_by_person == Some(false) => reason,
+            // Asking again would only get the same answer.
+            _ if self.manager_error.is_some() => crate::setup::runtime::user_manager::help(),
             _ => self.summary(),
         };
         lines.push(summary.into());

@@ -11,8 +11,9 @@ use std::{
 use serde::Serialize;
 use serde_json::Value;
 use subc_control::{
-    ClientControlRequest as Request, SupervisorAuthorizeModuleControlReply,
-    SupervisorAuthorizeModuleControlRequest,
+    operator_prompt::NOT_AUTHENTICATED, ClientControlRequest as Request,
+    SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
+    SupervisorStopForUpdateRequest,
 };
 use subc_protocol::{error_codes, ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -22,6 +23,8 @@ use subc_transport::{
 use tokio::{io::AsyncBufReadExt, time};
 
 pub mod protection;
+
+use super::install_journal::activation::StopAnswer;
 
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -58,7 +61,7 @@ fn prompt_outcome(reply: &Result<Value, RpcError>) -> PromptEvent {
         .as_ref()
         .and_then(|detail| detail["reason"].as_str());
     match (error.code.as_str(), reason) {
-        (error_codes::OPERATOR_DECLINED, None | Some("person"))
+        (error_codes::OPERATOR_DECLINED, None | Some("person" | NOT_AUTHENTICATED))
         | (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some("timeout")) => PromptEvent::NotApproved,
         _ => PromptEvent::CouldNotAsk,
     }
@@ -335,6 +338,13 @@ impl ModuleControl {
             .clone()
     }
 
+    /// Whether the next step could ask the person, for example because their
+    /// approval has run out. `true` also when that isn't certain.
+    pub(super) fn next_step_may_ask(&self) -> bool {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.may_ask())
+    }
+
     pub(super) fn stopped(&self) -> bool {
         self.session
             .lock()
@@ -487,11 +497,30 @@ impl ModuleControl {
         .map(|_| ())
     }
 
+    /// Stop `module` because its program is about to be replaced. The service
+    /// answers when the module has ended, which can take longer than this waits,
+    /// so the caller has to look whether it runs. Only the answer says who has
+    /// stopped it: the person can have done it just before.
+    pub(super) fn stop_for_update(&self, module: &str) -> Result<StopAnswer, StepError> {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.stop_for_update(module, self.rerun))
+            .or_else(|error| {
+                if error.exit == TIMED_OUT {
+                    Ok(StopAnswer::Unknown)
+                } else {
+                    Err(error)
+                }
+            })
+    }
+
     fn step(&self, request: Request, verb: &str, module: Option<&str>) -> Result<Value, StepError> {
         let mut session = self.session.lock().expect("module control state");
         self.block(session.step(request, verb, module, self.rerun))
     }
 }
+
+/// The exit status of a step whose outcome is unknown.
+const TIMED_OUT: i32 = 4;
 
 pub(super) struct StepError {
     pub exit: i32,
@@ -679,6 +708,25 @@ impl Session {
         self.renew_if_expired(rerun).await
     }
 
+    async fn may_ask(&mut self) -> bool {
+        let (Some(client), Some(path)) = (&mut self.client, &self.path) else {
+            return true;
+        };
+        // Over a new connection the service would ask again.
+        if self.stopped.is_some() || !client.current(path).await {
+            return true;
+        }
+        match self.grant {
+            Grant::Unchecked => true,
+            Grant::NotRequired => false,
+            Grant::Approved { received, lifetime } => {
+                // A step reads the list of modules before it looks at the approval.
+                let step = 2 * CONTROL_RESPONSE_TIMEOUT;
+                (self.now)().saturating_duration_since(received) + step >= lifetime
+            }
+        }
+    }
+
     async fn renew_if_expired(&mut self, rerun: &str) -> Result<(), StepError> {
         if match self.grant {
             Grant::Unchecked => true,
@@ -734,6 +782,51 @@ impl Session {
             .map_err(RpcError::text)
     }
 
+    async fn stop_for_update(
+        &mut self,
+        module: &str,
+        rerun: &str,
+    ) -> Result<StopAnswer, StepError> {
+        let read = |answer: Value| match answer["applied"].as_bool() {
+            Some(true) => StopAnswer::Stopped,
+            Some(false) => StopAnswer::WasOff,
+            None => StopAnswer::Unknown,
+        };
+        self.ensure_current(rerun).await?;
+        let client = self.client.as_mut().expect("connected");
+        let service = client
+            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .await?;
+        let offered = service["subc_ops"].as_array().is_some_and(|ops| {
+            ops.iter()
+                .any(|op| op == SupervisorStopForUpdateRequest::OP)
+        });
+        if !offered {
+            let request = Request::SupervisorSetEnabled {
+                module_id: module.into(),
+                enabled: false,
+            };
+            return self
+                .step(request, "stop", Some(module), rerun)
+                .await
+                .map(read);
+        }
+        // The longest time that the service grants. Until then, whoever asks for
+        // the module hears that it comes back.
+        let within = Some(subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS);
+        let answer = client
+            .request(
+                SupervisorStopForUpdateRequest::new(module, within),
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await;
+        match answer {
+            Ok(answer) => Ok(read(answer)),
+            Err(RpcError::Timeout(_)) => Ok(StopAnswer::Unknown),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     async fn step(
         &mut self,
         request: Request,
@@ -772,7 +865,7 @@ impl Session {
             .map_err(|error| match error {
                 RpcError::Timeout(timeout) => {
                     let (operation, verify) = module.map_or_else(|| ("ck module rescan".into(), "ck module list".into()), |id| (format!("ck module {verb} {id}"), format!("ck module status {id}")));
-                    StepError { exit: 4, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify}"), code: None }
+                    StepError { exit: TIMED_OUT, text: format!("outcome unknown: `{operation}` timed out after {timeout:?} waiting for the service reply; it may have completed\nverify with: {verify}"), code: None }
                 }
                 other => other.into(),
             })?;
@@ -791,42 +884,7 @@ fn module_rows(list: &Value) -> &[Value] {
 }
 
 fn rejection(error: ErrorBody) -> String {
-    let detail = error.detail.as_ref();
-    let reason = detail.and_then(|detail| detail["reason"].as_str());
-    let message = match error.code.as_str() {
-        error_codes::OPERATOR_DECLINED | error_codes::OPERATOR_PRESENCE_UNAVAILABLE
-            if reason == Some("backoff") =>
-        {
-            let base = "refused without asking: too many recent declines";
-            detail
-                .and_then(|detail| detail["retry_after_ms"].as_u64())
-                .map_or_else(
-                    || base.to_owned(),
-                    |ms| format!("{base} · try again in {} s", ms.div_ceil(1000)),
-                )
-        }
-        error_codes::OPERATOR_DECLINED => match reason {
-            Some("person") => "declined at the Verify it's you prompt",
-            _ => "Nothing was done. Verifying it's you didn't complete.",
-        }
-        .into(),
-        error_codes::OPERATOR_PRESENCE_UNAVAILABLE => match reason {
-            Some("timeout") => "Nothing was done. Verifying it's you didn't complete in time.",
-            Some("queue_wait") => {
-                "refused without asking: waited too long behind other Verify it's you requests"
-            }
-            Some("queue_full") => {
-                "refused without asking: too many Verify it's you requests are waiting"
-            }
-            Some("module_limit") => "refused without asking: too many pending operator requests",
-            other => other
-                .and_then(subc_control::operator_prompt::refusal_sentence)
-                .unwrap_or(subc_control::operator_prompt::NO_PRESENCE_REFUSAL),
-        }
-        .into(),
-        _ => error.message,
-    };
-    format!("{} — {message}", error.code)
+    format!("{} — {}", error.code, crate::refusal_text(&error))
 }
 
 /// Both integrity modes store a plaintext body. These reads can only cause an

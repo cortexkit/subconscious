@@ -151,6 +151,9 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: nextest@0.9.152
 
       - name: Prove setup, runtime, MC detection, and upgrade contracts
         if: ${{ matrix.platform != 'windows' }}

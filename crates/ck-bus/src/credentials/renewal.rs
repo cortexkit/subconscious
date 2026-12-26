@@ -18,10 +18,7 @@ use serde_json::json;
 use subc_uptime::suspend_inclusive_now;
 use tokio::task::JoinHandle;
 
-use super::{
-    issue::{sign_user_jwt, UserJwtRequest},
-    Credentials,
-};
+use super::{issue::UserJwtRequest, Credentials};
 use crate::grants::Grant;
 
 pub(crate) const WALL_CLOCK_RECHECK: Duration = Duration::from_secs(30);
@@ -86,10 +83,8 @@ async fn run(credentials: Arc<Credentials>, renewal: OwnRenewal, mut issued_at: 
         wait_for_renewal(issued_at, delay, SystemTime::now, suspend_inclusive_now).await;
         loop {
             let now = unix_now();
-            let signed = sign_user_jwt(
-                credentials.vault.as_ref(),
-                &credentials.key_ids,
-                &UserJwtRequest {
+            let signed = credentials
+                .sign_user(&UserJwtRequest {
                     root_credential_id: &renewal.root_credential_id,
                     user_public: &renewal.user_public,
                     issuer_account: Some(&renewal.issuer_account),
@@ -97,9 +92,8 @@ async fn run(credentials: Arc<Credentials>, renewal: OwnRenewal, mut issued_at: 
                     issued_at: now,
                     expires_at: lifetime.expires_at(now),
                     grant: &renewal.grant,
-                },
-            )
-            .await;
+                })
+                .await;
             match signed {
                 Ok(signed) => {
                     credentials.own_jwts.set(&renewal.user_public, &signed.jwt);
@@ -162,7 +156,7 @@ fn unix_now() -> i64 {
         .unwrap_or_default()
 }
 
-fn log_event(event: &str, fields: serde_json::Value) {
+pub(super) fn log_event(event: &str, fields: serde_json::Value) {
     let at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)

@@ -74,7 +74,6 @@ impl DaemonRestartIntent {
     }
 
     /// The daemon shuts down: use up the announcement.
-    #[cfg(unix)]
     pub(super) fn take(&mut self, now: Duration) -> bool {
         let active = self.active(now);
         self.expires = None;

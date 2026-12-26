@@ -91,7 +91,6 @@ pub(crate) fn declares_accepting_drain(registration: &crate::registry::ModuleReg
 
 // Long enough for running tool calls to finish or be handed back, without
 // letting a stuck call hold daemon shutdown indefinitely.
-#[cfg(unix)]
 const DAEMON_SHUTDOWN_TOOL_CALL_BUDGET: Duration = Duration::from_secs(20);
 
 /// How long a graceful stop can take before signalling children that remain.
@@ -100,17 +99,22 @@ const DAEMON_SHUTDOWN_TOOL_CALL_BUDGET: Duration = Duration::from_secs(20);
 /// write of the live-children record shares those 2 s with the journal. At most
 /// 29 + 4.75 = 33.75 s leaves 1.25 s under `DAEMON_STOP_TIMEOUT_SECS` (35 s),
 /// the launchd and systemd stop timeout set in `crates/subc-core/src/setup/runtime.rs`.
-#[cfg(unix)]
+/// On Windows, `ck` waits a little longer than that before it ends the process.
 const DAEMON_SHUTDOWN_SIGNAL_BUDGET: Duration = Duration::from_secs(29);
 
-#[cfg(unix)]
+/// When a service that is asked to end now is gone at the latest: the signal
+/// budget and its tail, as above.
+#[cfg(windows)]
+pub(crate) fn requested_end_deadline_ms() -> u64 {
+    unix_ms_now().saturating_add(35_000)
+}
+
 struct ShutdownReadiness<'a> {
     forwarding: &'a ForwardingTable,
     started: Instant,
     outcome: &'static str,
 }
 
-#[cfg(unix)]
 impl Drop for ShutdownReadiness<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.forwarding.end_daemon_shutdown_waits() {
@@ -176,7 +180,6 @@ impl Supervisor {
     /// the module exits on the EOF this shutdown gives it or is signalled by a
     /// service manager that kills the whole cgroup. Queues the journal marker
     /// without waiting for disk I/O.
-    #[cfg(unix)]
     pub(crate) fn begin_daemon_shutdown(&self) {
         self.child_roster.close();
         if let Some(journal) = &self.terminal_journal {
@@ -186,7 +189,6 @@ impl Supervisor {
 
     /// Let opted-in modules finish running tool calls while others still serve,
     /// then stop accepting connections and perform the ordinary forwarding drain.
-    #[cfg(unix)]
     pub(crate) async fn drain_for_daemon_shutdown(
         &self,
         stop_accepting_connections: impl FnOnce(),
@@ -203,11 +205,7 @@ impl Supervisor {
         // looks at the journal on the notice already finds it. A stalled
         // writer costs at most MARKER_BUDGET; the notice goes out regardless.
         if let Some(journal) = &self.terminal_journal {
-            if !journal.flush_within(MARKER_BUDGET).await {
-                warn!(
-                    "shutdown marker not written within its budget; announcing the shutdown anyway"
-                );
-            }
+            journal.flush_within(MARKER_BUDGET).await;
         }
         let shutdown_reason = self
             .supervisor_handle
@@ -380,7 +378,6 @@ impl Supervisor {
         Ok(())
     }
 
-    #[cfg(unix)]
     async fn wait_for_daemon_shutdown_readiness(
         &self,
         forwarding: &ForwardingTable,
@@ -466,6 +463,24 @@ impl Supervisor {
         Ok(announced)
     }
 
+    /// Finish running work and end the modules after `ck` asked the service to
+    /// end itself: the steps of a SIGTERM on Unix. Whoever asked ends the process
+    /// if it is still there after a limit of its own, so nothing cuts this short.
+    #[cfg(windows)]
+    pub(crate) async fn finish_requested_end(&self, stop_accepting_connections: impl FnOnce()) {
+        info!("asked to end: letting running work finish first");
+        self.begin_daemon_shutdown();
+        let started = Instant::now();
+        if let Err(error) = self
+            .drain_for_daemon_shutdown(stop_accepting_connections)
+            .await
+        {
+            warn!(%error, "daemon shutdown drain failed; exiting anyway");
+        }
+        self.end_children_for_daemon_shutdown(Some(started), false, std::future::pending())
+            .await;
+    }
+
     /// The last step of a graceful daemon shutdown, after the notice and the
     /// drain: send every registered module a module GOODBYE, the same planned
     /// stop signal `ck module stop` gives, then close every connection so each
@@ -477,7 +492,6 @@ impl Supervisor {
     /// child that does not stop on EOF (every `protocol: "none"` child, which
     /// has no connection) would outlive the daemon. Every wait is bounded (see
     /// `child_roster`), and `escalate` resolving (a second SIGTERM) cuts them.
-    #[cfg(unix)]
     pub(crate) async fn end_children_for_daemon_shutdown(
         &self,
         drain_started: Option<Instant>,
@@ -1107,7 +1121,7 @@ async fn send_module_draining(
     reason: RouteCloseReason,
     deadline_ms: u64,
     target: &ModuleDrainTarget,
-    _wait_for_flush: bool,
+    wait_for_flush: bool,
     accepting: bool,
 ) -> bool {
     let body = if accepting {
@@ -1152,8 +1166,7 @@ async fn send_module_draining(
             return false;
         }
     };
-    #[cfg(unix)]
-    if _wait_for_flush {
+    if wait_for_flush {
         return target.sink.send_flushed(frame).await.is_ok();
     }
     if let Err(err) = target.sink.try_send(frame) {
@@ -1204,7 +1217,6 @@ fn module_goodbye_frame(module_id: &str, negotiated_ver: u8) -> Option<Frame> {
 /// reading cannot hold up the others or the shutdown. Without it the GOODBYEs
 /// are only queued, for a shutdown the operator has told to stop waiting.
 /// A connection that is already gone is skipped.
-#[cfg(unix)]
 async fn send_module_goodbyes_for_daemon_shutdown(
     forwarding: &Arc<ForwardingTable>,
     reason: &CloseReason,

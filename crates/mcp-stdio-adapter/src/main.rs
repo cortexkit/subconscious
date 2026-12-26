@@ -22,9 +22,10 @@ static LOGGER_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-#[tokio::main]
-async fn main() {
-    let exit_code = match run().await {
+fn main() {
+    subc_os::protect_current_thread().expect("protect main thread");
+    let runtime = runtime(subc_os::protect_current_thread).expect("build the runtime");
+    let exit_code = match runtime.block_on(run()) {
         Ok(()) => 0,
         Err(error) => {
             if LOGGER_INSTALLED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -37,6 +38,16 @@ async fn main() {
         }
     };
     process::exit(exit_code);
+}
+
+/// The async runtime, in which every thread runs `protect` before anything
+/// else. On Windows, another program of the same account could otherwise take
+/// over one of them.
+fn runtime(protect: fn() -> std::io::Result<()>) -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .on_thread_start(move || protect().expect("protect runtime thread"))
+        .enable_all()
+        .build()
 }
 
 async fn run() -> Result<()> {
@@ -306,5 +317,30 @@ mod tests {
             "/tmp/subc.json"
         );
         assert!(StartupArgs::parse(["--config=/tmp/registry.jsonc".into()]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use std::cell::Cell;
+
+    thread_local!(static PROTECTED: Cell<bool> = const { Cell::new(false) });
+
+    #[test]
+    fn every_thread_of_the_runtime_is_protected_before_it_works() {
+        let runtime = super::runtime(|| {
+            PROTECTED.set(true);
+            Ok(())
+        })
+        .unwrap();
+        let (task, blocking) = runtime.block_on(async {
+            (
+                tokio::spawn(async { PROTECTED.get() }).await.unwrap(),
+                tokio::task::spawn_blocking(|| PROTECTED.get())
+                    .await
+                    .unwrap(),
+            )
+        });
+        assert!(task && blocking);
     }
 }

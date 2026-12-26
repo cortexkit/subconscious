@@ -25,6 +25,9 @@ const TRY_AGAIN: &str = "Wait a moment, then try again.";
 const UP_TO_DATE: &str =
     "Check that CortexKit is up to date on all your computers, then try again.";
 const REPORT_IT: &str = "Send a problem report, so that we can help.";
+/// What `ck hub status` and a join say after the name of a computer whose shared lists went
+/// apart from those of the others. No command or setting helps here, so it names none.
+pub(super) const PARTED: &str = "and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
 /// The join itself says where it stands, so a second start is always safe.
 const GOES_ON: &str = "Wait a moment, then try again. It goes on where it stopped.";
 
@@ -311,6 +314,19 @@ pub(super) fn report_timeout(name: &str) -> Refusal {
         "report_timeout",
         format!("This computer uses {name} as its main computer now, but none of your other computers has let it in yet."),
         format!("Check that {name} is awake and connected, then try again."),
+    )
+}
+
+/// This computer and the others have a list of shared changes with the same beginning, and
+/// both wrote to it while they were apart. A new start comes to the same end.
+pub(super) fn lists_parted() -> Stop {
+    refused(
+        message(format!("Not joined: this computer {PARTED}")),
+        never(
+            "lists_parted",
+            "This computer and your other computers changed their shared lists of Fonsos and projects separately.",
+            "Nothing is lost, but this version of CortexKit can't join them again.",
+        ),
     )
 }
 

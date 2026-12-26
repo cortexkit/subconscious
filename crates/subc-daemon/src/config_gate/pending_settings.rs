@@ -360,6 +360,7 @@ impl RuntimeOwner {
                 RestoreResults::failed_with_progress(paths(), &superseded, &restored, error)
             })?;
         let mut results = RestoreResults::default();
+        let put_back_before = restored.clone();
         for path in restored {
             results.record(&path, Ok(()));
         }
@@ -501,6 +502,12 @@ impl RuntimeOwner {
         }
         self.notify_delivery_changed();
         let completed = std::mem::take(&mut results.completed);
+        // These files are as approved again, and whoever changed them has nothing
+        // to do with their next change. A file that an earlier try put back can
+        // have been changed again since.
+        self.edit_notes().keep(|path| {
+            put_back_before.iter().any(|before| before == path) || !completed.contains(path)
+        });
         let failed = std::mem::take(&mut results.failed);
         let kept = self
             .on_blocking(move |owner| {
@@ -885,66 +892,227 @@ impl PreparedPlan {
     }
 }
 
+/// The settings files that are watched while approval is on, without those of
+/// workspaces, which only the project registry knows.
+struct WatchedFiles {
+    base: u64,
+    /// The modules' user files.
+    users: BTreeMap<PathBuf, String>,
+    modules: BTreeSet<String>,
+    declared: BTreeMap<String, Digest>,
+    registry_required: bool,
+    daemon_approved: bool,
+}
+
+/// What became of a note about who changed a settings file.
+pub(crate) enum EditNoteAnswer {
+    /// Whether it is kept. It isn't for a file that nobody watches, and when it
+    /// says that nothing changed.
+    Recorded(bool),
+    /// Only the list of workspaces tells whether the file is watched.
+    AsksForWorkspaces(WorkspaceEditNote),
+}
+
+pub(crate) struct WorkspaceEditNote {
+    note: subc_protocol::session::ConfigEditNote,
+    /// The modules whose files are watched.
+    modules: BTreeSet<String>,
+}
+
 impl RuntimeOwner {
+    fn watched_files(&self, state: &OwnerState) -> Result<Option<WatchedFiles>> {
+        let (store_state, body) = state.store.loaded_admission_state();
+        if state.recovery_exit_hold || store_state != StoreState::Stamped {
+            return Ok(None);
+        }
+        let keys = body
+            .approved
+            .keys()
+            .map(|key| serde_json::from_str::<InputKey>(key).map_err(GateError::invalid))
+            .collect::<Result<Vec<_>>>()?;
+        let modules: BTreeSet<_> = keys
+            .iter()
+            .filter_map(|key| match key {
+                InputKey::Declaration(module)
+                    if module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE =>
+                {
+                    Some(module.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let users = keys
+            .iter()
+            .filter_map(|key| match key {
+                InputKey::Layer { module, path } if modules.contains(module) => {
+                    Some((PathBuf::from(path), module.clone()))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let declared = self.running_declarations(state, &modules);
+        let daemon_approved =
+            keys.contains(&super::super::daemon_settings::user_key(&self.capturer));
+        Ok(Some(WatchedFiles {
+            base: body.base_revision,
+            users,
+            modules,
+            declared,
+            registry_required: capture_plan::known_projects(body),
+            daemon_approved,
+        }))
+    }
+
+    /// The watched files in each workspace, by its folder, with the module of
+    /// each file.
+    async fn watched_workspace_files(
+        &self,
+        modules: &BTreeSet<String>,
+    ) -> Result<BTreeMap<PathBuf, BTreeMap<PathBuf, String>>> {
+        if !self.project_capture_enabled || modules.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let reply = self.capturer.projects.enumerate_for_poll().await?;
+        let roots = reply
+            .projects
+            .iter()
+            .flat_map(|project| project.roots.iter().map(String::as_str))
+            .collect::<BTreeSet<_>>();
+        Ok(reply
+            .workspaces
+            .iter()
+            .filter_map(approved_workspace_root)
+            // When a root serves both layers, report unapplied edits in settings
+            // status without opening a review card.
+            .filter(|root| !roots.contains(root))
+            .map(|root| {
+                let files = modules
+                    .iter()
+                    .map(|module| (layer_path(Path::new(root), module), module.clone()))
+                    .collect();
+                (PathBuf::from(root), files)
+            })
+            .collect())
+    }
+
+    /// Keep a note about who changed a settings file, if the service's own state
+    /// tells whether the file is watched. Nothing here waits for another module.
+    pub(crate) async fn record_edit_note(
+        self: &std::sync::Arc<Self>,
+        note: subc_protocol::session::ConfigEditNote,
+    ) -> Result<EditNoteAnswer> {
+        if note.before == note.after {
+            return Ok(EditNoteAnswer::Recorded(false));
+        }
+        let path = PathBuf::from(&note.path);
+        let watched = self
+            .on_blocking(|owner| {
+                let state = owner.lock()?;
+                owner.watched_files(&state)
+            })
+            .await?;
+        let Some(watched) = watched else {
+            return Ok(EditNoteAnswer::Recorded(false));
+        };
+        let known = watched.users.contains_key(&path)
+            || path == super::super::daemon_settings::path(&self.capturer)
+            // Its changes get no card, but a plan that somebody asks for has them.
+            || path == self.capturer.daemon_path;
+        if known {
+            self.edit_notes().record(note);
+            return Ok(EditNoteAnswer::Recorded(true));
+        }
+        // Asking for the project list can take a while, so only a path that can
+        // be a workspace's file is worth it.
+        let in_a_workspace = watched
+            .modules
+            .iter()
+            .any(|module| path.ends_with(layer_path(Path::new(""), module)));
+        Ok(if in_a_workspace {
+            EditNoteAnswer::AsksForWorkspaces(WorkspaceEditNote {
+                note,
+                modules: watched.modules,
+            })
+        } else {
+            EditNoteAnswer::Recorded(false)
+        })
+    }
+
+    /// Keep a note about a workspace's file. False if the file isn't watched.
+    /// This waits for the module that knows the workspaces.
+    pub(crate) async fn record_workspace_edit_note(&self, asked: WorkspaceEditNote) -> bool {
+        let WorkspaceEditNote { note, modules } = asked;
+        let watched = self
+            .watched_workspace_files(&modules)
+            .await
+            .is_ok_and(|files| {
+                files
+                    .values()
+                    .any(|files| files.contains_key(Path::new(&note.path)))
+            });
+        if watched {
+            self.edit_notes().record(note);
+        }
+        watched
+    }
+
+    /// Forget the notes about files that aren't watched any more, for example
+    /// because their workspace is gone. The arguments must name all that are.
+    fn forget_edit_notes_of_others(
+        &self,
+        users: &BTreeMap<PathBuf, String>,
+        workspaces: &BTreeMap<PathBuf, BTreeMap<PathBuf, String>>,
+    ) {
+        let mut notes = self.edit_notes();
+        if notes.is_empty() {
+            return;
+        }
+        let own = super::super::daemon_settings::path(&self.capturer);
+        notes.keep(|path| {
+            users.contains_key(path)
+                || path == own
+                || path == self.capturer.daemon_path
+                || workspaces.values().any(|files| files.contains_key(path))
+        });
+    }
+
+    pub(in crate::config_gate) fn edit_notes(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::config_gate::edit_notes::EditNotes> {
+        self.edit_notes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub(crate) async fn pending_settings_fingerprints(
         self: &std::sync::Arc<Self>,
     ) -> Result<Option<(u64, SettingsFiles)>> {
-        let Some((base, paths, modules, declared, registry_required, daemon_approved)) = self
+        let Some(WatchedFiles {
+            base,
+            users,
+            modules,
+            declared,
+            registry_required,
+            daemon_approved,
+        }) = self
             .on_blocking(|owner| {
-                owner.poll_daemon_settings()?;
-                let state = owner.lock()?;
-                let (store_state, body) = state.store.loaded_admission_state();
-                if state.recovery_exit_hold || store_state != StoreState::Stamped {
-                    return Ok(None);
-                }
-                let keys = body
-                    .approved
-                    .keys()
-                    .map(|key| serde_json::from_str::<InputKey>(key).map_err(GateError::invalid))
-                    .collect::<Result<Vec<_>>>()?;
-                let modules: BTreeSet<_> = keys
-                    .iter()
-                    .filter_map(|key| match key {
-                        InputKey::Declaration(module)
-                            if module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE =>
-                        {
-                            Some(module.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let paths = keys
-                    .iter()
-                    .filter_map(|key| match key {
-                        InputKey::Layer { module, path } if modules.contains(module) => {
-                            Some((PathBuf::from(path), module.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect::<BTreeMap<_, _>>();
-                let declared = owner.running_declarations(&state, &modules);
-                let daemon_approved =
-                    keys.contains(&super::super::daemon_settings::user_key(&owner.capturer));
-                Ok(Some((
-                    body.base_revision,
-                    paths,
-                    modules,
-                    declared,
-                    capture_plan::known_projects(body),
-                    daemon_approved,
-                )))
+                let state = owner.poll_daemon_settings()?;
+                owner.watched_files(&state)
             })
             .await?
         else {
+            // One can have arrived while protection went off.
+            self.edit_notes().clear();
             return Ok(None);
         };
-        let user_declared = declared.clone();
+        let users = std::sync::Arc::new(users);
+        let (user_files, user_declared) = (users.clone(), declared.clone());
         let mut files = self
             .on_blocking(move |owner| {
-                let mut files = fingerprint_paths(paths.keys().cloned());
-                for (path, module) in paths {
-                    if let Some(declared) = user_declared.get(&module) {
-                        files.declare(path, declared.clone());
+                let mut files = fingerprint_paths(user_files.keys().cloned());
+                for (path, module) in user_files.iter() {
+                    if let Some(declared) = user_declared.get(module) {
+                        files.declare(path.clone(), declared.clone());
                     }
                 }
                 let path = super::super::daemon_settings::path(&owner.capturer);
@@ -955,67 +1123,52 @@ impl RuntimeOwner {
                 Ok(files)
             })
             .await?;
-        if self.project_capture_enabled && !modules.is_empty() {
-            match self.capturer.projects.enumerate_for_poll().await {
-                Ok(reply) => {
-                    let roots = reply
-                        .projects
-                        .iter()
-                        .flat_map(|project| project.roots.iter().map(String::as_str))
-                        .collect::<BTreeSet<_>>();
-                    let mut work = BTreeMap::new();
-                    for root in reply.workspaces.iter().filter_map(approved_workspace_root) {
-                        // When a root serves both layers, report unapplied
-                        // edits in settings status without opening a review card.
-                        if roots.contains(root) {
-                            continue;
+        match self.watched_workspace_files(&modules).await {
+            Ok(workspaces) => {
+                self.forget_edit_notes_of_others(&users, &workspaces);
+                let mut work = BTreeMap::new();
+                for (root, paths) in workspaces {
+                    for (path, module) in &paths {
+                        if let Some(declared) = declared.get(module) {
+                            files.declare(path.clone(), declared.clone());
                         }
-                        let paths = modules
-                            .iter()
-                            .map(|module| layer_path(Path::new(root), module))
-                            .collect::<Vec<_>>();
-                        for (module, path) in modules.iter().zip(&paths) {
-                            if let Some(declared) = declared.get(module) {
-                                files.declare(path.clone(), declared.clone());
-                            }
-                        }
-                        work.insert(PathBuf::from(root), paths);
                     }
-                    if let Some(pool) = self.capturer.projects.root_io() {
-                        let mut work = work.into_iter();
-                        loop {
-                            let batch: Vec<_> = work
-                                .by_ref()
-                                .take(pool.batch_slots())
-                                .map(|(root, paths)| {
-                                    pool.submit(root, move || fingerprint_paths(paths))
-                                })
-                                .collect();
-                            if batch.is_empty() {
-                                break;
-                            }
-                            for job in batch {
-                                match job {
-                                    Ok(job) => match job.wait().await {
-                                        Ok(current) => files.merge(current),
-                                        Err(_) => files.mark_incomplete(),
-                                    },
-                                    Err(_) => files.mark_incomplete(),
-                                }
-                            }
-                        }
-                    } else {
-                        files.merge(
-                            self.on_blocking(move |_| {
-                                Ok(fingerprint_paths(work.into_values().flatten()))
-                            })
-                            .await?,
-                        );
-                    }
+                    work.insert(root, paths.into_keys().collect::<Vec<_>>());
                 }
-                Err(_) if registry_required => files.mark_incomplete(),
-                Err(_) => {}
+                if let Some(pool) = self.capturer.projects.root_io() {
+                    let mut work = work.into_iter();
+                    loop {
+                        let batch: Vec<_> = work
+                            .by_ref()
+                            .take(pool.batch_slots())
+                            .map(|(root, paths)| {
+                                pool.submit(root, move || fingerprint_paths(paths))
+                            })
+                            .collect();
+                        if batch.is_empty() {
+                            break;
+                        }
+                        for job in batch {
+                            match job {
+                                Ok(job) => match job.wait().await {
+                                    Ok(current) => files.merge(current),
+                                    Err(_) => files.mark_incomplete(),
+                                },
+                                Err(_) => files.mark_incomplete(),
+                            }
+                        }
+                    }
+                } else {
+                    files.merge(
+                        self.on_blocking(move |_| {
+                            Ok(fingerprint_paths(work.into_values().flatten()))
+                        })
+                        .await?,
+                    );
+                }
             }
+            Err(_) if registry_required => files.mark_incomplete(),
+            Err(_) => {}
         }
         Ok(Some((base, files)))
     }
@@ -1050,7 +1203,7 @@ impl RuntimeOwner {
                 .delivery
                 .program_of(*connection)
                 .map(super::admission::AdmittedProgram::base);
-            if let Ok(bytes) = serde_json::to_vec(&(declaration, program)) {
+            if let Ok(bytes) = serde_json::to_vec(&(&**declaration, program)) {
                 known.insert(
                     module.clone(),
                     (*connection, subc_config::raw_digest(&bytes)),

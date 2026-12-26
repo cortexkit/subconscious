@@ -13,9 +13,9 @@ const LOG_POLL_INTERVAL: Duration = Duration::from_millis(250);
 // blocking pool. A scan that outlives cancellation still holds its permit.
 static LOG_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn log_io<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, LogError> + Send + 'static,
-) -> Result<T, LogError> {
+async fn log_io<T: Send + 'static, E: From<LogError> + Send + 'static>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E> {
     let permit = LOG_IO
         .acquire()
         .await
@@ -41,13 +41,7 @@ impl ControlHandler {
         };
         let query = match logs::LogQuery::new(&module_id, options, before.as_deref()) {
             Ok(query) => query,
-            Err(message) => {
-                return Ok(vec![control_error_frame(
-                    &frame,
-                    "invalid_request",
-                    message,
-                )?])
-            }
+            Err(error) => return Ok(vec![log_page_error(&frame, &module_id, error)?]),
         };
         let id = module_id.clone();
         match log_io(move || logs::read(&id, module.log_dirs(), &query, false)).await {
@@ -56,7 +50,7 @@ impl ControlHandler {
                 &ClientControlResponse::SupervisorLogs { module_id, page },
                 "ClientControlResponse::SupervisorLogs",
             )?]),
-            Err(error) => Ok(vec![log_read_error(&frame, &module_id, &error)?]),
+            Err(error) => Ok(vec![log_page_error(&frame, &module_id, error)?]),
         }
     }
 
@@ -72,13 +66,7 @@ impl ControlHandler {
         };
         let query = match logs::LogQuery::new(&module_id, options, None) {
             Ok(query) => query,
-            Err(message) => {
-                return Ok(vec![control_error_frame(
-                    &frame,
-                    "invalid_request",
-                    message,
-                )?])
-            }
+            Err(error) => return Ok(vec![log_page_error(&frame, &module_id, error)?]),
         };
         let key = (ctx.connection_id, frame.header.corr);
         let mut streams = self.log_streams.lock().unwrap_or_else(|p| p.into_inner());
@@ -153,9 +141,23 @@ fn unknown_log_module(frame: &Frame, module_id: &str) -> Result<Frame, RouterErr
     )
 }
 
-fn log_read_error(frame: &Frame, module_id: &str, error: &LogError) -> Result<Frame, RouterError> {
-    warn!(module_id, %error, "failed to read module logs");
-    control_error_frame(frame, "log_read_failed", "failed to read module logs")
+fn log_page_error(
+    frame: &Frame,
+    module_id: &str,
+    error: logs::PageError,
+) -> Result<Frame, RouterError> {
+    match error {
+        logs::PageError::Invalid(message) => control_error_frame(frame, "invalid_request", message),
+        logs::PageError::StaleCursor => control_error_frame(
+            frame,
+            "log_cursor_stale",
+            "The log changed since the last page. Load it again from the newest lines.",
+        ),
+        logs::PageError::Failed(error) => {
+            warn!(module_id, %error, "failed to read module logs");
+            control_error_frame(frame, "log_read_failed", "failed to read module logs")
+        }
+    }
 }
 
 struct LogStream {
@@ -182,7 +184,7 @@ impl LogStream {
             } => control_error_frame(&self.frame, "module_removed", format!("module_id '{module_id}' was removed")),
             result = self.stream() => match result {
                 Ok(()) => return,
-                Err(error) => log_read_error(&self.frame, module_id, &error),
+                Err(error) => log_page_error(&self.frame, module_id, error),
             },
         };
         if let Ok(end) = result {
@@ -190,7 +192,7 @@ impl LogStream {
         }
     }
 
-    async fn stream(&self) -> Result<(), LogError> {
+    async fn stream(&self) -> Result<(), logs::PageError> {
         let module_id = self.module.module_id().to_owned();
         let module = self.module.clone();
         let query = self.query.clone();
@@ -208,7 +210,7 @@ impl LogStream {
             let query = self.query.clone();
             let (next_follower, lines) = log_io(move || {
                 let lines = logs::poll(&mut follower, &query)?;
-                Ok((follower, lines))
+                Ok::<_, LogError>((follower, lines))
             })
             .await?;
             follower = next_follower;

@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,6 +19,8 @@ use subc_control::{
     ACTIVITY_TOO_LARGE, ACTIVITY_UNAVAILABLE,
 };
 use tokio::sync::{mpsc, oneshot};
+
+use crate::line_file::LineFile;
 
 const QUEUE_CAPACITY: usize = 64;
 const RING_CAPACITY: usize = 1024;
@@ -236,14 +238,16 @@ impl ActivityLedger {
                             append.lifecycle.as_mut().unwrap().completed = true;
                             continue;
                         }
-                        Err(_) => continue,
+                        Err(_) => {
+                            append.lifecycle.as_mut().unwrap().reported = true;
+                            continue;
+                        }
                         Ok(true) => {}
                     }
-                    let result = writer.append(&append);
-                    if result.is_ok() {
-                        if let Some(pending) = &mut append.lifecycle {
-                            pending.completed = true;
-                        }
+                    let result = writer.append(&append, &writer_errors);
+                    if let Some(pending) = &mut append.lifecycle {
+                        pending.completed = result.is_ok();
+                        pending.reported = result.is_err();
                     }
                     if let Some(reply) = append.reply.take() {
                         let _ = reply.send(result);
@@ -272,8 +276,10 @@ impl ActivityLedger {
         let errors = self.read_errors.clone();
         tokio::task::spawn_blocking(move || {
             let pinned = {
-                let guard = shared.lock()?;
-                guard.as_ref().unwrap().capture_read()?
+                let mut guard = shared.lock()?;
+                let writer = guard.as_mut().unwrap();
+                writer.know_head(&errors)?;
+                writer.capture_read(&request)?
             };
             pinned.read(request, &errors)
         })
@@ -374,11 +380,14 @@ impl Bucket {
 }
 
 struct Writer {
-    sink: Option<cortexkit_log::LineSink>,
+    /// Open only while `numbered`.
+    file: LineFile,
     path: PathBuf,
     config: ActivityConfig,
     history: history::History,
     next_seq: u64,
+    /// The files were read, so `next_seq` is above every number in them.
+    numbered: bool,
     first_seq: u64,
     incarnation: String,
     ring: VecDeque<ActivityEntry>,
@@ -396,55 +405,109 @@ impl Writer {
         read_errors: &AtomicU64,
         config: ActivityConfig,
     ) -> Self {
-        let opened = (|| -> io::Result<_> {
-            #[cfg(test)]
-            if hooks.open_failure {
-                return Err(io::Error::other("injected open failure"));
-            }
-            let sink = open_sink(&path, config)?;
-            let mut history = history::History::default();
-            history.refresh(&path, config.retention().keep, read_errors)?;
-            let next_seq = history
-                .highest_seq()
-                .unwrap_or_default()
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("activity seq exhausted"))?;
-            Ok((sink, history, next_seq))
-        })();
-        let (sink, history, next_seq) = match opened {
-            Ok((sink, history, seq)) => (Some(sink), history, seq),
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "activity ledger unavailable");
-                (None, history::History::default(), 1)
-            }
-        };
-        Self {
-            sink,
+        let mut writer = Self {
+            file: LineFile::open("activity history", path.clone(), config.retention(), 0),
             path,
             config,
-            history,
-            next_seq,
-            first_seq: next_seq,
+            history: history::History::default(),
+            next_seq: 1,
+            numbered: false,
+            first_seq: 1,
             incarnation,
             ring: VecDeque::new(),
             subscribers: Vec::new(),
             buckets: HashMap::new(),
             started: Instant::now(),
             hooks,
+        };
+        #[cfg(test)]
+        if writer.hooks.open_failure {
+            writer.file.close();
         }
+        // Read also when it can't be written: queries need the entries and the head.
+        match writer.number(read_errors) {
+            Ok(()) if writer.history.in_order() => {}
+            Ok(()) => tracing::warn!(
+                path = %writer.path.display(),
+                "the numbers in the activity history don't rise throughout; \
+                 some may have been given out twice while an older version ran"
+            ),
+            Err(error) => {
+                tracing::warn!(path = %writer.path.display(), %error, "the activity history can't be read");
+                writer.file.close();
+            }
+        }
+        writer
     }
 
-    fn append(&mut self, append: &Append) -> Result<ActivityEntry, &'static str> {
+    /// Milliseconds since the start, on a clock that nobody can set.
+    fn now_ms(&self) -> u64 {
+        self.hooks.clock.as_ref().map_or_else(
+            || self.started.elapsed().as_millis() as u64,
+            |clock| clock(),
+        )
+    }
+
+    /// Reads what isn't known of the files and puts `next_seq` above every number in them.
+    /// It never goes back, even if the entry with the highest number isn't kept any more.
+    fn number(&mut self, read_errors: &AtomicU64) -> io::Result<()> {
+        self.history
+            .refresh(&self.path, self.config.retention().keep, read_errors)?;
+        let next = self
+            .history
+            .highest_seq()
+            .unwrap_or_default()
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("activity seq exhausted"))?;
+        self.next_seq = self.next_seq.max(next);
+        self.numbered = true;
+        if self.ring.is_empty() {
+            self.first_seq = self.next_seq;
+        }
+        Ok(())
+    }
+
+    /// Makes sure that the next entry can be written, as far as is known, and has a new
+    /// number. After a failure this opens the file again, at most every few seconds.
+    fn ready(&mut self, read_errors: &AtomicU64) -> io::Result<()> {
+        #[cfg(test)]
+        if self.hooks.open_failure {
+            return Err(io::Error::other("injected open failure"));
+        }
+        if self.file.ensure_open(self.now_ms())? {
+            if let Err(error) = self.number(read_errors) {
+                self.file.close();
+                return Err(error);
+            }
+        }
+        if self.next_seq == u64::MAX {
+            return Err(io::Error::other("activity seq exhausted"));
+        }
+        Ok(())
+    }
+
+    /// Queries name the highest number. It is unknown only if the files couldn't be read
+    /// when the service started.
+    fn know_head(&mut self, read_errors: &AtomicU64) -> Result<(), &'static str> {
+        if self.numbered {
+            return Ok(());
+        }
+        self.number(read_errors).map_err(|_| ACTIVITY_UNAVAILABLE)
+    }
+
+    fn append(
+        &mut self,
+        append: &Append,
+        read_errors: &AtomicU64,
+    ) -> Result<ActivityEntry, &'static str> {
         if append.lifecycle.is_none() {
             validate(&append.module, &append.request)?;
         }
-        if self.sink.is_none() || self.next_seq == u64::MAX {
+        if let Err(error) = self.ready(read_errors) {
+            self.file.lose(&append.request.kind, &error);
             return Err(ACTIVITY_UNAVAILABLE);
         }
-        let now = self.hooks.clock.as_ref().map_or_else(
-            || self.started.elapsed().as_millis() as u64,
-            |clock| clock(),
-        );
+        let now = self.now_ms();
         let bucket = self.buckets.entry(append.module.clone()).or_insert(Bucket {
             credit_ms: 6000,
             updated_ms: now,
@@ -470,19 +533,25 @@ impl Writer {
             }
             let mut line = serde_json::to_vec(&entry).map_err(io::Error::other)?;
             line.push(b'\n');
-            self.sink
-                .as_mut()
-                .ok_or_else(|| io::Error::other("activity sink unavailable"))?
-                .write_line(&line)?;
+            self.file.write(&line)?;
             Ok(line.len() as u64)
         })();
         match written {
             Ok(len) => self.history.appended(&self.path, &entry, len),
             Err(error) => {
-                // A partial write must not be followed by another append until reopen
-                // repairs its boundary. Failed attempts also leave rate credit intact.
-                self.sink = None;
-                tracing::warn!(kind = %entry.kind, %error, "activity append failed");
+                // Failed attempts leave rate credit intact.
+                self.file.close();
+                self.file.lose(&entry.kind, &error);
+                // The write may have moved some of the files before it failed, and a
+                // length alone doesn't tell them apart. Without this a query would
+                // look for its entries in the wrong ones. The entry that failed can be
+                // whole except for its line end; queries then show it, so its number
+                // counts.
+                self.history = history::History::default();
+                if self.number(read_errors).is_err() {
+                    // Queries then read every file.
+                    self.history = history::History::default();
+                }
                 return Err(ACTIVITY_UNAVAILABLE);
             }
         }
@@ -557,43 +626,52 @@ impl Writer {
         if config == self.config {
             return Ok(());
         }
-        let sink = open_sink(&self.path, config).map_err(|error| {
-            tracing::warn!(%error, "activity retention update failed");
-            ACTIVITY_UNAVAILABLE
-        })?;
-        if self.sink.is_none() {
-            // The write that failed may have moved only some of the files.
-            self.history = history::History::default();
-        }
-        self.sink = Some(sink);
+        let was_open = self.file.is_open();
+        self.file
+            .set_retention(config.retention())
+            .map_err(|error| {
+                tracing::warn!(%error, "activity retention update failed");
+                ACTIVITY_UNAVAILABLE
+            })?;
         self.config = config;
-        if let Err(error) =
+        let known = if was_open {
             self.history
                 .refresh(&self.path, self.config.retention().keep, read_errors)
-        {
+        } else {
+            self.number(read_errors)
+        };
+        if let Err(error) = known {
             // Queries then read every file, and the next start of a module
             // tries again.
             tracing::warn!(%error, "activity history could not be read again");
             self.history = history::History::default();
+            if !was_open {
+                self.file.close();
+            }
         }
         Ok(())
     }
 
-    fn capture_read(&self) -> Result<ActivityRead, &'static str> {
-        if self.sink.is_none() {
-            return Err(ACTIVITY_UNAVAILABLE);
+    /// Pin what the query has to read. The writer waits meanwhile, so files that
+    /// can't have a part in the reply are not opened. It doesn't matter whether new
+    /// entries can be written.
+    fn capture_read(&self, request: &ActivityQueryRequest) -> Result<ActivityRead, &'static str> {
+        let mut kept = Vec::new();
+        for generation in 0..=self.config.retention().keep {
+            match std::fs::metadata(generation_path(&self.path, generation)) {
+                Ok(metadata) => kept.push(history::KeptFile {
+                    generation,
+                    len: metadata.len(),
+                    sequence: self.history.sequence(generation, metadata.len()),
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(ACTIVITY_UNAVAILABLE),
+            }
         }
         let mut files = Vec::new();
-        for generation in 0..=self.config.retention().keep {
-            match File::open(generation_path(&self.path, generation)) {
-                Ok(file) => {
-                    let len = file.metadata().map_err(|_| ACTIVITY_UNAVAILABLE)?.len();
-                    files.push(history::PinnedFile {
-                        file,
-                        len,
-                        sequence: self.history.sequence(generation, len),
-                    });
-                }
+        for kept in history::needed(kept, request) {
+            match File::open(generation_path(&self.path, kept.generation)) {
+                Ok(file) => files.push(history::PinnedFile { file, kept }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Err(ACTIVITY_UNAVAILABLE),
             }
@@ -636,22 +714,6 @@ impl ActivityRead {
             entries,
         })
     }
-}
-
-fn open_sink(path: &Path, config: ActivityConfig) -> io::Result<cortexkit_log::LineSink> {
-    let mut sink = cortexkit_log::LineSink::open(path, config.retention())?;
-    // A killed append without a trailing newline must not join the next valid
-    // record into one unparseable line. Add the missing separator on reopen.
-    let mut file = File::open(path)?;
-    if file.metadata()?.len() > 0 {
-        file.seek(SeekFrom::End(-1))?;
-        let mut last = [0];
-        file.read_exact(&mut last)?;
-        if last[0] != b'\n' {
-            sink.write_line(b"")?;
-        }
-    }
-    Ok(sink)
 }
 
 fn generation_path(path: &Path, generation: u8) -> PathBuf {

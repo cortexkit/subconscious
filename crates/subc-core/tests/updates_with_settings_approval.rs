@@ -356,9 +356,11 @@ impl Rig {
         fs::write(
             &unit,
             format!(
-                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription=CortexKit subconscious daemon\n\n[Service]\nExecStart=\"{}\" --config-store-root \"{}\"\nEnvironment=\"XDG_DATA_HOME={}\"\nEnvironment=\"XDG_CONFIG_HOME={}\"\nRestart=on-failure\nDelegate=yes\nDelegateSubgroup=daemon\nKillMode=mixed\nTimeoutStopSec=35\n\n[Install]\nWantedBy=default.target\n",
                 self.bin("ck-subc").display(),
-                self.data().join("config-store").display()
+                self.data().join("config-store").display(),
+                self.root.join("data").display(),
+                self.root.join("config").display()
             ),
         )
         .unwrap();
@@ -663,9 +665,10 @@ impl Rig {
     /// answers a request.
     async fn facts(&self, module: &str) -> Value {
         let (_, _, binary) = MODULES.iter().find(|(id, ..)| *id == module).unwrap();
+        // The call waits for a module that is just starting, so the rest comes after it.
+        let answer = self.call(module, b"who").await;
         let row = self.row(module);
         let pid = self.pid(module);
-        let answer = self.call(module, b"who").await;
         #[cfg(target_os = "macos")]
         // macOS has no path to the image of a process whose file was replaced.
         // The module read its release when it started.
@@ -1521,18 +1524,8 @@ async fn a_module_update_that_rolls_back_when_it_fails() {
     rig.stamp().await;
     let running = rig.pid("aft");
     rig.publish(vec![unchecked("ck-aft", "1.1.0")]);
-    let output = rig
-        .command(&["upgrade"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
-        .output()
-        .unwrap();
-    println!(
-        "\n$ CK_UPGRADE_ROLLBACK=accept ck upgrade\n{}{}[{}]",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        output.status
-    );
-    assert!(output.status.success());
+    let (exit, text) = rig.ck(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
     assert_serves(&rig.facts("aft").await, "1.0.0");
     assert_eq!(rig.pid("aft"), running, "it never stopped");
     look(&rig);

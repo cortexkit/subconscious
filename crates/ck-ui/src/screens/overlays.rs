@@ -2,7 +2,7 @@
 //! and confirmations.
 
 use crate::draw::{pad_right, trunc, width, Canvas, Clip};
-use crate::model::{PaletteCommand, Serves, Tab, TabSet};
+use crate::model::{PaletteAction, PaletteCommand, Serves, Tab, TabSet};
 use crate::theme::{Bg, Fg, St};
 
 /// Whether every character of `query` (spaces ignored) appears in `text` in
@@ -48,18 +48,17 @@ pub fn match_rank(query: &str, text: &str) -> Option<u8> {
 }
 
 /// The commands matching `query`, best matches first: prefix matches, then
-/// word-start matches, then scattered letters. Within each, commands naming
+/// word-start matches, then scattered letters. Within each, commands for
 /// `preferred` (the selected module) come first, then the listed order.
 pub fn matches<'a>(
     commands: &'a [PaletteCommand],
     query: &str,
     preferred: Option<&str>,
 ) -> Vec<&'a PaletteCommand> {
-    let names =
-        |c: &PaletteCommand| preferred.is_some_and(|p| c.title.split_whitespace().any(|w| w == p));
+    let other = |c: &PaletteCommand| preferred.is_none() || c.action.module() != preferred;
     let mut ranked: Vec<(u8, bool, &PaletteCommand)> = commands
         .iter()
-        .filter_map(|c| match_rank(query, &c.title).map(|r| (r, !names(c), c)))
+        .filter_map(|c| match_rank(query, &c.title).map(|r| (r, other(c), c)))
         .collect();
     ranked.sort_by_key(|(rank, other, _)| (*rank, *other));
     ranked
@@ -69,13 +68,15 @@ pub fn matches<'a>(
         .collect()
 }
 
+/// Draws the palette and returns the action it highlights, `None` when no
+/// command matches.
 pub fn palette(
     c: &mut Canvas,
     commands: &[PaletteCommand],
     query: &str,
     sel: usize,
     preferred: Option<&str>,
-) {
+) -> Option<PaletteAction> {
     c.dim_all();
     let (wd, hd) = (70, 18);
     let x = ((c.w - wd) / 2).max(0);
@@ -105,6 +106,7 @@ pub fn palette(
         }
     }
     c.put(x + 2, y + hd - 2, "↑↓ choose · ⏎ run · esc close", St::F);
+    list.get(chosen).map(|cmd| cmd.action.clone())
 }
 
 /// The palette commands that apply to the tabs that show: a command that
@@ -115,7 +117,8 @@ pub fn shown_commands(commands: &[PaletteCommand], visible: TabSet) -> Vec<Palet
     let hidden = |name: &str| Tab::from_name(name).is_some_and(|t| !visible.contains(t));
     commands
         .iter()
-        .filter(|c| !hidden(&c.area) && !(c.area == "App" && hidden(&c.title)))
+        .filter(|c| !hidden(&c.area))
+        .filter(|c| !matches!(c.action, PaletteAction::Switch(tab) if !visible.contains(tab)))
         .cloned()
         .collect()
 }

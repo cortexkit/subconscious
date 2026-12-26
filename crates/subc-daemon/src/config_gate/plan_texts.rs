@@ -15,11 +15,11 @@ use crate::config_store::DeliverySnapshot;
 /// A reply of more than 4 MiB can't be delivered. The texts are an extra, so
 /// they must never be what makes a plan too large to read. The rest of the
 /// 4 MiB is for the frame and for other plans in the same reply.
-const REPLY_WITH_TEXTS_LIMIT: usize = 3 << 20;
+pub(super) const REPLY_WITH_TEXTS_LIMIT: usize = 3 << 20;
 
 /// The most that either list of display rows may add to a phone card. A
 /// connected device has small limits of its own for each part of a card.
-const CARD_ROWS_LIMIT: usize = 16 << 10;
+pub(super) const CARD_ROWS_LIMIT: usize = 16 << 10;
 
 impl PendingPlan {
     /// One row for each changed setting in the plan's order, or none at all.
@@ -112,10 +112,12 @@ impl<'a> Declared<'a> {
 pub(super) fn consent_request(view: &ConfigPlanView) -> Result<ConsentRequest, GateError> {
     let request = ConsentRequest::new(view.plan.clone()).map_err(GateError::invalid)?;
     let count = view.plan.changeset.fields.len();
+    let (authors, author_rows) = super::plan_authors::card_authors(view);
     let directions: Vec<_> = view.field_directions.iter().map(Into::into).collect();
     Ok(request
         .with_field_directions(card_rows("field_directions", &directions, count))
-        .with_field_texts(card_rows("field_texts", &view.field_texts, count)))
+        .with_field_texts(card_rows("field_texts", &view.field_texts, count))
+        .with_authors(authors, author_rows))
 }
 
 /// All rows or none: a reader matches them with the plan's changes by position,
@@ -131,7 +133,7 @@ fn card_rows<T: Serialize + Clone>(member: &str, rows: &[T], count: usize) -> Ve
     rows.to_vec()
 }
 
-fn encoded_len<T: Serialize + ?Sized>(value: &T) -> usize {
+pub(super) fn encoded_len<T: Serialize + ?Sized>(value: &T) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 

@@ -8,6 +8,7 @@ use serde_json::Value;
 use subc_config::{safety_line_forbidden, RecordedValue};
 use subc_control::config::ConfigSafetyLevelText;
 use subc_core::setup::Component;
+use subc_daemon::config_gate::settings_file_problem;
 
 use super::{CkError, ConfigPlanView, Levels, SafetyLevel};
 
@@ -19,6 +20,20 @@ pub(super) fn label(level: SafetyLevel) -> &'static str {
         SafetyLevel::Locked => "Locked",
         _ => level.as_str(),
     }
+}
+
+/// A sentence for a person: only what a terminal would interpret is escaped, so
+/// quotes, a Windows path and "…" stay as they are.
+pub(in super::super) fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control() || safety_line_forbidden(ch) {
+            escaped(&mut out, ch.encode_utf8(&mut [0; 4]));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// JSON escaping also needs to neutralize controls that a terminal would
@@ -192,6 +207,7 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
     } else {
         "Settings protection: off"
     });
+    let mut refused_files = BTreeSet::new();
     for entry in &status.entries {
         let name = inline(&entry.display_name);
         let path = inline(&entry.path);
@@ -209,15 +225,11 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
             }
         }
         if let Some(error) = &entry.file_error {
-            let where_ = error
-                .path
-                .as_ref()
-                .map_or_else(String::new, |path| format!(" in {}", inline(path)));
-            print(&format!(
-                "  {name} {path}: {}{where_}: {}",
-                inline(&error.code),
-                inline(&error.message)
-            ));
+            // Each setting of the module carries the error of its one file.
+            if refused_files.insert(&entry.module_id) {
+                let problem = settings_file_problem(&entry.module_id, error);
+                print(&format!("  {}", plain(&problem)));
+            }
         }
         if entry.delivery_pending {
             print(&format!(
@@ -243,18 +255,6 @@ pub(super) fn plans(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
                 recorded(&field.new)
             ));
         }
-    }
-}
-
-pub(super) fn refusals(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
-    for refusal in plans.iter().flat_map(|plan| &plan.refusals) {
-        print(&format!(
-            "  {} {}: {}: {}",
-            inline(&refusal.module_id),
-            inline(&refusal.path),
-            inline(&refusal.code),
-            inline(&refusal.message)
-        ));
     }
 }
 

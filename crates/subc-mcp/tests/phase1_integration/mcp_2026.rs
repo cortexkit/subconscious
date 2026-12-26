@@ -217,7 +217,7 @@ async fn mcp_model_visible_size_task_boundary() {
     harness.shutdown().await;
 }
 
-async fn start_2026(label: &str, module_env: &[(&str, &str)]) -> ReverseHarness {
+pub(super) async fn start_2026(label: &str, module_env: &[(&str, &str)]) -> ReverseHarness {
     let mut harness =
         ReverseHarness::start_inner(label, elicitation_capabilities(), module_env, false).await;
     let client = harness
@@ -924,6 +924,85 @@ async fn mcp_2026_module_question_goes_through_input_required_and_back() {
     // The host was asked through the task, never through its handler.
     harness.client_handler.assert_prompt_count_stays(0).await;
 
+    harness.shutdown().await;
+}
+
+fn input_keys(task: &GetTaskResult) -> Vec<String> {
+    match &task.task.payload {
+        TaskPayload::InputRequired { input_requests } => input_requests.keys().cloned().collect(),
+        other => panic!("expected the module's question, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn mcp_2026_a_withdrawn_question_makes_room_for_the_next_one_of_its_task() {
+    let mut harness = start_2026_tasks(
+        "mcp-2026-task-withdrawal",
+        &[("SUBC_MCP_TASK_PROMOTION_DELAY_MS", "600000")],
+    )
+    .await;
+    let tool_name = harness.provider.exposed_tool_name();
+    let route = harness.provider.wait_bound().await;
+    let call = spawn_call_once(&harness, CallToolRequestParams::new(tool_name));
+    let forward = harness.provider.wait_route_request().await;
+    let question = form_elicitation_body("withdrawn", Some(forward.header.corr));
+    harness
+        .provider
+        .send_reverse_request(route, 971, question.clone())
+        .await;
+    let task_id = expect_task(call).await.task.task_id;
+    let withdrawn =
+        input_keys(&poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await);
+
+    harness.provider.withdraw_reverse_request(route, 971).await;
+    harness.provider.wait_reverse_error(971).await;
+    poll_task_until(&harness, &task_id, TaskStatus::Working).await;
+
+    // One that is withdrawn at once may show for a moment.
+    harness
+        .provider
+        .send_reverse_request(route, 972, question)
+        .await;
+    harness.provider.withdraw_reverse_request(route, 972).await;
+    harness.provider.wait_reverse_error(972).await;
+    harness
+        .provider
+        .send_reverse_request(
+            route,
+            973,
+            form_elicitation_body("next", Some(forward.header.corr)),
+        )
+        .await;
+    let asked = timeout(READ_TIMEOUT, async {
+        loop {
+            let task = poll_task_until(&harness, &task_id, TaskStatus::InputRequired).await;
+            if format!("{:?}", task.task.payload).contains("approve next") {
+                break input_keys(&task);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the host should be asked the next question");
+    assert_eq!(asked.len(), 1);
+    assert_ne!(asked, withdrawn);
+
+    let peer = harness.client.as_ref().unwrap().peer().clone();
+    for (key, approved) in [(&withdrawn[0], false), (&asked[0], true)] {
+        let answer = json!({ "action": "accept", "content": { "approved": approved } });
+        let responses = InputResponses::from([(key.clone(), answer)]);
+        peer.update_task(UpdateTaskParams::new(task_id.clone(), responses))
+            .await
+            .expect("tasks/update should be acknowledged");
+    }
+    let answer = harness.provider.wait_reverse_response(973).await;
+    assert_eq!(answer.pointer("/content/approved"), Some(&json!(true)));
+
+    harness
+        .provider
+        .send_route_response(&forward, text_result("done"))
+        .await;
+    poll_task_until(&harness, &task_id, TaskStatus::Completed).await;
     harness.shutdown().await;
 }
 

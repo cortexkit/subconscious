@@ -22,7 +22,7 @@ use super::{
 
 #[cfg(all(test, feature = "test-support"))]
 #[path = "index_publication_tests.rs"]
-mod release_index_publication;
+pub(super) mod release_index_publication;
 
 pub(super) fn root(manifest: &Path) -> PathBuf {
     manifest.with_file_name("release-index")
@@ -39,6 +39,16 @@ pub(crate) fn current(root: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<(), String> {
+    publish_kept(inventory, index, None)
+}
+
+/// [`publish`] for a caller that kept a copy of `index` before, with
+/// [`keep_for_check`]. That copy becomes the current one if it is still intact.
+pub(super) fn publish_kept(
+    inventory: &mut Inventory,
+    index: &SignedIndex,
+    copy: Option<&Path>,
+) -> Result<(), String> {
     // In-memory planning fixtures carry no authenticated bytes.
     #[cfg(test)]
     if index.bytes.is_empty() && index.signature.is_empty() {
@@ -58,8 +68,11 @@ pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<
         }
     }
 
-    let after = kept::stage_generation(&root, &index.bytes, &index.signature)
-        .map_err(|error| format!("could not stage the signed release index: {error}"))?;
+    let after = match copy.filter(|name| is_copy_of(&root, name, index)) {
+        Some(name) => name.to_owned(),
+        None => kept::stage_generation(&root, &index.bytes, &index.signature)
+            .map_err(|error| format!("could not stage the signed release index: {error}"))?,
+    };
     #[cfg(feature = "test-support")]
     super::install_journal::crash_hook("release-index-staged");
     let standalone = !inventory.transaction_is_open();
@@ -85,27 +98,35 @@ pub(super) fn publish(inventory: &mut Inventory, index: &SignedIndex) -> Result<
     inventory.commit_transaction(&mut FileRecovery)
 }
 
+fn is_copy_of(root: &Path, name: &Path, index: &SignedIndex) -> bool {
+    kept::read_generation(root, name)
+        .is_ok_and(|pair| pair.bytes == index.bytes && pair.signature == index.signature)
+}
+
 /// Put `index` beside the kept lists without making it the current one, so that
 /// the service can check new programs against it before anything changes.
 /// Publishing it later, or the next cleanup of old lists, takes care of the copy.
-pub(super) fn keep_for_check(manifest: &Path, index: &SignedIndex) -> Result<(), String> {
+/// Returns its name.
+pub(super) fn keep_for_check(
+    manifest: &Path,
+    index: &SignedIndex,
+) -> Result<Option<PathBuf>, String> {
     // In-memory planning fixtures carry no authenticated bytes.
     #[cfg(test)]
     if index.bytes.is_empty() && index.signature.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     require_lock(manifest)?;
     let root = root(manifest);
     let kept = kept::generation_names(&root)
         .unwrap_or_default()
-        .iter()
-        .filter_map(|name| kept::read_generation(&root, name).ok())
-        .any(|pair| pair.bytes == index.bytes && pair.signature == index.signature);
-    if kept {
-        return Ok(());
+        .into_iter()
+        .find(|name| is_copy_of(&root, name, index));
+    if kept.is_some() {
+        return Ok(kept);
     }
     kept::stage_generation(&root, &index.bytes, &index.signature)
-        .map(drop)
+        .map(Some)
         .map_err(|error| format!("could not stage the signed release index: {error}"))
 }
 

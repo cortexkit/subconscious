@@ -3,6 +3,7 @@
 pub(crate) mod mover;
 pub mod production;
 pub(crate) mod purge;
+mod repeats;
 mod store;
 mod wire;
 
@@ -21,6 +22,7 @@ use cortexkit_bus_naming::{federation::BoxId, AccountNames};
 use serde_json::{json, Map, Value};
 
 use crate::bootstrap::account_jwt::HANDOFF_FAMILIES;
+pub(crate) use store::new_epoch;
 use wire::Refusal;
 
 pub(crate) const SEND_DURABLE: &str = "c_ckbus_fedsend";
@@ -39,6 +41,7 @@ pub(crate) struct Health {
     counts: Mutex<Map<String, Value>>,
     dead: AtomicU64,
     duplicate: AtomicU64,
+    repeats: repeats::Repeats,
     gaps: AtomicU64,
     quarantined: AtomicU64,
     hub_unavailable: AtomicU64,

@@ -780,11 +780,11 @@ final class ClientWireRevisionTests: XCTestCase {
         XCTAssertEqual(transport.writes.count, 1)
     }
 
-    func testRunSessionTurnCleansRoutesAfterEachCompletedTurn() throws {
+    func testRunSessionTurnCleansRoutesAfterEachTurn() throws {
         let transport = ScriptedTransport()
         let client = SubcClient(transport: transport)
 
-        func appendCompletedTurn(
+        func appendTurn(
             commandChannel: UInt16,
             subscribeChannel: UInt16,
             commandOpenCorr: UInt64,
@@ -812,7 +812,8 @@ final class ClientWireRevisionTests: XCTestCase {
                 ty: .response,
                 channel: commandChannel,
                 epoch: 1,
-                corr: sendCorr
+                corr: sendCorr,
+                json: ["result": ["state": "active", "run_id": "run-\(walSeq)"]]
             ))
             if streamEnds {
                 try transport.append(makeFrame(
@@ -830,13 +831,13 @@ final class ClientWireRevisionTests: XCTestCase {
                     json: [
                         "kind": "control",
                         "cursor": ["wal_seq": walSeq, "sub_index": 0],
-                        "unit": ["type": "run_finished", "reason": "completed"],
+                        "unit": ["type": "run_finished", "run_id": "run-\(walSeq)", "reason": "completed"],
                     ]
                 ))
             }
         }
 
-        try appendCompletedTurn(
+        try appendTurn(
             commandChannel: 10,
             subscribeChannel: 11,
             commandOpenCorr: 1,
@@ -864,7 +865,7 @@ final class ClientWireRevisionTests: XCTestCase {
         XCTAssertEqual(firstCleanup.map(\.header.channel), [11, 10, 11])
         XCTAssertEqual(firstCleanup.map(\.header.corr), [3, 0, 0])
 
-        try appendCompletedTurn(
+        try appendTurn(
             commandChannel: 12,
             subscribeChannel: 13,
             commandOpenCorr: 5,
@@ -874,7 +875,7 @@ final class ClientWireRevisionTests: XCTestCase {
             walSeq: 2,
             streamEnds: true
         )
-        let secondCursor = try client.runSessionTurn(
+        XCTAssertThrowsError(try client.runSessionTurn(
             moduleId: "broca",
             projectRoot: "/tmp",
             harness: "test",
@@ -882,16 +883,144 @@ final class ClientWireRevisionTests: XCTestCase {
             prompt: "second",
             provider: "provider",
             model: "model"
-        ) { _ in }
-        XCTAssertNil(secondCursor)
+        ) { _ in })
         guard transport.writes.count == 13 else {
-            XCTFail("second completed turn should independently release its two new routes")
+            XCTFail("a turn whose stream ended should independently release its two new routes")
             return
         }
         let secondCleanup = try transport.writes[11...12].map(decodeWrittenFrame)
         XCTAssertEqual(secondCleanup.map(\.header.ty), [.goodbye, .goodbye])
         XCTAssertEqual(secondCleanup.map(\.header.channel), [12, 13])
         XCTAssertEqual(secondCleanup.map(\.header.corr), [0, 0])
+    }
+
+    /// Runs one turn against frames that are all there from the start: the two
+    /// opened routes, then `frames`. The first subscription has corr 3, the send 4.
+    private func scriptedTurn(
+        fromCursor: SubscribeCursor? = nil, _ frames: [Data]
+    ) throws -> (cursor: SubscribeCursor?, events: [SessionEvent], transport: ScriptedTransport) {
+        let transport = ScriptedTransport()
+        for (corr, channel) in [(1, 10), (2, 11)] as [(UInt64, UInt16)] {
+            try transport.append(makeFrame(ty: .response, channel: 0, epoch: 0, corr: corr,
+                                           json: ["route_channel": channel, "route_epoch": 1]))
+        }
+        frames.forEach(transport.append)
+        var events: [SessionEvent] = []
+        let cursor = try SubcClient(transport: transport).runSessionTurn(
+            moduleId: "broca", projectRoot: "/tmp", harness: "test", session: "session",
+            prompt: "new", provider: "provider", model: "model", fromCursor: fromCursor
+        ) { events.append($0) }
+        return (cursor, events, transport)
+    }
+
+    private func sendReply(_ result: [String: Any]) throws -> Data {
+        try makeFrame(ty: .response, channel: 10, epoch: 1, corr: 4, json: ["result": result])
+    }
+
+    private func turnEvent(_ walSeq: Int, _ unit: [String: Any], corr: UInt64 = 3) throws -> Data {
+        try makeFrame(ty: .streamData, channel: 11, epoch: 1, corr: corr, json: [
+            "kind": "control", "cursor": ["wal_seq": walSeq, "sub_index": 0], "unit": unit,
+        ])
+    }
+
+    func testRunSessionTurnReturnsOnlyAtTheEndOfItsOwnRun() throws {
+        let older = [
+            try turnEvent(1, ["type": "run_started", "run_id": "old"]),
+            try turnEvent(2, ["type": "run_finished", "run_id": "old", "reason": "completed"]),
+        ]
+        let active = try sendReply(["state": "active", "run_id": "new"])
+        let started = try turnEvent(3, ["type": "run_started", "run_id": "new"])
+        let finished = try turnEvent(4, ["type": "run_finished", "run_id": "new", "reason": "completed"])
+        // Older histories have ends without a run id.
+        let namelessEnd = try turnEvent(4, ["type": "run_finished", "reason": "completed"])
+        let histories: [[Data]] = [
+            older + [active, started, finished],
+            [active] + older + [started, finished],
+            // Everything can be there before the reply that names the run.
+            older + [started, finished, active],
+            older + [active, started, namelessEnd],
+        ]
+        for frames in histories {
+            let turn = try scriptedTurn(frames)
+            XCTAssertEqual(turn.cursor?.walSeq, 4)
+            XCTAssertEqual(turn.events.map(\.walSeq), [1, 2, 3, 4])
+            XCTAssertTrue(turn.transport.bytes.isEmpty)
+        }
+    }
+
+    func testRunSessionTurnFollowsAQueuedPromptToItsRun() throws {
+        let turn = try scriptedTurn([
+            sendReply(["state": "pending", "submission_id": "queued"]),
+            turnEvent(1, ["type": "run_finished", "run_id": "ahead", "reason": "completed"]),
+            turnEvent(2, ["type": "run_started", "run_id": "other", "submission_id": "before"]),
+            turnEvent(3, ["type": "run_finished", "run_id": "other", "reason": "completed"]),
+            turnEvent(4, ["type": "run_started", "run_id": "new", "submission_id": "queued"]),
+            turnEvent(5, ["type": "run_finished", "run_id": "new", "reason": "completed"]),
+        ])
+        XCTAssertEqual(turn.cursor?.walSeq, 5)
+        XCTAssertTrue(turn.transport.bytes.isEmpty)
+    }
+
+    func testRunSessionTurnReturnsWhenItsRunEndedBeforeTheCursor() throws {
+        // A resent prompt: the stream after the cursor never has the run's end.
+        let turn = try scriptedTurn(fromCursor: (walSeq: 2, subIndex: 0), [
+            turnEvent(3, ["type": "status", "run_id": "new"]),
+            sendReply(["state": "finished", "run_id": "new", "reason": "completed"]),
+            turnEvent(1, ["type": "run_started", "run_id": "new"], corr: 5),
+            turnEvent(2, ["type": "run_finished", "run_id": "new", "reason": "completed"], corr: 5),
+        ])
+        XCTAssertEqual(turn.cursor?.walSeq, 3)
+        XCTAssertEqual(turn.events.map(\.walSeq), [3], "events up to the cursor aren't reported again")
+        let requests = try turn.transport.writes.map(decodeWrittenFrame)
+        XCTAssertEqual(requests[4].header.ty, .cancel)
+        XCTAssertEqual(requests[4].header.corr, 3)
+        let again = try XCTUnwrap(try JSONSerialization.jsonObject(with: requests[5].body) as? [String: Any])
+        XCTAssertEqual((again["params"] as? [String: Any])?["from"] as? String, "start")
+        XCTAssertTrue(turn.transport.bytes.isEmpty)
+    }
+
+    func testRunSessionTurnFindsANamelessEndOfARunThatStartedBeforeTheCursor() throws {
+        // A resent prompt whose run is still active: only the start before the
+        // cursor says that the end without a run id is this run's.
+        let turn = try scriptedTurn(fromCursor: (walSeq: 1, subIndex: 0), [
+            sendReply(["state": "active", "run_id": "new"]),
+            turnEvent(2, ["type": "status", "run_id": "new"]),
+            turnEvent(3, ["type": "run_finished", "reason": "completed"]),
+            turnEvent(1, ["type": "run_started", "run_id": "new"], corr: 5),
+            turnEvent(2, ["type": "status", "run_id": "new"], corr: 5),
+            turnEvent(3, ["type": "run_finished", "reason": "completed"], corr: 5),
+        ])
+        XCTAssertEqual(turn.cursor?.walSeq, 3)
+        XCTAssertEqual(turn.events.map(\.walSeq), [2, 3], "nothing is reported twice")
+        XCTAssertTrue(turn.transport.bytes.isEmpty)
+    }
+
+    func testRunSessionTurnReportsAStreamThatEndsBeforeItsRun() throws {
+        let older = try turnEvent(1, ["type": "assistant_message", "message": ["content": [["type": "text", "text": "old"]]]])
+        let started = try turnEvent(2, ["type": "run_started", "run_id": "new"])
+        let finished = try turnEvent(3, ["type": "run_finished", "run_id": "new", "reason": "completed"])
+        let streamEnd = try makeFrame(ty: .streamEnd, channel: 11, epoch: 1, corr: 3)
+        let active = try sendReply(["state": "active", "run_id": "new"])
+        for frames in [[older, active, started, streamEnd], [older, streamEnd, active]] {
+            XCTAssertThrowsError(try scriptedTurn(frames)) {
+                XCTAssertTrue(($0 as? SubcError)?.message.contains("ended before the run finished") == true, "\($0)")
+            }
+        }
+
+        // A refused prompt stays the reason when the stream ends first.
+        let refused = try makeFrame(ty: .error, channel: 10, epoch: 1, corr: 4, json: ["code": "model_unknown"])
+        XCTAssertThrowsError(try scriptedTurn([older, streamEnd, refused])) {
+            XCTAssertEqual(($0 as? SubcError)?.code, "model_unknown")
+        }
+
+        // The run was over, and only the reply that names it came after the stream.
+        let turn = try scriptedTurn([older, started, finished, streamEnd, active])
+        XCTAssertEqual(turn.cursor?.walSeq, 3)
+        XCTAssertTrue(turn.transport.bytes.isEmpty)
+    }
+
+    func testRunSessionTurnRefusesASendReplyThatNamesNoRun() throws {
+        XCTAssertThrowsError(try scriptedTurn([sendReply([:])])) { XCTAssertTrue($0 is SubcError) }
     }
 
     func testCorrelationMaxEmittedOnceThenConnectionCloses() throws {

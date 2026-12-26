@@ -29,6 +29,7 @@ This prints one line per computer, with its name and its state, under the headin
 | `needs to be paired again` | The computer left your account and came back. The line names the command that pairs it again. |
 | `removed from your account, no access here` | The computer was removed from your account. |
 | `needs attention: fenced` | The computer is held back and needs attention before it can continue. |
+| `… and your other computers changed their shared lists separately` | See [below](#computers-that-changed-their-shared-lists-separately). |
 
 If this computer isn't connected to the hub, its line can say the reason instead, and what to do.
 
@@ -54,6 +55,8 @@ What happens:
 
 A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` stops waiting after a few minutes and says so. This computer then uses the new hub already, but the join isn't finished. Run `ck hub join` again when the other computer is connected.
 
+If `ck` says that this computer and your other computers changed their shared lists separately, the join can't go on. See [below](#computers-that-changed-their-shared-lists-separately).
+
 If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status` to see its progress.
 
 Programs can run the join with `--stream`: `ck` then prints one JSON object a line and reads the answers from its input. The [output reference](https://github.com/cortexkit/subconscious/blob/HEAD/docs/ck-json.md#ckhubjoineventv1) describes it.
@@ -65,6 +68,12 @@ ck hub join --cancel
 ```
 
 On success it prints `Hub join cancelled.` and the computer keeps its current hub records. You can't cancel a join that has already started changing keys or records; follow it with `ck hub status` instead.
+
+## Computers that changed their shared lists separately
+
+Your computers keep a shared list of Fonsos and projects, and its latest state is on the hub. If one computer goes on as its own hub for a while, for example because the hub can't be reached, both sides can change that list. Then the two lists have the same beginning and no longer fit together.
+
+When you connect such a computer again, `ck hub join` stops after a few seconds and says that this computer and your other computers changed their shared lists separately. `ck hub status` says the same in that computer's line. Nothing is lost: the Fonsos and projects of both sides stay where they are. But this version of CortexKit can't join the lists again, and trying again doesn't help.
 
 ## ck hub move
 

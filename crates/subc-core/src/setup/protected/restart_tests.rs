@@ -111,7 +111,10 @@ impl CommandRunner for Manager<'_> {
                     self.paths.config_store_root.display(),
                 )),
             ),
-            ("launchctl", ["print", _]) => ("status", (false, String::new())),
+            ("launchctl", ["print", _]) => (
+                "status",
+                (false, "Could not find service \"cortexkit.subc\" in domain for user gui: 501".into()),
+            ),
             ("schtasks.exe", ["/Query", "/TN", _]) => ("status", Self::ready()),
             _ if asks_for_state => (
                 "status",
@@ -243,7 +246,7 @@ impl Fixture {
     }
 
     fn decision(&self, runner: &mut Manager<'_>) -> Decision {
-        Decision::read(&self.root, self.platform, &self.paths, runner)
+        Decision::read(&self.root, self.platform, &self.paths, runner).unwrap()
     }
 
     fn recovery<'a, R: CommandRunner>(

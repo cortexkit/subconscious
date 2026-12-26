@@ -514,13 +514,11 @@ fn unknown_external_command_error_with_home(
     format!("unknown command '{domain}'. {search_hint} Run ck --help.")
 }
 
-/// Runs a discovered domain binary so that stopping `ck` stops the domain's
-/// work too. On Unix, `ck` replaces itself with the binary: the binary keeps
-/// `ck`'s PID, so a signal sent to `ck` (by `kill`, `timeout` or a supervisor)
-/// reaches it, and its exit status, including death by a signal, becomes
-/// `ck`'s. Other platforms have no `exec`, so `ck` waits for the child; on
-/// Windows a console Ctrl-C reaches every process on the console and a tree
-/// kill (`taskkill /T`) ends the child with `ck`.
+/// On Unix, `ck` replaces itself with the domain binary, which keeps `ck`'s
+/// PID and receives signals sent to it by `kill`, `timeout` or a supervisor.
+/// On Windows, `ck` waits for the child and returns its exit code. The child
+/// still receives Ctrl-C and Ctrl-Break, but `ck` doesn't exit before it does.
+/// A tree kill (`taskkill /T`) still ends both processes.
 fn run_external_domain(path: &Path, tail: &[OsString]) -> Result<(), CkError> {
     let mut command = process::Command::new(path);
     command.args(tail);
@@ -547,7 +545,11 @@ pub(super) fn become_program(mut command: process::Command) -> Result<(), CkErro
     }
     #[cfg(not(unix))]
     {
-        // Console Ctrl-C reaches both processes, and taskkill /T ends the child tree.
+        // Handle console interrupts in the waiting process only, so the child
+        // can finish its own cleanup and choose an exit code. A command can
+        // still run without the handler, for example when there is no console.
+        #[cfg(windows)]
+        let _ = subc_os::windows_console::ignore_ctrl_c_and_break();
         let status = command.status().map_err(|error| {
             CkError::Message(format!("failed to run {}: {error}", path.display()))
         })?;

@@ -7,6 +7,7 @@ use chrono::{DateTime, Local};
 
 use super::{
     inventory::Inventory,
+    model::Component,
     release_index::{ReleaseIndex, ReleaseIndexStores},
     release_stores::installed_named_formats,
     store_snapshot,
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::window::{
     journal::id,
-    update::{NativeStores, StoreAnchor},
+    update::{ChangeAction, NativeStores, StoreAnchor},
     upgrade_recording::{self, backup_file_bytes, UpdateSet},
     Windows,
 };
@@ -98,6 +99,16 @@ impl UpgradeBackupPlan {
             }
         }
         changes
+    }
+
+    /// The databases that are copied once more when their module has stopped: the
+    /// copy of the backup lacks whatever the module saves until then.
+    pub(super) fn final_copies(&self, backup: bool) -> BTreeMap<String, store_snapshot::StorePlan> {
+        self.stores
+            .iter()
+            .filter(|(_, plan)| backup && plan.changes_a_format())
+            .cloned()
+            .collect()
     }
 
     /// Why the files or databases to back up couldn't be read.
@@ -224,6 +235,33 @@ impl UpgradeBackupPlan {
     fn windows(&self, connection: Option<&Path>) -> Result<Windows, String> {
         Windows::at(&self.root, connection).map_err(|error| error.message)
     }
+}
+
+/// Copy the databases of `module` again, in place of the copies from the
+/// beginning of the update. The module must have ended.
+pub(super) fn copy_stores_again(
+    module: &str,
+    plan: &store_snapshot::StorePlan,
+) -> Result<(), String> {
+    upgrade_recording::record(|recording| {
+        let capture = plan.capture(&recording.drop_copies(module)?)?;
+        recording.set_data_folder(module, plan.data_folder());
+        for store in &capture.stores {
+            match &store.snapshot {
+                Some(copy) => {
+                    recording.copy_of_store(module, &store.target, copy, store.captured_ms)?;
+                }
+                None => recording.planned_store(ChangeAction::AbsentStore {
+                    module: module.into(),
+                    data_folder: plan.data_folder().to_owned(),
+                    relative: store.relative.clone(),
+                    captured_ms: store.captured_ms,
+                    anchor: Some(StoreAnchor::capture(&store.target)?),
+                })?,
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn with_upgrade_output<T>(json: bool, apply: impl FnOnce() -> T) -> T {
@@ -570,24 +608,11 @@ impl UpgradeBackupPlan {
                 (!formats.is_empty()).then_some(formats)
             })
             .unwrap_or_default();
-        // Older configurations may omit a version and still be edited by setup.
-        // Only a declared storage override needs the daemon's strict decoder.
-        let storage = if super::config::read_registration_config(config)?
-            .is_some_and(|(_, document)| !document["storage"].is_null())
-        {
-            subc_daemon::daemon_config::load(config)
-                .map_err(|error| error.to_string())?
-                .and_then(|config| config.storage)
-        } else {
-            None
-        };
-        let folder = match storage {
-            Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home }) => {
-                data_home.join("cortexkit").join(module)
-            }
-            None => subc_daemon::daemon_config::default_data_home()
-                .join("cortexkit")
-                .join(module),
+        // The module can still make its first database before it is replaced, so
+        // this folder is only checked for the last copies.
+        let Some(folder) = data_folder(config, module, |homes| homes.data_home(module, false))?
+        else {
+            return Ok(());
         };
         self.native_stores.insert(
             module.into(),
@@ -618,6 +643,171 @@ impl UpgradeBackupPlan {
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));
         Ok(())
+    }
+}
+
+/// The folder with the data of `module`, looked up once more now that the module
+/// has ended. Everything that its old version has saved is on the disk by now.
+/// Without a sure answer there is no copy that a rollback could trust. `None`
+/// means that there is no data and that nothing says where it would be.
+pub(super) fn final_data_folder(
+    config: &Path,
+    module: &str,
+    runner: &mut dyn super::runtime::CommandRunner,
+) -> Result<Option<PathBuf>, String> {
+    data_folder(config, module, |homes| {
+        homes.ask_service_manager(runner);
+        homes.data_home(module, true)
+    })
+    .map_err(|error| {
+        format!(
+            "{} keeps its old version. {error}",
+            Component::module_name(None, module)
+        )
+    })
+}
+
+fn data_folder(
+    config: &Path,
+    module: &str,
+    of_service: impl FnOnce(&mut Homes) -> Result<Option<PathBuf>, String>,
+) -> Result<Option<PathBuf>, String> {
+    // Older configurations may omit a version and still be edited by setup.
+    // Only a declared storage override needs the daemon's strict decoder.
+    let document = super::config::read_registration_config(config)?
+        .map(|(_, document)| document)
+        .unwrap_or_default();
+    let storage = if document["storage"].is_null() {
+        None
+    } else {
+        subc_daemon::daemon_config::load(config)
+            .map_err(|error| error.to_string())?
+            .and_then(|config| config.storage)
+    };
+    let data_home = match storage {
+        // Where the settings name no folder, the decoder fills in the one of
+        // this process, which can differ from the service's.
+        Some(subc_daemon::daemon_config::StorageConfig::Sqlite { data_home })
+            if !document["storage"]["data_home"].is_null() =>
+        {
+            Some(data_home)
+        }
+        _ => of_service(&mut Homes::current()?)?,
+    };
+    Ok(data_home.map(|data_home| data_home.join("cortexkit").join(module)))
+}
+
+/// What is known about the folder in which the service keeps its data. The
+/// terminal can name another one than the service uses, and a backup must hold
+/// the data that the new version is about to change.
+#[derive(Clone, Debug)]
+struct Homes {
+    /// The texts of the definitions that the service may have been started from.
+    definitions: Vec<String>,
+    here: PathBuf,
+    usual: PathBuf,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOMES: std::cell::RefCell<Option<Homes>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Look for data below `here` or `usual`, as if no definition of the service
+/// said which one it uses.
+#[cfg(all(test, unix))]
+pub(super) fn set_test_homes(here: PathBuf, usual: PathBuf) {
+    TEST_HOMES.set(Some(Homes {
+        definitions: Vec::new(),
+        here,
+        usual,
+    }));
+}
+
+impl Homes {
+    fn current() -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(homes) = TEST_HOMES.with_borrow(Clone::clone) {
+            return Ok(homes);
+        }
+        let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = super::user_home()?;
+        let first =
+            subc_transport::ServiceHomes::installed_definition(&home, config_home.as_deref());
+        // With another settings folder, Linux can have two unit files.
+        let usual = subc_transport::ServiceHomes::installed_definition(&home, None);
+        let mut definitions: Vec<_> = first.into_iter().chain(usual).collect();
+        definitions.dedup();
+        Ok(Self {
+            definitions,
+            here: subc_daemon::daemon_config::default_data_home(),
+            usual: super::runtime::usual_homes()?.0,
+        })
+    }
+
+    /// Only the unit file that systemd has loaded counts, not another one that lies
+    /// where this terminal looks first.
+    fn ask_service_manager(&mut self, runner: &mut dyn super::runtime::CommandRunner) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let loaded = super::systemd_unit::loaded_fragment(runner)
+            .ok()
+            .flatten()
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        if let Some(loaded) = loaded {
+            self.definitions = vec![loaded];
+        }
+    }
+
+    /// With `certain`, a guess between folders with data is an error, and without
+    /// any data the answer is `None`.
+    fn data_home(&self, module: &str, certain: bool) -> Result<Option<PathBuf>, String> {
+        let mut named = Vec::new();
+        for definition in &self.definitions {
+            let homes = subc_transport::ServiceHomes::read_definition(definition).map_err(|name| {
+                format!("{name} in the definition of the CortexKit service can't be read, so the data of {module} can't be found. Correct that line, then try again.")
+            })?;
+            named.push(homes.data);
+        }
+        if certain && named.windows(2).any(|two| two[0] != two[1]) {
+            return Err("There are two definitions of the CortexKit service with different data folders, and the system doesn't say which one it uses. Remove the old one, then try again.".into());
+        }
+        data_home_with(
+            module,
+            named.into_iter().next().flatten(),
+            self.here.clone(),
+            self.usual.clone(),
+            certain,
+        )
+    }
+}
+
+fn data_home_with(
+    module: &str,
+    of_service: Option<PathBuf>,
+    here: PathBuf,
+    usual: PathBuf,
+    certain: bool,
+) -> Result<Option<PathBuf>, String> {
+    if of_service.is_some() {
+        return Ok(of_service);
+    }
+    if here == usual {
+        return Ok(Some(here));
+    }
+    // The service manager can have the terminal's variable, too, so a service
+    // without a named folder may use either.
+    let has_data = |data_home: &Path| data_home.join("cortexkit").join(module).exists();
+    match (has_data(&here), has_data(&usual)) {
+        (true, true) => Err(format!(
+            "The data of {module} is in two folders below {} and {}, and nothing says which one the service uses. Move the old one away, then try again.",
+            here.display(),
+            usual.display()
+        )),
+        (false, true) => Ok(Some(usual)),
+        (false, false) if certain => Ok(None),
+        _ => Ok(Some(here)),
     }
 }
 

@@ -584,6 +584,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
         Unfinished::CutOff(CutOff::Update {
             plan_digest: DIGEST.into(),
             progress,
+            end: None,
         })
     };
     let mut samples = BTreeMap::new();
@@ -771,6 +772,27 @@ fn last_runs() -> BTreeMap<&'static str, String> {
     let (root, _) = Rig::approved().cut_off();
     samples.insert("last-interrupted", last(&root));
     samples
+}
+
+/// The sentence about permissions follows the one about the part, and comes once.
+#[test]
+fn the_result_of_a_run_that_went_back_says_what_happens_to_permissions() {
+    const SAID: &str = "The data of Context and Memory Manager is again as it was before the update. Permissions you removed on this computer since then count again. Look at Permissions afterwards.";
+    for service_updated in [true, false] {
+        let mut rig = Rig::approved();
+        if service_updated {
+            rig.service();
+        }
+        rig.recorder.permissions = Some(SAID.into());
+        rig.fail("ck-mc", Failure::PutBack, "no healthy answer");
+        let last: Value = serde_json::from_str(&rig.last()).unwrap();
+        let sentence = last["run"]["error"]["sentence"].as_str().unwrap();
+        assert!(
+            sentence.contains(&format!("has its old version again. {SAID} ")),
+            "{sentence}"
+        );
+        assert_eq!(sentence.matches(SAID).count(), 1, "{sentence}");
+    }
 }
 
 /// Written by a `ck` that called settings protection "settings approval". Its

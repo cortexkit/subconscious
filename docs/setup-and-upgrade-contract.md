@@ -15,12 +15,11 @@ ck setup
 ck upgrade
 ```
 
-The repository-canonical shell and PowerShell installers bootstrap only `ck`.
-They are mirrored at `cortexkit.io`; the mirror must not become a fork. The
-installers derive, fetch, verify, and place `ck`, then print the exact next
-`ck setup` command. They never execute setup, write configuration, register a
-runtime, or detect standalone components. All lifecycle management after
-bootstrap belongs to Rust verbs in `ck`.
+The repository-canonical shell and PowerShell installers are mirrored at
+`cortexkit.io`; the mirror must not become a fork. They derive, fetch, verify, and
+place `ck`, then run `ck setup` by its installed path. The scripts do not write
+configuration, register a runtime, or detect standalone components themselves.
+All lifecycle management after bootstrap belongs to commands in `ck`.
 
 `ck setup` and `ck upgrade` are idempotent, check-then-act commands. A refused
 operation prints its evidence and exits non-zero. Required checks must set the
@@ -223,6 +222,9 @@ Rules:
   floored key, leaves the key out, or declares neither stores nor formats, and when a
   floor file is not that shape. The refusal names the module, the key, the
   floor and the number the restored release reads.
+  A floor file goes back as a whole with a database in its folder. Undo also
+  refuses if that would lower or remove the floor of data that it doesn't put
+  back, such as a named format, which has no copy.
   Floors are read without following symbolic links or reparse points; keep
   the file next to the data it covers.
 - **Digests are verified at ingest.** The ingester downloads every listed
@@ -353,7 +355,7 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 | Platform | `ck` command destination | Managed binary home | PATH mechanism |
 | --- | --- | --- | --- |
-| macOS and Linux | `<data home>/cortexkit/cmd/ck` | `<data home>/cortexkit/bin` | Append a marker-delimited `# cortexkit-managed PATH begin` / `# cortexkit-managed PATH end` block to the appropriate user shell profile (`~/.zshrc`, `~/.bashrc`, or Fish `config.fish`), with only `cmd/` on PATH. |
+| macOS and Linux | `<data home>/cortexkit/cmd/ck` | `<data home>/cortexkit/bin` | Append a marker-delimited `# cortexkit-managed PATH begin` / `# cortexkit-managed PATH end` block to the appropriate user shell profile (`~/.zshrc`, `~/.bashrc`, or Fish `config.fish`; for bash on macOS `~/.bash_profile`, or an existing `~/.bash_login` or `~/.profile` if there is no `~/.bash_profile`), with only `cmd/` on PATH. |
 | Windows | `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` | `%LOCALAPPDATA%\cortexkit\bin` | Add only `%LOCALAPPDATA%\cortexkit\cmd` to the user-scope `PATH` through the `HKCU` `Environment` registry value. |
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.
@@ -415,8 +417,9 @@ The command surface is:
 - `--key-path <file>` sets the claustrum key path for both bootstrap and daemon
   configuration, including bare setup and an explicit component selection such
   as `ck setup --with striatum --key-path <file>`. The key is in plain text in
-  that file, so this is only for people whose own secret store writes it. No
-  message suggests it. Without it, the vault chooses where its key is:
+  that file, so this is only for installations that have such a file already. The
+  help, the pages for people and the messages don't name it. Without it, the vault
+  chooses where its key is:
 - **The vault's own key** never lies in plain text on a disk. `ck auth bootstrap`
   puts it into the desktop's keyring or lets the system encrypt it
   (`systemd-creds`, on Linux with systemd 256 or newer). If only a password is
@@ -526,7 +529,10 @@ The command surface is:
   GitHub policies. After a successful install, interactive setup can ask the usual
   safety-level question if it has not already been answered and the settings do not
   already match a level. Choosing to keep the current settings does not undo the
-  install.
+  install. If nobody answers the approval question for a chosen safety level,
+  Setup leaves that step unfinished and can ask again on its next run. The same
+  answer from `ck safety set --json` is `safety_level_reason: "timeout"`. Readers
+  treat an unfamiliar reason as "not set yet", not as a decline.
 - `ck setup --with basal` selects CortexKit, Cingulate, Entorhinal and their
   dependencies. It installs `ck-basal` and `ck-basal-worker` in the same managed
   binary directory and writes a reserved `modules.basal` entry with a
@@ -959,7 +965,9 @@ refresh; `ck setup` is the explicit reconciliation path in that case.
 ## Update checks
 
 Only a user-invoked `ck` process may use or refresh the 24-hour update metadata
-cache. The daemon runs its own check every ten minutes and installs nothing.
+cache. A check that is dated in the future, because the clock was set back since,
+counts as expired. The daemon runs its own check every ten minutes and installs
+nothing.
 
 Bare `ck` starts cache refresh asynchronously and has a hard 800 ms refresh
 budget. On cache expiry, timeout, offline release infrastructure, or rate
@@ -1002,9 +1010,20 @@ It has its own argument because `--check` changes nothing in the installation.
 Each run looks at the health of the modules that the update changed. The time
 between two looks counts for a module if both found it healthy, and at most ten
 minutes of it, so time asleep or switched off doesn't count. The copies go once
-every one of these modules has 24 hours. For a module that is off or doesn't get
-well, they go a week after the update, if the service was seen running for 24
-hours since then. `ck upgrade` and `ck doctor` look, too.
+every one of these modules has 24 hours. For a module that is off, or that didn't
+work before the update either, they go a week after the update, if the service was
+seen running for 24 hours since then. While a module that worked before isn't well,
+they stay for 30 days at most, because an undo may be what helps. `ck upgrade` and
+`ck doctor` look, too.
+
+A module that runs, is `degraded` and has a `summary` for the person counts as
+healthy here, as it does for `ck upgrade`, unless the catalog says it is no longer
+ready. Newly not-ready modules do not count toward the healthy day and can keep
+the copies for up to 30 days. `update.json` notes modules that didn't work before
+the update in `down_before` and modules that ran but were not ready in
+`not_ready_before`. If the earlier state is unknown, cleanup treats the module as
+one that may have worked. `ck doctor` doesn't advise an undo based on an unknown
+earlier state.
 
 The clean-up takes `installer.lock` without waiting. While a setup, an update or
 an undo has it, or while a transaction is unfinished, it does nothing. An update
@@ -1038,9 +1057,10 @@ anything. It also downloads and verifies everything before the first change. The
 file never contains a secret, an environment value or the query of a URL.
 
 The install journal of an update records the digest of its plan. As long as a
-journal is there and nobody holds `installer.lock`, commands that only look
-answer `recovery_needed` and change nothing. The next applying command finishes
-or undoes the transaction.
+journal is unfinished and nobody holds `installer.lock`, commands that only look
+answer `recovery_needed` and change nothing. This includes `ck upgrade --check`,
+which gives the same reason as the app and does not report available updates.
+The next applying command finishes or undoes the transaction.
 
 An update can also stop between two parts. Then no journal is open, every part is
 complete, and only the record for `ck upgrade --undo` is unfinished. The next
@@ -1063,21 +1083,102 @@ trains, so its version is compared as a train id rather than a number.
 For every selected non-self target, the executor verifies the archive SHA-256,
 journals the previous and candidate files, places and warm-executes the
 candidate, and verifies the resulting process identity, destination, health,
-and version. Failed activation leaves the journal available for recovery;
-accepting rollback restores the previous files and verifies the previous live
-build before closing the transaction. If the new version was started and may have
-updated its databases, they go back to this update's copies before the previous
-version starts. A streamed run has nobody to ask. It rolls back if the databases
-are unchanged or in the backup, and otherwise keeps the new version. If the
-person doesn't approve the rest after the service has restarted, it restores the
-part whose new version was placed and not started yet.
+and version. If that fails, the update can go back at once: `ck` restores the
+previous files and verifies the previous live build before it closes the
+transaction. If the new version may have updated its databases and nothing has a
+copy, it stays, whoever would like to go back: nobody is asked about a rollback
+then, and one sentence says why. A streamed run has nobody to ask. It rolls back in
+every other case. If the person doesn't approve the rest after the service has
+restarted, it restores the part whose new version was placed and not started yet.
 
-An old program never starts on data that a newer one may have updated. When the
-new version of a module stays, in a streamed run or because the person declined
-the rollback, the journal records what recovery may do. If this update's backup
-has the databases, recovery restores them together with the old program. If
-nothing has a copy, recovery never restores the old program: it starts the new
-version once more, and commits the transaction whether or not that works.
+A new version that doesn't work and stays is committed: a later command could
+decide nothing else about it, and `ck upgrade --undo` can still take the update
+back. Only when the service hasn't said whether its new version took over does the
+transaction stay open for the next `ck upgrade`.
+
+**Recovery goes forward. Only the running update itself, or the person with
+`ck upgrade --undo`, takes the update of a module back.** An update that was cut off
+can lie there for days, and the service starts modules from their places
+meanwhile, because it keeps the switch of a module in memory only. So the next
+command can't know what the new version has done with the data. These rules follow:
+
+- Before the first new program of a module is placed, everything that recovery
+  needs lies ready beside the programs. `ck` then writes `keep-new` into the install
+  journal, with the ownership record for the new files.
+- Recovery that finds `keep-new` places the remaining files, publishes the ownership
+  record, starts the new version if the module isn't switched off, and commits
+  whether or not that version works. It never touches a database. What the update
+  did after the record is put back, so that the record and the files agree. A record
+  from before everything was placed has no archive digest for the part, so the next
+  update does the part once more.
+- An update that goes back stops the module, gets all its databases ready beside
+  their places and checks them, and exchanges each with one rename. Then it puts the
+  main program back, then the helper programs, and starts the module. While the new
+  main program is at its place, a cut-off is still recovered forward, and the new
+  version reads the older data as in any update. Once the old one is back, recovery
+  only completes the programs. A cut-off in the milliseconds between two renames
+  leaves some databases as they were before the update and some as the new version
+  had them.
+- If the module was off or the service is stopped, files are exchanged and nothing
+  is started or asked.
+- If recovery can't finish, for example because an older `ck` was cut off before it
+  wrote the ownership record, it changes nothing, and says so.
+
+A journal without `keep-new`, as an older `ck` wrote it, is recovered as before, and
+so is one of the service, of `ck` itself or of a setup: complete transactions are
+finished, others are undone.
+
+The copies are made twice. The first ones, before anything changes, show whether a
+backup is possible at all. A module whose release changes the format of a database
+is then stopped before its new program is placed, and so is one whose helper
+programs are replaced with it
+([`supervisor.stop_for_update`](control-plane.md), or `supervisor.set_enabled` on
+a service without it), and its databases are copied again once its process has
+ended. Those copies replace the first ones, so a rollback has everything that the
+old version saved. `ck` waits for the end as long as for a restart, and longer
+while the module finishes its work. If the module doesn't end, or can't be copied,
+nothing of it is replaced and its old version goes on.
+
+The folder of the data is looked up again for the second copy, because a module can
+make its first database after the backup was taken. If two folders have data and
+nothing says which one counts, the module keeps its old version. If there is no data
+anywhere, there is nothing to copy, and the module is updated like one without a
+copy. Right before the new program is placed, `ck` looks once more whether the module
+is still stopped. If somebody has started it, it is stopped and copied once more. The
+second time it keeps its old version.
+
+The install journal says before every such stop that it is the update's
+(`update-stop`). Recovery starts those modules again, and leaves a module off that
+the person switched off. If the service answers that it has changed nothing, the
+person was faster, and the journal says that instead. If the answer gets lost, the
+stop counts as the update's, because the module was on right before. Before an undo
+stops anything, the journal keeps which modules stay off (`undo-plan`), so that a
+command that goes on with it doesn't take the undo's own stop for the person's.
+
+A rollback never deletes the present database. It keeps it in the update's folder
+under `windows/`, in `aside/back-<change>/<attempt>/`. SQLite first brings the log
+(`-wal`) into the file. If it can't, because the database is damaged, the log is kept
+beside it. No old log ever lies beside a database that was put back. An undo moves a
+database that was missing when the backup was taken to
+`aside/new-<change>/<attempt>/`. These folders stay even if a rollback left nothing
+else of the update. After a complete undo, `ck` deletes the copies in `saved/`, and
+its last sentence names `aside/` and whose data is there. An undo that isn't complete
+deletes nothing.
+
+A part whose new version doesn't work goes back by itself, in a terminal as in an
+app's update. Only the full-screen `ck` asks first. The new version stays when it may
+have changed data that the update has no copy of.
+
+Before anything changes, `ck upgrade` and `ck upgrade --undo` ask the service manager
+whether the service runs. Without an answer they stop and say what helps: a
+missing answer doesn't mean that the person stopped CortexKit. On Linux, `ck` sets `XDG_RUNTIME_DIR` to `/run/user/<uid>` for
+`systemctl` and `loginctl` if it is missing, `HOME` is the account's own, and the folder
+exists and belongs to the account. cron, `su - <user>` and `sudo -u <user>` need that.
+
+A download waits 30 seconds for a connection and 60 seconds for the next byte, and is
+tried again three times. It has no limit as a whole. When it stands still, the person
+reads "The download stands still. Trying again." An app's run writes that sentence as a
+`notice`.
 
 The command prints evidence for each completed stage.
 
@@ -1158,6 +1259,23 @@ Restart semantics are target-specific:
   time for the module's own startup (`aft` reports healthy only after warming
   its roots, which has taken over a minute on a loaded host). A budget equal to the drain alone refused restarts that succeeded
   seconds later.
+- `ck upgrade` also waits, within the same time, until the module is ready, and
+  looks once more at the end of its update. It reads `ready` and `not_ready` of the
+  module's `catalog.list` entry, because a module that declares `ready: false`
+  answers its health check with `ok` while it opens its store. An entry without
+  `ready` counts as ready, and a module without an entry, such as one with
+  `protocol: "none"`, is judged by its health alone. What then counts:
+
+  | Health | `not_ready.reason` | Result |
+  | --- | --- | --- |
+  | `ok` | `declared_not_ready`, or none | The update of this module fails when the time is over. |
+  | `ok` | Any other, such as `required_capability_unprovided` | The module itself is ready, so it counts as updated after 60 seconds. The update names the module that is missing, and does so again at its end if it's still missing then. |
+  | `degraded` with a `summary` | Any | Counts as updated after 60 seconds, and the update repeats the summary. |
+  | As before the update | As before the update | Counts as updated after 20 seconds. |
+
+  A module that didn't run before the update never fails it. If it says `ok` and
+  isn't ready when the time is over, it is reported as not working properly, as
+  before.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure
   cannot undo or strand their completed sequence.

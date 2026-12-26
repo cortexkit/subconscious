@@ -352,7 +352,7 @@ fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome>
     }
 }
 
-/// Whether a person was asked and said no. macOS reports a cancelled Touch ID
+/// Whether a person was asked and it wasn't confirmed. macOS reports a cancelled Touch ID
 /// or password window as an error of its own.
 fn was_declined(outcome: &Outcome) -> bool {
     matches!(
@@ -362,18 +362,29 @@ fn was_declined(outcome: &Outcome) -> bool {
                 failure: LocalAuthenticationFailure::Declined,
                 ..
             }
+    ) || wrong_password(outcome)
+}
+
+/// Only Linux tells it apart from a "no".
+fn wrong_password(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::ProviderErrorWithReason {
+            reason: subc_presence::NOT_AUTHENTICATED,
+        }
     )
 }
 
 fn presence_message(outcome: Outcome) -> String {
-    if was_declined(&outcome) {
+    let shared = |reason| subc_control::operator_prompt::refusal_sentence(reason);
+    if was_declined(&outcome) && !wrong_password(&outcome) {
         return format!(
             "Nothing was done: {}.",
             subc_control::operator_prompt::NOT_CONFIRMED
         );
     }
-    let shared = |reason| subc_control::operator_prompt::refusal_sentence(reason);
     let why = match outcome {
+        _ if wrong_password(&outcome) => shared(subc_control::operator_prompt::NOT_AUTHENTICATED),
         Outcome::SetupRequired => shared("operator_prompt_setup_required"),
         Outcome::NoPresence
         | Outcome::UnsupportedPlatform
@@ -711,7 +722,13 @@ impl LockedStack<'_> {
             let _ = runner.announce_restart(self.stack.connection.as_deref());
         }
         let mut manager = BoundedRunner::new(runner, budget);
-        if let Err(error) = manager::stop(platform, &self.stack.paths, &mut manager) {
+        let stopped = manager::stop(
+            platform,
+            &self.stack.paths,
+            self.stack.connection.as_deref(),
+            &mut manager,
+        );
+        if let Err(error) = stopped {
             result.exit = if manager.mutation_started || manager.overrun.is_some() {
                 1
             } else {
@@ -1375,6 +1392,9 @@ impl Stack {
                 report.daemon_start_time = Some(daemon.start_time_ms);
                 report.daemon_version = daemon.version;
             }
+            report.menu = Some(MenuView {
+                modules: list.modules.iter().map(MenuModule::from).collect(),
+            });
             for module in list.modules {
                 let (state, detail) =
                     combined_state(&module, &roster, report.roster_error.as_ref());

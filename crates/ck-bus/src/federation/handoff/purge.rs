@@ -1,18 +1,25 @@
-use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 
 use async_nats::{
     jetstream::{self, Message},
     HeaderMap,
 };
 use cortexkit_bus_naming::federation::HUB_API_PREFIX;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::watch;
 
-use super::{store::Store, Health};
+use super::{
+    store::{Journal, Store},
+    Health,
+};
 
 const BATCH_WINDOW: Duration = Duration::from_secs(1);
 
 pub(super) struct Purger {
-    cuts: BTreeMap<String, watch::Sender<u64>>,
+    cuts: Arc<BTreeMap<String, watch::Sender<u64>>>,
 }
 
 impl Purger {
@@ -22,12 +29,14 @@ impl Purger {
             let cut = journal.purge_cut(&stream)?;
             cuts.insert(stream, watch::channel(cut).0);
         }
-        Ok(Self { cuts })
+        Ok(Self {
+            cuts: Arc::new(cuts),
+        })
     }
 
     pub(super) async fn confirmed(
         &self,
-        journal: &Mutex<Store>,
+        journal: &Journal,
         message: &Message,
         local_sequence: u64,
         verified: bool,
@@ -40,12 +49,32 @@ impl Purger {
         } else {
             None
         };
-        for (stream, cut) in journal.lock().await.confirm_purge_receipt(
-            local_sequence,
-            source,
-            verified_cut,
-            |name| self.cuts.contains_key(name),
-        )? {
+        let (source, cuts) = (source.to_owned(), self.cuts.clone());
+        let advanced = journal
+            .run(move |journal| {
+                journal.confirm_purge_receipt(local_sequence, &source, verified_cut, |name| {
+                    cuts.contains_key(name)
+                })
+            })
+            .await?;
+        self.send(advanced);
+        Ok(())
+    }
+
+    /// The local inbox holds nothing before `first_held` any more.
+    pub(super) async fn expired(&self, journal: &Journal, first_held: u64) -> rusqlite::Result<()> {
+        let cuts = self.cuts.clone();
+        let advanced = journal
+            .run(move |journal| {
+                journal.pass_expired_gaps(first_held, |name| cuts.contains_key(name))
+            })
+            .await?;
+        self.send(advanced);
+        Ok(())
+    }
+
+    fn send(&self, advanced: Vec<(String, u64)>) {
+        for (stream, cut) in advanced {
             self.cuts[&stream].send_if_modified(|prior| {
                 if cut <= *prior {
                     return false;
@@ -54,7 +83,6 @@ impl Purger {
                 true
             });
         }
-        Ok(())
     }
 
     pub(super) async fn run(&self, local: &jetstream::Context, health: &Health) {

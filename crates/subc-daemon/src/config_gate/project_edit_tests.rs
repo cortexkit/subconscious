@@ -239,6 +239,60 @@ async fn the_status_names_a_projects_file_that_waits() {
     assert_eq!(waiting().await, nothing, "it says again what was approved");
 }
 
+/// The list of settings and the status agree about whether a project waits. A
+/// file without any setting changes nothing.
+#[tokio::test]
+async fn a_projects_empty_file_waits_neither_in_the_rows_nor_in_the_status() {
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "empty");
+    rig.set_projects(vec![member("P", None, &[&project])]);
+    std::fs::write(&rig.rig.declaration.user_file, br#"{"limit":2}"#).unwrap();
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&plan).await.unwrap();
+    rig.owner.refresh_project_membership().await.unwrap();
+    let path = write_layer(&project, 4);
+    let rig = &rig;
+    let look = |text: &'static str| {
+        std::fs::write(&path, text).unwrap();
+        async move {
+            // Two scans within one poll interval count as one.
+            rig.owner.reset_settings_project_poll().await;
+            let snapshot = rig.owner.polled_snapshot().unwrap();
+            let status = rig.owner.polled_status_from(snapshot).await.unwrap();
+            let rows = rig
+                .owner
+                .observe_settings_rows(BTreeSet::new(), true, true)
+                .unwrap()
+                .unwrap()
+                .response;
+            let rows = serde_json::to_value(rows).unwrap();
+            let row = rows["modules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["project_id"] == "P")
+                .unwrap_or_else(|| panic!("{rows}"));
+            (
+                status.waiting_project_files.len(),
+                row["status"].as_str().unwrap().to_owned(),
+            )
+        }
+    };
+    assert_eq!(look("{}").await, (0, "adopted".into()));
+    let remark = "{\n  // nothing yet\n}\n";
+    assert_eq!(look(remark).await, (0, "adopted".into()));
+    let four = r#"{"limit":4}"#;
+    assert_eq!(look(four).await, (1, "pending_proposal".into()));
+
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&plan).await.unwrap();
+    rig.ack("P", generation);
+    assert_eq!(look(four).await, (0, "adopted".into()));
+    let spaced = r#"{ "limit": 4 }"#;
+    assert_eq!(look(spaced).await, (0, "formatting_only".into()));
+    assert_eq!(look("{}").await, (1, "pending_proposal".into()));
+}
+
 #[tokio::test]
 async fn project_edit_same_root_writes_once_and_preserves_jsonc_and_mode() {
     let rig = CaptureRig::new();

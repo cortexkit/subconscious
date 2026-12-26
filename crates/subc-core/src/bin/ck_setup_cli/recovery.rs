@@ -17,6 +17,8 @@ use subc_core::setup::{
 
 use presentation::{SetupEvent, SetupSession};
 
+use super::super::vault_lock;
+
 const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
 const WAITING: &str = "Checking whether your other computer keeps a recovery key.";
@@ -28,6 +30,14 @@ const CONFLICT: &str =
     "Your computers keep different recovery keys; run \"ck auth status\" on each to see which.";
 const NEEDS_TERMINAL: &str = "Run the recovery key command in a terminal.";
 const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
+const CHOOSE_PASSWORD: &str = "Choose a password with at least 12 characters for this file and type it twice. Without the password, nobody can open the file.";
+const FILE_LATER: &str = "No recovery key was made. Make one later in Alfonso under Sign-ins & keys, or with \"ck auth recovery-key create --to <file>\".";
+/// `ck auth` ends with this code when the two passwords differ or are too short.
+const PASSWORD_REFUSED: i32 = 25;
+const PASSWORD_TRIES: usize = 3;
+/// The codes with which it refuses the file or the password, before it makes a key.
+const FILE_REFUSED: std::ops::RangeInclusive<i32> = 22..=PASSWORD_REFUSED;
+const FILE_NAME: &str = "CortexKit recovery key.ckrecovery";
 const CLEAR_WORDS: &str = "\x1b[3J\x1b[2J\x1b[H";
 
 #[derive(Debug, Deserialize)]
@@ -190,37 +200,50 @@ const VAULT_PAUSE: Duration = Duration::from_secs(2);
 /// anyway: such a vault works, and `ck auth recovery-key` says itself what it
 /// can't do. `wait` says whether there is time for another look.
 fn vault_takes_a_key(
-    mut health: impl FnMut() -> Option<String>,
+    mut health: impl FnMut() -> Result<Option<String>, String>,
     mut wait: impl FnMut() -> bool,
-) -> bool {
-    let mut last = health();
+) -> Result<bool, String> {
+    let mut last = health()?;
     while last.as_deref() != Some("ok") && wait() {
-        last = health();
+        last = health()?;
     }
-    matches!(last.as_deref(), Some("ok" | "degraded"))
+    Ok(works(last.as_deref()))
 }
 
-/// The vault's word for its health, or `None` while it waits for its password.
-fn open_vault_health(report: &Value) -> Option<&str> {
-    if report["metrics"]["locked"] == "password_needed" {
-        return None;
+/// Whether a vault with this health does its work. A vault can say "degraded"
+/// for good, for example because one login needs signing in again.
+fn works(health: Option<&str>) -> bool {
+    matches!(health, Some("ok" | "degraded"))
+}
+
+/// A closed vault can say "degraded", too. Its lock reason takes precedence.
+fn open_vault_health(report: &Value) -> Result<Option<String>, String> {
+    match vault_lock::state_in(report) {
+        Some(vault_lock::Vault::PasswordNeeded) => {
+            Err(subc_core::setup::left_over::VAULT_LOCKED.into())
+        }
+        Some(vault_lock::Vault::Closed(summary)) => Err(summary),
+        _ => Ok(report["status"].as_str().map(str::to_owned)),
     }
-    report["status"].as_str()
 }
 
 /// Whether the vault works again after its restart. It says for some seconds that
 /// it has a problem while it starts. A problem that stays, for example a login
-/// that has to be renewed, doesn't keep Setup from going on: the vault works.
+/// that has to be renewed, doesn't keep Setup from going on: the vault works. A
+/// vault that stays closed ends the wait with its own reason.
 fn works_again(
-    mut health: impl FnMut() -> Option<String>,
+    mut health: impl FnMut() -> Result<Option<String>, String>,
     elapsed: impl Fn() -> Duration,
     mut pause: impl FnMut(),
-) -> bool {
+) -> Result<bool, String> {
     loop {
-        match health().as_deref() {
-            Some("ok") => return true,
-            Some("degraded") if elapsed() >= PROBLEM_STAYS => return true,
-            _ if elapsed() >= HEALTH_TIMEOUT => return false,
+        let now = health();
+        let stays = elapsed() >= PROBLEM_STAYS;
+        match now.as_ref().map(Option::as_deref) {
+            Ok(Some("ok")) => return Ok(true),
+            Ok(Some("degraded")) if stays => return Ok(true),
+            Err(_) if stays => return now.map(|_| false),
+            _ if elapsed() >= HEALTH_TIMEOUT => return Ok(false),
             _ => pause(),
         }
     }
@@ -229,11 +252,15 @@ fn works_again(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Summary {
     Created,
+    /// The new key is in a file that a password protects.
+    Saved,
     Imported,
     Kept,
     NotNow,
     NotSetUp,
-    Pending { kept: bool },
+    Pending {
+        kept: bool,
+    },
     Conflict,
 }
 
@@ -241,6 +268,7 @@ impl Summary {
     fn line(self) -> &'static str {
         match self {
             Self::Created => "Recovery key: created",
+            Self::Saved => "Recovery key: saved in a protected file",
             Self::Imported => "Recovery key: imported",
             Self::Kept => "Recovery key: kept already",
             Self::NotNow => "Recovery key: not now",
@@ -253,7 +281,7 @@ impl Summary {
     /// Whether this computer ends up with a recovery key.
     fn has_key(self) -> bool {
         match self {
-            Self::Created | Self::Imported | Self::Kept => true,
+            Self::Created | Self::Saved | Self::Imported | Self::Kept => true,
             Self::Pending { kept } => kept,
             Self::NotNow | Self::NotSetUp | Self::Conflict => false,
         }
@@ -261,7 +289,9 @@ impl Summary {
 
     fn stream_note(self) -> SetupEvent {
         let (kind, line) = match self {
-            Self::Created | Self::Imported | Self::Kept => ("text", self.line().into()),
+            Self::Created | Self::Saved | Self::Imported | Self::Kept => {
+                ("text", self.line().into())
+            }
             Self::NotNow | Self::NotSetUp => (
                 "recovery_key",
                 format!("Recovery key: not set up yet. {MAKE_RECOVERY_KEY}"),
@@ -317,8 +347,12 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
         later.to_owned()
     };
     let mut text = vec![
-        "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
-        "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
+        if password {
+            "The vault is locked with a key kept on this computer. If that key is lost or you forget your password, your recovery key is the only way to open your vault again."
+        } else {
+            "The vault is locked with a key kept on this computer. If that key is lost, your recovery key is the only way to open your vault again."
+        },
+        "Your recovery key is 24 words that you write on paper, or a file with a password that you choose. Keep it somewhere safe. Anyone who has the words, or the file and its password, can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
         &later,
     ];
     if password {
@@ -327,7 +361,11 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
     Question::paragraphs(
         "Your recovery key",
         &text,
-        &["Show my recovery key", "Skip for now"],
+        &[
+            "Show my recovery key",
+            "Save a protected file",
+            "Skip for now",
+        ],
     )
 }
 
@@ -343,23 +381,33 @@ fn import_question() -> Question {
     )
 }
 
+/// How the person keeps a new recovery key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewKey {
+    Words,
+    File,
+}
+
 fn offer_create<T, E>(
     password: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
-    create: impl FnOnce() -> Result<T, E>,
+    create: impl FnOnce(NewKey) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if ask(vault_intro())? == Some(0)
-        && ask(recovery_question(cfg!(target_os = "macos"), password))? == Some(0)
-    {
-        create().map(Some)
-    } else {
-        Ok(None)
+    if ask(vault_intro())? != Some(0) {
+        return Ok(None);
+    }
+    match ask(recovery_question(cfg!(target_os = "macos"), password))? {
+        Some(0) => create(NewKey::Words).map(Some),
+        Some(1) => create(NewKey::File).map(Some),
+        _ => Ok(None),
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action<'a> {
     Create,
+    /// Make a key and save it in this new file. The vault asks for the password.
+    CreateFile(&'a Path),
     Import(&'a str, Option<PathBuf>),
 }
 
@@ -372,6 +420,9 @@ enum Exit {
 
 trait Runner {
     fn set_running(&mut self, running: bool) -> Result<(), String>;
+    /// Whether the person could be asked something before the vault starts, so
+    /// that the question would land between the recovery words.
+    fn start_may_ask(&mut self) -> bool;
     fn wait_healthy(&mut self) -> Result<(), String>;
     fn clear_words(&mut self) -> io::Result<()>;
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit>;
@@ -382,23 +433,35 @@ trait Runner {
 
 struct Restart<'a, R: Runner> {
     runner: &'a mut R,
-    armed: bool,
+    /// How the start ended, once there was one.
+    started: Option<Result<(), String>>,
+    finished: bool,
 }
 
 impl<R: Runner> Restart<'_, R> {
-    fn start(&mut self) -> Result<(), String> {
-        self.armed = false;
-        self.runner
-            .set_running(true)
-            .map_err(|error| format!("Could not start the Credential Vault again: {error}. Run \"ck module start claustrum\" to try again."))?;
+    /// Start the vault, but only once. Says nothing on the terminal.
+    fn start(&mut self) {
+        if self.started.is_none() {
+            let started = self.runner.set_running(true).map_err(|error| {
+                format!("Could not start the Credential Vault again: {error}. Run \"ck module start claustrum\" to try again.")
+            });
+            self.started = Some(started);
+        }
+    }
+
+    /// Start the vault unless that was done already, and wait until it works.
+    fn finish(&mut self) -> Result<(), String> {
+        self.finished = true;
+        self.start();
+        self.started.take().unwrap_or(Ok(()))?;
         self.runner.wait_healthy()
     }
 }
 
 impl<R: Runner> Drop for Restart<'_, R> {
     fn drop(&mut self) {
-        if self.armed {
-            if let Err(error) = self.start() {
+        if !self.finished {
+            if let Err(error) = self.finish() {
                 self.runner.notice(&error);
             }
         }
@@ -415,18 +478,20 @@ fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
     // A lost stop reply does not tell us whether the vault is still running.
     let mut restart = Restart {
         runner,
-        armed: true,
+        started: None,
+        finished: false,
     };
-    let runner = &mut *restart.runner;
-    let (summary, interrupted) = match runner.set_running(false) {
-        Ok(()) if runner.interrupted() => (Summary::NotSetUp, true),
-        Ok(()) => run_action(runner, action),
+    let (summary, interrupted) = match restart.runner.set_running(false) {
+        Ok(()) if restart.runner.interrupted() => (Summary::NotSetUp, true),
+        Ok(()) => run_action(&mut restart, action),
         Err(error) => {
-            runner.notice(&format!("Could not stop the Credential Vault: {error}"));
+            restart
+                .runner
+                .notice(&format!("Could not stop the Credential Vault: {error}"));
             (Summary::NotSetUp, false)
         }
     };
-    let restart_error = restart.start().err();
+    let restart_error = restart.finish().err();
     Attempt {
         summary,
         interrupted: interrupted || restart.runner.interrupted(),
@@ -434,7 +499,8 @@ fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
     }
 }
 
-fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
+fn run_action<R: Runner>(restart: &mut Restart<'_, R>, action: Action<'_>) -> (Summary, bool) {
+    let runner = &mut *restart.runner;
     let key_cmd = OsStr::new("recovery-key");
     match action {
         Action::Create => {
@@ -449,10 +515,43 @@ fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
                 Exit::Interrupted => return (Summary::NotSetUp, true),
                 Exit::Refused(_) => return (Summary::NotSetUp, false),
             }
+            // The words are on the screen, and the vault isn't needed stopped any
+            // more. A person can close the window now, which ends this program at
+            // once. A start that failed is told after the words are gone.
+            if !runner.start_may_ask() {
+                restart.start();
+            }
             (
                 Summary::Created,
-                report(runner, Runner::acknowledge) == Exit::Interrupted,
+                report(restart.runner, Runner::acknowledge) == Exit::Interrupted,
             )
+        }
+        Action::CreateFile(path) => {
+            let args = [
+                key_cmd,
+                OsStr::new("create"),
+                OsStr::new("--to"),
+                path.as_os_str(),
+            ];
+            runner.notice(CHOOSE_PASSWORD);
+            let mut tries = 1;
+            loop {
+                let exit = report(runner, |r| r.command(&args));
+                match exit {
+                    // Asking again here is quicker than stopping the vault once more.
+                    Exit::Refused(PASSWORD_REFUSED) if tries < PASSWORD_TRIES => tries += 1,
+                    Exit::Success => return (Summary::Saved, false),
+                    Exit::Refused(11) => return (Summary::Kept, false),
+                    Exit::Interrupted => return (Summary::NotSetUp, true),
+                    // After another failure the key may be there, and the vault says so.
+                    Exit::Refused(code) => {
+                        if FILE_REFUSED.contains(&code) {
+                            runner.notice(FILE_LATER);
+                        }
+                        return (Summary::NotSetUp, false);
+                    }
+                }
+            }
         }
         Action::Import(id, file) => {
             let mut args = vec![
@@ -494,6 +593,10 @@ fn refusal_message(code: i32) -> Option<&'static str> {
     match code {
         10 => Some(NEEDS_TERMINAL),
         11 => Some("This computer already keeps a recovery key."),
+        22 => Some("There is a file with this name already. It wasn't changed."),
+        23 => Some("The file can't be in the vault's own folder."),
+        24 => Some("The file can't be saved in this place."),
+        PASSWORD_REFUSED => Some("The two passwords weren't the same, or they had fewer than 12 characters."),
         15 => Some("That recovery key does not match the key your other computer keeps. Nothing was imported."),
         26 => Some(PENDING),
         _ => None,
@@ -533,17 +636,9 @@ impl<'a> Offer<'a> {
     }
 
     pub(super) fn note_only(&self, installed: bool) {
-        self.summarize(self.status_note(installed));
-    }
-
-    pub(super) fn note_on_no_changes(&self, installed: bool) {
-        let summary = self.status_note(installed);
-        presentation::emit_with_stream(
-            SetupEvent::Notice {
-                line: summary.line().into(),
-            },
-            summary.stream_note(),
-        );
+        if !installed || !self.note_if_closed() {
+            self.summarize(self.status_note(installed));
+        }
     }
 
     fn status_note(&self, installed: bool) -> Summary {
@@ -561,6 +656,9 @@ impl<'a> Offer<'a> {
         if !existing && joining {
             return Ok(false);
         }
+        if self.note_if_closed() {
+            return Ok(true);
+        }
         let status = self.status();
         let membership = with_answer(self.current_membership(status.as_ref(), existing), answer);
         if joining && membership != Membership::Fleet {
@@ -571,6 +669,9 @@ impl<'a> Offer<'a> {
     }
 
     pub(super) fn after_join(&mut self) -> Result<(), String> {
+        if self.note_if_closed() {
+            return Ok(());
+        }
         let status = self.status();
         // The stream leaves sign-in and pairing to the app. Do not wait for
         // a key ID to appear as a result of a join that setup did not run.
@@ -596,12 +697,14 @@ impl<'a> Offer<'a> {
             });
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
-            Decision::Create if self.session.stream().is_some() => Summary::NotSetUp,
+            Decision::Create if self.session.stream().is_some() => Some(Summary::NotSetUp),
             Decision::Create => self.ask_if_healthy(None, membership)?,
             Decision::Import(id) => self.ask_if_healthy(Some(id), membership)?,
-            decision => self.report_decision(decision, membership),
+            decision => Some(self.report_decision(decision, membership)),
         };
-        self.summarize_run(summary);
+        if let Some(summary) = summary {
+            self.summarize_run(summary);
+        }
         Ok(())
     }
 
@@ -689,16 +792,23 @@ impl<'a> Offer<'a> {
         bounded(Duration::from_secs(5), read_devices(self.connection)).flatten()
     }
 
-    /// The vault's own word for its health.
-    fn health(&self, timeout: Duration) -> Option<String> {
-        let report = self.health_report(timeout)?;
-        Some(report.get("status")?.as_str()?.to_owned())
+    fn note_if_closed(&self) -> bool {
+        match self.health(STATUS_TIMEOUT) {
+            Err(summary) => {
+                presentation::emit(SetupEvent::SummaryNote { line: summary });
+                true
+            }
+            Ok(_) => false,
+        }
     }
 
-    /// `ck health` reports a problem with its exit code, too.
-    fn health_report(&self, timeout: Duration) -> Option<Value> {
-        let output = self.output(&["--json", "health", "claustrum"], timeout)?;
-        serde_json::from_slice(&output.stdout).ok()
+    /// The health of the open vault. `ck health` reports a problem with its exit
+    /// code, too.
+    fn health(&self, timeout: Duration) -> Result<Option<String>, String> {
+        let report = self
+            .output(&["--json", "health", "claustrum"], timeout)
+            .and_then(|output| serde_json::from_slice(&output.stdout).ok());
+        report.as_ref().map_or(Ok(None), open_vault_health)
     }
 
     fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
@@ -725,7 +835,7 @@ impl<'a> Offer<'a> {
         &mut self,
         id: Option<&str>,
         membership: Membership,
-    ) -> Result<Summary, String> {
+    ) -> Result<Option<Summary>, String> {
         let mut deadline = None;
         let ready = vault_takes_a_key(
             || self.health(STATUS_TIMEOUT),
@@ -738,6 +848,13 @@ impl<'a> Offer<'a> {
                 std::time::Instant::now() < deadline
             },
         );
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(summary) => {
+                presentation::emit(SetupEvent::SummaryNote { line: summary });
+                return Ok(None);
+            }
+        };
         if !ready {
             self.session
                 .important("The Credential Vault is not healthy yet.");
@@ -746,9 +863,9 @@ impl<'a> Offer<'a> {
             } else {
                 Membership::First
             }));
-            return Ok(Summary::NotSetUp);
+            return Ok(Some(Summary::NotSetUp));
         }
-        self.ask_and_run(id, membership)
+        self.ask_and_run(id, membership).map(Some)
     }
 
     fn ask_and_run(&mut self, id: Option<&str>, membership: Membership) -> Result<Summary, String> {
@@ -760,11 +877,12 @@ impl<'a> Offer<'a> {
             let summary = offer_create(
                 self.vault_has_password(),
                 |question| Self::ask_on_terminal(session, question),
-                || {
+                |kind| {
                     // The person has read a page meanwhile, and another computer may have
                     // told of its key. A second key would be worse than none.
                     let status = self.status();
                     match decide(status.as_ref(), true, membership) {
+                        Decision::Create if kind == NewKey::File => self.save_file(),
                         Decision::Create => self.run_on_terminal(None, false),
                         Decision::Import(_) => {
                             self.important(IMPORT_LATER);
@@ -791,8 +909,7 @@ impl<'a> Offer<'a> {
         id: Option<&str>,
         use_import_file: bool,
     ) -> Result<Summary, String> {
-        let mut attempt = None;
-        let terminal = self.session.with_terminal(|| -> io::Result<()> {
+        self.run_action_on_terminal(|act| {
             let file = if use_import_file {
                 let path = read_import_path(&mut io::stdin().lock(), &mut io::stdout().lock())?;
                 let Some(path) = path else { return Ok(()) };
@@ -800,17 +917,54 @@ impl<'a> Offer<'a> {
             } else {
                 None
             };
-            let action = match id {
+            act(match id {
                 Some(id) => Action::Import(id, file),
                 None => Action::Create,
-            };
-            let mut runner = TerminalRunner {
-                offer: self,
-                interrupt: listen_for_interrupt()?,
-                was_interrupted: false,
-            };
-            attempt = Some(execute(&mut runner, action));
+            })
+        })
+    }
+
+    fn save_file(&mut self) -> Result<Summary, String> {
+        let mut saved = None;
+        let summary = self.run_action_on_terminal(|act| {
+            let home = std::env::home_dir();
+            let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
+            let path = read_new_path(home.as_deref(), &mut input, &mut output)?;
+            // The vault's program and the page after it use the terminal, too.
+            drop((input, output));
+            let Some(path) = path else { return Ok(()) };
+            act(Action::CreateFile(&path))?;
+            saved = Some(path);
             Ok(())
+        })?;
+        match (summary, saved) {
+            (Summary::Saved, Some(path)) => self.session.important(&format!(
+                "Your recovery key is in {}. Keep a copy of this file somewhere else, too, for example on a USB stick.",
+                path.display()
+            )),
+            (Summary::NotNow, _) => self.session.important(LATER),
+            _ => {}
+        }
+        Ok(summary)
+    }
+
+    /// Gives the terminal to `choose`, which asks what is still open and then
+    /// names the action. Without one, the person said not now.
+    fn run_action_on_terminal(
+        &mut self,
+        choose: impl FnOnce(&mut dyn FnMut(Action<'_>) -> io::Result<()>) -> io::Result<()>,
+    ) -> Result<Summary, String> {
+        let mut attempt = None;
+        let terminal = self.session.with_terminal(|| {
+            choose(&mut |action| {
+                let mut runner = TerminalRunner {
+                    offer: self,
+                    interrupt: listen_for_interrupt()?,
+                    was_interrupted: false,
+                };
+                attempt = Some(execute(&mut runner, action));
+                Ok(())
+            })
         });
         let terminal = terminal.and_then(|result| result);
         let Some(attempt) = attempt else {
@@ -939,13 +1093,19 @@ impl<'a> Offer<'a> {
             .set_vault_recovery_running(running)
     }
 
+    fn start_may_ask(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_none_or(ModuleControl::vault_start_may_ask)
+    }
+
     fn wait_healthy(&self) -> Result<(), String> {
         let start = std::time::Instant::now();
         let works = works_again(
-            || open_vault_health(&self.health_report(STATUS_TIMEOUT)?).map(str::to_owned),
+            || self.health(STATUS_TIMEOUT),
             || start.elapsed(),
             || std::thread::sleep(POLL_INTERVAL),
-        );
+        )?;
         if works {
             return Ok(());
         }
@@ -1050,6 +1210,63 @@ fn read_import_path(
     }))
 }
 
+/// Asks where the new recovery file goes. A file or folder that is there already is
+/// never replaced, so the question comes again. `None` when the input ends.
+fn read_new_path(
+    home: Option<&Path>,
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<PathBuf>> {
+    // A server often has no folder for documents. On a Mac, writing there makes macOS
+    // ask for a permission, in the middle of this step, and after a no the file can't
+    // be saved.
+    let folder = home.map(|home| {
+        let documents = home.join("Documents");
+        if !cfg!(target_os = "macos") && documents.is_dir() {
+            documents
+        } else {
+            home.to_owned()
+        }
+    });
+    let usual = folder.map(|folder| folder.join(FILE_NAME));
+    loop {
+        match &usual {
+            Some(usual) => write!(output, "Save the protected file as [{}]: ", usual.display())?,
+            None => write!(output, "Save the protected file as: ")?,
+        }
+        output.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let answer = answer.trim();
+        let path = match (answer.strip_prefix("~/"), home) {
+            _ if answer.is_empty() => match &usual {
+                Some(usual) => usual.clone(),
+                None => continue,
+            },
+            (Some(relative), Some(home)) => home.join(relative),
+            // The last page names the file, and there a relative path says nothing.
+            _ => std::path::absolute(answer)?,
+        };
+        if path.symlink_metadata().is_ok() {
+            writeln!(
+                output,
+                "{} is there already. Choose another name.",
+                path.display()
+            )?;
+        } else if !path.parent().is_some_and(Path::is_dir) {
+            writeln!(
+                output,
+                "The folder for {} isn't there. Choose another place.",
+                path.display()
+            )?;
+        } else {
+            return Ok(Some(path));
+        }
+    }
+}
+
 #[cfg(unix)]
 type Interrupt = tokio::signal::unix::Signal;
 #[cfg(windows)]
@@ -1081,6 +1298,10 @@ struct StreamRunner<'a, 'b> {
 impl Runner for StreamRunner<'_, '_> {
     fn set_running(&mut self, running: bool) -> Result<(), String> {
         self.offer.set_running(running)
+    }
+
+    fn start_may_ask(&mut self) -> bool {
+        self.offer.start_may_ask()
     }
 
     fn wait_healthy(&mut self) -> Result<(), String> {
@@ -1182,6 +1403,10 @@ impl Runner for TerminalRunner<'_, '_> {
         self.offer.set_running(running)
     }
 
+    fn start_may_ask(&mut self) -> bool {
+        self.offer.start_may_ask()
+    }
+
     fn wait_healthy(&mut self) -> Result<(), String> {
         self.offer.wait_healthy()
     }
@@ -1194,7 +1419,7 @@ impl Runner for TerminalRunner<'_, '_> {
         if self.interrupted() {
             return Ok(Exit::Interrupted);
         }
-        let creates_words = args.get(1) == Some(&OsStr::new("create"));
+        let creates_words = args.get(1) == Some(&OsStr::new("create")) && args.len() == 2;
         let status = self
             .offer
             .ck()
@@ -1267,6 +1492,11 @@ fn wait_for_enter(mut interrupted: impl FnMut() -> bool) -> io::Result<Exit> {
     }
     terminal::enable_raw_mode()?;
     let _raw = Raw;
+    // The vault starts before this question. An Enter pressed meanwhile must not
+    // take away words that can't be shown again.
+    while event::poll(Duration::ZERO)? {
+        event::read()?;
+    }
     loop {
         if interrupted() {
             return Ok(Exit::Interrupted);

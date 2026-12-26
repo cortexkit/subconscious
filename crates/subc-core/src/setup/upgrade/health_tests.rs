@@ -24,6 +24,7 @@ impl CommandRunner for Service {
             ["--json", "module", "list"] => {
                 json!({"modules": [{"module_id": "aft", "live": true, "health": health}]})
             }
+            ["--json", "catalog"] => json!([{"module_id": "aft"}]),
             ["--json", "module", "status", "aft"] => {
                 json!({"module": {"live": true}, "health": {"status": health, "summary": self.1}})
             }

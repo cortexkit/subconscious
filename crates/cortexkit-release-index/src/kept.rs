@@ -189,10 +189,21 @@ pub fn read_kept_pair(root: &Path) -> Result<VerifiedPair, ReadError> {
 
 /// Read and verify an exact, validated generation name, without using `current`.
 pub fn read_generation(root: &Path, name: &Path) -> Result<VerifiedPair, ReadError> {
+    verify_pair(
+        name.to_owned(),
+        read_unverified_generation(root, name)?,
+        verify_and_parse,
+    )
+}
+
+/// Like [`read_generation`], but without checking the signature. For a caller that
+/// has already verified a pair with the same [`pair_digest`]; otherwise it must
+/// call [`verify_and_parse`] before it uses anything of this pair.
+pub fn read_unverified_generation(root: &Path, name: &Path) -> Result<KeptPair, ReadError> {
     if !is_generation_name(name) {
         return Err(SettledError::InvalidGenerationName.into());
     }
-    read_generation_at(&open_root(root)?, name, verify_and_parse)
+    read_pair_at(&open_root(root)?, name)
 }
 
 fn read_generation_at(
@@ -200,13 +211,16 @@ fn read_generation_at(
     name: &Path,
     verify: impl FnOnce(&[u8], &str) -> Result<ReleaseIndex, VerifyError>,
 ) -> Result<VerifiedPair, ReadError> {
-    let pair = match read_at(root, name, &mut || {}) {
+    verify_pair(name.to_owned(), read_pair_at(root, name)?, verify)
+}
+
+fn read_pair_at(root: &platform::Directory, name: &Path) -> Result<KeptPair, ReadError> {
+    match read_at(root, name, &mut || {}) {
         Err(ReadError::Settled(SettledError::IncompleteGeneration)) => {
-            read_at(root, name, &mut || {})?
+            read_at(root, name, &mut || {})
         }
-        result => result?,
-    };
-    verify_pair(name.to_owned(), pair, verify)
+        result => result,
+    }
 }
 
 fn verify_pair(

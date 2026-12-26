@@ -1322,6 +1322,48 @@ fn config_fleet_recheck_retries_a_busy_read() {
 }
 
 #[test]
+fn config_fleet_an_approval_counts_the_size_of_unchanged_rows_once() {
+    use crate::config_gate::fleet::decide::ROW_BOUNDS_FOR_TEST;
+
+    let rig = rig();
+    std::fs::write(user_file(&rig), b"{}").unwrap();
+    let owner = rig.owner("fleet-recheck-count");
+    rig.declare(&owner, 10);
+    rig.stamp(&owner);
+    let device = TestDevice::new(1);
+    deliver(&owner, &device, &[]);
+    let set = fleet_plan(&owner, json!({"set": 7}));
+    deliver(&owner, &device, &[&set]);
+    // Rows of modules that aren't installed here wait for them.
+    let held = {
+        let mut state = owner.lock().unwrap();
+        let mut rows = state.store.loaded_fleet_settings().unwrap().clone();
+        let applied = rows.rows.values().next().unwrap().clone();
+        for index in 0..100 {
+            let mut row = applied.clone();
+            row.module_id = format!("absent-{}", index % 50);
+            row.state = FleetRecordState::Waiting;
+            row.reason = Some("guard_unavailable".into());
+            rows.rows.insert(format!("{index:032x}"), row);
+        }
+        state
+            .store
+            .commit_fleet_settings(Some(rows.clone()), vec![], 2)
+            .unwrap();
+        rows
+    };
+
+    let generation = owner.history().unwrap().0.last().unwrap().id;
+    let plan = user_plan(&owner, generation, 2);
+    ROW_BOUNDS_FOR_TEST.with(|count| count.set(0));
+    approve(&owner, &plan);
+
+    assert_eq!(ROW_BOUNDS_FOR_TEST.with(std::cell::Cell::get), 101);
+    let state = owner.lock().unwrap();
+    assert_eq!(state.store.loaded_fleet_settings(), Some(&held));
+}
+
+#[test]
 fn config_fleet_tombstones_alone_raise_the_store_floor() {
     use crate::config_gate::fleet::test_support::{id, FLEET};
     let rig = rig();

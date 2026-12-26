@@ -597,6 +597,110 @@ final class SubcFedClientCallRaceTests: XCTestCase {
         XCTAssertFalse(stomped, "stale reconnect task published .reconnectWaiting after .idle")
     }
 
+    /// A client whose first dial fails and whose reconnect task waits in `gate`,
+    /// right before it would publish .reconnectWaiting. `secondDial` answers
+    /// every later dial.
+    private func makeClientWithHeldReconnect(
+        clock: FedFakeClock, gate: ReconnectGate, dials: AttemptRecordingGate,
+        secondDial: @escaping @Sendable () async throws -> FedDialedSession
+    ) async throws -> SubcFedClient {
+        await dials.release()
+        let client = SubcFedClient(
+            profile: try FedPublicTestSupport.humanProfile(),
+            keyStore: try FedPublicTestSupport.keyStore(),
+            stateStore: FedMemoryStateStore(),
+            observedNetwork: { try! FedPublicTestSupport.observedHomeLAN() },
+            clock: clock,
+            dialFactory: RecordingDialFactory { _, context in
+                await dials.enter(context.attemptID)
+                if await dials.attemptIDs.count == 1 { throw FedFailure.disconnected }
+                return try await secondDial()
+            }
+        )
+        await client.setReconnectTestBarrier { await gate.block() }
+        do {
+            try await client.connect()
+            XCTFail("expected the first dial to fail")
+        } catch {}
+        await gate.waitForBlocked()
+        return client
+    }
+
+    /// After a failed dial the app may call connect() itself. The delayed
+    /// reconnect of the failed dial must then leave the state alone, both while
+    /// the app's dial is running and once its session is ready.
+    func testConnectBeforeReconnectPublishKeepsItsOwnState() async throws {
+        for reconnectResumesDuringTheDial in [true, false] {
+            let clock = FedFakeClock()
+            let gate = ReconnectGate(), dials = AttemptRecordingGate(), dialGate = DialSuspensionGate()
+            let transport = GatedMgmtTransport()
+            let engine = try makeEngine(transport: transport)
+            let client = try await makeClientWithHeldReconnect(clock: clock, gate: gate, dials: dials) { [weak self] in
+                await dialGate.suspend()
+                Task { try await self?.driveHandshake(transport: transport) }
+                return FedDialedSession(engine: engine, transport: transport)
+            }
+
+            let connect = Task { try await client.connect() }
+            await dialGate.waitForSuspended()
+            if reconnectResumesDuringTheDial {
+                await gate.release()
+                clock.advance(byMilliseconds: 2_000) // the first delay is one second
+                await client.waitForReconnect()
+                let state = await client.state
+                guard case .dialing = state else { return XCTFail("the running dial lost its state: \(state)") }
+            }
+            await dialGate.release()
+            try await withTimeout(5_000_000_000) { try await connect.value }
+            if !reconnectResumesDuringTheDial {
+                await gate.release()
+                clock.advance(byMilliseconds: 2_000)
+                await client.waitForReconnect()
+            }
+
+            let state = await client.state
+            guard case .ready = state else { return XCTFail("the ready session lost its state: \(state)") }
+            let attempts = await dials.attemptIDs
+            XCTAssertEqual(attempts.count, 2)
+
+            // The client is as usable as it says.
+            await transport.armGate()
+            let target = try FedManagementTarget(moduleID: "prefrontal-core")
+            let read = Task {
+                try await client.callManagement(target: target, method: "board.state", params: FedJSONObject())
+            }
+            try await waitForCondition { await transport.requestSent }
+            await transport.enqueueInbound(try await terminalResponseBytes(transport: transport, body: Data("{}".utf8)))
+            await transport.releaseGate()
+            let body = try await withTimeout(3_000_000_000) { try await read.value }
+            XCTAssertEqual(body, Data("{}".utf8))
+            await client.disconnect()
+        }
+    }
+
+    /// The outcome of the app's own dial decides whether there is another one.
+    func testATerminalDialEndsThePendingReconnect() async throws {
+        let clock = FedFakeClock(), gate = ReconnectGate(), dials = AttemptRecordingGate()
+        let client = try await makeClientWithHeldReconnect(clock: clock, gate: gate, dials: dials) {
+            throw FedFailure.responderKeyMismatch
+        }
+        do {
+            try await client.connect()
+            XCTFail("expected the second dial to fail")
+        } catch {}
+        let failed = await client.state
+
+        await gate.release()
+        clock.advance(byMilliseconds: 2_000)
+        await client.waitForReconnect()
+        let state = await client.state
+        XCTAssertEqual(state, failed)
+        guard case .disconnected = state else { return XCTFail("expected the dial's own failure: \(state)") }
+        let attempts = await dials.attemptIDs
+        XCTAssertEqual(attempts.count, 2)
+        await client.disconnect()
+    }
+
     // MARK: - Setup helpers
 
     private func assertErrorReplyTimings(

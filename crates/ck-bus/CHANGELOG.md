@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.13.104
+
+- The Message Bus starts even if a different reader took the place of one it was rewinding. It keeps the reader and logs whether its start can skip part of the requested history.
+
+## 0.13.103
+
+- After a module's database is restored, the module can ask the Message Bus to send
+  it the messages it missed, as far back as the bus still has them.
+- After a home folder was put back from a backup, or while two computers used copies of one,
+  the other computers took new messages from there for repeats and threw them away, for up to
+  8 days or longer. Now the Message Bus counts its messages anew at every start. This helps as
+  soon as the computer that sends has this version. Messages that already wait for another
+  computer still arrive only once.
+- When a message from another computer is dropped because it came before, the log says so with
+  that computer's ID and the count (`repeats_dropped`), at most once a minute for each
+  computer. Before, nothing showed it but a number in the metrics.
+- On Windows, the message bus protects its threads from other programs of the same account,
+  as the CortexKit service does.
+- A message from another computer that expired before this one could read it stopped the
+  clean-up of this computer's inbox on the hub for good. Now the clean-up goes on once the
+  message is gone.
+- A slow disk no longer holds up all messages between your computers while one of them is
+  written down.
+- After an older version of the service ran for a while, some entries of the activity history
+  could be missing on the bus, because they have the same numbers as others. The recent ones are
+  now sent, and a few entries can come twice. Ones far back in the history can still be missing
+  there; `ck activity` shows them.
+- When a module ended or its permissions changed, its sign-in could stay valid if the
+  computer's clock had been ahead when the bus gave it out and was put right since: for as
+  long as the clock had been ahead, and up to 15 minutes more. The bus now remembers the
+  latest time of any sign-in it gave out and revokes all of them up to that time.
+
 ## 0.13.102
 
 - The bus also starts when a later version of it has set a module's reader back, so

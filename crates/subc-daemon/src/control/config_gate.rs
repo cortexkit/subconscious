@@ -12,6 +12,7 @@ mod callers;
 mod daemon_readers;
 pub(super) use daemon_readers::preview_approved_daemon;
 mod delivery_worker;
+mod edit_note;
 mod fleet;
 mod pending_settings;
 mod phone;
@@ -72,6 +73,20 @@ pub(super) fn is_config_op(op: &str) -> bool {
     )
 }
 
+/// Whether `op` answers with a plan to review. Such a request asks modules for
+/// their review first, and that can take long.
+pub(crate) fn is_config_plan_op(op: &str) -> bool {
+    matches!(
+        op,
+        "config.plan"
+            | "config.plan_program"
+            | "config.plan_level"
+            | "config.stamp"
+            | "config.unstamp"
+            | "config.rollback"
+    )
+}
+
 pub(super) fn module_config_op(op: &str) -> Option<&'static str> {
     match op {
         "config.declare" => Some("config.declare"),
@@ -79,6 +94,19 @@ pub(super) fn module_config_op(op: &str) -> Option<&'static str> {
         "config.applied" => Some("config.applied"),
         _ => None,
     }
+}
+
+/// The requests that change nothing and ask nobody. A module may send them on the
+/// channel it registers on; it could read the same on a connection that it opens.
+fn reads_settings(request: &ConfigControlRequest) -> bool {
+    matches!(
+        request,
+        ConfigControlRequest::Status {}
+            | ConfigControlRequest::Modules {}
+            | ConfigControlRequest::Schema { .. }
+            | ConfigControlRequest::Show { .. }
+            | ConfigControlRequest::Watch { .. }
+    )
 }
 
 #[derive(Clone)]
@@ -946,17 +974,8 @@ impl ControlHandler {
     pub(crate) fn config_desktop_review_request(&self, request: &Frame) -> bool {
         self.config_runtime.is_some()
             && request.header.ty == FrameType::Request
-            && serde_json::from_slice::<ControlOpProbe>(&request.body).is_ok_and(|probe| {
-                matches!(
-                    probe.op.as_str(),
-                    "config.plan"
-                        | "config.plan_program"
-                        | "config.plan_level"
-                        | "config.stamp"
-                        | "config.unstamp"
-                        | "config.rollback"
-                )
-            })
+            && serde_json::from_slice::<ControlOpProbe>(&request.body)
+                .is_ok_and(|probe| is_config_plan_op(&probe.op))
     }
 
     pub(crate) async fn config_desktop_review_response(
@@ -968,16 +987,8 @@ impl ControlHandler {
             return None;
         }
         let probe: ControlOpProbe = serde_json::from_slice(&response.body).ok()?;
-        if !matches!(
-            probe.op.as_str(),
-            "config.plan"
-                | "config.plan_program"
-                | "config.plan_level"
-                | "config.plan_get"
-                | "config.stamp"
-                | "config.unstamp"
-                | "config.rollback"
-        ) || !matches!(self.config_desktop_identity(connection).await, Ok(true))
+        if !(is_config_plan_op(&probe.op) || probe.op == "config.plan_get")
+            || !matches!(self.config_desktop_identity(connection).await, Ok(true))
         {
             return None;
         }
@@ -1077,7 +1088,9 @@ impl ControlHandler {
                 "no config store configured",
             )?]);
         };
-        if !self.config_owner_connection(ctx.connection_id) {
+        if !self.config_owner_connection(ctx.connection_id)
+            && !(reads_settings(&request) && self.is_live_module_channel(ctx.connection_id))
+        {
             return Ok(vec![control_error_frame(
                 &frame,
                 "owner_required",
@@ -1086,9 +1099,7 @@ impl ControlHandler {
         }
         if let ConfigControlRequest::Watch { modules, projects } = request {
             let projects = projects == Some(true) && runtime.project_settings_enabled();
-            return self
-                .handle_config_settings_watch(ctx, frame, runtime, modules, projects)
-                .await;
+            return self.handle_config_settings_watch(ctx, frame, runtime, modules, projects);
         }
         let result = self
             .execute_config_request(ctx, &frame, runtime, request)
@@ -1110,6 +1121,15 @@ impl ControlHandler {
                 self.config_request_error_frame(&frame, op, false, error)?
             ]),
         }
+    }
+
+    /// Whether this is the channel that a running module inherited at its start.
+    /// The service made it and started the program at its other end, so it belongs
+    /// to the owner, although no peer was ever accepted and observed on it.
+    fn is_live_module_channel(&self, connection: ConnectionId) -> bool {
+        self.supervisor
+            .registration_spawn(connection)
+            .is_some_and(|spawn| spawn.launch_ready())
     }
 
     pub(super) fn config_owner_connection(&self, connection: ConnectionId) -> bool {
@@ -1437,6 +1457,7 @@ impl ControlHandler {
                 if let Some(feedback) = &feedback {
                     let _ = feedback.send(pending_settings::CardFeedback::Filed);
                 }
+                let mut asked = None;
                 let reply = match &challenge {
                     ApplyChallenge::WithoutPresence { .. }
                     | ApplyChallenge::Interactive(
@@ -1455,7 +1476,10 @@ impl ControlHandler {
                                     return Err(GateError::new("approval_surface_unavailable", "a newer settings approval took precedence"));
                                 }
                                 if let ApplyChallenge::Interactive(challenge) = &challenge {
-                                    Ok(ApprovalReply::Presence(self.confirm_config_gate_presence(ctx, frame, challenge).await).into())
+                                    let outcome = self.ask_config_gate(ctx, frame, challenge).await;
+                                    let decision = outcome.as_ref().map_or(PresenceDecision::Unavailable, PresenceDecision::from_operator_outcome);
+                                    asked = outcome;
+                                    Ok(ApprovalReply::Presence(decision).into())
                                 } else {
                                     Ok(ApplyReply::WithoutPresence)
                                 }
@@ -1593,7 +1617,11 @@ impl ControlHandler {
                         false,
                         settings,
                     ))
-                    .await;
+                    .await
+                    .map_err(|error| match &asked {
+                        Some(outcome) => explain_decline(error, outcome),
+                        None => error,
+                    });
                     with_module_restarts(applied, waits_for_starts)
                 }
             }
@@ -1667,7 +1695,9 @@ impl ControlHandler {
             // returns. Do not hold supervisor or module gates while
             // waiting for that registry check.
             let project_apply = runtime.recheck_capture_apply(attempt).await?;
-            runtime.recheck_standard(attempt).await?;
+            runtime
+                .recheck_standard(attempt, self.ready_modules()?)
+                .await?;
             let operation = self.supervisor.operation_lock().lock_owned().await;
             let module_gates = runtime.approval_commit_gates(attempt).await?;
             let current_phone = self.config_phone_surface_snapshot().await;
@@ -1796,7 +1826,9 @@ impl ControlHandler {
                 runtime.notify_delivery_changed();
                 if kind == PlanKind::Stamp {
                     let prepared = self.describe_plan_programs(&runtime, prepared).await?;
-                    runtime.judge_installation(prepared).await?
+                    runtime
+                        .judge_installation(prepared, self.ready_modules()?)
+                        .await?
                 } else {
                     prepared
                 }
@@ -2501,20 +2533,48 @@ impl ControlHandler {
         frame: &Frame,
         challenge: &ApprovalChallenge,
     ) -> PresenceDecision {
-        let Some(question) = challenge.question() else {
-            return PresenceDecision::Unavailable;
-        };
+        self.ask_config_gate(ctx, frame, challenge)
+            .await
+            .as_ref()
+            .map_or(
+                PresenceDecision::Unavailable,
+                PresenceDecision::from_operator_outcome,
+            )
+    }
+
+    /// `None` for a challenge that isn't answered at this computer.
+    async fn ask_config_gate(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        challenge: &ApprovalChallenge,
+    ) -> Option<crate::operator_confirm::Outcome> {
+        let question = challenge.question()?;
         let caller = self.resolve_caller(ctx.connection_id).await;
         let key = crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
         // The engine selects any tightening-only exemption before this step.
         // A presence challenge never consults legacy prompt policy or
         // operator-app shortcuts.
-        let outcome = self
-            .forwarding
-            .operator_confirms()
-            .approve_config_gate(ctx, frame, question, caller.description(), key)
-            .await;
-        PresenceDecision::from_operator_outcome(&outcome)
+        Some(
+            self.forwarding
+                .operator_confirms()
+                .approve_config_gate(ctx, frame, question, caller.description(), key)
+                .await,
+        )
+    }
+}
+
+/// An approval that didn't come isn't always a "no". Say what else it was, and
+/// when it is worth trying again.
+pub(super) fn explain_decline(
+    error: GateError,
+    outcome: &crate::operator_confirm::Outcome,
+) -> GateError {
+    match outcome.not_a_no() {
+        Some((message, detail)) if error.code == "approval_declined" => {
+            GateError::new(&error.code, message).with_wire_detail(detail)
+        }
+        _ => error,
     }
 }
 

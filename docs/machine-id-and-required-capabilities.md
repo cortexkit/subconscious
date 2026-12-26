@@ -61,9 +61,16 @@ to write. `ck setup` on a fresh machine asks whether it is a new machine or a
 restore before the daemon's first start, so the safe order is the default path.
 
 **Clone detection stays callosum's.** Two machines restored from one backup
-carry one machine id with two different transport keys. Only callosum sees both
-keys, so its §2.5 rule stands unchanged, keyed on the daemon's id instead of a
-callosum-minted one.
+carry one machine id. If the vault can't be opened on the second one, for
+example because only the disk's files were restored, that machine makes a new
+transport key. Only callosum sees both keys, so its §2.5 rule stands unchanged,
+keyed on the daemon's id instead of a callosum-minted one.
+
+That rule doesn't find every copy. The transport key is in the vault, whose
+store is in the home folder. On macOS, the key that opens the vault is in the
+login keychain. Apple's Migration Assistant takes both along, so after such a
+move the two Macs have the same machine id and the same transport key. There is
+no second key to compare, and neither the id nor the key tells them apart.
 
 **Phones** run no daemon and have no machine id (callosum r2: a phone never
 mints or announces one).

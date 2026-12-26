@@ -893,6 +893,27 @@ pub(super) async fn script_local(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<(Value, Value)>>,
 ) -> tokio::task::JoinHandle<()> {
+    script_local_with_errors(
+        daemon,
+        sessions
+            .into_iter()
+            .map(|steps| {
+                steps
+                    .into_iter()
+                    .map(|(request, reply)| (request, Ok(reply)))
+                    .collect()
+            })
+            .collect(),
+    )
+    .await
+}
+
+type LocalStep = (Value, Result<Value, subc_protocol::ErrorBody>);
+
+async fn script_local_with_errors(
+    daemon: &ScriptedDaemon,
+    sessions: Vec<Vec<LocalStep>>,
+) -> tokio::task::JoinHandle<()> {
     use subc_transport::connection_file;
     let socket = daemon.connection_file_path.with_file_name("setup.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -922,14 +943,21 @@ pub(super) async fn script_local(
                     .unwrap();
                 let value: Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(value, expected);
+                let (ty, body) = match reply {
+                    Ok(reply) => (
+                        subc_protocol::FrameType::Response,
+                        serde_json::to_vec(&reply),
+                    ),
+                    Err(error) => (subc_protocol::FrameType::Error, serde_json::to_vec(&error)),
+                };
                 let frame = subc_protocol::Frame::build_with_version(
                     request.header.ver,
-                    subc_protocol::FrameType::Response,
+                    ty,
                     request.header.flags,
                     0,
                     0,
                     request.header.corr,
-                    serde_json::to_vec(&reply).unwrap(),
+                    body.unwrap(),
                 )
                 .unwrap();
                 subc_transport::write_frame(&mut stream, &frame)
@@ -942,11 +970,22 @@ pub(super) async fn script_local(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_full_install_answers_search_and_safety() {
+    full_install_safety(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_full_install_leaves_safety_unanswered_after_timeout() {
+    full_install_safety(true).await;
+}
+
+async fn full_install_safety(timed_out: bool) {
     let fixture = SetupFixture::fresh("setup-stream-install");
     let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
     let model = "qwen3-embedding-0.6b";
     let devices = json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]});
     let mut daemon = ScriptedDaemon::start_sessions("setup-stream-install", vec![
+        // Whether the vault is open, before the step with the recovery key.
+        vec![health_ok("claustrum")],
         vec![
             setup_hub_call("callosum", "callosum.devices_read", json!({}), Ok(devices)),
             setup_hub_call("callosum", "callosum.hub_set", json!({"self":true,"only_if_lone":true}),
@@ -962,7 +1001,7 @@ async fn setup_stream_full_install_answers_search_and_safety() {
         ],
     ]).await;
     let safety_view = safety_plan("aft", "/github/shim", json!(false), json!(true));
-    let safety = script_local(&daemon, vec![vec![no_module_approval()], vec![
+    let mut safety_steps: Vec<LocalStep> = vec![
         (json!({"op":"config.safety_levels"}), json!({
             "op":"config.safety_levels", "stamped":true, "matches":null,
             "nearest":"balanced", "differs":[], "entries":[
@@ -1023,11 +1062,33 @@ async fn setup_stream_full_install_answers_search_and_safety() {
         (json!({"op":"config.plan_level","level":"balanced"}), json!({
             "op":"config.plan_level", "plans":[safety_view.clone()]
         })),
-        (json!({"op":"config.apply","digest":safety_view["digest"]}), json!({
-            "op":"config.apply", "generation":1
-        })),
-        (json!({"op":"config.safety_asked"}), json!({"op":"config.safety_asked","asked":true})),
-    ]]).await;
+    ].into_iter().map(|(request, reply)| (request, Ok(reply))).collect();
+    safety_steps.push((
+        json!({"op":"config.apply","digest":safety_view["digest"]}),
+        if timed_out {
+            Err(subc_protocol::ErrorBody::new(
+                "approval_declined",
+                "Nobody answered before the question ended.",
+            )
+            .with_detail(json!({"reason":"timeout"})))
+        } else {
+            Ok(json!({"op":"config.apply", "generation":1}))
+        },
+    ));
+    if timed_out {
+        safety_steps.push((
+            json!({"op":"config.plan_discard","digest":safety_view["digest"]}),
+            Ok(json!({"op":"config.plan_discard"})),
+        ));
+    } else {
+        safety_steps.push((
+            json!({"op":"config.safety_asked"}),
+            Ok(json!({"op":"config.safety_asked","asked":true})),
+        ));
+    }
+    let (request, reply) = no_module_approval();
+    let safety =
+        script_local_with_errors(&daemon, vec![vec![(request, Ok(reply))], safety_steps]).await;
     let mut command = stream_command(
         &fixture,
         &index,
@@ -1085,13 +1146,31 @@ async fn setup_stream_full_install_answers_search_and_safety() {
     assert!(levels[1]["every_setting"]
         .to_string()
         .contains("/github/shim"));
-    let lines = run.finish(0, Some("full-install"));
-    assert!(lines.iter().any(|value| value["type"] == "summary_note"
-        && value["kind"] == "safety_level"
-        && value["text"] == "Safety level: Balanced. You can change it later in Settings."
-        && value["lines"]
-            .as_array()
-            .is_some_and(|lines| lines.len() == 3)));
+    let lines = run.finish(
+        0,
+        Some(if timed_out {
+            "safety-timeout"
+        } else {
+            "full-install"
+        }),
+    );
+    let safety_note = lines
+        .iter()
+        .find(|value| value["type"] == "summary_note" && value["kind"] == "safety_level")
+        .expect("a summary note for the safety level");
+    if timed_out {
+        assert_eq!(
+            safety_note["text"],
+            "Nobody answered before the question ended. You can choose one later in Settings."
+        );
+        assert!(safety_note.get("lines").is_none());
+    } else {
+        assert_eq!(
+            safety_note["text"],
+            "Safety level: Balanced. You can change it later in Settings."
+        );
+        assert_eq!(safety_note["lines"].as_array().unwrap().len(), 3);
+    }
     assert_one_recovery_follow_up(
         &lines,
         "Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.",
@@ -1204,8 +1283,9 @@ esac
     };
     let mut daemon = ScriptedDaemon::start_sessions(
         "setup-stream-secret",
-        // One before setup changes anything, then one per restart of the vault.
-        (0..=attempts + 1)
+        // One before setup changes anything and one before the step with the
+        // recovery key, then one per restart of the vault.
+        (0..=attempts + 2)
             .map(|_| vec![health_ok("claustrum")])
             .collect(),
     )

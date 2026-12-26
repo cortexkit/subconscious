@@ -28,7 +28,11 @@ fn same_settings(
 pub(super) struct Projection {
     pub status: subc_control::config::ConfigStatus,
     pub phone: Option<(ConnectionId, crate::daemon_config::ConfiguredModule)>,
-    pub config_declarations: BTreeMap<String, ConfigDeclareRequest>,
+    /// These two stay the same objects until a declaration changes, so that the
+    /// polls copy no schema and can tell that nothing changed.
+    pub config_declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
+    /// `config_declarations` and `daemon_declaration`.
+    pub(super) all_declarations: Arc<BTreeMap<String, ConfigDeclareRequest>>,
     pub(super) daemon_declaration: Option<ConfigDeclareRequest>,
     pub(super) authority_incarnation: Arc<()>,
     pub(super) project_tuples: BTreeSet<crate::config_store::Tuple>,
@@ -208,8 +212,7 @@ impl RuntimeOwner {
         let mut settings = false;
         let mut project_files = BTreeMap::new();
         if matches!(status.state.as_str(), "stamped" | "unstamped") && !status.anchor_pending {
-            let captured =
-                self.capture_polled_settings(Arc::new(view.config_declarations.clone()))?;
+            let captured = self.capture_polled_settings(view.config_declarations.clone())?;
             let candidate = captured.proposal_snapshot(&view.approved);
             if status.state == "stamped" {
                 self.log_user_file_observations(&captured);
@@ -475,13 +478,13 @@ impl RuntimeOwner {
                     .map(|entry| (connection, entry))
             });
         let (_, body) = state.store.loaded_admission_state();
-        let mut config_declarations = if body.stamped {
-            body.approved_delivery()
-                .map(|delivery| delivery.declarations.clone())
-                .unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        // Borrowed, because most publications change no declaration.
+        let mut declarations: BTreeMap<&String, &ConfigDeclareRequest> = body
+            .stamped
+            .then(|| body.approved_delivery())
+            .flatten()
+            .map(|delivery| delivery.declarations.iter().collect())
+            .unwrap_or_default();
         let new_settings = Arc::new(super::release_settings::NewSettings::of_all_modules(body));
         let recorded_changes = body.recorded_settings_changes();
         let approved_project_files = if body.stamped {
@@ -501,9 +504,41 @@ impl RuntimeOwner {
         };
         for (module, connection) in &state.active_declarations {
             if let Some((_, declaration)) = state.declarations.get(connection) {
-                config_declarations.insert(module.clone(), declaration.clone());
+                declarations.insert(module, declaration);
             }
         }
+        let previous = self.published.read().ok().map(|view| view.clone());
+        let (config_declarations, all_declarations) = previous
+            .as_ref()
+            .map(|previous| &previous.projection)
+            .filter(|previous| {
+                previous
+                    .config_declarations
+                    .iter()
+                    .eq(declarations.iter().map(|(module, known)| (*module, *known)))
+                    && previous.daemon_declaration.as_ref() == Some(&state.daemon_declaration)
+            })
+            .map(|previous| {
+                (
+                    previous.config_declarations.clone(),
+                    previous.all_declarations.clone(),
+                )
+            })
+            .unwrap_or_else(|| {
+                #[cfg(test)]
+                self.declaration_copies
+                    .fetch_add(declarations.len(), std::sync::atomic::Ordering::SeqCst);
+                let config_declarations: BTreeMap<_, _> = declarations
+                    .iter()
+                    .map(|(module, known)| ((*module).clone(), (*known).clone()))
+                    .collect();
+                let mut all = config_declarations.clone();
+                all.insert(
+                    super::super::daemon_settings::DAEMON_SETTINGS_MODULE.into(),
+                    state.daemon_declaration.clone(),
+                );
+                (Arc::new(config_declarations), Arc::new(all))
+            });
         if store.state == StoreState::Stamped {
             // Include modules whose declarations or configuration views are
             // refused with config_gated, without refreshing the store or
@@ -524,6 +559,7 @@ impl RuntimeOwner {
             status,
             phone,
             config_declarations,
+            all_declarations,
             daemon_declaration: Some(state.daemon_declaration.clone()),
             authority_incarnation: state.authority_incarnation.clone(),
             project_tuples,

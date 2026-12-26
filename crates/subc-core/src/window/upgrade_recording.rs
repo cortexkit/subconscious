@@ -360,39 +360,18 @@ impl Staging<'_> {
         captured_ms: u64,
     ) -> Result<(), String> {
         let mut locked = Locked::open_at(&self.set.windows.root, &self.temp, &self.id)?;
-        let index = locked.snapshot().steps.len() + 1;
-        let target = paths::placement(&self.set.windows.root, &target)?;
-        let saved = self.temp.join("saved").join(index.to_string());
-        durable::ensure_dir(&self.temp, &saved)?;
-        let tree = target.parent().ok_or("store has no parent directory")?;
-        let mut floors = Vec::new();
-        for path in content::floor_paths(tree)? {
-            let saved_floor = saved.join("floors").join(&path);
-            durable::ensure_dir(
-                &self.temp,
-                saved_floor.parent().expect("saved floor parent"),
-            )?;
-            let sha256 = content::copy_checked(&tree.join(&path), &saved_floor)?;
-            floors.push(Floor { path, sha256 });
-        }
-        let digest = content::move_snapshot(copy, &saved.join("snapshot"))
-            .map_err(|error| error.message)?
-            .ok_or("snapshot and update journal are on different filesystems")?;
-        append_step(
-            &mut locked,
-            Step {
-                target,
-                action: Action::Store {
-                    snapshot_sha256: digest,
-                    snapshot_transfer: SnapshotTransfer::Moved,
-                    floors,
-                },
-                module: Some(module.into()),
-                role: None,
-                config_generation: None,
-                owner: self.metadata.owner.clone().expect("recording owner"),
-            },
+        let owner = self.metadata.owner.clone().expect("recording owner");
+        let step = keep_copy(
+            &self.set.windows.root,
+            &self.temp,
+            &locked,
+            owner,
+            module,
+            &target,
+            copy,
         )?;
+        let index = locked.snapshot().steps.len() + 1;
+        append_step(&mut locked, step)?;
         self.metadata.changes.push(Change {
             transaction: None,
             state: ChangeState::Planned,
@@ -674,6 +653,14 @@ impl Recording {
         }
         for item in &mut self.metadata.changes {
             if item.transaction.as_deref() == Some(transaction) {
+                // Its old version is back but can't use the data. The person
+                // still gets the copy with an undo.
+                let copy_is_needed = matches!(&item.action, ChangeAction::Snapshot { module, .. }
+                    | ChangeAction::AbsentStore { module, .. }
+                    if self.metadata.health.contains_key(module));
+                if !committed && copy_is_needed {
+                    continue;
+                }
                 item.state = if committed {
                     ChangeState::Done
                 } else {
@@ -706,52 +693,170 @@ impl Recording {
         )
     }
 
+    /// The new version of `module` is about to be placed. If the open install
+    /// transaction is undone, it hasn't changed the databases, and undoing the
+    /// rest of the update must leave them alone.
     pub(crate) fn stores_in_use(&mut self, module: &str) -> Result<(), String> {
         for item in &mut self.metadata.changes {
-            if matches!(&item.action, ChangeAction::Snapshot { module: id, .. } | ChangeAction::AbsentStore { module: id, .. } if id == module)
-            {
+            if is_store_of(&item.action, module) && item.state != ChangeState::Undone {
                 item.state = ChangeState::Done;
+                item.transaction = self.metadata.install_transaction.clone();
             }
         }
         self.save()
     }
 
-    /// From now on, undoing the open install transaction also puts the databases
-    /// of `module` back. A command that finishes an interrupted undo does it too.
-    pub(crate) fn put_data_back(&mut self, module: &str) -> Result<(), String> {
-        self.metadata.put_data_back.insert(module.into());
+    /// Delete what this update has copied of the databases of `module`, because
+    /// newer copies take its place. Returns an unused folder for those.
+    pub(crate) fn drop_copies(&mut self, module: &str) -> Result<PathBuf, String> {
+        let mut dropped = Vec::new();
+        for item in &mut self.metadata.changes {
+            if is_store_of(&item.action, module) && item.state != ChangeState::Undone {
+                if let ChangeAction::Snapshot { index, .. } = item.action {
+                    dropped.push(index);
+                }
+                item.state = ChangeState::Undone;
+                item.transaction = None;
+            }
+        }
+        self.save()?;
+        let directory = self.locked.directory();
+        let saved = directory.join("saved");
+        durable::ensure_dir(directory, &saved)?;
+        for index in dropped {
+            durable::remove_artifact(&saved.join(index.to_string()))?;
+        }
+        // Whatever a cut-off command leaves with this prefix is cleaned up.
+        Ok(saved.join(format!(
+            ".before-stores-{}",
+            self.locked.snapshot().steps.len()
+        )))
+    }
+
+    /// The data of `module` lies in `folder`, where its databases were copied for
+    /// the last time.
+    pub(crate) fn set_data_folder(&mut self, module: &str, folder: &Path) {
+        if let Some(stores) = self.metadata.native_stores.get_mut(module) {
+            stores.folder = folder.to_owned();
+        }
+    }
+
+    /// Add `copy` of a database of `module` to the update.
+    pub(crate) fn copy_of_store(
+        &mut self,
+        module: &str,
+        target: &Path,
+        copy: &Path,
+        captured_ms: u64,
+    ) -> Result<(), String> {
+        let owner = self.metadata.owner.clone().expect("recording owner");
+        let directory = self.locked.directory().to_owned();
+        let step = keep_copy(
+            &self.root,
+            &directory,
+            &self.locked,
+            owner,
+            module,
+            target,
+            copy,
+        )?;
+        let index = self.locked.snapshot().steps.len() + 1;
+        self.planned_store(ChangeAction::Snapshot {
+            index,
+            captured_ms,
+            module: module.into(),
+        })?;
+        append_step(&mut self.locked, step)
+    }
+
+    /// Note a copy of a database, or that there is none, before the new version
+    /// of its module is placed.
+    pub(crate) fn planned_store(&mut self, action: ChangeAction) -> Result<(), String> {
+        self.metadata.changes.push(Change {
+            transaction: None,
+            state: ChangeState::Planned,
+            action,
+        });
         self.save()
     }
 
-    /// Put the databases of `module` back if [`put_data_back`](Self::put_data_back)
-    /// asked for it. The module must be stopped, and its old program must not
-    /// have started yet.
-    pub(crate) fn restore_data(&mut self, module: &str) -> Result<(), String> {
-        if !self.metadata.put_data_back.contains(module) {
-            return Ok(());
-        }
-        for at in (0..self.metadata.changes.len()).rev() {
-            let change = &self.metadata.changes[at];
-            let ours = matches!(
-                &change.action,
-                ChangeAction::Snapshot { module: id, .. }
-                    | ChangeAction::AbsentStore { module: id, .. } if id == module
-            );
-            if !ours || change.state != ChangeState::Done {
+    /// The step of the install transaction that changed `target` was put back
+    /// while the rest of the transaction stays.
+    pub(crate) fn forget_step(&mut self, transaction: &str, target: &Path) -> Result<(), String> {
+        let resolved = paths::placement(&self.root, target).ok();
+        let is_target = |path: &Path| path == target || resolved.as_deref() == Some(path);
+        for item in &mut self.metadata.changes {
+            if item.transaction.as_deref() != Some(transaction) {
                 continue;
             }
-            super::revert::restore_store(
-                &self.root,
-                self.locked.directory(),
-                self.locked.snapshot(),
-                &change.action,
-            )?;
-            // The update has changed nothing about this database any more.
-            self.metadata.changes[at].state = ChangeState::Undone;
-            self.save()?;
+            let path = match &item.action {
+                ChangeAction::Journal { index } => index
+                    .checked_sub(1)
+                    .and_then(|at| self.locked.snapshot().steps.get(at))
+                    .map(|entry| entry.step.target.as_path()),
+                ChangeAction::AbsentFile { path, .. } | ChangeAction::Symlink { path, .. } => {
+                    Some(path.as_path())
+                }
+                _ => None,
+            };
+            if path.is_some_and(is_target) {
+                item.state = ChangeState::Undone;
+                item.transaction = None;
+            }
         }
-        self.metadata.put_data_back.remove(module);
         self.save()
+    }
+
+    /// Get every database of `module` ready to go back, and check the copies. The
+    /// module must be stopped. Nothing is changed so far.
+    pub(crate) fn ready_data(&self, module: &str) -> Result<Vec<super::revert::Exchange>, String> {
+        self.metadata
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| {
+                is_store_of(&change.action, module) && change.state == ChangeState::Done
+            })
+            .map(|(at, change)| {
+                super::revert::ready_store(
+                    &self.root,
+                    self.locked.directory(),
+                    self.locked.snapshot(),
+                    at + 1,
+                    &change.action,
+                )
+            })
+            .collect()
+    }
+
+    /// Put the databases of `module` back that [`Self::ready_data`] got ready. Its
+    /// old program must not have started yet.
+    pub(crate) fn exchange_data(
+        &mut self,
+        module: &str,
+        ready: Vec<super::revert::Exchange>,
+    ) -> Result<(), String> {
+        super::revert::exchange(self.locked.directory(), ready)?;
+        for change in &mut self.metadata.changes {
+            if is_store_of(&change.action, module) && change.state == ChangeState::Done {
+                // The update has changed nothing about this database any more.
+                change.state = ChangeState::Undone;
+            }
+        }
+        self.save()
+    }
+
+    /// The ownership rows of `transaction` that were noted so far don't count. A
+    /// new list of them follows.
+    pub(crate) fn forget_inventory(&mut self, transaction: &str) {
+        for item in &mut self.metadata.changes {
+            if item.transaction.as_deref() == Some(transaction)
+                && matches!(item.action, ChangeAction::Inventory { .. })
+            {
+                item.state = ChangeState::Undone;
+                item.transaction = None;
+            }
+        }
     }
 
     pub(crate) fn has_armed_store(&self, module: &str) -> Result<bool, String> {
@@ -776,17 +881,26 @@ impl Recording {
         Ok(false)
     }
 
+    /// Notes which modules didn't run or weren't ready before the update.
+    pub(crate) fn health_before(
+        &mut self,
+        down: BTreeSet<String>,
+        not_ready: BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.metadata.down_before = Some(down);
+        self.metadata.not_ready_before = not_ready;
+        self.save()
+    }
+
     pub(crate) fn latch_failed_reactivation(&mut self, module: &str) -> Result<(), String> {
+        use super::update::{Health, Observation};
+
         let now = id::now_ms();
-        self.metadata.health.insert(
-            module.into(),
-            super::update::Observation {
-                status: super::update::Health::Unhealthy,
-                sampled_ms: now,
-                healthy_ms: 0,
-                first_unhealthy_ms: Some(now),
-            },
-        );
+        let mut sample = Observation::first(Health::Unhealthy, now);
+        sample.first_unhealthy_ms = Some(now);
+        sample.failing = true;
+        sample.data_changed = true;
+        self.metadata.health.insert(module.into(), sample);
         self.save()
     }
 
@@ -846,6 +960,23 @@ impl Recording {
             .any(|item| item.state == ChangeState::Done)
         {
             let directory = self.locked.directory().to_owned();
+            let aside = directory.join("aside");
+            if paths::info(&aside)?.is_some() {
+                // Data that a rollback took out of the way can be the only copy
+                // of what somebody saved during the update. The record closes
+                // and stays with it.
+                warn(self.locked.append(Record::Kept)?);
+                self.metadata.finished_ms = Some(now);
+                self.metadata.closed_ms = Some(now);
+                self.metadata.close_reason = Some("put-back".into());
+                self.save()?;
+                durable::remove_artifact(&saved)?;
+                crate::setup::presentation::log(format!(
+                    "the data from before the rollback is kept in {}",
+                    aside.display()
+                ));
+                return Ok(None);
+            }
             let retired =
                 directory.with_file_name(format!(".tmp-update-{}", self.locked.snapshot().id));
             drop(self.locked);
@@ -859,6 +990,51 @@ impl Recording {
         self.save()?;
         Ok(Some(now))
     }
+}
+
+fn is_store_of(action: &ChangeAction, module: &str) -> bool {
+    matches!(action, ChangeAction::Snapshot { module: id, .. }
+        | ChangeAction::AbsentStore { module: id, .. } if id == module)
+}
+
+/// Move `copy` of the database at `target` to its place in the update that lies
+/// in `directory`. Returns the step to write down.
+fn keep_copy(
+    root: &Path,
+    directory: &Path,
+    locked: &Locked,
+    owner: Owner,
+    module: &str,
+    target: &Path,
+    copy: &Path,
+) -> Result<Step, String> {
+    let index = locked.snapshot().steps.len() + 1;
+    let target = paths::placement(root, target)?;
+    let saved = directory.join("saved").join(index.to_string());
+    durable::ensure_dir(directory, &saved)?;
+    let tree = target.parent().ok_or("store has no parent directory")?;
+    let mut floors = Vec::new();
+    for path in content::floor_paths(tree)? {
+        let saved_floor = saved.join("floors").join(&path);
+        durable::ensure_dir(directory, saved_floor.parent().expect("saved floor parent"))?;
+        let sha256 = content::copy_checked(&tree.join(&path), &saved_floor)?;
+        floors.push(Floor { path, sha256 });
+    }
+    let digest = content::move_snapshot(copy, &saved.join("snapshot"))
+        .map_err(|error| error.message)?
+        .ok_or("snapshot and update journal are on different filesystems")?;
+    Ok(Step {
+        target,
+        action: Action::Store {
+            snapshot_sha256: digest,
+            snapshot_transfer: SnapshotTransfer::Moved,
+            floors,
+        },
+        module: Some(module.into()),
+        role: None,
+        config_generation: None,
+        owner,
+    })
 }
 
 fn append_step(locked: &mut Locked, step: Step) -> Result<(), String> {

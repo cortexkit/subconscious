@@ -167,6 +167,27 @@ pub fn progress(root: &Path, plan_digest: &str) -> Option<(usize, usize)> {
     })
 }
 
+/// What the update to `plan_digest` said at its end, if it ended by itself and not
+/// all of it was done. `None` when it was cut off or when no file tells.
+pub fn end_sentence(root: &Path, plan_digest: &str) -> Option<String> {
+    let newest = ids(root).ok()?.iter().rev().find_map(|id| {
+        let run = read(root, id).ok().flatten()?.run;
+        if run.plan_digest.as_deref() != Some(plan_digest) {
+            return None;
+        }
+        // A run that was refused before it did anything says nothing about the
+        // update, so an earlier one counts.
+        match run.error {
+            _ if run.state == UpdateRunState::Interrupted => Some(None),
+            Some(error) if matches!(error.code.as_str(), "partly_updated" | "update_failed") => {
+                Some(Some(error.sentence))
+            }
+            _ => None,
+        }
+    });
+    newest.flatten()
+}
+
 /// The newest run as the check report carries it.
 pub fn newest_value(root: &Path) -> Result<Option<Value>, String> {
     newest(root)?
@@ -294,6 +315,34 @@ mod tests {
         ] {
             assert!(!is_run_id(wrong), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_end_of_an_update_is_told_only_when_it_ended_by_itself() {
+        let root = ScratchDir::new("update-run-end");
+        let error =
+            |code: &str, text: &str| json!({"type": "error", "code": code, "sentence": text});
+        let partly = "Automations still has the old version.";
+        assert_eq!(end_sentence(&root, "ab"), None);
+        write(
+            &root,
+            ID,
+            &[start(), error("partly_updated", partly), end("partly")],
+        );
+        assert_eq!(end_sentence(&root, "ab").as_deref(), Some(partly));
+        assert_eq!(end_sentence(&root, "cd"), None, "another update");
+
+        // The next run was refused, so the update is as the first one left it.
+        write(
+            &root,
+            "20261222T170000Z-4f9a",
+            &[start(), error("busy", "Busy."), end("failed")],
+        );
+        assert_eq!(end_sentence(&root, "ab").as_deref(), Some(partly));
+
+        // The one after it was cut off.
+        write(&root, "20261222T180000Z-4f9a", &[start()]);
+        assert_eq!(end_sentence(&root, "ab"), None);
     }
 
     #[test]

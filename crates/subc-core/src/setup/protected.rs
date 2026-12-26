@@ -67,26 +67,43 @@ impl Decision {
         platform: RuntimePlatform,
         paths: &RuntimePaths,
         runner: &mut dyn CommandRunner,
-    ) -> Self {
+    ) -> Result<Self, String> {
         #[cfg(feature = "test-support")]
         if std::env::var_os("CK_TEST_UPGRADE_INITIAL_RUNNING").is_some() {
             // Fixtures exercising later upgrade stages can supply their initial
             // running state instead of querying the host's real service manager.
-            return Self::from_observations(true, Some(false), login_start::State::On);
+            return Ok(Self::from_observations(
+                true,
+                Some(false),
+                login_start::State::On,
+            ));
         }
         Self::read(root, platform, paths, runner)
     }
 
+    /// Fails, with a sentence for the person, when the service manager doesn't
+    /// say whether the service runs. That isn't a stop by the person: the service
+    /// can be running with its old modules, and a command that takes it for
+    /// stopped would replace the programs, restart nothing and say "Done".
     pub(crate) fn read(
         root: &Path,
         platform: RuntimePlatform,
         paths: &RuntimePaths,
         runner: &mut dyn CommandRunner,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let (manager, marker) = stack::observe_manager_and_marker(platform, runner, root);
-        let running = manager.is_ok_and(|job| job.live());
+        let running = match manager {
+            Ok(job) => job.live(),
+            // Task Scheduler has answered: a task that isn't there doesn't run.
+            Err(_) if platform == RuntimePlatform::Windows && no_task(runner) => false,
+            Err(error) => return Err(runtime::user_manager::unanswered(&error)),
+        };
         let login_start = login_start::read(platform, paths, runner);
-        Self::from_observations(running, marker.stopped_by_person(), login_start)
+        Ok(Self::from_observations(
+            running,
+            marker.stopped_by_person(),
+            login_start,
+        ))
     }
 
     fn from_observations(
@@ -129,15 +146,14 @@ impl Decision {
     }
 }
 
+fn no_task(runner: &mut dyn CommandRunner) -> bool {
+    runtime::windows_task_state(runner) == Ok(runtime::WindowsTaskState::Missing)
+}
+
 pub(crate) fn current(root: &Path) -> Result<Decision, String> {
     let platform = RuntimePlatform::current();
     let paths = runtime::session_runtime_paths(platform, &root.join("bin"), &super::user_home()?)?;
-    Ok(Decision::read(
-        root,
-        platform,
-        &paths,
-        &mut runtime::SystemCommandRunner,
-    ))
+    Decision::read(root, platform, &paths, &mut runtime::SystemCommandRunner)
 }
 
 #[cfg(test)]

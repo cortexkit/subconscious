@@ -166,6 +166,9 @@ pub(super) fn check(
         let native = metadata.and_then(|meta| meta.native_stores.get(module));
         let tree = native.map_or_else(|| data.join(module), |store| store.folder.clone());
         let projected = projected_floors(&tree, dir, snapshot, metadata, native.is_some())?;
+        if let Some(metadata) = metadata.filter(|_| native.is_some()) {
+            check_kept_data(module, &tree, snapshot, metadata, &projected)?;
+        }
         if projected.is_empty() {
             continue;
         }
@@ -221,6 +224,84 @@ pub(super) fn check(
     Ok(())
 }
 
+/// A floor file holds the floors of everything in its folder, and it goes back as
+/// a whole with a database. For data that stays as it is now, that must not lower
+/// the floor: the old program would no longer be warned of it.
+fn check_kept_data(
+    module: &str,
+    tree: &Path,
+    snapshot: &Snapshot,
+    metadata: &UpdateMetadata,
+    projected: &BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
+    let tree = paths::canonical(tree)?;
+    // Floors name a database by its path in the module's data folder.
+    let mut goes_back = BTreeSet::new();
+    let mut trees = Vec::new();
+    for (i, entry) in snapshot.steps.iter().enumerate() {
+        if !matches!(entry.step.action, Action::Store { .. })
+            || entry.undone
+            || !applies(Some(metadata), i + 1)
+            || !under(&entry.step.target, &tree)
+        {
+            continue;
+        }
+        let depth = depth_under(&entry.step.target, &tree).expect("store in the data folder");
+        let mut parts: Vec<_> = entry.step.target.components().rev().take(depth).collect();
+        parts.reverse();
+        let name: PathBuf = parts.into_iter().collect();
+        goes_back.insert(name.to_string_lossy().replace('\\', "/"));
+        trees.push(entry.step.target.parent().expect("store directory"));
+    }
+    goes_back.extend(
+        metadata
+            .changes
+            .iter()
+            .filter_map(|change| match &change.action {
+                ChangeAction::AbsentStore {
+                    module: id,
+                    relative,
+                    ..
+                } if id == module && change.state == ChangeState::Done => Some(relative.clone()),
+                _ => None,
+            }),
+    );
+    let floors = |path: &Path| -> Result<serde_json::Map<String, Value>, String> {
+        read_json(path)?
+            .get("floors")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| error_at(path, "invalid format floors: expected a floors object"))
+    };
+    for path in live_floors(&tree, true)? {
+        if !trees.iter().any(|tree| under(&path, tree)) {
+            continue;
+        }
+        let now = floors(&path)?;
+        let after = match projected.get(&path) {
+            Some(saved) => floors(saved)?,
+            None => serde_json::Map::new(),
+        };
+        for (format, required) in now {
+            if goes_back.contains(&format) {
+                continue;
+            }
+            let required = integer(&required)
+                .ok_or_else(|| error_at(&path, format!("floor for {format} is not an integer")))?;
+            let left = after.get(&format).and_then(integer);
+            if left.is_none_or(|left| left < required) {
+                let left = left.map_or_else(|| "none".into(), |left| left.to_string());
+                return Err(format!(
+                    "{} has saved data that its previous version may not be able to read and that this undo can't put back, so this update can't be undone.\n({module}: {format} floor {required} would become {left}, {})",
+                    Component::module_name(None, module),
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn applies(metadata: Option<&UpdateMetadata>, index: usize) -> bool {
     metadata.is_none_or(|meta| {
         meta.changes.iter().find(|change| {
@@ -270,14 +351,9 @@ fn map_path(
     }
 }
 
-fn projected_floors(
-    tree: &Path,
-    dir: &Path,
-    snapshot: &Snapshot,
-    metadata: Option<&UpdateMetadata>,
-    native: bool,
-) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
-    let mut result = BTreeMap::new();
+/// Every floor file that is below `tree` now.
+fn live_floors(tree: &Path, native: bool) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
     let live = paths::info(tree)?;
     if live.as_ref().is_some_and(is_reparse_point) {
         return Err(error_at(tree, "module data tree is redirected"));
@@ -286,7 +362,7 @@ fn projected_floors(
     if live.is_some_and(|metadata| metadata.is_dir()) {
         // Do not traverse symlinks or reparse points. Every ordinary tree at
         // this depth matters, not just the directory containing a known store.
-        let mut dirs = vec![(tree.clone(), 0)];
+        let mut dirs = vec![(tree, 0)];
         while let Some((directory, depth)) = dirs.pop() {
             for path in journal::entries(&directory)? {
                 let metadata =
@@ -295,13 +371,28 @@ fn projected_floors(
                     continue;
                 }
                 if metadata.is_file() && path.file_name().is_some_and(|name| name == FLOOR_NAME) {
-                    result.insert(path.clone(), path);
+                    found.push(path);
                 } else if metadata.is_dir() && (native || depth + 1 < MAX_DEPTH) {
                     dirs.push((path, depth + 1));
                 }
             }
         }
     }
+    Ok(found)
+}
+
+fn projected_floors(
+    tree: &Path,
+    dir: &Path,
+    snapshot: &Snapshot,
+    metadata: Option<&UpdateMetadata>,
+    native: bool,
+) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    let mut result: BTreeMap<_, _> = live_floors(tree, native)?
+        .into_iter()
+        .map(|path| (path.clone(), path))
+        .collect();
+    let tree = paths::canonical(tree)?;
     // Apply the same reverse order as undo. A store restore replaces the
     // entire floor inventory of its directory, including floors deleted since
     // it was recorded and floors whose live contents need not be readable.

@@ -381,6 +381,11 @@ refusal at review time.
   no-hot-reload rule and the invalidation story from reading as a contradiction.
 - Cache-warm `tools/list` spawns nothing and serves `served_from: "cache"` with the capture's
   `observed_at_ms`. `cache_tools_list: false` disables cached serves for that server.
+- The cached `tools/list` pages take at most `SERVER_TOOLS_CACHE_BYTES = 8 MiB` for one server and
+  `TOOLS_CACHE_BYTES = 32 MiB` for all servers together, counted as JSON. A page that doesn't fit is
+  not kept: the next request for it goes to the child, which may have to be started for it. The pages
+  that are cached stay, so the first pages of a long list keep being served from the cache. The
+  `connectors.list` row shows no tool counts for a server whose list is not cached completely.
 - The cache is a latency optimization for discovery, NEVER an authority on what the child serves:
   a `tools/call` for a cache-advertised tool the respawned child no longer serves returns the
   CHILD's own MCP error verbatim. (This sentence appears in the module docs.)
@@ -398,8 +403,8 @@ refusal at review time.
 - One child's stuck or slow call never holds up another call, to the same server or a different one.
 - At-most-once forwarding: a written `tools/call` is never re-sent.
 - Credential values appear in no adapter-authored logs, error bodies, or health output; child noise and forwarded results remain verbatim child-authored bytes, which the adapter neither scans nor redacts even if a child echoes its secrets.
-- Health-Path-Rule v3: `health.check` replies from in-memory atomics. Stable health-detail keys
-  (fleet-pulse consumes them): `children_live`, `children_max`, `spawns_total`,
+- Health-Path-Rule v3: `health.check` replies from in-memory atomics. Stable health-detail keys:
+  `children_live`, `children_max`, `spawns_total`,
   `spawn_failures_total`, `idle_evictions_total`, `calls_in_flight`, `oldest_in_flight_ms`,
   `cache_served_total`. Every gauge has at least one increment site compiled into the release
   profile (`nm`-checked; the test-gated-gauge rule).

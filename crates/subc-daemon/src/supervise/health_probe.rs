@@ -130,9 +130,8 @@ impl SupervisorHandle {
             // the deadline. Leaving the miss streak in place while logging
             // "proves the module is alive" is how a CPU-starved module that
             // answers every probe a few seconds late still marches to the
-            // threshold and gets killed — the exact kill class `NoAnswer` is
-            // excluded from `is_proof_of_death` to prevent. Slow-but-answering
-            // is degradation, and degradation reports; it does not restart.
+            // threshold and gets killed. Slow-but-answering is degradation, and
+            // degradation reports; it does not restart.
             state.health.consecutive_failures = 0;
         })?;
         Ok(true)
@@ -444,19 +443,6 @@ impl HealthProbeError {
             evidence,
             message: message.into(),
         }
-    }
-
-    /// Whether this observation is proof the module cannot serve.
-    ///
-    /// Only `LaneDead` qualifies. `NoAnswer` is deliberately excluded: it is the
-    /// variant that fires under CPU starvation, and treating it as proof is the
-    /// defect this enum exists to make impossible to reintroduce silently.
-    ///
-    /// Outside a host-overload hold, silence still reaches the normal failure
-    /// threshold so an isolated, genuinely wedged module can recover.
-    #[allow(dead_code)]
-    pub(super) fn is_proof_of_death(&self) -> bool {
-        matches!(self.evidence, HealthProbeEvidence::LaneDead)
     }
 
     /// Short stable label for logs and the health snapshot.

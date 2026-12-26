@@ -273,7 +273,7 @@ impl RuntimeOwner {
                 else {
                     continue;
                 };
-                declaration
+                &**declaration
             };
             let schema = settings::schema(declaration)?;
             let mut marks = Vec::new();

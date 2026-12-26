@@ -215,3 +215,56 @@ async fn route_close_reasons_follow_each_open_and_target_gets_only_goodbyes() {
     expect_goodbyes(&mut legacy_rx, &[legacy_route]);
     expect_goodbyes(&mut rig.modules.get_mut(PLEXUS).unwrap().1, &module_routes);
 }
+
+#[test]
+fn a_drain_groups_routes_by_recipient_and_reason() {
+    let (tx, _rx) = mpsc::channel(1);
+    let sink = crate::FrameSink::new(tx);
+    let route = |connection, channel, declares: bool| crate::forwarding::EndpointRoute {
+        goodbye_target: crate::forwarding::GoodbyeTarget {
+            connection_id: ConnectionId::new(connection),
+            sink: sink.clone(),
+            negotiated_ver: PROTOCOL_VERSION,
+            channel,
+            epoch: 1,
+            kind: crate::forwarding::GoodbyeTargetKind::Client,
+            module_id: None,
+        },
+        accepts_close_reasons: declares.then(|| vec!["authority_changed".to_owned()]),
+        principal: Principal::Unverified,
+        bound_at: tokio::time::Instant::now(),
+        draining: true,
+        drain_reason: None,
+    };
+    let routes = || {
+        vec![
+            route(2, 9, false),
+            route(1, 4, true),
+            route(2, 3, true),
+            route(1, 2, true),
+            route(2, 7, false),
+            route(1, 4, true),
+        ]
+    };
+    let grouped = |reason| {
+        group_by_recipient(routes(), reason)
+            .into_iter()
+            .map(|(target, reason, channels)| (target.connection_id.get(), reason, channels))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        grouped(RouteCloseReason::AuthorityChanged),
+        [
+            (2, RouteCloseReason::Reload, vec![7, 9]),
+            (1, RouteCloseReason::AuthorityChanged, vec![2, 4]),
+            (2, RouteCloseReason::AuthorityChanged, vec![3]),
+        ]
+    );
+    assert_eq!(
+        grouped(RouteCloseReason::Disable),
+        [
+            (2, RouteCloseReason::Disable, vec![3, 7, 9]),
+            (1, RouteCloseReason::Disable, vec![2, 4]),
+        ]
+    );
+}

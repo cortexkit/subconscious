@@ -178,9 +178,10 @@ mod config_advertisement_tests;
 mod config_gate;
 mod operator_review;
 mod permission_setup;
-#[cfg(all(test, unix))]
-pub(crate) use config_gate::project_work::MAX_QUEUED_PROJECT_WORK;
+pub(crate) use config_gate::is_config_plan_op;
 pub(crate) use config_gate::project_work::{ModuleProjectWork, ProjectWorkRegistration};
+#[cfg(all(test, unix))]
+pub(crate) use config_gate::project_work::{MAX_QUEUED_PROJECT_WORK, MAX_WAITING_EDIT_NOTES};
 #[path = "operator_apps/connection.rs"]
 mod peer_identity;
 use caller_attestation::scope_acts_for_another;
@@ -1426,6 +1427,13 @@ impl ControlHandler {
                     probe.op == subc_protocol::fleet_settings::FLEET_DELIVER_OP
                 }) {
                     return self.handle_fleet_deliver(ctx, frame).await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == subc_protocol::session::CONFIG_EDIT_NOTE_OP)
+                {
+                    // Rare, so it takes no room on the stack of all other operations.
+                    return Box::pin(self.handle_config_edit_note(ctx, frame, project_work)).await;
                 }
                 if op
                     .as_ref()
@@ -3058,6 +3066,41 @@ fn route_close_reason_for_opener(
     }
 }
 
+/// Which channels each recipient hears about, and for which reason. The groups
+/// come in the order of their first route, and each has its channels sorted.
+fn group_by_recipient(
+    routes: Vec<EndpointRoute>,
+    reason: RouteCloseReason,
+) -> Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> {
+    let mut groups: Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> = Vec::new();
+    // A client says for each route whether it understands the reason itself.
+    // Its other routes are named with an older reason, in a group of their own.
+    let mut index = HashMap::<(ConnectionId, bool), usize>::new();
+    for route in routes {
+        let recipient_reason =
+            route_close_reason_for_opener(reason, route.accepts_close_reasons.as_deref());
+        let target = route.goodbye_target;
+        let channel = target.channel;
+        let position = *index
+            .entry((target.connection_id, recipient_reason == reason))
+            .or_insert(groups.len());
+        if let Some((existing, _, channels)) = groups.get_mut(position) {
+            debug_assert_eq!(
+                existing.negotiated_ver, target.negotiated_ver,
+                "one connection cannot negotiate multiple frame versions"
+            );
+            channels.push(channel);
+        } else {
+            groups.push((target, recipient_reason, vec![channel]));
+        }
+    }
+    for (_, _, channels) in &mut groups {
+        channels.sort_unstable();
+        channels.dedup();
+    }
+    groups
+}
+
 pub(crate) fn send_route_control_pushes(
     forwarding: &ForwardingTable,
     routes: Vec<EndpointRoute>,
@@ -3067,28 +3110,7 @@ pub(crate) fn send_route_control_pushes(
         ClientControlPush::RouteClosing { reason, .. }
         | ClientControlPush::RouteClosed { reason, .. } => *reason,
     };
-    let mut targets: Vec<(GoodbyeTarget, RouteCloseReason, Vec<u16>)> = Vec::new();
-    for route in routes {
-        let recipient_reason =
-            route_close_reason_for_opener(reason, route.accepts_close_reasons.as_deref());
-        let target = route.goodbye_target;
-        if let Some((existing, _, channels)) = targets.iter_mut().find(|(existing, reason, _)| {
-            existing.connection_id == target.connection_id && *reason == recipient_reason
-        }) {
-            debug_assert_eq!(
-                existing.negotiated_ver, target.negotiated_ver,
-                "one connection cannot negotiate multiple frame versions"
-            );
-            if !channels.contains(&target.channel) {
-                channels.push(target.channel);
-            }
-            continue;
-        }
-        let channel = target.channel;
-        targets.push((target, recipient_reason, vec![channel]));
-    }
-    for (target, recipient_reason, mut channels) in targets {
-        channels.sort_unstable();
+    for (target, recipient_reason, channels) in group_by_recipient(routes, reason) {
         let mut push = push.clone();
         match &mut push {
             ClientControlPush::RouteClosing {

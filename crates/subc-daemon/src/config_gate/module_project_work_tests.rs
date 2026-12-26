@@ -29,6 +29,11 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
+        Self::with_supervisor(crate::SupervisorHandle::new(), false)
+    }
+
+    /// `stamped` turns protection on, with the settings of `a` approved.
+    fn with_supervisor(supervisor: crate::SupervisorHandle, stamped: bool) -> Self {
         let rig = Rig::new();
         let registry = Arc::new(Registry::default());
         let forwarding = Arc::new(ForwardingTable::default());
@@ -39,8 +44,14 @@ impl Setup {
         ));
         owner.project_capture_enabled = true;
         let owner = Arc::new(owner);
+        if stamped {
+            write(&rig, 1);
+            rig.declare(&owner, 10);
+            rig.stamp(&owner);
+        }
         let control = Arc::new(
             ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
+                .with_supervisor(supervisor)
                 .with_config_runtime(owner.clone()),
         );
         let router = Arc::new(Router::with_control_handler(control.clone()));
@@ -282,6 +293,81 @@ async fn module_project_config_get_does_not_block_same_connection_route_bind_ack
     assert_error(module.recv().await, 10, "project_registry_unavailable");
     module.close().await;
     client.close().await;
+}
+
+/// Whether the file of a note belongs to a workspace is known by another module,
+/// which can take ten seconds to answer.
+#[tokio::test(start_paused = true)]
+async fn a_note_about_a_workspaces_file_does_not_hold_up_the_modules_other_frames() {
+    let supervisor = crate::SupervisorHandle::new();
+    supervisor.set_spawn_nonce("aft", "launch-nonce".into());
+    let setup = Setup::with_supervisor(supervisor, true);
+    let (_, mut registry) = setup.silent_registry();
+    let (_, stream, task) = config_test_module_connection_loop(setup.router.clone());
+    let mut module = Wire { stream, task };
+    let mut hello = json!({
+        "protocol_ver": PROTOCOL_VERSION,
+        "manifest": ModuleManifest::builder("aft", "1.0.0").build(),
+    });
+    hello["launch_nonce"] = json!("launch-nonce");
+    module.send(frame(FrameType::Hello, 1, &hello)).await;
+    let ack = module.recv().await;
+    assert_eq!(
+        ack.header.ty,
+        FrameType::HelloAck,
+        "{}",
+        String::from_utf8_lossy(&ack.body)
+    );
+    let note = |corr: u64, path: &std::path::Path| {
+        let digest = |bytes: &[u8]| Some(subc_config::raw_digest(bytes));
+        let note = subc_protocol::session::ConfigEditNote::new(
+            path.to_string_lossy(),
+            digest(b"before"),
+            digest(b"after"),
+            subc_protocol::session::ConfigEditBy::Tool,
+        );
+        frame(FrameType::Request, corr, &note)
+    };
+    let in_a_workspace = setup.rig.path.join("workspace/.cortexkit/a.jsonc");
+    let refused = 10 + crate::control::MAX_WAITING_EDIT_NOTES as u64;
+    for corr in 10..refused {
+        module.send(note(corr, &in_a_workspace)).await;
+        tokio::select! {
+            biased;
+            _ = enumeration(&mut registry) => {}
+            reply = module.recv() => panic!("{corr}: {}", String::from_utf8_lossy(&reply.body)),
+        }
+    }
+
+    let ping = Frame::build(FrameType::Ping, control_flags(), 0, 0, 5, Vec::new()).unwrap();
+    module.send(ping).await;
+    let pong = module.recv().await;
+    assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 5));
+    module.send(note(refused, &in_a_workspace)).await;
+    assert_error(module.recv().await, refused, "config_busy");
+    // The service knows this file itself.
+    module
+        .send(note(6, &setup.rig.path.join("cortexkit/a.jsonc")))
+        .await;
+    let kept = module.recv().await;
+    assert_eq!(kept.header.corr, 6);
+    let recorded = |reply: &Frame| {
+        serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["recorded"] == true
+    };
+    assert!(recorded(&kept));
+
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let mut answered = BTreeSet::new();
+    for _ in 10..refused {
+        let reply = module.recv().await;
+        assert!(!recorded(&reply), "nobody said that this is a workspace");
+        answered.insert(reply.header.corr);
+    }
+    assert_eq!(answered, (10..refused).collect());
+    // There is room for the next one.
+    module.send(note(refused, &in_a_workspace)).await;
+    enumeration(&mut registry).await;
+    module.close().await;
 }
 
 #[tokio::test(start_paused = true)]

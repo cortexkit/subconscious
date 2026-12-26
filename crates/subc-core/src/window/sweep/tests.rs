@@ -117,8 +117,61 @@ impl Fixture {
 }
 
 fn roster(entries: &[(&str, Health)]) -> Option<Roster> {
+    let found = |health| Found {
+        health,
+        failing: health == Health::Unhealthy,
+        ready: None,
+    };
     let rows = entries.iter();
-    Some(rows.map(|(name, at)| ((*name).into(), *at)).collect())
+    Some(
+        rows.map(|(name, at)| ((*name).into(), found(*at)))
+            .collect(),
+    )
+}
+
+#[test]
+fn newly_not_ready_preserves_undo_past_a_healthy_day_and_a_week() {
+    for down_before in [None, Some(Default::default())] {
+        let f = Fixture::new();
+        let id = f.add(1, Some(START), &["a"]);
+        f.change(&id, |meta| meta.down_before = down_before);
+        let not_ready = || {
+            let mut entry = CatalogEntry::new("a", vec![], vec![]);
+            entry.ready = false;
+            let mut sample = roster(&[("a", Health::Healthy)]).unwrap();
+            sample.get_mut("a").unwrap().ready = catalog_readiness([entry]).get("a").copied();
+            Some(sample)
+        };
+        f.watch(START, START + DAY_MS + LOOK, not_ready);
+        f.assert_open(&id);
+        assert_eq!(f.healthy_ms(&id, "a"), 0);
+        f.run(START + WEEK_MS, || None, not_ready);
+        f.assert_open(&id);
+        f.run(START + MONTH_MS, || None, not_ready);
+        f.assert_kept(&id, EXPIRED, START + MONTH_MS);
+    }
+}
+
+#[test]
+fn already_not_ready_does_not_interrupt_the_healthy_day() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &["a"]);
+    f.change(&id, |meta| {
+        meta.not_ready_before.insert("a".into());
+        meta.health
+            .insert("a".into(), Observation::first(Health::Healthy, START));
+        meta.health.get_mut("a").unwrap().healthy_ms = DAY_MS;
+    });
+    let mut sample = roster(&[("a", Health::Healthy)]).unwrap();
+    sample.get_mut("a").unwrap().ready = Some(false);
+    f.run(START + DAY_MS, || None, || Some(sample));
+    f.assert_kept(&id, HEALTHY, START + DAY_MS);
+}
+
+fn degraded(module: &str) -> Option<Roster> {
+    let mut roster = roster(&[(module, Health::Unhealthy)]);
+    roster.as_mut()?.get_mut(module)?.failing = false;
+    roster
 }
 
 /// The service doesn't answer.
@@ -251,6 +304,31 @@ fn an_unwell_module_only_adds_nothing_and_a_look_that_somebody_asked_for_notes_i
     f.assert_kept(&a, "healthy", end + LOOK);
 }
 
+/// `ck doctor` advises to undo an update only for a module that fails now.
+#[test]
+fn a_record_says_whether_a_module_fails_or_only_has_a_complaint() {
+    let f = Fixture::new();
+    let a = f.add(1, Some(START), &["a"]);
+    let failing = |roster| {
+        f.run(START + HOUR, || None, || roster);
+        f.meta(&a).health["a"].failing
+    };
+    assert!(!failing(degraded("a")));
+    let record = fs::read_to_string(f.directory(&a).join("update.json")).unwrap();
+    for field in ["failing", "down_before"] {
+        assert!(!record.contains(field), "an empty field is left out");
+    }
+    assert!(failing(roster(&[("a", Health::Unhealthy)])));
+    assert!(
+        failing(roster(&[("a", Health::Unknown)])),
+        "somebody stopped it"
+    );
+    assert!(failing(offline()));
+    assert!(!failing(degraded("a")));
+    assert!(failing(roster(&[("a", Health::Unhealthy)])));
+    assert!(!failing(roster(&[("a", Health::Healthy)])));
+}
+
 #[test]
 fn after_a_week_the_copies_of_a_module_that_is_off_go_if_the_service_ran_for_a_day() {
     let f = Fixture::new();
@@ -264,6 +342,82 @@ fn after_a_week_the_copies_of_a_module_that_is_off_go_if_the_service_ran_for_a_d
     assert_eq!(f.meta(&a).seen_running_ms, DAY_MS - LOOK);
     f.run(late + LOOK, || None, off);
     f.assert_kept(&a, "expired", late + LOOK);
+}
+
+/// The way back may be what helps the person whose part doesn't work since the
+/// update. It must not disappear just then, but nothing stays for ever.
+#[test]
+fn the_copies_stay_for_a_month_while_a_part_that_worked_before_is_not_well() {
+    let unwell = || roster(&[("a", Health::Unhealthy)]);
+    let silent = || degraded("a");
+    let stopped = || roster(&[("a", Health::Unknown)]);
+    let healthy = || roster(&[("a", Health::Healthy)]);
+    // The part, whether it was down before, and the day on which the copies go.
+    type Seen = fn() -> Option<Roster>;
+    let cases: [(&str, Seen, Option<&[&str]>, u64); 7] = [
+        ("it fails", unwell, Some(&[]), 30),
+        ("another one was down", unwell, Some(&["b"]), 30),
+        (
+            "it has trouble and doesn't say which",
+            silent,
+            Some(&[]),
+            30,
+        ),
+        ("nobody knows how it was", unwell, None, 30),
+        ("it failed before, too", unwell, Some(&["a"]), 7),
+        ("it is switched off", stopped, Some(&[]), 7),
+        ("it is well again", healthy, Some(&[]), 7),
+    ];
+    for (case, seen, down_before, day) in cases {
+        let f = Fixture::new();
+        let a = f.add(1, Some(START), &["a", "off"]);
+        f.change(&a, |meta| {
+            meta.seen_running_ms = DAY_MS;
+            meta.down_before =
+                down_before.map(|down| down.iter().map(|name| (*name).into()).collect());
+        });
+        f.run(START + HOUR, || None, seen);
+        // Somebody stops the part because it doesn't work. That heals nothing.
+        if case == "it fails" {
+            f.run(START + 2 * HOUR, || None, stopped);
+        }
+        let end = START + day * DAY_MS;
+        f.run(end - 1, || None, || seen().filter(|_| case != "it fails"));
+        assert!(f.directory(&a).join("saved").is_dir(), "{case}");
+        f.run(end, || None, || seen().filter(|_| case != "it fails"));
+        f.assert_kept(&a, "expired", end);
+    }
+}
+
+/// An undo by an earlier `ck` left its copies for good, and one on Windows can
+/// leave a file that was open. An undo that was cut off still needs them.
+#[test]
+fn the_copies_of_an_undone_update_go_but_not_those_of_an_unfinished_undo() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &["a"]);
+    let aside = f.directory(&id).join("aside");
+    fs::create_dir(&aside).unwrap();
+    let append = |record| {
+        let mut locked = Locked::open(f.windows.root(), &id).unwrap();
+        locked.append(record).unwrap();
+    };
+    let mut owner = Owner::current().unwrap();
+    owner.start_time += 1;
+    for _ in 0..2 {
+        let owner = owner.clone();
+        append(Record::RevertStart { owner });
+    }
+    append(Record::Restored {
+        targets: Vec::new(),
+    });
+    f.run(START + 40 * DAY_MS, || None, offline);
+    assert!(f.directory(&id).join("saved/copy").is_file());
+    append(Record::RevertEnd);
+    assert!(f.windows.has_copies().unwrap());
+    f.run(START + HOUR, || None, offline);
+    assert!(!f.directory(&id).join("saved").exists());
+    assert!(aside.is_dir(), "it can be the only copy of newer data");
+    assert!(!f.windows.has_copies().unwrap());
 }
 
 #[test]
@@ -317,12 +471,8 @@ fn unfinished_updates_and_updates_that_are_being_undone_keep_their_copies() {
     for (f, id) in [(&f, &running), (&undone, &id)] {
         f.change(id, |meta| {
             meta.seen_running_ms = WEEK_MS;
-            let sample = Observation {
-                status: Health::Healthy,
-                sampled_ms: START,
-                first_unhealthy_ms: None,
-                healthy_ms: WEEK_MS,
-            };
+            let mut sample = Observation::first(Health::Healthy, START);
+            sample.healthy_ms = WEEK_MS;
             meta.health.insert("a".into(), sample);
         });
         f.watch(START + WEEK_MS, START + WEEK_MS + HOUR, || {
@@ -542,25 +692,50 @@ fn low_space_cannot_skip_an_ineligible_oldest_update() {
 
 #[test]
 fn module_health_classification_requires_a_serving_healthy_module() {
+    use Health::{Healthy, Unhealthy, Unknown};
     use SupervisorHealthStatus as Status;
-    for (enabled, live, state, status, want) in [
-        (true, true, "running", Status::Ok, Health::Healthy),
-        (true, true, "running", Status::Unknown, Health::Unknown),
-        (true, false, "running", Status::Ok, Health::Unknown),
-        (true, true, "running", Status::Degraded, Health::Unhealthy),
-        (true, true, "running", Status::Failing, Health::Unhealthy),
+    for (enabled, live, state, status, health, failing) in [
+        (true, true, "running", Status::Ok, Healthy, false),
+        (true, true, "running", Status::Unknown, Unknown, false),
+        (true, false, "running", Status::Ok, Unknown, false),
+        (true, true, "running", Status::Degraded, Unhealthy, false),
+        (true, true, "running", Status::Failing, Unhealthy, true),
         (
             true,
             false,
             "unresponsive",
             Status::Unresponsive,
-            Health::Unhealthy,
+            Unhealthy,
+            true,
         ),
-        (true, false, "failed", Status::Unknown, Health::Unhealthy),
-        (true, false, "starting", Status::Unknown, Health::Unknown),
-        (false, false, "disabled", Status::Failing, Health::Unknown),
+        (true, false, "failed", Status::Unknown, Unhealthy, true),
+        (true, false, "starting", Status::Unknown, Unknown, false),
+        (false, false, "disabled", Status::Failing, Unknown, false),
     ] {
         let row = SupervisorEntry::new("a", state, enabled, live, status);
-        assert_eq!(module_health(&row), want, "{row:?}");
+        // Only a module that works and is degraded is well because of what it says.
+        for summary in [None, Some(" ")] {
+            assert_eq!(
+                module_health(&row, summary),
+                Found {
+                    health,
+                    failing,
+                    ready: None
+                },
+                "{row:?}"
+            );
+        }
+        let says = module_health(&row, Some("Sign in to GitHub again."));
+        let well = status == Status::Degraded;
+        let health = if well { Healthy } else { health };
+        assert_eq!(
+            says,
+            Found {
+                health,
+                failing,
+                ready: None
+            },
+            "{row:?}"
+        );
     }
 }

@@ -104,7 +104,38 @@ impl Component {
         }
     }
 
-    /// A named module whose owned executable is enough for setup to upgrade it.
+    /// Whether setup's module program alone shows that this component is installed,
+    /// so that updates complete and update it. Of the others every program has to
+    /// be there. A new component is one of the first kind.
+    pub(super) const fn is_installed_by_module_program(self) -> bool {
+        match self {
+            Self::Core
+            | Self::Aft
+            | Self::Mc
+            | Self::Insula
+            | Self::Claustrum
+            | Self::Account
+            | Self::Synapse
+            | Self::AlfonsoDesktop => false,
+            Self::Fusiform
+            | Self::Cingulate
+            | Self::Entorhinal
+            | Self::Astrocyte
+            | Self::Striatum
+            | Self::Broca
+            | Self::Cerebellum
+            | Self::Plexus
+            | Self::Basal
+            | Self::Callosum
+            | Self::Thalamus
+            | Self::Prefrontal
+            | Self::Occipital
+            | Self::Colliculus
+            | Self::Engram => true,
+        }
+    }
+
+    /// The name that a plan shows beside the component's own, only for people.
     pub const fn plain_name(self) -> Option<&'static str> {
         match self {
             Self::Core | Self::Aft | Self::Mc | Self::Insula | Self::Claustrum | Self::Synapse => {
@@ -114,7 +145,7 @@ impl Component {
         }
     }
 
-    /// Name for display to people. `plain_name` remains the upgrade predicate.
+    /// Name for display to people.
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
             Self::Claustrum => self.built_in_name(),
@@ -1344,6 +1375,37 @@ pub fn version_transition(target: &str, from: &str, to: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Component, CoreVersion};
+
+    /// A built-in name is a fallback that can go once a module declares its own.
+    /// What an update does with an installed component must not depend on it.
+    #[test]
+    fn which_components_count_as_installed_by_their_module_program() {
+        let by_every_program: Vec<_> = Component::ALL
+            .into_iter()
+            .filter(|component| !component.is_installed_by_module_program())
+            .map(Component::label)
+            .collect();
+        assert_eq!(
+            by_every_program,
+            [
+                "core",
+                "aft",
+                "mc",
+                "insula",
+                "claustrum",
+                "account",
+                "synapse",
+                "alfonso-desktop"
+            ]
+        );
+        for component in Component::ALL {
+            assert!(
+                !component.is_installed_by_module_program()
+                    || crate::setup::components::module_program(component).is_some(),
+                "{component} has no module program that could show it"
+            );
+        }
+    }
 
     #[test]
     fn core_display_is_cortexkit_without_changing_its_release_label() {

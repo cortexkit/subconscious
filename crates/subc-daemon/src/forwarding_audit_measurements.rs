@@ -1,7 +1,6 @@
-// Timing measurements for two cost findings of a read-only router audit:
-// connection teardown and drain polling scan every route in the table, and a
-// busy refusal scans every held credit. They print figures and assert nothing
-// about speed, so they are ignored and run on demand:
+// A timing measurement of connection teardown and drain polling while many
+// routes of other connections are there. It prints figures and asserts nothing about speed, so it is
+// ignored and runs on demand:
 // `cargo test --release -p subc-daemon --lib --features test-support audit_measurements -- --ignored --nocapture --test-threads=1`
 
 /// A forwarding table holding `routes` committed client routes to one module,
@@ -92,7 +91,7 @@ fn audit_route_table(
 /// Teardown of a connection that never held a route, and one drain poll of an
 /// endpoint that holds one route, at two sizes of unrelated route table.
 #[test]
-#[ignore = "timing measurement for audit finding 8, run on demand"]
+#[ignore = "a timing measurement, run on demand"]
 fn audit_measurements_teardown_and_drain_poll_against_unrelated_routes() {
     const CALLS: u64 = 2_000;
     for routes in [1_000usize, 20_000] {
@@ -111,38 +110,10 @@ fn audit_measurements_teardown_and_drain_poll_against_unrelated_routes() {
         }
         let poll = started.elapsed();
         println!(
-            "finding 8: {routes} unrelated routes: routeless connection teardown {:.1} us/call, \
+            "{routes} unrelated routes: routeless connection teardown {:.1} us/call, \
              one-route endpoint drain poll {:.1} us/call ({CALLS} calls each)",
             teardown.as_nanos() as f64 / CALLS as f64 / 1_000.0,
             poll.as_nanos() as f64 / CALLS as f64 / 1_000.0,
-        );
-    }
-}
-
-/// One busy refusal on a full busy-refusal route, at the module-managed and
-/// stateless-parallel window sizes (32 and 1,024 held credits).
-#[test]
-#[ignore = "timing measurement for audit finding 9, run on demand"]
-fn audit_measurements_busy_refusal_against_held_credits() {
-    const REFUSALS: u64 = 100_000;
-    for window in [DEFAULT_MODULE_MANAGED_WINDOW, STATELESS_PARALLEL_WINDOW] {
-        let flow = ChannelFlow::with_admission(window, true, None);
-        for corr in 0..window as u64 {
-            assert!(matches!(
-                flow.try_acquire_tagged(corr, false),
-                RequestAdmission::Admitted
-            ));
-        }
-        let started = std::time::Instant::now();
-        for corr in 0..REFUSALS {
-            let admission = flow.try_acquire_tagged(window as u64 + corr, false);
-            assert!(matches!(admission, RequestAdmission::Busy(_)));
-            std::hint::black_box(admission);
-        }
-        let elapsed = started.elapsed();
-        println!(
-            "finding 9: {window} held credits: {:.0} ns per busy refusal ({REFUSALS} refusals)",
-            elapsed.as_nanos() as f64 / REFUSALS as f64,
         );
     }
 }

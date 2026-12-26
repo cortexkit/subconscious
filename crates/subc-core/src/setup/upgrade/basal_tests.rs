@@ -182,8 +182,9 @@ impl Runner {
 impl CommandRunner for Runner {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let mut state = self.process.lock().unwrap();
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let args = switched_off_tests::without_connection(args);
         let stdout = match args.as_slice() {
+            ["--json", "catalog"] => "[]".into(),
             ["--json", "module", "list"] => {
                 serde_json::json!({"modules": [{"module_id": "basal", "enabled": state.enabled}]})
                     .to_string()
@@ -213,7 +214,16 @@ impl CommandRunner for Runner {
                     state.remaining_stop_polls = (!self.never_stop).then_some(1);
                     state.calls.push("stop");
                     if let Some(candidate) = self.fail_placement.take() {
-                        fs::remove_file(candidate).unwrap();
+                        // The copy that lies ready beside the program is gone, and
+                        // the download is damaged.
+                        let bytes = fs::read(&candidate).unwrap();
+                        for stage in fs::read_dir(&self.bin).unwrap() {
+                            let ready = stage.unwrap().path().join("next");
+                            if fs::read(&ready).is_ok_and(|found| found == bytes) {
+                                fs::remove_file(ready).unwrap();
+                            }
+                        }
+                        fs::write(candidate, "damaged").unwrap();
                     }
                 }
                 "stop acknowledged".into()
@@ -299,6 +309,9 @@ impl Fixture {
                 PreparedUpgradeAsset::test_candidate(candidate, target),
             );
         }
+        // This release leaves the data as it is.
+        let same = crate::setup::upgrade_backup::DataChange::Same;
+        backend.rollback.data_changes.insert("basal".into(), same);
         let runner = Runner {
             bin,
             process: Arc::new(Mutex::new(Process {
@@ -413,7 +426,7 @@ fn basal_stop_timeout_does_not_place_binaries_and_restores_enabled_state() {
         .backend
         .stop_module(module, Duration::ZERO)
         .unwrap_err();
-    assert!(error.contains("did not stop"), "{error}");
+    assert!(error.contains("didn't end in time"), "{error}");
     assert!(fixture.backend.abort_before_activation().unwrap());
     fixture.runner.assert_pair(false);
     let process = fixture.runner.process.lock().unwrap();
@@ -423,7 +436,7 @@ fn basal_stop_timeout_does_not_place_binaries_and_restores_enabled_state() {
 }
 
 #[test]
-fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
+fn basal_interrupted_cut_places_the_whole_new_pair_then_starts_it() {
     let mut fixture = Fixture::new(true, false, false);
     let [module, worker] = targets();
     for target in [worker, module] {
@@ -444,7 +457,6 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
     drop(fixture.backend);
     let _lock =
         InstallLock::acquire_within(&manifest, "basal test recovery", install_lock::WAIT).unwrap();
-    fixture.runner.expect_new_on_start = false;
     crate::setup::install_journal::system::recover_with_module_control(
         &manifest,
         &ck,
@@ -455,9 +467,52 @@ fn basal_interrupted_cut_recovers_old_pair_then_starts_it() {
         None,
     )
     .unwrap();
-    fixture.runner.assert_pair(false);
+    fixture.runner.assert_pair(true);
     assert_eq!(
         fixture.runner.process.lock().unwrap().calls,
         ["stop", "wait", "stopped", "start"]
+    );
+}
+
+/// Whoever calls the module hears that it comes back, and work in it can finish.
+#[test]
+fn basal_is_stopped_for_its_update_and_not_switched_off() {
+    use crate::setup::owner_control::tests::{update_service, ModuleControl};
+
+    let mut fixture = Fixture::new(true, false, false);
+    let connection = fixture._root.join("c.json");
+    let process = fixture.runner.process.clone();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    let seen = changes.clone();
+    let service = update_service(&connection, &fixture._root.join("s"), move |request| {
+        seen.lock().unwrap().push(request.clone());
+        let mut process = process.lock().unwrap();
+        process.enabled = request["enabled"] == true;
+        process.live = process.enabled;
+        process.pid += u64::from(process.enabled);
+        serde_json::json!({"applied": true})
+    });
+    let control = ModuleControl::new(Some(&connection), "ck upgrade").unwrap();
+    fixture.backend.set_module_control(Some(control));
+    execute_upgrade(&prepared_plan(), &mut fixture.backend).unwrap();
+    fixture.runner.assert_pair(true);
+    drop(fixture.backend);
+    service.join().unwrap();
+    let changes = changes.lock().unwrap();
+    let operations: Vec<_> = changes
+        .iter()
+        .map(|request| {
+            (
+                request["op"].as_str().unwrap(),
+                request["enabled"].as_bool(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            ("supervisor.stop_for_update", None),
+            ("supervisor.set_enabled", Some(true)),
+        ]
     );
 }

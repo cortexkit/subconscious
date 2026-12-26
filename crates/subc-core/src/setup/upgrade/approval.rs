@@ -32,6 +32,8 @@ pub(super) struct Approval {
     /// Whether changes waited for the person before this update replaced
     /// anything. `None` if nobody looked.
     pub(super) others_waited: Option<bool>,
+    /// The copy of the release list that was kept for the question.
+    pub(super) kept_list: Option<PathBuf>,
     /// Programs that were unpacked for the question and have their turn later.
     waiting: Vec<Prefetched>,
     /// Replaced in tests that have no service.
@@ -52,6 +54,7 @@ impl Default for Approval {
             own_lines: Default::default(),
             protected: false,
             others_waited: None,
+            kept_list: None,
             waiting: Vec::new(),
             ask: Box::new(owner_control::program_check),
         }
@@ -197,8 +200,11 @@ impl SystemUpgradeBackend {
                 }
             }
         };
-        index_publication::keep_for_check(self.inventory.manifest(), self.assets.signed_index())
-            .map_err(|error| (first, error))?;
+        self.approval.kept_list = index_publication::keep_for_check(
+            self.inventory.manifest(),
+            self.assets.signed_index(),
+        )
+        .map_err(|error| (first, error))?;
         let mut checks = Vec::new();
         let mut files = Vec::new();
         self.unpack_ahead(&open);

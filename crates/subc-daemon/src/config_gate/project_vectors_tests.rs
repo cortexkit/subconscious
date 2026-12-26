@@ -4,6 +4,8 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use subc_protocol::config::ConfigGetReply;
 
+#[path = "plan_authors_vectors_tests.rs"]
+mod plan_authors_vectors_tests;
 #[path = "plan_texts_vectors_tests.rs"]
 mod plan_texts_vectors;
 

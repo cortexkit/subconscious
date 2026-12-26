@@ -698,6 +698,19 @@ impl AppOpenRefusal {
         }
     }
 
+    /// The app at `program` ended because a package is missing. Opening it once
+    /// more changes nothing, so the message leads to the name of the package.
+    #[cfg(target_os = "linux")]
+    fn package_missing(program: &Path) -> Self {
+        Self {
+            code: subc_control::APP_ENDED_AT_START,
+            message: format!(
+                "Alfonso can't start on this computer yet, because a package is missing. Its own notice names it. If you don't see one, run `{} --check-start` in a terminal.",
+                program.display()
+            ),
+        }
+    }
+
     /// Refusal when launch verification or the verified handoff fails.
     #[cfg(any(windows, target_os = "linux", test))]
     pub fn verification_failed(message: impl Into<String>) -> Self {
@@ -965,11 +978,13 @@ impl ControlHandler {
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(presence) = started.presence {
                 let verdict = self.await_launch_presence(_ctx, &frame, presence).await;
-                if verdict == LaunchVerdict::Backoff {
-                    return Err(AppOpenRefusal {
+                if let LaunchVerdict::Backoff(retry_after_ms) = verdict {
+                    let refusal = AppOpenRefusal {
                         code: subc_protocol::error_codes::OPERATOR_DECLINED,
                         message: "Alfonso was not recognised because approval was asked for too often. Try again after the 10-minute cooldown.".into(),
-                    });
+                    };
+                    let detail = crate::operator_confirm::backoff_detail(retry_after_ms);
+                    return Err((refusal, Some(detail)));
                 }
             }
             Ok(())
@@ -977,11 +992,12 @@ impl ControlHandler {
         // Both at once. The app already runs and asks this service who it is.
         // For a test build that answer waits for the person's, so the person
         // must be asked before the first second is over.
-        if let Err(refusal) = tokio::try_join!(first_second, answered) {
-            return Ok(vec![crate::control::control_error_frame(
-                &frame,
-                refusal.code,
-                refusal.message,
+        let first_second = async { first_second.await.map_err(|refusal| (refusal, None)) };
+        if let Err((refusal, detail)) = tokio::try_join!(first_second, answered) {
+            let mut body = subc_protocol::ErrorBody::new(refusal.code, refusal.message);
+            body.detail = detail;
+            return Ok(vec![crate::control::control_error_body_frame(
+                &frame, body,
             )?]);
         }
         Ok(vec![crate::control::control_response_body_frame(
@@ -1045,8 +1061,8 @@ impl ControlHandler {
                 };
                 let verdict = if outcome.code == "confirmed" {
                     LaunchVerdict::Approved
-                } else if outcome.is_backoff() {
-                    LaunchVerdict::Backoff
+                } else if let Some(retry_after_ms) = outcome.backoff_ms() {
+                    LaunchVerdict::Backoff(retry_after_ms)
                 } else {
                     LaunchVerdict::Refused
                 };
@@ -1084,7 +1100,7 @@ struct StartedApp {
     presence: Option<LaunchPresence>,
     /// Tells whether an app that was just started stays open.
     #[cfg(target_os = "linux")]
-    watch: Option<subc_os::linux_app_child::EndWatch>,
+    watch: Option<linux::StartWatch>,
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -1303,7 +1319,7 @@ mod linux {
     use super::{
         desktop_screen::{self, Environment},
         image_digest, select_verified_image_blocking, AppOpenRefusal, ControlHandler, ImageRefusal,
-        LaunchAdmission, LaunchTrust, Path, StartedApp, VerifiedImage,
+        LaunchAdmission, LaunchTrust, Path, PathBuf, StartedApp, VerifiedImage,
     };
     use crate::operator_apps::checksum_builds::{hash_image, open_image, MAX_APP_IMAGE_BYTES};
     use ImageRefusal::*;
@@ -1315,6 +1331,10 @@ mod linux {
     const SCREEN_BUDGET: Duration = Duration::from_secs(4);
     /// An app that can't show itself ends within this time after its start.
     const START_WATCH: Duration = Duration::from_secs(1);
+    /// Alfonso ends with this code, and only then, when a package that it needs is
+    /// missing. It says which one in a notice of its own, and again at
+    /// `--check-start` (from Alfonso 0.2.1).
+    const PACKAGE_MISSING_EXIT: i32 = 78;
 
     impl ControlHandler {
         pub(super) async fn linux_launch_app(
@@ -1324,11 +1344,8 @@ mod linux {
             arrived: Instant,
         ) -> Result<StartedApp, AppOpenRefusal> {
             let policy = &self.operator_app_policy;
-            let VerifiedImage {
-                image,
-                path: _path,
-                trust,
-            } = select_verified_image_blocking(policy, installed, sealed_copy).await?;
+            let VerifiedImage { image, path, trust } =
+                select_verified_image_blocking(policy, installed, sealed_copy).await?;
             #[cfg(feature = "test-support")]
             if std::env::var_os("SUBC_TEST_LINUX_WRITE_AFTER_SEAL")
                 .is_some_and(|value| value == "1")
@@ -1338,7 +1355,7 @@ mod linux {
                     | OFlags::NOFOLLOW
                     | OFlags::CLOEXEC
                     | OFlags::NONBLOCK;
-                let fd = open(&_path, flags, Mode::empty())
+                let fd = open(&path, flags, Mode::empty())
                     .map_err(|error| handoff_error(error.into()))?;
                 File::from(fd).write_all(b"!").map_err(handoff_error)?;
             }
@@ -1401,10 +1418,11 @@ mod linux {
             .map_err(|_| handoff_error(io::Error::other("app exec status timed out")))?
             .map_err(handoff_error)?;
 
-            let watch = child.end_watch().map_err(handoff_error)?;
-            if let Some(end) = watch.ended() {
-                return Err(ended_at_start(end));
-            }
+            let watch = StartWatch {
+                end: child.end_watch().map_err(handoff_error)?,
+                program: path,
+            };
+            watch.check()?;
             let live = child.into_live().map_err(handoff_error)?;
             Ok(StartedApp {
                 pid: reservation.publish(live, fence, trust),
@@ -1428,26 +1446,44 @@ mod linux {
     /// Wait until the app is over the time in which one that can't show itself
     /// ends. An app that ends without an error had its reason, for example that
     /// another one of it already runs.
-    pub(super) async fn stays_open(watch: Option<EndWatch>) -> Result<(), AppOpenRefusal> {
+    pub(super) async fn stays_open(watch: Option<StartWatch>) -> Result<(), AppOpenRefusal> {
         let Some(watch) = watch else { return Ok(()) };
         let until = tokio::time::Instant::now() + START_WATCH;
         loop {
-            match watch.ended() {
+            match watch.end.ended() {
                 None if tokio::time::Instant::now() < until => {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
                 None | Some(End::Code(0)) => return Ok(()),
-                Some(end) => return Err(ended_at_start(end)),
+                Some(end) => return Err(watch.refusal(end)),
             }
         }
     }
 
-    fn ended_at_start(end: End) -> AppOpenRefusal {
-        AppOpenRefusal::ended_at_start(&match end {
-            End::Code(code) => format!("exit code {code}"),
-            End::Signal(signal) => format!("signal {signal}"),
-            End::Unknown => "unknown reason".into(),
-        })
+    /// The app that was just started, and the program that it runs.
+    pub(super) struct StartWatch {
+        end: EndWatch,
+        program: PathBuf,
+    }
+
+    impl StartWatch {
+        fn check(&self) -> Result<(), AppOpenRefusal> {
+            match self.end.ended() {
+                Some(end) => Err(self.refusal(end)),
+                None => Ok(()),
+            }
+        }
+
+        fn refusal(&self, end: End) -> AppOpenRefusal {
+            AppOpenRefusal::ended_at_start(&match end {
+                End::Code(PACKAGE_MISSING_EXIT) => {
+                    return AppOpenRefusal::package_missing(&self.program)
+                }
+                End::Code(code) => format!("exit code {code}"),
+                End::Signal(signal) => format!("signal {signal}"),
+                End::Unknown => "unknown reason".into(),
+            })
+        }
     }
 
     fn handoff_error(error: io::Error) -> AppOpenRefusal {

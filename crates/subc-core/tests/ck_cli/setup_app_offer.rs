@@ -331,7 +331,7 @@ fn a_key_file_that_the_vault_refuses_is_named_with_the_reason() {
     assert_exit(&output, 1);
     let shown = text(&output.stdout);
     assert!(
-        shown.contains("The vault can't use the key file ~/wrong-key: expected 64 hex chars, got 6. Make a right one with `(umask 077; openssl rand -hex 32 > ~/ck-vault-key)`, then run ck setup again with `--key-path ~/ck-vault-key`."),
+        shown.contains("The vault can't use the key file ~/wrong-key: expected 64 hex chars, got 6. If your vault has a key file already, name that one. Otherwise run ck setup again without a file, and CortexKit keeps the key safe by itself."),
         "{shown}"
     );
     assert!(!shown.contains("keyring"), "{shown}");

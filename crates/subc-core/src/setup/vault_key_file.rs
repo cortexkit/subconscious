@@ -39,8 +39,8 @@ pub(super) fn sentences(error: &str) -> Option<(String, String)> {
     if !line.starts_with(REFUSED) {
         return None;
     }
-    // Only a file without a key asks for a new one. A key that the vault refuses
-    // for another reason may be the only one that opens it.
+    // Only a file without a key can be left out. A key that the vault refuses for
+    // another reason may be the only one that opens it.
     let (line, wrong_content) = match line.split_once(NO_KEY_INSIDE) {
         Some((start, reason)) => (format!("{start}{reason}"), true),
         None => (line.to_owned(), false),
@@ -48,10 +48,9 @@ pub(super) fn sentences(error: &str) -> Option<(String, String)> {
     let line = line.trim_end_matches('.');
     let next = if !wrong_content {
         "Correct that, then run ck setup again."
-    } else if cfg!(windows) {
-        "Run ck setup again and name a file that doesn't exist yet. The vault then makes the key in it."
     } else {
-        "Make a right one with `(umask 077; openssl rand -hex 32 > ~/ck-vault-key)`, then run ck setup again with `--key-path ~/ck-vault-key`."
+        // Nobody should make another key that lies in plain text on the disk.
+        "If your vault has a key file already, name that one. Otherwise run ck setup again without a file, and CortexKit keeps the key safe by itself."
     };
     Some((
         format!("{line}. {next}"),
@@ -72,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_without_a_key_names_the_reason_and_how_to_make_a_right_one() {
+    fn a_file_without_a_key_names_the_reason_and_never_how_to_make_one() {
         let said = said(
             "error: master key: stored key material is invalid: expected 64 hex chars, got 8\n",
         );
@@ -82,11 +81,8 @@ mod tests {
             ),
             "{said}"
         );
-        #[cfg(not(windows))]
-        assert!(
-            said.contains("`(umask 077; openssl rand -hex 32 > ~/ck-vault-key)`"),
-            "{said}"
-        );
+        assert!(said.ends_with("Otherwise run ck setup again without a file, and CortexKit keeps the key safe by itself."), "{said}");
+        assert!(!said.contains("openssl"), "{said}");
     }
 
     #[test]

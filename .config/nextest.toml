@@ -1,13 +1,18 @@
 nextest-version = "0.9.152"
 
-# These files are looked up beside the test binaries, not through Cargo's
-# integration-test metadata. The archive job builds them before archiving.
 [profile.ci]
 # Without this, a test that never ends holds its job until the job's own limit, and
 # nobody learns which one it was. The slowest tests take about three minutes.
 slow-timeout = { period = "60s", terminate-after = 10 }
+# Twice the processors of a hosted runner, because most of the time here goes into tests
+# that wait for programs they started. With 16, tests with short time limits can fail.
+# The groups below still run one test at a time.
+test-threads = 8
+# These files are looked up beside the test binaries, not through Cargo's
+# integration-test metadata. scripts/ci-nextest.sh reads their names here: it builds
+# them apart from the tests and puts them back in place where the tests run. The test
+# build makes some of them, too, and those are archived with it.
 archive.include = [
-    { path = "ci-test-fixtures", relative-to = "target", on-missing = "ignore" },
     { path = "debug/ck-subc-under-test", relative-to = "target", on-missing = "ignore" },
     { path = "debug/ck-subc-under-test.exe", relative-to = "target", on-missing = "ignore" },
     { path = "debug/doctor-module-fixture", relative-to = "target", on-missing = "ignore" },
@@ -30,6 +35,7 @@ archive.include = [
 # Locks that only guard process-local environment, descriptors, or tracing
 # subscribers need no group: each nextest test already has a fresh process.
 [test-groups]
+first-app = { max-threads = 1 }
 bus-fixtures = { max-threads = 1 }
 operator-confirm = { max-threads = 1 }
 daemon-recovery = { max-threads = 1 }
@@ -42,7 +48,7 @@ durable-terminals = { max-threads = 1 }
 [[profile.default.overrides]]
 # The acceptance gates and federation rig lock limit the number of real
 # brokers and daemons competing with the tests' latency bounds on one host.
-filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/)'
+filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|live_upgrade|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/) or package(cortexkit-bus-testkit) & binary(=rig)'
 test-group = "bus-fixtures"
 
 [[profile.default.overrides]]
@@ -55,6 +61,12 @@ test-group = "operator-confirm"
 # restart them mid-operation. Keep the rig mutex's host concurrency limit.
 filter = 'package(subc-daemon) & test(/^bootstrap::recovery_tests::/)'
 test-group = "daemon-recovery"
+
+[[profile.default.overrides]]
+# On macOS, a test here runs a second copy of the stand-in Alfonso, and `ck`
+# looks for copies on the whole computer: another test would find that one.
+filter = 'package(subc-core) & binary(=ck_cli) & test(/^setup_desktop_app::first_app::first_app_(continue|bundled)_/)'
+test-group = "first-app"
 
 [[profile.default.overrides]]
 # Preserve the fixture's daemon gate for the run-directory claims.

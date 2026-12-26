@@ -509,6 +509,7 @@ async fn staged_unstamp_enable_preserves_a_live_child_instead_of_parking_it() {
     let command = SupervisorCommand::SetEnabled {
         enabled: true,
         reset_budget: true,
+        for_update: false,
         requester: Some(Principal::Direct),
         reply: tx,
     };

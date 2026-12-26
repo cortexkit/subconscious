@@ -83,7 +83,6 @@ pub(crate) struct RegistrationSpawn {
     nonce_registered: AtomicBool,
     deadline: std::sync::OnceLock<Instant>,
     launch: tokio::sync::watch::Sender<LaunchState>,
-    #[cfg(unix)]
     retired: tokio::sync::Notify,
     transition: Mutex<()>,
     primary_sink: Mutex<Option<crate::FrameSink>>,
@@ -234,7 +233,6 @@ impl RegistrationSpawn {
             nonce_registered: AtomicBool::new(false),
             deadline: std::sync::OnceLock::new(),
             launch,
-            #[cfg(unix)]
             retired: tokio::sync::Notify::new(),
             transition: Mutex::new(()),
             primary_sink: Mutex::new(None),
@@ -339,7 +337,6 @@ impl RegistrationSpawn {
         let authority_fence = ends_authority
             .then(|| self.authority.begin_retirement())
             .flatten();
-        #[cfg(unix)]
         if authority_fence.is_some() {
             self.retired.notify_waiters();
         }
@@ -447,7 +444,6 @@ impl RegistrationSpawn {
         }
     }
 
-    #[cfg(unix)]
     pub(super) async fn wait_retired(&self) {
         let retired = self.retired.notified();
         if self.authority.alive() {

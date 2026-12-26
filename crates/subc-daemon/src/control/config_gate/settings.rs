@@ -93,7 +93,10 @@ impl ControlHandler {
         Ok(known)
     }
 
-    pub(super) async fn handle_config_settings_watch(
+    /// Open a settings subscription. Its first state can take seconds, so its own
+    /// task observes and sends it: the connection's other frames don't wait, and
+    /// a CANCEL finds the task from the start.
+    pub(super) fn handle_config_settings_watch(
         &self,
         ctx: &RouteCtx,
         frame: Frame,
@@ -102,15 +105,13 @@ impl ControlHandler {
         projects: bool,
     ) -> Result<Vec<Frame>, RouterError> {
         let key = (ctx.connection_id, frame.header.corr);
-        {
-            let mut streams = self
-                .config_settings_streams
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            streams.retain(|_, task| !task.is_finished());
-            if let Some(error) = watch_refusal(&streams, key, &frame)? {
-                return Ok(vec![error]);
-            }
+        let mut streams = self
+            .config_settings_streams
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        streams.retain(|_, task| !task.is_finished());
+        if let Some(error) = watch_refusal(&streams, key, &frame)? {
+            return Ok(vec![error]);
         }
         let mut changes = runtime.subscribe_settings();
         let mut catalog = self
@@ -121,70 +122,55 @@ impl ControlHandler {
         let mut catalog_version = *catalog.borrow_and_update();
         let scan_projects = runtime.project_settings_enabled();
         let project_watch = scan_projects.then(|| runtime.begin_project_settings_watch());
-        if scan_projects {
-            let _ = if projects {
-                runtime.refresh_project_watch_initial().await
-            } else {
-                runtime.refresh_settings_projects(true).await
-            };
-            settings_version = *changes.borrow_and_update();
-        }
-        let mut initial = match self
-            .config_settings_initial_rows(runtime.clone(), &modules, projects)
-            .await
-        {
-            Ok(initial) => initial,
-            Err(error) => {
-                return Ok(vec![self.config_request_error_frame(
-                    &frame,
-                    "config.watch",
-                    false,
-                    error,
-                )?]);
-            }
-        };
-        let mut file_grace = SettingsFileGrace::default();
-        let mut latest = initial.0.clone();
-        let settling = initial.0.iter().any(|row| row.file_error.is_some());
-        file_grace.settle(&[], &mut initial.0, tokio::time::Instant::now());
-        if settling {
-            tokio::time::sleep(crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL)
-                .await;
-            if scan_projects {
-                let _ = runtime.refresh_settings_projects(true).await;
-                settings_version = *changes.borrow_and_update();
-            }
-            initial = match self
-                .config_settings_initial_rows(runtime.clone(), &modules, projects)
-                .await
-            {
-                Ok(rows) => rows,
-                Err(error) => {
-                    return Ok(vec![self.config_request_error_frame(
-                        &frame,
-                        "config.watch",
-                        false,
-                        error,
-                    )?]);
-                }
-            };
-            latest = initial.0.clone();
-            file_grace.settle(&[], &mut initial.0, tokio::time::Instant::now());
-        }
-        let mut streams = self
-            .config_settings_streams
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        streams.retain(|_, task| !task.is_finished());
-        if let Some(error) = watch_refusal(&streams, key, &frame)? {
-            return Ok(vec![error]);
-        }
         let handler = self.clone();
         let sink = ctx.egress.clone();
         let work = sink.detached_control_work(frame.header.corr);
         let task = tokio::spawn(async move {
             let _work = work;
             let _project_watch = project_watch;
+            let refuse = |error: GateError| async {
+                if let Ok(error) =
+                    handler.config_request_error_frame(&frame, "config.watch", false, error)
+                {
+                    let _ = sink.send(error).await;
+                }
+            };
+            if scan_projects {
+                let _ = if projects {
+                    runtime.refresh_project_watch_initial().await
+                } else {
+                    runtime.refresh_settings_projects(true).await
+                };
+                settings_version = *changes.borrow_and_update();
+            }
+            let mut initial = match handler
+                .config_settings_initial_rows(runtime.clone(), &modules, projects)
+                .await
+            {
+                Ok(initial) => initial,
+                Err(error) => return refuse(error).await,
+            };
+            let mut file_grace = SettingsFileGrace::default();
+            let mut latest = initial.0.clone();
+            let settling = initial.0.iter().any(|row| row.file_error.is_some());
+            file_grace.settle(&[], &mut initial.0, tokio::time::Instant::now());
+            if settling {
+                tokio::time::sleep(crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL)
+                    .await;
+                if scan_projects {
+                    let _ = runtime.refresh_settings_projects(true).await;
+                    settings_version = *changes.borrow_and_update();
+                }
+                initial = match handler
+                    .config_settings_initial_rows(runtime.clone(), &modules, projects)
+                    .await
+                {
+                    Ok(rows) => rows,
+                    Err(error) => return refuse(error).await,
+                };
+                latest = initial.0.clone();
+                file_grace.settle(&[], &mut initial.0, tokio::time::Instant::now());
+            }
             let push = |event| -> Result<Frame, RouterError> {
                 let body =
                     serde_json::to_vec(&ConfigWatchResponse::new(event)).map_err(|error| {
@@ -290,14 +276,7 @@ impl ControlHandler {
                         poll.reset();
                         continue;
                     }
-                    Err(error) => {
-                        if let Ok(error) =
-                            handler.config_request_error_frame(&frame, "config.watch", false, error)
-                        {
-                            let _ = sink.send(error).await;
-                        }
-                        return;
-                    }
+                    Err(error) => return refuse(error).await,
                 };
                 retry_capture = false;
                 latest = rows.clone();

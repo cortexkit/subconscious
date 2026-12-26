@@ -196,12 +196,18 @@ impl RefreshJob {
             &mut read,
             Background::StackStatus,
             "ck stack status",
-            StackStatus::from_json,
+            |value| {
+                let status = StackStatus::from_json(value)?;
+                Some((status, ModuleRow::list_from_status(value)))
+            },
             &mut errors,
         );
-        let modules = status
-            .filter(|status| status.source == StatusSource::Daemon)
-            .and_then(|_| {
+        let (status, modules) = status.unzip();
+        let modules = match status {
+            Some(StackStatus {
+                source: StatusSource::Daemon,
+                ..
+            }) => modules.flatten().or_else(|| {
                 read_json(
                     &mut read,
                     Background::ModuleList,
@@ -209,7 +215,9 @@ impl RefreshJob {
                     ModuleRow::list_from_json,
                     &mut errors,
                 )
-            });
+            }),
+            _ => None,
+        };
         RefreshResult {
             started: self.started,
             status,
@@ -470,6 +478,39 @@ mod tests {
             observe(90, DAEMON, Some(RUNNING)),
             (StatusSource::Daemon, Some(true))
         );
+    }
+
+    #[test]
+    fn one_command_is_enough_when_the_status_has_the_modules() {
+        let status = |menu: &str| {
+            let menu = format!(r#"{{"source":"daemon","manager":"running"{menu}}}"#);
+            menu.into_bytes()
+        };
+        let list = String::from_utf8(RUNNING.to_vec()).unwrap();
+        for (output, reads) in [
+            (status(&format!(r#","menu":{list}"#)), 1),
+            // An older ck, and a view this menu can't read.
+            (status(""), 2),
+            (status(r#","menu":{"modules":[{"module_id":"one"}]}"#), 2),
+        ] {
+            let mut refresh = Refresh::default();
+            let now = Instant::now();
+            let mut asked = Vec::new();
+            let result = refresh.tick(now, None, true).unwrap().run_with(|action| {
+                asked.push(action);
+                Ok(match action {
+                    Background::StackStatus => output.clone(),
+                    Background::ModuleList => RUNNING.into(),
+                    Background::UpdateCheck => panic!("a refresh does not check for updates"),
+                })
+            });
+            assert_eq!(asked.len(), reads, "{asked:?}");
+            refresh.complete(result, now, |error| panic!("{error}"));
+            assert!(matches!(
+                refresh.modules(),
+                ModuleList::Current([row]) if row.id == "one" && row.enabled && row.health == "ok"
+            ));
+        }
     }
 
     #[test]

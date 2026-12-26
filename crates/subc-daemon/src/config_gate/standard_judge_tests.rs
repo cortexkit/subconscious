@@ -282,6 +282,20 @@ impl Computer {
             .unwrap();
     }
 
+    /// The program of `module` runs on `connection`, and says neither which
+    /// settings it has nor yet that it works.
+    pub(in super::super) fn run_without_settings(
+        &self,
+        owner: &RuntimeOwner,
+        connection: u64,
+        module: &str,
+    ) {
+        let program = standard::module(module)
+            .unwrap()
+            .program_path(&self.installation);
+        self.run(owner, ConnectionId::new(connection), module, &program, true);
+    }
+
     /// The process on `connection` was started by the service from the file at
     /// `program`.
     fn run(
@@ -417,12 +431,33 @@ impl ProjectRegistry for OneProject {
     }
 }
 
+/// What the registry says about the ready modules.
+pub(in super::super) type Ready = BTreeMap<String, ConnectionId>;
+
+/// The process on `connection` answers a health check.
+pub(in super::super) fn answers_health(owner: &RuntimeOwner, connection: u64) {
+    let state = owner.lock().unwrap();
+    let spawn = state.delivery.spawn_on(ConnectionId::new(connection));
+    spawn.unwrap().authority().unwrap().note_ready();
+}
+
 /// The plan that `config.stamp` makes.
 pub(in super::super) fn plan(owner: &Arc<RuntimeOwner>, kind: PlanKind) -> ConfigPlanView {
+    plan_with(owner, kind, &Ready::new())
+}
+
+pub(in super::super) fn plan_with(
+    owner: &Arc<RuntimeOwner>,
+    kind: PlanKind,
+    ready: &Ready,
+) -> ConfigPlanView {
     wait(async {
         let prepared = owner.prepare_capture(kind).await.unwrap();
         let prepared = if matches!(kind, PlanKind::Stamp | PlanKind::Change) {
-            owner.judge_installation(prepared).await.unwrap()
+            owner
+                .judge_installation(prepared, ready.clone())
+                .await
+                .unwrap()
         } else {
             prepared
         };
@@ -445,8 +480,18 @@ pub(in super::super) fn finish(
     facts: &ApprovalFacts,
     before: impl FnOnce(),
 ) -> Result<u64> {
+    finish_with(owner, challenge, facts, &Ready::new(), before)
+}
+
+pub(in super::super) fn finish_with(
+    owner: &Arc<RuntimeOwner>,
+    challenge: &ApplyChallenge,
+    facts: &ApprovalFacts,
+    ready: &Ready,
+    before: impl FnOnce(),
+) -> Result<u64> {
     let attempt = challenge.attempt();
-    wait(owner.recheck_standard(attempt))?;
+    wait(owner.recheck_standard(attempt, ready.clone()))?;
     before();
     let reply = match challenge {
         ApplyChallenge::WithoutPresence { .. } => ApplyReply::WithoutPresence,
@@ -685,6 +730,18 @@ fn a_changed_setting_needs_the_review() {
         &owner,
         &[(codes::SETTINGS_FILE_REFUSED, aft, Some("/unknown"))],
     );
+    let file = computer.settings_path("aft");
+    assert_eq!(
+        plan(&owner, PlanKind::Stamp).not_standard[0].message,
+        format!(
+            "CortexKit doesn't accept `unknown` in {}.",
+            crate::privileged_prompt::path_from_home(
+                &file,
+                crate::privileged_prompt::home_folders()
+            )
+            .display()
+        )
+    );
     computer.write_settings("aft", "{");
     let view = plan(&owner, PlanKind::Stamp);
     assert_eq!(view.not_standard[0].code, codes::SETTINGS_FILE_REFUSED);
@@ -735,6 +792,66 @@ fn a_changed_setting_needs_the_review() {
         &owner,
         &[(codes::SETTINGS_NOT_DECLARED, Some("insula"), None)],
     );
+}
+
+/// The module of a plugin that is older than CortexKit leaves the plugin's
+/// settings file alone and declares no settings. Its file has no effect here, so
+/// it keeps nothing from going on. But that counts only from the module's own
+/// program, and once it works: until then it can still declare settings.
+#[test]
+fn a_settings_file_of_a_module_that_takes_no_settings_doesnt_count() {
+    let computer = computer!(a_settings_file_of_a_module_that_takes_no_settings_doesnt_count);
+    let owner = computer.owner();
+    let module = "magic-context";
+    computer.write_settings(module, r#"{"plugin": {"own": "setting"}}"#);
+    let connection = ConnectionId::new(20);
+    let ready = Ready::from([(module.to_owned(), connection)]);
+    let found = |ready: &Ready| reasons(&plan_with(&owner, PlanKind::Stamp, ready));
+    let waits = [(
+        codes::SETTINGS_NOT_DECLARED.to_owned(),
+        Some(module.to_owned()),
+        None,
+    )];
+    assert_eq!(found(&ready), waits, "it doesn't run");
+    computer.run_without_settings(&owner, 20, module);
+    assert_eq!(found(&ready), waits, "it hasn't answered yet");
+    answers_health(&owner, 20);
+    assert_eq!(found(&Ready::new()), waits, "it says that it still starts");
+
+    let program = standard::module(module)
+        .unwrap()
+        .program_path(&computer.installation);
+    let other = computer.root.join("other");
+    std::fs::write(&other, "\u{7f}ELF mine").unwrap();
+    for (program, proven) in [(&program, false), (&other, true)] {
+        computer.run(&owner, connection, module, program, proven);
+        answers_health(&owner, 20);
+        assert_eq!(found(&ready), waits, "{} {proven}", program.display());
+    }
+    computer.run_without_settings(&owner, 20, module);
+    answers_health(&owner, 20);
+
+    // The process that is about to replace it has settings.
+    let replacement = ConnectionId::new(21);
+    let declaration = computer.declaration(module, AFT);
+    owner
+        .declare(replacement, module, declaration, false)
+        .unwrap();
+    assert_eq!(found(&ready), waits, "its replacement declares settings");
+    owner.disconnected(replacement);
+
+    let view = plan_with(&owner, PlanKind::Stamp, &ready);
+    assert_eq!(reasons(&view), []);
+    assert_eq!(view.standard, Some(true));
+    // It's looked at again when the plan is applied.
+    let facts = person(false);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    let error = finish_with(&owner, &challenge, &facts, &Ready::new(), || {}).unwrap_err();
+    assert_eq!(error.code, "plan_stale");
+    let view = plan_with(&owner, PlanKind::Stamp, &ready);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    finish_with(&owner, &challenge, &facts, &ready, || {}).unwrap();
+    assert_eq!(owner.status().unwrap().pending_proposals, 0);
 }
 
 /// Open's values protect less than what a new computer has. A program could

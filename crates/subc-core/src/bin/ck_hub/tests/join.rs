@@ -11,9 +11,17 @@ pub(super) const FIRST_DIGEST: &str =
 pub(super) const SECOND_DIGEST: &str =
     "2222222222222222222222222222222222222222222222222222222222222222";
 
-fn join_target(computer: &str) -> Action {
+pub(super) fn join_target(computer: &str) -> Action {
     Action::Join {
         computer: computer.into(),
+        after_pairing: false,
+    }
+}
+
+pub(super) fn join_target_after_pairing(computer: &str) -> Action {
+    Action::Join {
+        computer: computer.into(),
+        after_pairing: true,
     }
 }
 
@@ -96,7 +104,11 @@ impl Calls {
     }
 
     pub(super) fn join_records(&mut self, id: Option<&str>) {
-        let registry = registry(id, "installed");
+        self.join_registry(id, "installed");
+    }
+
+    pub(super) fn join_registry(&mut self, id: Option<&str>, state: &str) {
+        let registry = registry(id, state);
         self.expect("entorhinal", "hub.move_status", json!({}), Ok(registry));
     }
 
@@ -422,6 +434,67 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
     let (result, out, err) = calls.run(join_target("Studio"), false).await;
     result.unwrap();
     assert!(out.ends_with("done\n") && err.is_empty());
+}
+
+const PARTED: &str = "Not joined: this computer and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+
+/// Both sides went on alone after a common beginning. No report comes then, however long
+/// the command waits. A computer that joined another hub earlier still shows that report.
+#[tokio::test(start_paused = true)]
+async fn join_stops_at_once_when_the_shared_lists_were_changed_separately() {
+    for earlier_join in [false, true] {
+        for selected in [false, true] {
+            let mut calls = Calls::default();
+            if selected {
+                calls.join_resume("none");
+                calls.join_registry(Some(OLD), "fenced");
+            } else {
+                calls.join_linked();
+            }
+            // Agents and Projects needs a moment to compare the lists.
+            for state in ["seeding", "fenced", "fenced", "fenced"] {
+                calls.join_report(if earlier_join {
+                    let mut report = report("done", FIRST_DIGEST, &[]);
+                    report["hub_id"] = json!(OLD);
+                    Ok(report)
+                } else {
+                    Err(refusal("no_join_pending", None))
+                });
+                calls.join_registry(Some(OLD), state);
+            }
+            let started = Instant::now();
+            let (result, out, _) = calls.run(join_target("Studio"), false).await;
+            let error = result.unwrap_err();
+            assert_eq!((error.to_string().as_str(), error.exit_code()), (PARTED, 1));
+            assert!(out.is_empty(), "{out}");
+            assert!(started.elapsed() < Duration::from_secs(10));
+        }
+    }
+}
+
+/// Right after the change to another hub, an ordinary join can look like that for a moment.
+/// A stop for another cause isn't this one.
+#[tokio::test(start_paused = true)]
+async fn join_goes_on_when_the_shared_lists_only_seem_to_be_apart() {
+    let mut calls = Calls::default();
+    calls.join_linked();
+    for (id, state) in [
+        (OLD, "fenced"),
+        (OLD, "fenced"),
+        (OLD, "join_pending"),
+        (OLD, "fenced"),
+        (OLD, "fenced"),
+        (NEW, "fenced"),
+        (NEW, "fenced"),
+        (NEW, "fenced"),
+        (NEW, "installed"),
+    ] {
+        calls.join_report(Err(refusal("no_join_pending", None)));
+        calls.join_registry(Some(id), state);
+    }
+    let (result, out, _) = calls.run(join_target("Studio"), false).await;
+    result.unwrap();
+    assert!(out.starts_with("Joined the hub on Studio."), "{out}");
 }
 
 /// A computer without projects or Fonsos never gets a report: its records

@@ -62,6 +62,7 @@ import {
 } from "./socket.js";
 
 import { ModuleConfig, type ModuleConfigOptions } from "./config.js";
+import type { ConfigEditNote } from "./edit-note.js";
 import { hooksProblem, type ModuleHookInput } from "./hooks.js";
 import { LIVE_UPGRADE_CAPABILITY, LOCAL_ENDPOINT_CLIENTS_ONLY, RESUME_REFUSED,
   raceAbort, resumeDeadline, untilResumeDeadline } from "./live-upgrade.js";
@@ -79,8 +80,18 @@ const BODY_READ_TIMEOUT_MS = 30_000;
 const WRITE_TIMEOUT_MS = 30_000;
 const DEFAULT_RESTORED_DEBOUNCE_MS = 250;
 const DEFAULT_PROVIDER_HANDLER_CAPACITY = 64;
-const DRAINING_HOOK_START_LIMIT_MS = 2_000;
+// At most this many onBind calls run at once. Requests have other slots, so a
+// busy module still answers binds.
+const BIND_CAPACITY = 16;
+// The end of a connection waits at most this long for the module's callbacks.
+const HOOK_WAIT_LIMIT_MS = 2_000;
 const HEALTH_CHECK_OP = "health.check";
+// A route can end while its bind is still being answered. Then both the bind and
+// the end report it, and only the first report reaches the module.
+const routesReportedGone = new WeakSet<RouteHandle>();
+// Requests that still wait for their route's setup or for a slot, by their
+// abort controller. Their handler never saw them.
+const waitingRequests = new WeakSet<AbortController>();
 const legacyRegistrationOwnerWarning = Symbol.for("@cortexkit/subc-client.legacy-registration-owner-warning");
 export const HELLO_CORR = 1n;
 
@@ -531,9 +542,28 @@ export interface SubcProviderConnectOptions {
   controlOps?: string[] | null;
   /** Opt into configuration delivery without changing the module manifest. */
   config?: ModuleConfigOptions;
+  /**
+   * Accept or refuse a route. It may use the connection, for example to read a
+   * setting: `onBind`, `onBound` and `onRouteGone` run beside the frame reader.
+   * They run one after another for each route channel. For different channels
+   * they can overlap, with at most 16 `onBind` calls at a time. A new connection
+   * doesn't wait for callbacks of the one before it, so these can overlap, too.
+   * It isn't called for a route that the daemon gave up before its turn came.
+   */
   onBind?: (request: RouteBindRequest) => Promise<BindDecision> | BindDecision;
-  /** Runs only after an accepted bind ack is queued and the handle is installed. */
+  /**
+   * Runs only after an accepted bind ack is queued and the handle is installed.
+   * The route's requests reach `handler` once it has finished, so it can prepare
+   * what they need. Start work that goes on for the route's life without
+   * returning its promise.
+   */
   onBound?: (handle: RouteHandle) => void | Promise<void>;
+  /**
+   * The route is gone, or its bind failed after `onBind` was called. It runs only
+   * after `onBind` and `onBound` of that route have finished, also when the
+   * connection has ended in the meantime. When the daemon ends the connection,
+   * the SDK waits up to 2 s for calls still running.
+   */
   onRouteGone?: (handle: RouteHandle) => void | Promise<void>;
   /**
    * The daemon is draining the module. Normally it has stopped admitting routes.
@@ -624,11 +654,18 @@ interface NormalizedSubcProviderConnectOptions {
   reconnectOnDrop: boolean;
 }
 
-interface ControlPushState {
+/** What one connection's frame reader shares with the work it starts. */
+interface ControlState {
   undecodablePushLogged: boolean;
   drainingHooks: Set<Promise<void>>;
-  bindTail?: Promise<void>;
-  stop?: AbortController;
+  /** Reports of closed routes that the module hasn't finished handling. */
+  goneHooks: Set<Promise<void>>;
+  /** One turn at a time for each route channel that has unfinished work. */
+  routeWork: Map<unknown, AsyncPermitPool>;
+  /** Bounds the `onBind` calls that run at the same time. */
+  bindSlots: AsyncPermitPool;
+  /** Binds whose `onBind` hasn't started, by channel and epoch. An abort gives one up. */
+  unstartedBinds: Map<string, AbortController>;
 }
 
 interface OpenedProviderConnection {
@@ -696,25 +733,58 @@ export function machineIdFromHelloAck(ack: ModuleHelloAckBody): string | undefin
   return typeof value === "string" && MACHINE_ID_PATTERN.test(value) ? value : undefined;
 }
 
+function newControlState(): ControlState {
+  return {
+    undecodablePushLogged: false,
+    drainingHooks: new Set(),
+    goneHooks: new Set(),
+    routeWork: new Map(),
+    bindSlots: new AsyncPermitPool(BIND_CAPACITY),
+    unstartedBinds: new Map(),
+  };
+}
+
 class AsyncPermitPool {
   private available: number;
-  private readonly waiters: Array<() => void> = [];
+  private readonly waiters = new Set<() => void>();
 
-  constructor(capacity: number) {
+  constructor(private readonly capacity: number) {
     if (!Number.isInteger(capacity) || capacity <= 0) {
       throw new SubcProviderError("provider handler capacity must be a positive integer", "invalid_handler_capacity");
     }
     this.available = capacity;
   }
 
-  async acquire(): Promise<() => void> {
+  /** Whether no permit is held. Nobody waits then either. */
+  get idle(): boolean {
+    return this.available === this.capacity;
+  }
+
+  /**
+   * An abort ends the wait at once and leaves nothing of the waiter behind. It
+   * can still come just after the permit was handed over, so check the signal.
+   */
+  async acquire(signal?: AbortSignal): Promise<() => void> {
     if (this.available > 0) {
       this.available -= 1;
       return this.releaseOnce();
     }
 
-    await new Promise<void>((resolve) => {
-      this.waiters.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      const leave = (): void => {
+        this.waiters.delete(proceed);
+        reject(signal!.reason);
+      };
+      const proceed = (): void => {
+        signal?.removeEventListener("abort", leave);
+        resolve();
+      };
+      if (signal?.aborted) {
+        leave();
+        return;
+      }
+      this.waiters.add(proceed);
+      signal?.addEventListener("abort", leave, { once: true });
     });
     return this.releaseOnce();
   }
@@ -724,8 +794,9 @@ class AsyncPermitPool {
     return () => {
       if (released) return;
       released = true;
-      const next = this.waiters.shift();
+      const [next] = this.waiters;
       if (next) {
+        this.waiters.delete(next);
         next();
       } else {
         this.available += 1;
@@ -829,6 +900,8 @@ export class SubcProvider {
   private readonly inflight = new Map<string, AbortController>();
   private readonly pending = new Map<string, PendingProviderRequest>();
   private readonly liveRoutes = new Map<number, RouteHandle>();
+  /** Belongs to the current connection's frame reader. */
+  private control = newControlState();
   private connectionToken = newConnectionToken();
   private nextCorr = HELLO_CORR + 1n;
   private subcOps: string[];
@@ -921,6 +994,25 @@ export class SubcProvider {
       throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
     }
     return { op, desktop: reply.desktop, paired_devices: reply.paired_devices };
+  }
+
+  /**
+   * Tell the service who changed a settings file, so that the person who approves the change
+   * sees the name. Only Code Tools may send this; the service refuses others with
+   * `caller_forbidden`. `false` means that the service doesn't watch the file, or that the note
+   * changes nothing. Never retried: a change whose note is lost counts as somebody else's.
+   */
+  async configEditNote(note: ConfigEditNote): Promise<boolean> {
+    this.checkControlSendAllowed();
+    const op = "config.edit_note";
+    if (!this.advertisesControlOp(op)) {
+      throw new SubcProviderError(`${op} is not supported by the daemon`, "not_supported", "not_sent");
+    }
+    const { recorded } = await this.controlCall({ ...note, op }) as { recorded?: unknown };
+    if (typeof recorded !== "boolean") {
+      throw new SubcProviderError(`invalid ${op} reply`, "protocol_error");
+    }
+    return recorded;
   }
 
   /** Confirm one unchanged write on this route using only the legacy summary. Never retried. */
@@ -1054,23 +1146,25 @@ export class SubcProvider {
   }
 
   /**
-   * Ask the daemon for one planned restart of this module, because what it
-   * declared at its start no longer fits: a person installed an add-on, and the
-   * module now has settings for it. The reason for that is
-   * `declaration_changed`; others are free text of at most 64 bytes. The
-   * restart's record keeps it as the module's own words.
+   * Ask the daemon for one planned restart of this module. Use
+   * `declaration_changed` for new settings, or `os_permission_granted` when
+   * only a new process can use a permission a person granted. Reasons are open
+   * strings of at most 64 bytes. The restart's record keeps the latest reason.
    *
    * `true` means that the restart is scheduled. The module goes on working and
    * must not exit by itself: the daemon drains and restarts it when nothing
-   * stands in the way, at most once in ten minutes. A later request waits, and
-   * several become one. `false` means that the daemon is too old to do this.
-   * Nothing was sent then, and the module goes on as before. A refusal throws
+   * stands in the way. Permission requests allow three restarts in ten minutes,
+   * apart from the one allowed for other reasons. Several waiting requests
+   * become one restart that counts toward each limit they use. Older daemons
+   * that support the operation accept the permission reason but apply the old
+   * limit of one restart in ten minutes for all reasons. `false` means that the
+   * daemon doesn't support the operation. Nothing was sent. A refusal throws
    * with the daemon's code, such as `restart_self_refused`.
    *
    * Don't use this to get rid of a fault. Exit instead, so that the daemon
    * counts it.
    */
-  async restartSelf(reason: "declaration_changed" | (string & {})): Promise<boolean> {
+  async restartSelf(reason: "declaration_changed" | "os_permission_granted" | (string & {})): Promise<boolean> {
     this.checkControlSendAllowed();
     const op = "module.restart_self";
     if (!this.advertisesControlOp(op)) return false;
@@ -1124,10 +1218,14 @@ export class SubcProvider {
     });
   }
 
-  /** Send a reverse request on exactly one installed route generation. */
+  /**
+   * Send a reverse request on exactly one installed route generation. If no
+   * answer comes in time, the consumer is told to withdraw the question.
+   */
   async request(handle: RouteHandle, body: Uint8Array, opts: RequestOptions = {}): Promise<Uint8Array> {
     this.checkUpgradeFence();
     this.assertLiveHandle(handle);
+    const { sock, generation } = this;
     const corr = this.allocateCorr();
     const key = routeKey(handle, corr);
     const timeoutMs = opts.timeoutMs ?? WRITE_TIMEOUT_MS;
@@ -1146,7 +1244,12 @@ export class SubcProvider {
     );
     return await new Promise<Uint8Array>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.pending.delete(key)) reject(new SubcProviderError("reverse request timed out", "request_timeout"));
+        if (this.pending.get(key) !== pending) return;
+        this.pending.delete(key);
+        // Take the question back, so that nobody answers what no longer counts.
+        const cancel = buildFrame(FrameType.Cancel, controlFlags(), handle.channel, handle.epoch, corr, new Uint8Array(0));
+        void this.sendOn(sock, generation, cancel).catch(() => undefined);
+        reject(new SubcProviderError("reverse request timed out", "request_timeout"));
       }, timeoutMs);
       const pending = {
         resolve: (response: Frame) => resolve(response.body),
@@ -1154,7 +1257,7 @@ export class SubcProvider {
         timer,
       };
       this.pending.set(key, pending);
-      this.sendOn(this.sock, this.generation, frame).catch((error) => {
+      this.sendOn(sock, generation, frame).catch((error) => {
         if (this.pending.get(key) !== pending) return;
         this.pending.delete(key);
         clearTimeout(pending.timer);
@@ -1293,8 +1396,7 @@ export class SubcProvider {
   }
 
   private async readLoop(sock: SubcSocket, generation: number): Promise<void> {
-    const control: ControlPushState = { undecodablePushLogged: false, drainingHooks: new Set(),
-      stop: this.opts.liveUpgrade ? new AbortController() : undefined };
+    const control = this.control = newControlState();
     try {
       for (;;) {
         const frame = await sock.readFrame(Number.POSITIVE_INFINITY, {
@@ -1303,7 +1405,7 @@ export class SubcProvider {
         const keepGoing = await this.dispatch(frame, sock, generation, control);
         if (!keepGoing) {
           if (this.sock === sock && this.generation === generation) {
-            if (!this.handleUpgradeEnd(sock, generation)) {
+            if (!this.handleUpgradeEnd(sock, generation, control)) {
               this.endServing(new SubcProviderError("daemon closed provider connection", "connection_closed"));
             }
           }
@@ -1311,15 +1413,10 @@ export class SubcProvider {
         }
       }
     } catch (error) {
-      await this.waitForDrainingHooksToStart(control);
-      if (this.sock === sock && this.generation === generation && !this.closeStarted) {
-        if ((error instanceof SocketClosedError || errorCode(error) === "ECONNRESET" || errorCode(error) === "EPIPE")
-          && this.handleUpgradeEnd(sock, generation)) return;
-        this.handleUnexpectedDrop(sock, generation, error instanceof Error ? error : new SubcProviderError(String(error)));
-        return;
-      }
+      await this.handleConnectionError(error, sock, generation, control);
     } finally {
-      control.stop?.abort();
+      // Nobody waits for these binds any more, and their bodies shouldn't stay.
+      for (const bind of control.unstartedBinds.values()) bind.abort();
       if (this.sock === sock && this.generation === generation) {
         sock.close();
         if (this.closeStarted) this.finishClosed();
@@ -1327,11 +1424,33 @@ export class SubcProvider {
     }
   }
 
-  private async dispatch(frame: Frame, sock: SubcSocket, generation: number, control: ControlPushState = { undecodablePushLogged: false, drainingHooks: new Set() }): Promise<boolean> {
+  private async handleConnectionError(error: unknown, sock: SubcSocket, generation: number, control: ControlState): Promise<void> {
+    await this.waitForHooks(control.drainingHooks);
+    await this.waitForHooks(control.goneHooks);
+    if (this.sock !== sock || this.generation !== generation || this.closeStarted) return;
+    if ((error instanceof SocketClosedError || errorCode(error) === "ECONNRESET" || errorCode(error) === "EPIPE")
+      && this.handleUpgradeEnd(sock, generation, control)) return;
+    this.handleUnexpectedDrop(sock, generation, error instanceof Error ? error : new SubcProviderError(String(error)));
+  }
+
+  private async dispatch(frame: Frame, sock: SubcSocket, generation: number, control: ControlState = newControlState()): Promise<boolean> {
     let handle: RouteHandle | null = null;
     if (frame.header.channel !== 0) {
       handle = this.liveRoutes.get(frame.header.channel) ?? null;
       if (!handle || handle.epoch !== frame.header.epoch) {
+        if (frame.header.ty === FrameType.Goodbye) {
+          const unstarted = control.unstartedBinds.get(bindKey(frame.header.channel, frame.header.epoch));
+          if (unstarted) {
+            unstarted.abort();
+            // The bind also proves that the channel's older route has ended.
+            if (handle && handle.epoch < frame.header.epoch) this.endRoute(handle, control);
+            return true;
+          }
+          if (control.routeWork.has(frame.header.channel)) {
+            this.closeRouteAfterBind(frame, sock, generation, control);
+            return true;
+          }
+        }
         this.ingressEpochDropCount += 1;
         return true;
       }
@@ -1379,20 +1498,24 @@ export class SubcProvider {
         if (frame.header.channel === 0) this.handleControlPush(frame, control);
         return true;
       case FrameType.Goodbye:
-        await this.waitForDrainingHooksToStart(control);
-        if (!handle) return false;
-        this.liveRoutes.delete(handle.channel);
-        this.abortHandle(handle);
-        await this.reportRouteGone(handle);
+        await this.waitForHooks(control.drainingHooks);
+        if (!handle) {
+          await this.waitForHooks(control.goneHooks);
+          return false;
+        }
+        this.endRoute(handle, control);
         return true;
       case FrameType.Cancel:
         if (handle) this.inflight.get(routeKey(handle, frame.header.corr))?.abort();
         return true;
       case FrameType.Request:
         if (frame.header.channel === 0) {
-          await this.handleControlRequest(frame, sock, generation, control);
+          // The reader goes on, because the module's callbacks may wait for a frame
+          // that only the reader can deliver.
+          void this.handleControlRequest(frame, sock, generation, control)
+            .catch((error) => this.handleConnectionError(error, sock, generation, control));
         } else if (handle) {
-          void this.handleDataRequest(frame, handle, sock, generation).catch((error) => {
+          void this.handleDataRequest(frame, handle, sock, generation, control).catch((error) => {
             if (!this.closeStarted && this.sock === sock && this.generation === generation) {
               console.warn("SubcProvider handler failed after its request was dispatched", error);
             }
@@ -1404,7 +1527,7 @@ export class SubcProvider {
     }
   }
 
-  private handleControlPush(frame: Frame, control: ControlPushState): void {
+  private handleControlPush(frame: Frame, control: ControlState): void {
     let body: { op?: unknown; reason?: unknown; deadline_ms?: unknown; project_id?: unknown; reconnect_by_ms?: unknown; accepting?: unknown };
     try {
       body = JSON.parse(Buffer.from(frame.body).toString("utf8"));
@@ -1453,17 +1576,69 @@ export class SubcProvider {
     });
   }
 
-  private async waitForDrainingHooksToStart(control: ControlPushState): Promise<void> {
-    if (control.drainingHooks.size === 0) return;
+  private async waitForHooks(hooks: Set<Promise<void>>): Promise<void> {
+    if (hooks.size === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        Promise.all(control.drainingHooks),
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, DRAINING_HOOK_START_LIMIT_MS); }),
+        Promise.all(hooks),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, HOOK_WAIT_LIMIT_MS); }),
       ]);
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Runs a route's callbacks beside the frame reader, after all earlier work of
+   * the same channel. Channels don't wait for each other. An abort of `signal`
+   * takes work that is still waiting out of the queue.
+   */
+  private async queueRouteWork(
+    control: ControlState,
+    channel: unknown,
+    work: () => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let turns = control.routeWork.get(channel);
+    if (!turns) control.routeWork.set(channel, turns = new AsyncPermitPool(1));
+    const release = await turns.acquire(signal);
+    try {
+      await work();
+    } finally {
+      release();
+      if (turns.idle) control.routeWork.delete(channel);
+    }
+  }
+
+  private endRoute(handle: RouteHandle, control: ControlState): void {
+    this.liveRoutes.delete(handle.channel);
+    this.abortHandle(handle);
+    this.queueRouteGone(handle, control);
+  }
+
+  private queueRouteGone(handle: RouteHandle, control: ControlState): void {
+    this.trackGoneHook(control, this.queueRouteWork(control, handle.channel, () => this.reportRouteGone(handle)));
+  }
+
+  /** A GOODBYE that arrives while the module's `onBind` is still deciding about the route. */
+  private closeRouteAfterBind(frame: Frame, sock: SubcSocket, generation: number, control: ControlState): void {
+    const { channel, epoch } = frame.header;
+    this.trackGoneHook(control, this.queueRouteWork(control, channel, async () => {
+      const handle = this.liveRoutes.get(channel);
+      if (handle?.epoch !== epoch || !this.isCurrentConnection(sock, generation)) {
+        this.ingressEpochDropCount += 1;
+        return;
+      }
+      this.liveRoutes.delete(channel);
+      this.abortHandle(handle);
+      await this.reportRouteGone(handle);
+    }));
+  }
+
+  private trackGoneHook(control: ControlState, hook: Promise<void>): void {
+    control.goneHooks.add(hook);
+    void hook.finally(() => control.goneHooks.delete(hook));
   }
 
   /** Contain callback failures so consumer setup cannot tear down unrelated routes. */
@@ -1476,9 +1651,10 @@ export class SubcProvider {
     }
   }
 
-  /** Contain callback failures so route teardown cannot end the frame reader. */
+  /** Contain callback failures so route teardown cannot end the connection. */
   private async reportRouteGone(handle: RouteHandle): Promise<void> {
-    if (!this.opts.onRouteGone) return;
+    if (!this.opts.onRouteGone || routesReportedGone.has(handle)) return;
+    routesReportedGone.add(handle);
     try {
       await this.opts.onRouteGone(handle);
     } catch (error) {
@@ -1499,10 +1675,13 @@ export class SubcProvider {
     }
   }
 
-  private abortGeneration(_generation: number): void {
+  private abortGeneration(): void {
     this.abortAllInflight();
     this.rejectPendingRequests(new SubcProviderError("provider connection dropped", "connection_dropped"));
+    const routes = [...this.liveRoutes.values()];
     this.liveRoutes.clear();
+    // In the lost connection's own order, because an `onBound` can still be running.
+    for (const route of routes) this.queueRouteGone(route, this.control);
   }
 
   private rejectPendingRequests(error: Error): void {
@@ -1519,7 +1698,8 @@ export class SubcProvider {
     this.retiredData?.clear();
   }
 
-  private async handleControlRequest(frame: Frame, sock: SubcSocket, generation: number, control?: ControlPushState): Promise<void> {
+  /** Settles when a bind has been answered and its `onBound` has finished. Never await it on the reader. */
+  private async handleControlRequest(frame: Frame, sock: SubcSocket, generation: number, control: ControlState = newControlState()): Promise<void> {
     const request = parseJson(frame.body) as RawRouteBind & { op?: string };
     if (request.op === HEALTH_CHECK_OP) {
       void this.handleHealthRequest(frame, sock, generation).catch((error) => {
@@ -1541,20 +1721,33 @@ export class SubcProvider {
     if (request.op !== "route.bind") {
       throw new SubcProviderError(`unsupported module control request ${request.op ?? "<missing op>"}`);
     }
-    const bind = () => this.bindRoute(frame, sock, generation, request, control?.stop?.signal);
-    if (control?.stop) {
-      // Process binds in wire order, but let a notice and GOODBYE pass a bind
-      // whose application callback is waiting. Its reply belongs to the old socket.
-      control.bindTail = (control.bindTail ?? Promise.resolve()).then(bind).catch((error) => {
-        if (this.isCurrentConnection(sock, generation)) this.failFatal(error instanceof Error ? error : new Error(String(error)));
-      });
-    } else {
-      await bind();
+    const key = bindKey(request.route_channel, request.epoch);
+    const unstarted = new AbortController();
+    control.unstartedBinds.set(key, unstarted);
+    const started = (): void => {
+      if (control.unstartedBinds.get(key) === unstarted) control.unstartedBinds.delete(key);
+    };
+    try {
+      await this.queueRouteWork(control, request.route_channel,
+        () => this.bindRoute(frame, sock, generation, request, control, unstarted.signal, started), unstarted.signal);
+    } catch (error) {
+      if (!unstarted.signal.aborted) throw error;
+    } finally {
+      started();
     }
   }
 
-  private async bindRoute(frame: Frame, sock: SubcSocket, generation: number, request: RawRouteBind, stop?: AbortSignal): Promise<void> {
-    if (!this.isCurrentConnection(sock, generation)) return;
+  /** `givenUp` can only abort until `started` is called. */
+  private async bindRoute(
+    frame: Frame,
+    sock: SubcSocket,
+    generation: number,
+    request: RawRouteBind,
+    control: ControlState,
+    givenUp: AbortSignal,
+    started: () => void,
+  ): Promise<void> {
+    if (givenUp.aborted || !this.isCurrentConnection(sock, generation)) return;
     // Read before the stale route below is torn down, so a refused bind changes nothing.
     let stamped: Pick<RouteBindRequest, "role_versions" | "scope" | "call_mode">;
     try {
@@ -1617,10 +1810,17 @@ export class SubcProvider {
       ...readBindPeerFacts(request),
     };
 
+    const releaseSlot = await control.bindSlots.acquire(givenUp);
+    if (givenUp.aborted || !this.isCurrentConnection(sock, generation)) {
+      releaseSlot();
+      return;
+    }
+    started();
     let decision: BindDecision | undefined;
     try {
-      const binding = this.opts.onBind?.(bindRequest);
-      decision = stop ? await raceAbort(Promise.resolve(binding), stop) : await binding;
+      // Also awaited after the connection has ended: onBind may still prepare
+      // what onRouteGone has to clean up.
+      decision = await (async () => this.opts.onBind?.(bindRequest))().finally(releaseSlot);
     } catch (error) {
       try {
         await this.sendError(
@@ -1658,6 +1858,9 @@ export class SubcProvider {
       return;
     }
 
+    // The reader keeps reading, and the route's first frame can arrive before the
+    // write below is reported finished. It must find the route installed.
+    this.liveRoutes.set(tentative.channel, tentative);
     try {
       await this.sendOn(
         sock,
@@ -1673,15 +1876,18 @@ export class SubcProvider {
         ),
       );
     } catch (error) {
+      if (this.isLiveHandle(tentative)) {
+        this.liveRoutes.delete(tentative.channel);
+        this.abortHandle(tentative);
+      }
       await this.reportRouteGone(tentative);
       throw error;
     }
 
-    if (this.sock !== sock || this.generation !== generation || this.closeStarted || this.closedErr) {
+    if (!this.isLiveHandle(tentative)) {
       await this.reportRouteGone(tentative);
       return;
     }
-    this.liveRoutes.set(tentative.channel, tentative);
     await this.reportRouteBound(tentative);
   }
 
@@ -1690,6 +1896,7 @@ export class SubcProvider {
     handle: RouteHandle,
     sock: SubcSocket,
     generation: number,
+    control?: ControlState,
   ): Promise<void> {
     const { corr, ver } = frame.header;
     const key = routeKey(handle, corr);
@@ -1723,10 +1930,17 @@ export class SubcProvider {
         );
       },
     };
-    const releasePermit = await (this.requestGate ?? new AsyncPermitPool(DEFAULT_PROVIDER_HANDLER_CAPACITY)).acquire();
     const dataFlags = buildFlags(false, Priority.Interactive, false);
+    let releasePermit: (() => void) | undefined;
+    waitingRequests.add(controller);
     try {
-      if (this.retiredData?.has(controller)) return;
+      // onBound may still be preparing what the handler needs. A cancelled
+      // request, or one whose route has ended, waits for neither of the two.
+      if (control?.routeWork.has(handle.channel)) {
+        await this.queueRouteWork(control, handle.channel, async () => undefined, controller.signal);
+      }
+      releasePermit = await (this.requestGate ?? new AsyncPermitPool(DEFAULT_PROVIDER_HANDLER_CAPACITY)).acquire(controller.signal);
+      waitingRequests.delete(controller);
       if (controller.signal.aborted) {
         await this.sendError(frame, "cancelled", "request cancelled", dataFlags, sock, generation);
         return;
@@ -1783,7 +1997,7 @@ export class SubcProvider {
         generation,
       );
     } finally {
-      releasePermit();
+      releasePermit?.();
       if (this.inflight.get(key) === controller) this.inflight.delete(key);
       this.retiredData?.delete(controller);
     }
@@ -1794,9 +2008,9 @@ export class SubcProvider {
     const key = `control:${generation}:${corr}`;
     const controller = new AbortController();
     this.inflight.set(key, controller);
-    const releasePermit = await (this.requestGate ?? new AsyncPermitPool(DEFAULT_PROVIDER_HANDLER_CAPACITY)).acquire();
+    // No slot is taken: the daemon restarts a module that doesn't answer in time,
+    // and full slots only mean that the module is busy.
     try {
-      if (controller.signal.aborted) return;
       const report = await this.opts.health();
       if (controller.signal.aborted) return;
       await this.sendOn(
@@ -1829,7 +2043,6 @@ export class SubcProvider {
         generation,
       );
     } finally {
-      releasePermit();
       if (this.inflight.get(key) === controller) this.inflight.delete(key);
     }
   }
@@ -1878,7 +2091,7 @@ export class SubcProvider {
     }
   }
 
-  private handleUpgradeEnd(sock: SubcSocket, generation: number): boolean {
+  private handleUpgradeEnd(sock: SubcSocket, generation: number, control: ControlState): boolean {
     const deadline = this.upgradeDeadline;
     const token = this.#resumeToken;
     if (deadline === undefined || token === undefined || !this.isCurrentConnection(sock, generation)) return false;
@@ -1895,13 +2108,13 @@ export class SubcProvider {
     this.rejectPendingRequests(cause);
     this.config?.pauseForUpgrade();
     for (const [key, controller] of this.inflight) {
-      if (key.startsWith(`control:${generation}:`)) controller.abort();
+      if (key.startsWith(`control:${generation}:`) || waitingRequests.has(controller)) controller.abort();
       else (this.retiredData ??= new Set()).add(controller);
     }
     this.inflight.clear();
     const routes = [...this.liveRoutes.values()];
     this.liveRoutes.clear();
-    for (const route of routes) void this.reportRouteGone(route);
+    for (const route of routes) this.queueRouteGone(route, control);
     this.enqueueConnectionState({ state: "down", cause });
     void this.resumeUpgrade(deadline, token, stop, nextGeneration);
     return true;
@@ -2012,7 +2225,7 @@ export class SubcProvider {
       return;
     }
     this.cancelRestoredDebounce();
-    this.abortGeneration(generation);
+    this.abortGeneration();
     this.generation += 1;
     sock.close();
     this.scheduleReconnectAfterDrop(cause, this.generation, sock);
@@ -2238,6 +2451,11 @@ export class SubcProvider {
   private finishClosed(): void {
     this.resolveClosed();
   }
+}
+
+/** Also takes the members of a bind that hasn't been checked yet. */
+function bindKey(channel: unknown, epoch: unknown): string {
+  return `${channel}:${epoch}`;
 }
 
 function routeKey(handle: RouteHandle, corr: bigint): string {

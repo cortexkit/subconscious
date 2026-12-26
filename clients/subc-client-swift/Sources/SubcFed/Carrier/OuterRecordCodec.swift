@@ -302,6 +302,7 @@ public extension FedTCPRecordCarrier {
             let stream = try await runner.run(
                 stage: .carrierConnect,
                 duration: timeout,
+                discard: { await $0.close() },
                 operation: connect
             )
             return FedTCPRecordCarrier(stream: stream)
@@ -323,6 +324,7 @@ public extension FedWebSocketRecordCarrier {
             let stream = try await runner.run(
                 stage: .webSocketUpgrade,
                 duration: timeout,
+                discard: { await $0.close() },
                 operation: upgrade
             )
             return FedWebSocketRecordCarrier(stream: stream)

@@ -27,7 +27,7 @@
 //! the session ends, every task's module call is cancelled, as an in-flight
 //! tools/call's is when its host goes away.
 
-use super::held_call::{HeldCall, MRTR_INPUT_KEY};
+use super::held_call::{HeldCall, InputChange};
 use super::*;
 use rmcp::model::{CreateTaskResult, DetailedTask, GetTaskResult, Task, TaskPayload};
 use rmcp::task_manager::current_timestamp;
@@ -68,9 +68,11 @@ const TASK_RESULT_TTL_MS_ENV: &str = "SUBC_MCP_TASK_RESULT_TTL_MS";
 /// reported as expired); when every task is still running, a further call
 /// stays inline, as it would for a host without tasks.
 const MAX_TASKS_PER_SESSION: usize = 32;
-/// Every task id the gateway mints is this prefix and a sequence number, so a
-/// task id the session minted earlier but no longer keeps can be told apart
-/// from one it never minted, and reported as expired.
+/// Every task id the gateway mints is this prefix, the id of the app's
+/// connection and a sequence number. So a task id the session minted earlier
+/// but no longer keeps can be told apart from one it never minted, and reported
+/// as expired. The connection is part of it because an app may still ask for a
+/// task after it has reconnected, and must not get another call's.
 const TASK_ID_PREFIX: &str = "subc-mcp-task-";
 /// Answers queued for one task while the gateway passes earlier ones to the
 /// module. A module asks one question at a time, so a few slots are plenty;
@@ -184,8 +186,9 @@ fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-#[derive(Default)]
 struct TasksInner {
+    /// What all ids of this session begin with.
+    id_prefix: String,
     /// Sequence number of the last task minted; ids up to it were handed out.
     last_seq: u64,
     entries: HashMap<String, TaskEntry>,
@@ -199,16 +202,19 @@ pub(super) struct Tasks {
     settings: TaskSettings,
 }
 
-impl Default for Tasks {
-    fn default() -> Self {
+impl Tasks {
+    /// `connection_id` is the id of the app's connection, which no other has.
+    pub(super) fn new(connection_id: &str) -> Self {
         Self {
-            inner: Arc::default(),
+            inner: Arc::new(std::sync::Mutex::new(TasksInner {
+                id_prefix: format!("{TASK_ID_PREFIX}{connection_id}-"),
+                last_seq: 0,
+                entries: HashMap::new(),
+            })),
             settings: TaskSettings::from_env(),
         }
     }
-}
 
-impl Tasks {
     fn lock(&self) -> std::sync::MutexGuard<'_, TasksInner> {
         self.inner.lock().unwrap_or_else(|poisoned| {
             tracing::warn!("recovering from poisoned MCP task lock");
@@ -246,16 +252,14 @@ impl Tasks {
             }
             let (state, input_deadline) = match ask {
                 Some(ask) => {
-                    let deadline = held.input.mark_outstanding(&ask);
-                    let mut requests = InputRequests::new();
-                    requests.insert(MRTR_INPUT_KEY.to_owned(), ask.request);
+                    let (requests, deadline) = held.input.put_to_host(ask);
                     (TaskState::InputRequired(requests), Some(deadline))
                 }
                 None => (TaskState::Working, None),
             };
             inner.last_seq += 1;
             let seq = inner.last_seq;
-            let task_id = format!("{TASK_ID_PREFIX}{seq}");
+            let task_id = format!("{}{seq}", inner.id_prefix);
             let now = current_timestamp();
             let entry = TaskEntry {
                 seq,
@@ -317,9 +321,10 @@ impl Tasks {
             .entries
             .get(task_id)
             .ok_or_else(|| self.missing(&inner, task_id))?;
-        if !matches!(entry.state, TaskState::InputRequired(_))
-            || !responses.contains_key(MRTR_INPUT_KEY)
-        {
+        let TaskState::InputRequired(requests) = &entry.state else {
+            return Ok(());
+        };
+        if !requests.keys().any(|name| responses.contains_key(name)) {
             return Ok(());
         }
         entry.answers.try_send(responses).map_err(|_| {
@@ -377,10 +382,10 @@ impl Tasks {
         // Only the exact id the session handed out counts, so a variant such
         // as a leading zero is unknown, not expired.
         let minted = task_id
-            .strip_prefix(TASK_ID_PREFIX)
-            .and_then(|seq| seq.parse::<u64>().ok())
-            .is_some_and(|seq| {
-                (1..=inner.last_seq).contains(&seq) && task_id == format!("{TASK_ID_PREFIX}{seq}")
+            .strip_prefix(&inner.id_prefix)
+            .and_then(|seq| Some((seq, seq.parse::<u64>().ok()?)))
+            .is_some_and(|(text, seq)| {
+                (1..=inner.last_seq).contains(&seq) && text == seq.to_string()
             });
         if minted {
             ErrorData::invalid_params(
@@ -446,7 +451,6 @@ async fn drive_task(
                 if let Err(error) = send_module_cancel(&subc, held.route, held.corr).await {
                     tracing::warn!("could not send the cancel for MCP task {task_id}: {error}");
                 }
-                subc.abandon_request(held.route, held.corr).await;
                 // An error means the session ended and nobody reads the task.
                 if changed.is_ok() {
                     tasks.set_state(&task_id, TaskState::Cancelled);
@@ -454,12 +458,10 @@ async fn drive_task(
                 return;
             }
             Some(responses) = answered.recv() => {
-                if input_deadline.is_some() {
-                    if let Some(answer) = responses.get(MRTR_INPUT_KEY) {
-                        held.input.deliver_answer(Some(answer)).await;
-                        input_deadline = None;
-                        tasks.set_state(&task_id, TaskState::Working);
-                    }
+                if held.input.is_answered_by(&responses) {
+                    held.input.deliver_answer(Some(&responses)).await;
+                    input_deadline = None;
+                    tasks.set_state(&task_id, TaskState::Working);
                 }
             }
             frame = held.frames.next() => {
@@ -476,11 +478,19 @@ async fn drive_task(
                 tasks.set_state(&task_id, state);
                 return;
             }
-            ask = held.input.next() => {
-                input_deadline = Some(held.input.mark_outstanding(&ask));
-                let mut requests = InputRequests::new();
-                requests.insert(MRTR_INPUT_KEY.to_owned(), ask.request);
-                tasks.set_state(&task_id, TaskState::InputRequired(requests));
+            change = held.input.next() => {
+                let state = match change {
+                    InputChange::Asked(ask) => {
+                        let (requests, deadline) = held.input.put_to_host(*ask);
+                        input_deadline = Some(deadline);
+                        TaskState::InputRequired(requests)
+                    }
+                    InputChange::Withdrawn => {
+                        input_deadline = None;
+                        TaskState::Working
+                    }
+                };
+                tasks.set_state(&task_id, state);
             }
             _ = unanswered => {
                 held.input.decline_outstanding().await;
@@ -568,15 +578,16 @@ mod tests {
 
     #[test]
     fn only_an_exact_handed_out_id_is_reported_expired() {
-        let tasks = Tasks::default();
+        let tasks = Tasks::new("shim-a");
         tasks.lock().last_seq = 3;
         let inner = tasks.lock();
-        assert!(is_expired(&tasks.missing(&inner, "subc-mcp-task-2")));
+        assert!(is_expired(&tasks.missing(&inner, "subc-mcp-task-shim-a-2")));
         for never_handed_out in [
-            "subc-mcp-task-02",
-            "subc-mcp-task-+2",
-            "subc-mcp-task-4",
-            "subc-mcp-task-0",
+            "subc-mcp-task-shim-a-02",
+            "subc-mcp-task-shim-a-+2",
+            "subc-mcp-task-shim-a-4",
+            "subc-mcp-task-shim-a-0",
+            "subc-mcp-task-shim-b-2",
             "other-2",
         ] {
             assert!(

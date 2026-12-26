@@ -2,6 +2,8 @@ use super::*;
 use crate::config_gate::runtime::settings::tests::SettingsRig;
 use serde_json::{json, Value};
 
+#[path = "settings_reader_tests.rs"]
+mod reader;
 #[path = "settings_safety_tests.rs"]
 mod safety;
 
@@ -1014,16 +1016,18 @@ async fn config_settings_watch_refuses_persistent_initial_capture_race() {
     let raced = race_settings_captures(&rig, usize::MAX);
     let handler = handler(&rig);
     let (ctx, mut rx) = context();
-    let refused = tokio::time::timeout(
-        Duration::from_secs(3),
-        handler.handle_control_frame(&ctx, request(json!({"op":"config.watch"}))),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(refused.len(), 1);
-    assert_eq!(refused[0].header.ty, FrameType::Error);
-    let body: Value = serde_json::from_slice(&refused[0].body).unwrap();
+    assert!(handler
+        .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
+        .await
+        .unwrap()
+        .is_empty());
+    let refused = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .frame;
+    assert_eq!(refused.header.ty, FrameType::Error);
+    let body: Value = serde_json::from_slice(&refused.body).unwrap();
     assert_eq!(body["code"], "plan_stale");
     assert_eq!(
         body["message"],
@@ -1054,14 +1058,19 @@ async fn config_settings_watch_does_not_retry_other_refusals() {
         let fault = error.clone();
         *rig.owner.settings_projection_hook.lock().unwrap() =
             Some(Box::new(move || Err(fault.clone())));
-        let refused = handler
+        assert!(handler
             .handle_control_frame(&ctx, request(json!({"op":"config.watch"})))
             .await
-            .unwrap();
-        assert_eq!(refused.len(), 1);
-        assert_eq!(refused[0].header.ty, FrameType::Error);
+            .unwrap()
+            .is_empty());
+        let refused = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .frame;
+        assert_eq!(refused.header.ty, FrameType::Error);
         assert_eq!(
-            serde_json::from_slice::<Value>(&refused[0].body).unwrap()["code"],
+            serde_json::from_slice::<Value>(&refused.body).unwrap()["code"],
             error.code
         );
         *rig.owner.settings_projection_hook.lock().unwrap() = None;

@@ -263,7 +263,12 @@ local registry copy has not caught up.
 the state. On the local computer's row, with the state `unknown`, it says why this
 computer isn't connected to its hub, if the Message Bus gave the reason. On another
 computer's row (since 0.25.41) it says that the two must be paired again, with the
-command: that computer was removed from the account and came back.
+command: that computer was removed from the account and came back. On any row with the
+state `needs_attention` (since 0.25.48), it says that this computer and the others
+changed their shared lists separately after a common beginning. Nothing is lost then,
+but this version can't join them again. `ck` says so when `entorhinal_state` is `fenced`
+and the computer is connected to another hub than the one its records are from. Any other
+`needs_attention` has no `message`.
 `removed_computers` (since `ck` 0.25.41) names the paired computers that were
 removed from the account and have no access to this hub any more, until somebody
 unpairs them. Only `hub status` on the hub itself has it, and only when there is one.
@@ -407,7 +412,7 @@ version of `ck` doesn't know. Its `summary` is written for a terminal and has ID
 | `choosing_hub` | This computer chooses the other main computer. Connected Devices can ask "Verify it's you". |
 | `stepping_back` | Both chose each other, and this one goes back to itself. |
 | `connecting` | |
-| `reading_report` | At most three minutes. |
+| `reading_report` | At most three minutes. It ends within a few seconds with `lists_parted` if no report can come. |
 | `joining` | The join is confirmed. CortexKit can ask "Verify it's you". |
 | `finishing` | At most 15 minutes, then `continues`. |
 
@@ -431,6 +436,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
 | `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. |
+| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
@@ -706,7 +712,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Agent Foundational Toolkit finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
 | `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
-| `vault.locked` | `locked:"password_needed"` (the vault's own health metric), `command:string` (`ck auth unlock`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. While it is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
+| `vault.locked` | `locked:string` (the vault's own health metric: `password_needed`, `key_missing`, `key_store_unavailable`, or a word `ck` does not know yet), `command?:string` (`ck auth unlock`, only for `password_needed`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. For a reason other than `password_needed`, the finding uses the vault's own `summary`, if present. While the finding is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
 | `network.inspected` | `hint:string` (what the person should know or can do), `reason:string` (the technical reason): a program on this computer or in its network inspects encrypted connections. Present only when `ck`'s own request to `cortexkit.io` fails because nobody on the built-in list signed the certificate. `ck` then asks once more with this computer's own certificate list. If that request gets an answer, `severity` is `info`: CortexKit works there. If the issuer isn't on that list either, or the system didn't give the list within three seconds, `severity` is `warning`: CortexKit can't connect. `layer` is `service` and `owner` is `ck`. A missing or slow network, or any other failure, adds nothing. The stream puts the hint after the finding's `sentence` |
 | `network.proxy_failed` | `hint:string` (what the person can do), `reason:string` (the technical reason, with a code such as `proxy_no_answer`, `proxy_refused` or `proxy_sign_in_required`), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name, such as `HTTPS_PROXY`, `cortexkit_settings` for the setting `proxy`, or `computer_settings` for the network settings of macOS or Windows): a proxy is set, and `ck`'s own request to `cortexkit.io` couldn't get through it. `severity` is `error`, `layer` is `service` and `owner` is `ck`. A proxy that works adds nothing, and so does a failure behind it. The stream puts the hint after the finding's `sentence` |
 | `network.proxy_only_here` | `hint:string` (what the person can do), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name), `command?:string` (`ck setup`, only if setup can save this proxy): `ck` has a proxy from a variable of its terminal, and neither CortexKit's setting `proxy` nor the network settings of macOS or Windows name one, so the parts that the service starts go direct. `severity` is `warning`, `layer` is `service` and `owner` is `ck`. It doesn't come beside `network.proxy_failed`. Doctor can't see whether the service got the variable in another way. The stream puts the hint after the finding's `sentence` |
@@ -719,7 +725,7 @@ uses the following fields (`?` here denotes an optional key):
 | `permissions.not_checked_on_windows` | `{}` (in the `disk` layer) |
 | `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress` | `window_id:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
 | `window.unreadable` | `window_id:string` (`"windows"` for a top-level scan failure), `error:string` |
-| `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number` |
+| `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number`: since the update, this module doesn't run or reports a failure, and as far as the update's record says, that wasn't so before. A module that is only degraded, or well again, adds nothing |
 | `window.closed_low_space` | `window_id:string`, `title:string`, `closed_ms:number` |
 | `window.low_space_blocked` | `window_id:string`, `title:string`, `free_bytes:number` |
 | `window.sweep_failed` | `error:string` |
@@ -811,8 +817,10 @@ with `report:null`, and the truncated file is left in place.
 
 Use the installed `ck` executable for the doctor streams. On Windows, try
 `%LOCALAPPDATA%\cortexkit\cmd\ck.exe`. On macOS and Linux, try
-`$XDG_DATA_HOME/cortexkit/cmd/ck` if the app has a nonempty `XDG_DATA_HOME`, or
-`~/.local/share/cortexkit/cmd/ck` otherwise. Fall back to `bin/ck` (`bin/ck.exe`
+`$XDG_DATA_HOME/cortexkit/cmd/ck` if the app has a nonempty `XDG_DATA_HOME`.
+Without one, take the data folder that the definition of the installed service
+names (`ServiceHomes::installed` in the `subc-transport` crate), or
+`~/.local/share/cortexkit/cmd/ck` if it names none. Fall back to `bin/ck` (`bin/ck.exe`
 on Windows) in that same data root for older installs. Do not search `PATH`.
 On Windows, an app starts `ck` without a console window.
 
@@ -1000,7 +1008,7 @@ preview retain their full values.
 ```text
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
          [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
-         [--key-path <file>] [--parent-window <handle>]
+         [--parent-window <handle>]
 ck setup --choose --stream [--dry-run] [--parent-window <handle>]
 ck setup --uninstall --stream [--dry-run] [--parent-window <handle>]
 ck setup operator-prompt --stream
@@ -1034,7 +1042,7 @@ older `ck` without the stream.
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
-| `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
+| `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a decline, timeout, unavailable result, or failure does not. On timeout, `text` says that nobody answered. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. The [samples](../vectors/ck-setup-stream-v1/README.md) named `protection-*` show it; the service in most other samples can't say. |
@@ -1383,7 +1391,7 @@ codes and phases can come later; ignore what you don't know.
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
 | `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
-| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. |
+| `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
@@ -1400,10 +1408,13 @@ the rest goes on with its old version, and no part stays stopped.
 A part that doesn't work after its update goes back to its old version if that
 can still run: its databases are unchanged, or this run's backup has them and
 they go back too. Otherwise the new version stays, and the part's `text` says
-that it doesn't run. The next answer of the dry run is then `recovery_needed`,
-although this run ended normally. The next run starts the new version once more.
-If it still doesn't work, it stays all the same and the run goes on, so that a
-repaired release can replace it.
+that it doesn't run, and to run the check of CortexKit to see why. The part counts
+as updated: the next run goes on with the others, and a repaired release replaces
+it.
+
+When the databases of a part that keeps permissions went back, the `sentence` of
+the error also says that permissions removed since then count again. For Approvals
+it adds that answered questions may be asked again.
 
 | `error` code | Meaning |
 |---|---|
@@ -1587,9 +1598,16 @@ settings that would need to change.
 `safety_level` is null if the requested level was not fully applied.
 `safety_level_changed` is null if the command could not determine whether
 settings changed. If the level isn't in force the object also includes
-`safety_level_reason`: `"declined"`, `"unavailable"` or `"failed"`, or `"waiting"`
-if the change waits for the person's approval. Only `"waiting"` ends with exit
-code 0.
+`safety_level_reason`: `"declined"`, `"timeout"` (nobody answered),
+`"unavailable"`, `"failed"`, or `"waiting"` if the change waits for the person's
+approval. Only `"waiting"` ends with exit code 0. Read an unfamiliar reason as
+"not set yet", not as a decline.
+
+`safety_level_left_out` is present if the level is in force except for modules
+whose settings file CortexKit doesn't accept: `[{module_id:string, file:string|null,
+setting:string|null}]`, with the file's full path and a JSON pointer to the
+setting at fault. The exit code is 0 then. If nothing could be changed because of
+such a file, the level is `"failed"`.
 
 ### `ck.stack.status/v1`
 
@@ -1600,7 +1618,7 @@ login_start:"on"|"off"|"unknown", daemon_pid:number|null,
 daemon_start_time:number|null, daemon_version:string, roster_error:RosterError|null,
 manager_error:string|null, modules:[{name:string,
 state:"running"|"stopped"|"indeterminate", health:"healthy"|"unhealthy"|"unknown",
-detail:string|null}], unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
+detail:string|null}], menu?:{modules:[MenuModule]}, unfinished:[Unfinished]|null}`. The timeout bounds the daemon wait
 and the look for `unfinished`, which go on side by side (default 2 seconds).
 `stopped_by_person` reflects the stop marker: `true` when present, `false` when
 absent or stale, and `null` when it could not be read. `login_start` reports the
@@ -1609,6 +1627,13 @@ When offline, the report uses the service manager and the roster; daemon version
 and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
+
+`menu` is there only with `--quick`, and only when `source` is `"daemon"`. It is what the
+CortexKit menu shows of the modules, from the same reply of the service as `modules`.
+Each entry is `{module_id:string, display_name?:string, state:string, enabled:boolean,
+configured_enabled?:boolean, health:string}`, with the values that
+[`module list`](#ckmodulelistv1) gives them. An older `ck` doesn't send this member; ask
+`module list` then.
 
 `unfinished` says what a setup left undone, at any later time, also after a restart of
 the computer. The member is always there. An empty list says that `ck` looked at
@@ -1727,8 +1752,8 @@ installs their new version and starts it, and if the trouble is still there, it
 goes on with the next part. The exit status stays 0. A module that runs but
 reports a failure or doesn't answer counts as well. `sentence` is for the person.
 The member is absent when there is no such module, and for `--check` and
-`--dry-run`. A module that ran before the update still has to become healthy, or
-the update fails.
+`--dry-run`. A module that ran before the update still has to become healthy and
+[ready](setup-and-upgrade-contract.md), or the update fails.
 
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is
@@ -1760,8 +1785,9 @@ null: the last update stopped between two parts, and this one completes it first
 
 When nothing can be planned, `plan` is null, `error` says why, and the exit
 status is 1. The codes are those of the check report. For `recovery_needed`, an
-update or a setup was cut off, and nothing can be planned until that is finished
-or undone:
+update or a setup was cut off, or an update ended by itself with a part left
+undecided, and nothing can be planned until that is finished or undone. After an
+update that ended by itself, the `sentence` is the one with which that run ended:
 
 - `plan_digest` is the plan of the update that was cut off. Starting
   `ck upgrade --stream` with it finishes that update: the run first finishes or

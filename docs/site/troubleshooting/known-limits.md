@@ -31,7 +31,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
 
-**Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.
+**Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. It can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
@@ -72,11 +72,9 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Updates
 
-**`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again in Alfonso or with `ck auth login`, or unlock the vault with `ck auth unlock`, then run `ck doctor` once more. Undo only if a problem is left.
-
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
-**Work that runs during an update on Windows.** An update or restart of the CortexKit service ends the tool calls that are running at that moment. The Fonso notices and can try again.
+**Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
 
 **Updating on Linux from cron, or after `su` or `sudo -u`.** `ck upgrade` can say there that the new version runs at the next start, although CortexKit is running. Run `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
 
@@ -86,13 +84,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
 
-**A proxy set only in your system's settings.** On macOS and Windows, `ck setup`, `ck upgrade` and `ck doctor` use it, but a part of CortexKit may not. On Linux, `ck` doesn't read it. If a part can't connect, save the proxy in CortexKit's settings: see [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
+**A proxy set only in your system's settings.** On macOS and Windows, `ck setup` saves a fixed proxy for CortexKit's parts. A script that chooses the proxy and a SOCKS proxy aren't saved, and a part of CortexKit may not use them. On Linux, `ck` doesn't read the system's settings. If a part can't connect, save the proxy in CortexKit's settings: see [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
 **A proxy that needs a name and password.** CortexKit doesn't save them, so its parts need them in another way. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy).
 
 **A proxy that changes.** Setup saves the proxy that it finds, and the saved one counts before your network settings. If your company changes its proxy, change it in CortexKit's settings, too, and restart CortexKit with `ck stack restart`. See [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
-**macOS asks whether "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. Their names in this question begin with `ck-`. The next version shows their readable names.
+**macOS asks whether "Connected Devices" or "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. The question shows their readable names. If you were asked with a name that begins with `ck-`, your answer still counts.
 
 ## Vault, keys and sign-ins
 

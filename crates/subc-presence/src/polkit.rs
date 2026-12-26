@@ -155,11 +155,16 @@ pub(crate) fn preflight_outcome(
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn outcome(authorized: bool, challenge: bool) -> Outcome {
+pub(crate) fn outcome(authorized: bool, challenge: bool, dismissed: bool) -> Outcome {
     match (authorized, challenge) {
+        _ if dismissed => Outcome::Declined,
         (true, _) => Outcome::Approved,
         (false, true) => Outcome::NoPresence,
-        (false, false) => Outcome::Declined,
+        // polkit says it if the person closed the question. Without that, all it
+        // knows is that nobody gave the right password.
+        (false, false) => Outcome::ProviderErrorWithReason {
+            reason: crate::NOT_AUTHENTICATED,
+        },
     }
 }
 
@@ -239,10 +244,22 @@ mod tests {
 
     #[test]
     fn only_an_authorized_result_approves() {
-        assert_eq!(outcome(true, false), Outcome::Approved);
-        assert_eq!(outcome(true, true), Outcome::Approved);
-        assert_eq!(outcome(false, true), Outcome::NoPresence);
-        assert_eq!(outcome(false, false), Outcome::Declined);
+        assert_eq!(outcome(true, false, false), Outcome::Approved);
+        assert_eq!(outcome(true, true, false), Outcome::Approved);
+        assert_eq!(outcome(false, true, false), Outcome::NoPresence);
+    }
+
+    #[test]
+    fn a_wrong_password_is_no_decline_and_a_closed_question_is() {
+        assert_eq!(
+            outcome(false, false, false),
+            Outcome::ProviderErrorWithReason {
+                reason: "not_authenticated"
+            }
+        );
+        for (authorized, challenge) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(outcome(authorized, challenge, true), Outcome::Declined);
+        }
     }
 
     #[test]

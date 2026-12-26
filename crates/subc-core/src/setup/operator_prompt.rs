@@ -20,20 +20,64 @@ use super::{
     setup_steps::{self, Outcome, Step},
 };
 
-/// CortexKit's two files outside the person's own folders.
+/// CortexKit's files outside the person's own folders: the rule of this account, and
+/// the setting, which counts for the whole computer. The setting isn't among them
+/// while another account needs it.
 #[cfg(target_os = "linux")]
-fn ours(uid: u32) -> [String; 2] {
-    [
-        subc_presence::polkit::action_path(uid),
-        app_protection::FILE.to_owned(),
-    ]
+fn ours(uid: u32) -> Vec<String> {
+    let mut files = vec![subc_presence::polkit::action_path(uid)];
+    if !another_account_uses_cortexkit(uid) {
+        files.push(app_protection::FILE.to_owned());
+    }
+    files
+}
+
+/// Whether there is the rule for "Verify it's you" of another account than `uid`. No
+/// account may look into another one's home folder, so this is what tells.
+#[cfg(target_os = "linux")]
+fn another_account_uses_cortexkit(uid: u32) -> bool {
+    let Some(root) = app_protection::root() else {
+        return false;
+    };
+    let own = subc_presence::polkit::action_path(uid);
+    let own = std::path::Path::new(own.trim_start_matches('/'));
+    let Some(folder) = own.parent() else {
+        return false;
+    };
+    std::fs::read_dir(root.join(folder))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name();
+            Some(name.as_os_str()) != own.file_name()
+                && name
+                    .to_str()
+                    .and_then(|name| name.strip_prefix("io.cortexkit.subc.elevate.u"))
+                    .and_then(|name| name.strip_suffix(".policy"))
+                    .is_some_and(|uid| uid.parse::<u32>().is_ok())
+        })
+}
+
+/// Said when the setting stays because of another account.
+#[cfg(target_os = "linux")]
+fn shared_setting(uid: u32) -> Option<String> {
+    (app_protection::is_there(app_protection::FILE) && another_account_uses_cortexkit(uid)).then(
+        || {
+            format!(
+                "Kept, because another account on this computer uses CortexKit, too: {}.",
+                app_protection::FILE
+            )
+        },
+    )
 }
 
 /// What stays behind when CortexKit is removed, and how an administrator removes
 /// it. `None` when there is nothing.
 #[cfg(target_os = "linux")]
 pub(super) fn left_behind() -> Option<String> {
-    let files: Vec<_> = ours(subc_os::effective_uid())
+    let uid = subc_os::effective_uid();
+    let files: Vec<_> = ours(uid)
         .into_iter()
         .filter(|file| app_protection::is_there(file))
         .collect();
@@ -44,23 +88,25 @@ pub(super) fn left_behind() -> Option<String> {
             files.join(" ")
         )
     });
-    let packages = setup_steps::left_behind();
-    match (ours, packages) {
-        // The command stands at the end, so that it can be copied.
-        (Some(ours), Some(packages)) => Some(format!(
-            "Kept, because other programs may use it: {packages}. {ours}"
-        )),
-        (ours, packages) => ours.or_else(|| {
-            packages.map(|packages| format!("Kept, because other programs may use it: {packages}"))
-        }),
-    }
+    let packages = setup_steps::left_behind()
+        .map(|packages| format!("Kept, because other programs may use it: {packages}."));
+    // The command stands at the end, so that it can be copied.
+    let notes: Vec<_> = [shared_setting(uid), packages, ours]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 #[cfg(target_os = "linux")]
 fn removal_command(uid: u32) -> String {
     format!(
         "sudo rm -f -- {}\n",
-        ours(uid).map(|file| format!("'{file}'")).join(" ")
+        ours(uid)
+            .iter()
+            .map(|file| format!("'{file}'"))
+            .collect::<Vec<_>>()
+            .join(" ")
     )
 }
 
@@ -738,8 +784,16 @@ pub const NO_APP_PROTECTION: &str = "CortexKit can't recognize Alfonso on this c
 
 #[cfg(target_os = "linux")]
 fn remove(uid: u32, interactive: bool) -> io::Result<()> {
-    let setting = app_protection::is_there(app_protection::FILE);
+    let shared = shared_setting(uid);
+    let setting = shared.is_none() && app_protection::is_there(app_protection::FILE);
     let rule = subc_presence::polkit::rule_state(uid) != RuleState::Missing;
+    if let Some(shared) = shared {
+        // In a script, everything on stdout is read as commands.
+        println!("{}{shared}", if interactive { "" } else { "# " });
+        if !rule {
+            return Ok(());
+        }
+    }
     if !interactive && (rule || setting) {
         println!("# Run these commands as this user. sudo asks for the administrator's password.");
         print!("{}", removal_command(uid));

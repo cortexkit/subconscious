@@ -376,6 +376,61 @@ fn a_begun_undo_of_an_older_version_blocks_a_start_only_if_a_file_was_exchanged(
     assert!(!may_start(&rig), "a change is marked as undone");
 }
 
+/// The copies are back in their places and only take space then. What the newer
+/// version saved can be the only copy, so it stays and the last line says where.
+#[test]
+fn a_complete_undo_deletes_its_copies_and_names_the_newer_data_that_it_keeps() {
+    for with_data in [false, true] {
+        let (rig, ..) = two_files();
+        let folder = rig.work.join("data/cortexkit/aft");
+        fs::create_dir_all(&folder).unwrap();
+        let store = folder.join("fresh.db");
+        if with_data {
+            let mut metadata = UpdateMetadata::read(&rig.dir).unwrap().unwrap();
+            metadata.changes.push(change(
+                ChangeAction::AbsentStore {
+                    data_folder: folder.clone(),
+                    relative: "fresh.db".into(),
+                    module: "aft".into(),
+                    captured_ms: 100,
+                    anchor: Some(crate::window::update::StoreAnchor::capture(&store).unwrap()),
+                },
+                ChangeState::Done,
+            ));
+            metadata.write(&rig.dir).unwrap();
+            fs::write(&store, "saved by the newer version").unwrap();
+        }
+        let (saved, aside) = (rig.dir.join("saved"), rig.dir.join("aside"));
+
+        // The files are back, but the service didn't start.
+        let mut start = StackResult::default();
+        start.exit = 1;
+        start.daemon_unreachable = true;
+        rig.env.start_reply.replace(Some(start));
+        let unfinished = run(&rig);
+        assert_eq!(unfinished.outcome, Outcome::StoppedPartWay);
+        assert!(saved.join("1").is_file() && saved.join("2").is_file());
+        assert!(!unfinished.human().contains(aside.to_str().unwrap()));
+
+        rig.env.live.set(true);
+        let result = run(&rig);
+        assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+        assert!(!saved.exists());
+        let message = result.report.message.unwrap_or_default();
+        if with_data {
+            assert!(!store.exists());
+            assert!(aside.join("new-3/1/fresh.db").is_file());
+            let kept = format!(
+                "What the newer version of Agent Foundational Toolkit saved is still in this folder. Delete it when you don't need it any more: {}",
+                aside.display()
+            );
+            assert_eq!(message.lines().last(), Some(kept.as_str()));
+        } else {
+            assert!(!message.contains("still in this folder"), "{message}");
+        }
+    }
+}
+
 /// The records of an undo are the ones that `ck` 0.25.38 knows, in an order that
 /// it accepts: only these can follow `revert-start` there.
 #[test]
@@ -538,8 +593,12 @@ fn upgrade_undo_preserves_other_rows_and_resumes_after_each_native_step() {
         }
         assert_eq!(fs::read(&ck).unwrap(), b"ck N");
         assert_eq!(fs::read(&worker).unwrap(), b"worker N");
+        // The database is out of the way and still there.
+        let aside = rig.dir.join("aside/new-1/1");
         for suffix in ["", "-wal", "-shm", "-journal"] {
-            assert!(!rig.work.join(format!("new.db{suffix}")).exists());
+            let name = format!("new.db{suffix}");
+            assert!(!rig.work.join(&name).exists());
+            assert_eq!(fs::read(aside.join(&name)).unwrap(), b"new store");
         }
         let disk: Value = serde_json::from_slice(
             &fs::read(rig.windows.root().join("installer-manifest.json")).unwrap(),
@@ -571,6 +630,29 @@ fn upgrade_undo_checks_the_after_state_and_refuses_install_recovery() {
         .contains("An install transaction needs recovery"));
     assert_eq!(fs::read(&target).unwrap(), b"setup changed the target");
     drop(journal);
+}
+
+/// On Windows an update leaves a program that still runs. The older `ck` would
+/// find its journal otherwise.
+#[test]
+fn upgrade_undo_first_deletes_what_the_update_could_not() {
+    let (rig, first, _) = two_files();
+    let manifest = rig.windows.root().join("installer-manifest.json");
+    let (journal, stage) = crate::setup::install_journal::left_by_an_update(&manifest);
+    let owned = fs::read(&manifest).unwrap();
+    rig.env.fail_stop.set(true);
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::RefusedBeforeChange);
+    assert!(!journal.exists() && !stage.exists(), "{}", result.human());
+    assert_eq!(fs::read(&manifest).unwrap(), owned);
+    assert_eq!(fs::read(&first).unwrap(), b"new");
+
+    // A journal that nobody can read stays, and so does the way back.
+    fs::write(&journal, b"{}\n").unwrap();
+    let result = run(&rig);
+    assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+    assert!(result.report.warnings[0].contains("installer.retired"));
+    assert_eq!(fs::read(&first).unwrap(), b"old");
 }
 
 #[test]

@@ -212,7 +212,10 @@ where
     H: ModuleHandler,
 {
     let control_ops = control_ops::validate(handler.control_ops())?;
-    let (mut read_half, write_half) = tokio::io::split(stream);
+    let (read_half, write_half) = tokio::io::split(stream);
+    // The connection's only reader from HELLO_ACK through the final drain: it can
+    // hold frames that came right behind the acknowledgement.
+    let mut read_half = BufReader::new(read_half);
     let (tx, rx) = mpsc::channel::<Frame>(EGRESS_BUFFER);
     let connection_runtime = tokio::runtime::Handle::current();
     let mut writer = tokio::spawn(drain_writer(write_half, rx));
@@ -956,11 +959,13 @@ async fn resume_attempt(
     path: &Path,
     hello: &Frame,
 ) -> Result<(Box<dyn ModuleStream>, ModuleHelloAckBody), SubcModuleError> {
-    let mut stream = connect_resume_local(path).await?;
+    // The resumed connection keeps this reader, with whatever it read ahead.
+    let mut stream = BufReader::new(connect_resume_local(path).await?);
     write_frame(&mut stream, hello)
         .await
         .map_err(SubcModuleError::FrameIo)?;
     let ack = expect_hello_ack(&mut stream).await?;
+    let stream: Box<dyn ModuleStream> = Box::new(stream);
     Ok((stream, ack))
 }
 

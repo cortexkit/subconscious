@@ -288,19 +288,18 @@ impl OperatorConfirms {
         } else if request.phone.is_none() && state.queue.len() >= 4 {
             Some(Outcome::unavailable("queue_full"))
         } else if let RequestKind::Privileged { key, .. } = &request.kind {
+            let now = (state.cooldown_clock)();
             state
                 .cooldowns
                 .get(key)
-                .filter(|until| **until > (state.cooldown_clock)())
-                .map(|_| Outcome::declined("backoff"))
+                .filter(|until| **until > now)
+                .map(|until| backoff(*until - now))
         } else {
             state
                 .backoff
                 .get(&(request.module_id.clone(), request.principal.clone()))
                 .filter(|until| **until > now)
-                .map(|until| {
-                    Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(*until - now))
-                })
+                .map(|until| backoff(*until - now))
         };
         #[cfg(test)]
         let refusal = if context.hooks.handoff_refused {

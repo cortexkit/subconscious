@@ -289,6 +289,18 @@ fn app_trust_vectors_match_wire_bytes() {
 }
 
 #[test]
+fn a_refused_release_hears_the_oldest_version_that_the_service_accepts() {
+    let body = super::peer_identity::unverified_release_route_body();
+    let floor = crate::operator_apps::effective_release_floor();
+    assert!(
+        body.message
+            .contains(&format!("older than version {floor}, or")),
+        "{}",
+        body.message
+    );
+}
+
+#[test]
 fn app_trust_expected_cdhash_capability_matches_platform() {
     let capabilities = hello_ack_capabilities();
     assert_eq!(

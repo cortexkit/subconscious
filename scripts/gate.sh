@@ -13,7 +13,8 @@ Usage: scripts/gate.sh {fast|lint|test|swift|ts|all} [check]
   fast   Formatting; committed crate versions; offline locked Cargo metadata;
          path-dependency policy and its tests; CortexKit layout (every tracked
          path under .cortexkit is on the allowlist); Markdown links and
-         test citations; documentation pages of the modules released here; source-file size pins; license notices set up for
+         test citations; documentation pages of the modules released here; source-file size pins;
+         when a push to master can rely on its pull request's tests; license notices set up for
          every release archive; every wire-vector generator and SHA256SUMS;
          installer ShellCheck, Unix installer contract, and shell self-tests
          for release and placement scripts. Fails at the first bad check.
@@ -66,7 +67,7 @@ Version comparisons:
 
 CI adapters (optional [check], for the existing job boundaries and conditions):
   fast: fmt, versions, metadata, metadata-online, paths, layout, links,
-        module-pages, citations, file-size, notices, log-manifests, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
+        module-pages, citations, file-size, tested-run, notices, log-manifests, core-unsafe, unbound, vectors, vector <vectors/name/>, shellcheck,
         installer, shell-tests
   lint: linux-release-features, workspace, release, alpha, windows, windows-release, musl
   test: workspace, workspace-without-daemon, daemon, published-wire-compat, docs, alpha-setup,
@@ -225,6 +226,7 @@ fast_check() {
     file-size)
       step 'Source file size checker tests' python3 scripts/checks/test_file_size.py
       step 'Source file size pins' python3 scripts/checks/check-file-size.py ;;
+    tested-run) step 'Rules for relying on a tested pull request' python3 -B scripts/checks/test_ci_tested_run.py ;;
     notices)
       step 'License notices for release archives' python3 scripts/checks/check-release-notices.py
       step 'License notices script tests' python3 scripts/checks/test_release_notices.py
@@ -331,9 +333,16 @@ test_check() {
       # only one target per source file, so name the daemon fixture itself.
       step 'Build the daemon fixture binary (test-support)' cargo build --locked -p subc-core --bin ck-subc-under-test --features test-support
       if [ "$1" != daemon ]; then
+        # With --all-targets, Cargo builds an example only as a test of its own, not
+        # as the program that the bus test kit's tests start.
+        step 'Build the bus test programs' cargo build --locked -p ck-bus -p cortexkit-bus-testkit --bin ck-bus --example bus-test-module
+        # The bus tests skip themselves where a program they start is missing. Here
+        # all of them have to be there, nats-server too, so that is a failure.
+        local target_dir=${CARGO_TARGET_DIR:-$ROOT/target}
         # ck-bus integration tests shorten the probe period and timeout of the
         # spawned ck-bus binary's health check.
-        step 'Whole-workspace tests (except the daemon)' cargo test --workspace --exclude subc-daemon --all-targets --locked --no-fail-fast --features ck-bus/test-support
+        CK_SUBC_BIN=$target_dir/debug/ck-subc-under-test CK_BUS_BIN=$target_dir/debug/ck-bus CK_BUS_TESTKIT_REQUIRE=1 \
+          step 'Whole-workspace tests (except the daemon)' cargo test --workspace --exclude subc-daemon --all-targets --locked --no-fail-fast --features ck-bus/test-support
       fi
       if [ "$1" != workspace-without-daemon ]; then
         # The config gate's approval tests approve settings changes from a desktop
@@ -351,7 +360,16 @@ test_check() {
     published-wire-compat) step 'Published wire decoder compatibility' cargo test --manifest-path crates/published-wire-compat/Cargo.toml --target-dir target/published-wire-compat --locked ;;
     docs) step 'Workspace doctests' cargo test --workspace --doc --locked ;;
     alpha-setup) step 'Alpha setup selection (nonzero tests)' alpha_logged 'test result: ok\. [1-9][0-9]* passed;' cargo test -p subc-core --lib --locked setup:: ;;
-    alpha-cli) step 'Alpha CLI update-check contract' cargo test -p subc-core --test ck_cli --locked -v ;;
+    alpha-cli)
+      # Most of these tests wait for programs that they start, so more of them than there
+      # are processors can run at once. CI installs nextest, whose settings say how many,
+      # and which stops a test that never ends. The tests are the same without it.
+      if command -v cargo-nextest >/dev/null 2>&1; then
+        step 'Alpha CLI update-check contract' cargo nextest run --profile ci -p subc-core --test ck_cli --locked \
+          --cargo-verbose --no-fail-fast --status-level slow --final-status-level fail
+      else
+        step 'Alpha CLI update-check contract' cargo test -p subc-core --test ck_cli --locked -v
+      fi ;;
     alpha-inode)
       step 'Unix journaled self-update contract (exactly one test)' alpha_logged 'test result: ok\. 1 passed;' cargo test -p subc-core --lib --locked setup::install_journal::tests::crash::replacing_and_restoring_a_running_unix_ck_keeps_both_processes_alive -- --exact ;;
     alpha-protection)
@@ -472,7 +490,7 @@ case "$STAGE" in
   fast)
     if [ -n "$CHECK" ]; then fast_check "$CHECK" "${3:-}"; else
       step 'Pinned vector Python prerequisite' require_vector_python
-      for check in fmt versions metadata paths layout links module-pages citations file-size notices log-manifests core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
+      for check in fmt versions metadata paths layout links module-pages citations file-size tested-run notices log-manifests core-unsafe unbound vectors shellcheck installer shell-tests; do fast_check "$check"; done
     fi ;;
   lint)
     if [ -n "$CHECK" ]; then lint_check "$CHECK"; else collect linux-release-features workspace release alpha windows windows-release musl; fi ;;

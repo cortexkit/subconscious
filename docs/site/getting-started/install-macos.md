@@ -28,7 +28,7 @@ The script:
 1. Downloads the release list from `https://cortexkit.io/releases/v1/index.json`.
 2. Downloads the `ck` archive for your Mac and checks its SHA-256 against that list. A mismatch stops the install.
 3. Places `ck` at `~/.local/share/cortexkit/cmd/ck`. If you set `XDG_DATA_HOME`, it uses `$XDG_DATA_HOME/cortexkit/cmd/ck` instead.
-4. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.zshrc` for zsh, `~/.bashrc` for bash, `config.fish` for fish).
+4. Adds that folder to your `PATH`, in a block marked `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in your shell's startup file (`~/.zshrc` for zsh, `~/.bash_profile` for bash, `config.fish` for fish). If you use bash and have a `~/.bash_login` or `~/.profile` but no `~/.bash_profile`, it uses that file, because bash reads only one of them.
 5. Runs `ck setup` in your terminal. Setup asks whether to install the Alfonso app, too, and shows its plan. On a fresh install, it asks a few more questions, such as whether this is your first CortexKit computer. [First-time setup](./first-setup.md) explains them.
 
 When it finishes, the script prints how to load `ck` in the terminal you're using:

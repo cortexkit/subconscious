@@ -23,7 +23,12 @@ pub(super) async fn run(
         Some("stamped") if on => false,
         Some("unstamped") if !on => false,
         _ => {
-            switch(client, on).await?;
+            let nobody = nobody_to_ask(client, &status["status"]).await?;
+            // Nobody could approve a change afterwards, or turn it off again.
+            if let Some(why) = nobody.as_ref().filter(|_| on) {
+                return Err(CkError::rejected(format!("{why} {NOTHING}")));
+            }
+            switch(client, on, nobody.as_deref()).await?;
             true
         }
     };
@@ -46,7 +51,32 @@ fn sentence(on: bool, changed: bool) -> String {
     }
 }
 
-async fn switch(client: &mut CkClient, on: bool) -> Result<(), CkError> {
+/// Why no change could be approved here: the service can't ask whether it's the
+/// person, and no paired phone can answer either. Alfonso needs the same question.
+async fn nobody_to_ask(client: &mut CkClient, status: &Value) -> Result<Option<String>, CkError> {
+    let described = client
+        .rpc_value(ClientControlRequest::ServerDescribe {})
+        .await?;
+    Ok(cannot_ask(status, &described["operator_prompt"]))
+}
+
+fn cannot_ask(status: &Value, prompt: &Value) -> Option<String> {
+    let phone_missing = status["missing_approval_surfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|surface| surface == "phone");
+    // An older service doesn't say whether it can ask.
+    let can_ask = prompt["state"]
+        .as_str()
+        .is_none_or(|state| state == "ready");
+    if can_ask || !phone_missing {
+        return None;
+    }
+    prompt["message"].as_str().map(terminal_safe_string)
+}
+
+async fn switch(client: &mut CkClient, on: bool, nobody: Option<&str>) -> Result<(), CkError> {
     for _ in 0..PLANS {
         let request = if on {
             Request::Stamp {}
@@ -56,7 +86,7 @@ async fn switch(client: &mut CkClient, on: bool) -> Result<(), CkError> {
         let reply = client
             .rpc_value_with_timeout(request, PLAN_RESPONSE_TIMEOUT)
             .await
-            .map_err(|error| refusal(error, on, &Value::Null))?;
+            .map_err(|error| refusal(error, on, &Value::Null, nobody))?;
         let view = &reply["view"];
         let digest = serde_json::from_value(view["digest"].clone())
             .map_err(|error| CkError::Message(format!("invalid plan: {error}")))?;
@@ -79,7 +109,7 @@ async fn switch(client: &mut CkClient, on: bool) -> Result<(), CkError> {
                     timeout,
                 })
             }
-            Err(error) => return Err(refusal(error, on, view)),
+            Err(error) => return Err(refusal(error, on, view, nobody)),
         }
     }
     Err(CkError::rejected(format!(
@@ -93,7 +123,7 @@ fn only_a_person(on: bool) -> String {
 }
 
 /// Why it stays as it is, and what helps.
-fn refusal(error: CkError, on: bool, view: &Value) -> CkError {
+fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkError {
     let CkError::Rejected {
         code: Some(code),
         message,
@@ -102,6 +132,10 @@ fn refusal(error: CkError, on: bool, view: &Value) -> CkError {
         return error;
     };
     let text = match code.as_str() {
+        // It says for how long nobody is asked.
+        "approval_declined" | "operator_declined" if message.contains("too many recent") => {
+            format!("{message}. {NOTHING}")
+        }
         "approval_declined" | "operator_declined" => {
             format!("{NOTHING} {}.", capital(operator_prompt::NOT_CONFIRMED))
         }
@@ -115,12 +149,15 @@ fn refusal(error: CkError, on: bool, view: &Value) -> CkError {
                 .into_iter()
                 .flatten()
                 .filter_map(|row| row["message"].as_str())
-                .map(terminal_safe_string)
+                .map(super::super::safety_cli::plain_text)
                 .collect();
             if !reasons.is_empty() {
                 text = format!("{text} {}", first_two(&reasons));
             }
             format!("{text} {WHERE}")
+        }
+        "approval_surface_unavailable" if nobody.is_some() => {
+            format!("{} {NOTHING}", nobody.unwrap_or_default())
         }
         "approval_surface_unavailable" => format!(
             "This needs a look at more than one change. Turn settings protection off in Alfonso: Settings, Settings protection. {NOTHING}"
@@ -157,11 +194,26 @@ mod tests {
 
     #[test]
     fn protect_says_why_it_changed_nothing() {
-        let text = |code, on, view: Value| refusal(rejected(code), on, &view).to_string();
+        let text = |code, on, view: Value| refusal(rejected(code), on, &view, None).to_string();
         let declined = text("approval_declined", false, Value::Null);
         assert!(
             declined.starts_with("Nothing changed. It wasn't confirmed"),
             "{declined}"
+        );
+        let timeout = CkError::rejected_frame(
+            br#"{"code":"approval_declined","message":"Nobody answered before the question ended.","detail":{"reason":"timeout"}}"#,
+        );
+        assert_eq!(
+            refusal(timeout, false, &Value::Null, None).to_string(),
+            "Nobody answered before the question ended."
+        );
+        let too_many = CkError::Rejected {
+            message: "too many recent declines · try again in 600 s".into(),
+            code: Some("approval_declined".into()),
+        };
+        assert_eq!(
+            refusal(too_many, true, &Value::Null, None).to_string(),
+            format!("too many recent declines · try again in 600 s. {NOTHING}")
         );
         let review = text(
             "approval_surface_unavailable",
@@ -172,6 +224,13 @@ mod tests {
             review.contains("First. Second. There is 1 more. Turn it on in Alfonso"),
             "{review}"
         );
+        let file = "CortexKit doesn't accept `key` in ~/aft.jsonc, because it doesn't fill in {env:…} or {file:…}.";
+        let refused = text(
+            "stamp_needs_review",
+            true,
+            json!({"not_standard": [{"message": file}]}),
+        );
+        assert!(refused.contains(file), "{refused}");
         assert!(text("person_only", false, Value::Null).starts_with("Only a person"));
         assert_eq!(
             text("something_new", false, Value::Null),
@@ -185,5 +244,32 @@ mod tests {
             let text = text(code, false, Value::Null);
             assert!(!text.contains("stamp") && !text.contains(code), "{text}");
         }
+    }
+
+    #[test]
+    fn protect_says_what_is_missing_where_nobody_can_be_asked() {
+        let nobody =
+            json!({"missing_approval_surfaces": ["desktop (required for stamp)", "phone"]});
+        let phone = json!({"missing_approval_surfaces": ["desktop (required for stamp)"]});
+        let missing =
+            serde_json::to_value(operator_prompt::OperatorPrompt::rule_missing()).unwrap();
+        let ready = serde_json::to_value(operator_prompt::OperatorPrompt::ready()).unwrap();
+        let why = cannot_ask(&nobody, &missing).expect("nobody can be asked");
+        assert!(why.contains(operator_prompt::SETUP_COMMAND), "{why}");
+        assert_eq!(cannot_ask(&phone, &missing), None, "a phone can answer");
+        assert_eq!(cannot_ask(&nobody, &ready), None);
+        assert_eq!(cannot_ask(&nobody, &Value::Null), None, "an older service");
+
+        let off = refusal(
+            rejected("approval_surface_unavailable"),
+            false,
+            &Value::Null,
+            Some(&why),
+        )
+        .to_string();
+        assert!(
+            off.contains(operator_prompt::SETUP_COMMAND) && !off.contains("Alfonso"),
+            "{off}"
+        );
     }
 }

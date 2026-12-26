@@ -623,6 +623,12 @@ async fn backoff(log: &AuditLog) {
     let (code, message) = error_code(&fourth[0]);
     assert_eq!(code, subc_protocol::error_codes::OPERATOR_DECLINED);
     assert!(message.contains("asked for too often") && message.contains("10-minute cooldown"));
+    let detail = serde_json::from_slice::<subc_protocol::ErrorBody>(&fourth[0].body)
+        .unwrap()
+        .detail
+        .unwrap();
+    assert_eq!(detail["reason"], "backoff");
+    assert!((1..=600_000).contains(&detail["retry_after_ms"].as_u64().unwrap()));
     assert!(events.try_recv().is_err());
     assert!(!f.has_mark());
     log.assert_refused_once("asked too often; wait for the cooldown");

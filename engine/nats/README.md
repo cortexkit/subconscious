@@ -76,6 +76,10 @@ to an earlier request, up to 30 seconds. A request sent while the link was down 
 one, so with the patch the new link ends that wait. The patch also lowers the longest wait
 after a failed request from two minutes to ten seconds.
 
+Once a second the engine looks at its status. When more than 30 seconds of the wall clock
+lie between two looks, the computer slept, and the engine closes its links to hubs so that
+NATS dials them again. Setting the clock forward by that much does the same.
+
 With `--hub`, the engine waits for `state.hub_listener` before starting NATS.
 It does not read `server.conf` while idle: ck-bus writes that file during hub
 setup. A missing or invalid file after a listener arrives produces `apply_failed`

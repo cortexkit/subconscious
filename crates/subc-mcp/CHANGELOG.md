@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.61
+
+- A tool call has one minute to get past a restart, starting when the app's shim reads the request. Time spent waiting for the gateway and retrying an attempt that did not reach its module now comes out of the same minute. If time runs out, the caller hears that CortexKit hasn't answered and that the tool call was not sent. Calls already sent are not timed out or repeated by this limit.
+- Opening a tool's route for a new conversation uses the remaining time for the call. A module that responds within the service's 12-second bind allowance is no longer cut off by a separate 10-second gateway limit.
+- A tool the app already knew no longer becomes “unknown” simply because its module is restarting. The call waits for that module within the same minute and is never sent to another provider. A removed, stopped or disabled module is not treated as restarting.
+
+## 0.2.60
+
+- An app stays connected when CortexKit or its gateway restarts. Before, the app lost all of CortexKit's tools until you connected it again. Now the program that the app starts opens a new connection by itself, and the app reads its tools again. A call that was running gets an error that says that CortexKit restarted and that the call may have run; it isn't repeated. Questions and tasks that were open end. The helper that the app starts does this, so an app that is open while this version is installed still has to reconnect once by itself; after that it no longer has to.
+- A tool call that hasn't been sent waits up to a minute while CortexKit restarts, and then says that CortexKit doesn't answer, and what to do. Before, it gave up after 10 seconds and told the agent to stop using CortexKit's tools until somebody starts it.
+- Right after a restart, a call to a tool whose module is still starting waits for it, too, within the same minute. It no longer fails as an unknown tool.
+- An app that starts while CortexKit restarts is told to try again once later. It is told to stop only if the gateway hasn't run on this computer since it started.
+- On Windows, the gateway protects its threads from other programs of the same account, as the CortexKit service does.
+- A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
+- Cancelling one tool call no longer takes back the questions that other tool calls of the same module are asking.
+- A module that takes back one of its questions no longer ends an unrelated tool call that happens to have the same number, or takes its other questions along.
+- When a module stops while it asks something, the question leaves the screen.
+- An answer that is too large to pass on now ends the question with an error. Before, the module went on waiting.
+- A long session can start any number of subagents. After 32 of them, the tools that belong to a conversation refused every new one until the app reconnected. Now the conversation that has been idle longest makes room.
+- The gateway notices when its connection to the service is dead although nothing closed it, for example after the computer slept, and connects again. Before, calls could go on failing until the gateway was restarted, while it reported itself as healthy.
+- An app with many modules gets its tools sooner, at its start and after a restart of the service: the gateway connects it to four modules at a time.
+- Searching for a tool takes less memory when many tools are installed, and connecting many sessions at once takes less work.
+- A tool call no longer hangs when its module closes the connection just as the call goes out. It ends with an error that says it was not sent, and a retry uses a new connection.
+- When a tool call ends, the questions that its module asked you for it leave the screen. Some stayed when several calls were cancelled at once, when the call ended without a cancel, or when a question arrived just after its call was cancelled.
+- The gateway also notices a dead connection to the service while it has something to send itself, and it no longer takes a busy service for a dead one.
+- An app that doesn't read its messages no longer holds up the tool calls of the other apps when a module asks it something.
+- When a module takes back a question that it asked during a task, the task goes on and the module can ask the next one. Before, the next question was refused until somebody answered the old one. An app that already shows the old question can't take it off the screen, but its answer no longer counts for the next one.
+- A module that takes long to start no longer keeps the tool calls to other modules from getting a connection.
+- Many small messages, such as the progress of a tool call, cost the gateway less processor time.
+- When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
+- An answer or a cancel that an app sends only after it has reconnected no longer reaches a call of the new connection. Before, the first question and the first task of every connection had the same names, so an approval could count for another action.
+- When a module takes a question back and then asks another one, an answer to the first never counts for the second. That could happen if the module used the same number for both.
+- A tool call whose result is already there no longer comes back with a question that its module asked just before. The result could get lost when nobody answered that question.
+- A tool call that takes long no longer waits for good when the connection to the service has died without a sign. While a call is open, the gateway checks a quiet connection every 30 seconds, and a dead one ends the call with an error that says that it may have run. A call that takes long on a working connection isn't touched.
+- One module that takes more than 10 seconds to connect no longer costs a new session all its tools. The session starts with the tools of the other modules, and those of the slow one follow once it is there.
+- A module that restarts just while an app connects no longer leaves the app with tools that fail on every call.
+- Cancelling a task, or answering its question, takes effect at once even while the service takes nothing from the gateway. Before, the task could go on showing as running for good.
+- A service that takes nothing any more can't make the gateway use more and more memory: the gateway ends such a connection and opens a new one. The calls on it end with an error that says that they may have run.
+
 ## 0.2.59
 
 - The gateway starts where Settings protection is on. It insisted on a launch secret that the service no longer hands out there, and ended at once, so apps such as Claude Code or Cursor got none of CortexKit's tools. It now signs in over the channel that the service gives it, and proves its connection for tool calls the same way.

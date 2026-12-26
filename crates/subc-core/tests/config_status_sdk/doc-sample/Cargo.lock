@@ -440,9 +440,10 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.0"
+version = "0.52.33"
 dependencies = [
  "async-trait",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2",
@@ -458,18 +459,19 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.6"
+version = "0.2.18"
 dependencies = [
  "regex",
  "ryu",
  "serde",
  "serde_json",
  "sha2",
+ "subc-jsonc",
 ]
 
 [[package]]
 name = "subc-control"
-version = "0.52.0"
+version = "0.52.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -478,8 +480,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "subc-jsonc"
+version = "0.1.8"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "subc-os"
-version = "0.1.68"
+version = "0.1.94"
 dependencies = [
  "libc",
  "plist",
@@ -493,17 +502,18 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.3"
+version = "0.40.16"
 dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "sha2",
  "subc-config",
 ]
 
 [[package]]
 name = "subc-transport"
-version = "0.20.0"
+version = "0.20.4"
 dependencies = [
  "getrandom",
  "hmac",

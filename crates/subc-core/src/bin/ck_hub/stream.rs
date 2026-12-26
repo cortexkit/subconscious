@@ -340,7 +340,7 @@ impl Front for Events<'_> {
         Ok(())
     }
 
-    fn is_app(&self) -> bool {
+    fn starts_by_itself(&self) -> bool {
         true
     }
 

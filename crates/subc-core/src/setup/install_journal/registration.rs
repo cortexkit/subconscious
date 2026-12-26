@@ -102,7 +102,11 @@ impl<R: CommandRunner> Service<'_, R> {
         #[cfg(windows)]
         subc_os::windows_acl::create_private_dir(store_parent)
             .map_err(|error| self.refuse(store_parent, &error.to_string()))?;
-        let desired = runtime::desired_definition_checked(self.platform, self.paths)?;
+        let desired = if explicit_start {
+            runtime::desired_definition_checked(self.platform, self.paths)?
+        } else {
+            runtime::updated_definition(self.platform, self.paths)?
+        };
         #[cfg(unix)]
         if self.platform == RuntimePlatform::Linux {
             if let Some(old) = systemd_unit::recorded_elsewhere(&self.paths.definition, inventory) {

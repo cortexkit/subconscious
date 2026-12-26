@@ -517,36 +517,47 @@ fn windows_of(entry: &Value) -> Vec<Window> {
 
 /// A provider's credit pools added up: the remaining and total amounts of
 /// pools that share one unit (with the count when there is more than one),
-/// and the soonest expiry. Pools in different units are only counted.
+/// and the soonest expiry. Pools in different units are only counted; a single
+/// one that remains in one unit and is limited in another shows both.
 pub fn pools_summary(pools: &[quota::SpendPool]) -> Option<(String, Option<Timestamp>)> {
     if pools.is_empty() {
         return None;
     }
-    let unit_of = |p: &quota::SpendPool| {
-        p.remaining
-            .as_ref()
-            .or(p.total.as_ref())
-            .map(|a| a.2.clone())
-            .unwrap_or_default()
+    let amounts = || {
+        pools
+            .iter()
+            .flat_map(|p| [p.remaining.as_ref(), p.total.as_ref()])
+            .flatten()
     };
-    let unit = unit_of(&pools[0]);
+    let unit = amounts().next().map(|a| a.2.clone()).unwrap_or_default();
     let expires = pools
         .iter()
         .filter_map(|p| p.expires_at.as_deref().and_then(parse_rfc3339))
         .min();
     let n = pools.len();
-    if pools.iter().any(|p| unit_of(p) != unit) {
-        return Some((format!("{n} credit pools"), expires));
+    let shown = |minor: i64, exp: i64, unit: &str| {
+        money(
+            &separated(&crate::metrics::format_minor_amount(minor, exp)),
+            unit,
+        )
+    };
+    if amounts().any(|a| a.2 != unit) {
+        let text = match pools {
+            [quota::SpendPool {
+                remaining: Some(left),
+                total: Some(cap),
+                ..
+            }] => format!(
+                "{} of {} left",
+                shown(left.0, left.1, &left.2),
+                shown(cap.0, cap.1, &cap.2)
+            ),
+            _ => format!("{n} credit pools"),
+        };
+        return Some((text, expires));
     }
     // Add in minor units at the largest exponent any pool uses.
-    let exp = pools
-        .iter()
-        .flat_map(|p| [p.remaining.as_ref(), p.total.as_ref()])
-        .flatten()
-        .map(|a| a.1)
-        .max()
-        .unwrap_or(0)
-        .clamp(0, 18);
+    let exp = amounts().map(|a| a.1).max().unwrap_or(0).clamp(0, 18);
     let scaled = |a: &(i64, i64, String)| {
         let up = 10_i64
             .checked_pow((exp - a.1.clamp(0, 18)) as u32)
@@ -561,12 +572,7 @@ pub fn pools_summary(pools: &[quota::SpendPool]) -> Option<(String, Option<Times
     };
     let left = sum(|p| p.remaining.as_ref());
     let cap = sum(|p| p.total.as_ref());
-    let amount = |minor: i64| {
-        money(
-            &separated(&crate::metrics::format_minor_amount(minor, exp)),
-            &unit,
-        )
-    };
+    let amount = |minor: i64| shown(minor, exp, &unit);
     let mut text = match (left, cap) {
         (Some(l), Some(c)) => format!("{} of {} left", amount(l), amount(c)),
         (Some(l), None) => format!("{} left", amount(l)),
@@ -1400,7 +1406,7 @@ pub fn restart_build(started: &WireActivity) -> Option<String> {
 /// same module up to two minutes later. `entries` run newest first, so a
 /// restart's start sits before it. Returns the start paired with each
 /// restart, by index, and which entries were taken as a start.
-fn restart_pairs(entries: &[WireActivity]) -> (HashMap<usize, usize>, Vec<bool>) {
+pub(super) fn restart_pairs(entries: &[WireActivity]) -> (HashMap<usize, usize>, Vec<bool>) {
     let mut partner: HashMap<usize, usize> = HashMap::new();
     let mut taken = vec![false; entries.len()];
     for (i, e) in entries.iter().enumerate() {
@@ -1463,33 +1469,48 @@ pub fn ledger_rows(entries: &[WireActivity], names: &HashMap<String, String>) ->
         .iter()
         .enumerate()
         .filter(|(i, _)| !taken[*i])
-        .map(|(i, e)| {
-            let base = activity_entry(e, names);
-            let started = partner.get(&i).map(|&j| &entries[j]);
-            let (what, build) = match started {
-                Some(s) => (restart_what(s), restart_build(s)),
-                None if e.kind == STARTED => (base.what, restart_build(e)),
-                None => (base.what, None),
-            };
-            ActivityRow {
-                key: entry_key(e),
-                partner: started.map(entry_key),
-                row: ActivityRowKind::Entry,
-                at: base.at,
-                subject: base.subject,
-                what,
-                who: Some(base.who),
-                actor: Some(e.actor.clone()),
-                recorded_by: Some(e.module.clone()),
-                by: None,
-                by_agent: e.actor.agent_id.is_some(),
-                kind: Some(e.kind.clone()),
-                seq: Some(e.seq),
-                build,
-                details: Some(e.details.clone()),
-            }
-        })
+        .map(|(i, e)| ledger_row(e, partner.get(&i).map(|&j| &entries[j]), names))
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many rows [`ledger_row`] has made on this thread.
+    pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The Activity list's row for `e`, a restart with the start entry `started`
+/// when that is paired with it.
+pub(super) fn ledger_row(
+    e: &WireActivity,
+    started: Option<&WireActivity>,
+    names: &HashMap<String, String>,
+) -> ActivityRow {
+    #[cfg(test)]
+    ROWS_BUILT.with(|n| n.set(n.get() + 1));
+    let base = activity_entry(e, names);
+    let (what, build) = match started {
+        Some(s) => (restart_what(s), restart_build(s)),
+        None if e.kind == STARTED => (base.what, restart_build(e)),
+        None => (base.what, None),
+    };
+    ActivityRow {
+        key: entry_key(e),
+        partner: started.map(entry_key),
+        row: ActivityRowKind::Entry,
+        at: base.at,
+        subject: base.subject,
+        what,
+        who: Some(base.who),
+        actor: Some(e.actor.clone()),
+        recorded_by: Some(e.module.clone()),
+        by: None,
+        by_agent: e.actor.agent_id.is_some(),
+        kind: Some(e.kind.clone()),
+        seq: Some(e.seq),
+        build,
+        details: Some(e.details.clone()),
+    }
 }
 
 /// A ledger entry's identity: its daemon incarnation and seq.
@@ -1712,7 +1733,9 @@ pub fn log_lines(entries: &[StderrTailEntry]) -> Vec<LogLine> {
 /// second and a `Z` or `±HH:MM` offset.
 pub fn parse_rfc3339(s: &str) -> Option<Timestamp> {
     let s = s.trim();
-    if s.len() < 20 {
+    // Any first word of a log line gets here, and the split below would panic
+    // inside a character that takes several bytes. A time has none.
+    if s.len() < 20 || !s.is_ascii() {
         return None;
     }
     let (date, rest) = s.split_at(10);

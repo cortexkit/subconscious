@@ -756,6 +756,44 @@ mod alfonso {
         fs::remove_file(computer.path(FILE)).unwrap();
         assert!(!uninstall(&computer).contains("sudo rm"));
     }
+
+    /// The setting counts for the whole computer. Without it, the other account's
+    /// commands get no saved keys after the next restart.
+    #[test]
+    fn the_setting_stays_while_another_account_uses_cortexkit() {
+        const KEPT: &str = "Kept, because another account on this computer uses CortexKit, too: /etc/sysctl.d/60-cortexkit.conf.";
+        let actions = "usr/share/polkit-1/actions";
+        let computer = Computer::new("setup-two-accounts", Some("1\n"));
+        computer.write(FILE, "kernel.yama.ptrace_scope = 1\n");
+        let said = |args: &[&str]| {
+            let output = computer
+                .command("ready", "must not run", args)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let uid = rustix::process::getuid().as_raw();
+        fs::create_dir_all(computer.path(actions)).unwrap();
+        // Neither this account's own rule nor another program's file speaks for others.
+        computer.write(
+            &format!("{actions}/io.cortexkit.subc.elevate.u{uid}.policy"),
+            "",
+        );
+        computer.write(&format!("{actions}/org.example.policy"), "");
+        let remove = ["setup", "operator-prompt", "--uninstall"];
+        let alone = said(&remove);
+        assert!(alone.contains("60-cortexkit.conf'\n"), "{alone}");
+        assert!(!alone.contains("Kept"), "{alone}");
+
+        let other = format!("{actions}/io.cortexkit.subc.elevate.u{}.policy", uid + 1);
+        computer.write(&other, "");
+        assert_eq!(said(&remove), format!("# {KEPT}\n"));
+        let text = said(&["setup", "--uninstall", "--yes"]);
+        assert!(text.contains(KEPT), "{text}");
+        let command = text.split("Run: sudo rm").nth(1).unwrap_or_default();
+        assert!(!command.contains("60-cortexkit.conf"), "{text}");
+        assert!(computer.path(FILE).exists());
+    }
 }
 
 /// The packages that a module's doctor asks for. The computer is a folder of the

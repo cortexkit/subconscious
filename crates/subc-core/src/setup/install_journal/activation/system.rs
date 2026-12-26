@@ -1,4 +1,4 @@
-use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior};
+use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior, StopAnswer};
 use crate::setup::protected::Lifecycle;
 use crate::setup::{runtime, start_failure, systemd_unit};
 use serde_json::Value;
@@ -363,6 +363,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
                 ],
             ),
             runtime::RuntimePlatform::Windows => {
+                if self
+                    .runner
+                    .end_service(&self.paths.daemon, self.connection, runtime::END_LIMIT)
+                {
+                    return Ok(());
+                }
                 self.manager("schtasks.exe", vec!["/End".into(), "/TN".into(), unit])
             }
         };
@@ -378,6 +384,15 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
                 Err(error)
             }
         })
+    }
+
+    fn stop_for_update(&mut self, module: &str) -> Result<StopAnswer, String> {
+        match &self.module_control {
+            Some(control) => control
+                .stop_for_update(module)
+                .map_err(|error| error.failed(&format!("module stop {module}"))),
+            None => self.stop(Some(module)).map(|()| StopAnswer::Stopped),
+        }
     }
 
     fn draining(&mut self, module: &str) -> Option<crate::setup::restart_wait::Draining> {
@@ -452,6 +467,7 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
             return runtime::restart_preserving_login(
                 self.platform,
                 self.paths,
+                self.connection,
                 self.runner,
                 old.as_ref(),
                 login,
@@ -459,7 +475,8 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         }
         runtime::restart_via_service_manager_on(
             self.platform,
-            &self.paths.definition,
+            self.paths,
+            self.connection,
             self.runner,
             old.as_ref(),
         )

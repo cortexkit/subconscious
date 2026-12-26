@@ -4,11 +4,12 @@
 //!
 //! Connection-file discovery (`subc_transport::connection_file::
 //! discovery_candidates`) tries `$XDG_RUNTIME_DIR/subc-connection.json`, then
+//! the run directory below `$XDG_DATA_HOME`, then
 //! `$HOME/.local/share/cortexkit/run/subc-connection.json`, then a per-user
-//! file in the temp directory. The second rung is how a client finds the
-//! operator's daemon, and it ignores `XDG_DATA_HOME`. So a `ck` given private
-//! XDG folders but the real HOME, whose private runtime folder has no
-//! connection file yet, reaches the operator's daemon. Every `ck` this kit
+//! file in the temp directory. The HOME rung is how a client finds the
+//! operator's daemon, and it is tried even when `XDG_DATA_HOME` is set. So a
+//! `ck` given private XDG folders but the real HOME, whose private folders have
+//! no connection file yet, reaches the operator's daemon. Every `ck` this kit
 //! runs therefore gets its own HOME and temp directory as well as its own XDG
 //! folders ([`isolate_client`]), and names the kit's connection file with
 //! `--subc`. Without `--subc` it finds no daemon at all, so a command that

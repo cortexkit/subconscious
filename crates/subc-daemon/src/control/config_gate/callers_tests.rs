@@ -290,12 +290,104 @@ async fn config_person_caller_keeps_the_immediate_check() {
     let fixture = rig().await;
     let counter = prompts(&fixture);
     let digest = plan_edit(&fixture, "b", 5).await;
-    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
-        .await
-        .unwrap_err();
+    let apply = || {
+        ask(
+            &fixture,
+            ConfigControlRequest::Apply {
+                digest: digest.clone(),
+            },
+        )
+    };
+    let refused = apply().await.unwrap_err();
     assert_eq!(refused.code, "approval_declined");
+    assert!(refused.wire_detail.is_none());
     assert_eq!(counter.count(), 1);
     assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+
+    // After the third "no", nobody is asked, and the refusal says for how long.
+    for _ in 0..2 {
+        apply().await.unwrap_err();
+    }
+    let refused = apply().await.unwrap_err();
+    assert_eq!(counter.count(), 3);
+    assert_eq!(refused.code, "approval_declined");
+    let detail = refused.wire_detail.unwrap();
+    assert_eq!(detail["reason"], "backoff");
+    assert!((1..=600_000).contains(&detail["retry_after_ms"].as_u64().unwrap()));
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_person_caller_timeout_is_unanswered_and_never_starts_backoff() {
+    use crate::operator_confirm::{
+        OperatorLimits, OperatorProvider, OperatorWithdraw, ProviderResult,
+    };
+    use std::sync::{Condvar, Mutex};
+
+    #[derive(Default)]
+    struct Pending(Mutex<bool>, Condvar);
+    impl OperatorWithdraw for Pending {
+        fn withdraw(&self, _: &str) {
+            *self.0.lock().unwrap() = true;
+            self.1.notify_one();
+        }
+    }
+    struct NoAnswer(mpsc::UnboundedSender<()>);
+    impl OperatorProvider for NoAnswer {
+        fn config_gate_ready(&self) -> bool {
+            true
+        }
+
+        fn prompt(
+            &self,
+            _: &str,
+            started: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            let pending = Arc::<Pending>::default();
+            started(pending.clone());
+            let _ = self.0.send(());
+            drop(
+                pending
+                    .1
+                    .wait_while(pending.0.lock().unwrap(), |done| !*done)
+                    .unwrap(),
+            );
+            ProviderResult::Unavailable
+        }
+    }
+
+    let fixture = rig().await;
+    let (shown, mut prompts) = mpsc::unbounded_channel();
+    fixture.owner.set_os_prompt_policy_for_tests();
+    fixture.handler.forwarding.operator_confirms().configure(
+        Arc::new(NoAnswer(shown)),
+        OperatorLimits {
+            prompt_timeout: Duration::from_secs(1),
+            ..OperatorLimits::default()
+        },
+    );
+    let digest = plan_edit(&fixture, "b", 5).await;
+    // Three actual declines stop the fourth prompt. These four requests all
+    // reach the prompt and none is approved.
+    for _ in 0..4 {
+        let error = ask(
+            &fixture,
+            ConfigControlRequest::Apply {
+                digest: digest.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(prompts.try_recv(), Ok(()));
+        let request =
+            Frame::build(FrameType::Request, control_flags(), 0, 0, 990, Vec::new()).unwrap();
+        let frame = config_error_frame(&request, error).unwrap();
+        let reply: ErrorBody = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(reply.code, "approval_declined");
+        assert_eq!(reply.message, "Nobody answered before the question ended.");
+        assert_eq!(reply.detail, Some(json!({"reason": "timeout"})));
+        assert_eq!(approved_limit(&fixture), 1);
+    }
     fixture.stop().await;
 }
 
@@ -479,6 +571,46 @@ async fn config_app_caller_keeps_the_immediate_check_for_its_ck() {
     fixture.stop().await;
 }
 
+/// Recognised as the app for ordinary confirmations, as a build that the person
+/// trusted is, but not as one that may review settings.
+fn mark_as_an_alfonso_that_is_not_released(fixture: &Fixture) {
+    let app = "alfonso-desktop";
+    let pid = std::process::id();
+    let incarnation = fixture.handler.launch_table.publish(
+        app,
+        pid,
+        subc_os::Process::open(pid).unwrap().unwrap(),
+        None,
+    );
+    let mut stamp = crate::operator_apps::OperatorAppStamp::fixture(app, pid);
+    stamp.launch_incarnation = Some(incarnation);
+    let mut apps = fixture.handler.operator_apps.lock().unwrap();
+    apps.insert(CALLER, stamp);
+}
+
+#[tokio::test]
+async fn config_an_alfonso_that_is_not_released_hears_what_can_turn_protection_off() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    let before = ask(&fixture, ConfigControlRequest::Unstamp {})
+        .await
+        .unwrap_err();
+    assert!(before.wire_detail.is_none());
+    mark_as_an_alfonso_that_is_not_released(&fixture);
+    let refused = ask(&fixture, ConfigControlRequest::Unstamp {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "person_only");
+    assert_eq!(
+        refused.wire_detail.as_deref(),
+        Some(&json!({"reason": "app_not_released"}))
+    );
+    assert!(refused.detail.contains("Use a released Alfonso"));
+    assert_eq!(counter.count(), 0);
+    fixture.stop().await;
+}
+
 /// `UPDATE_GOLDEN=1` writes the samples. Their rows in SHA256SUMS are separate.
 #[tokio::test]
 async fn config_module_caller_vectors_match_the_real_replies() {
@@ -494,8 +626,12 @@ async fn config_module_caller_vectors_match_the_real_replies() {
     let samples = [
         ("apply-waiting", ConfigControlRequest::Apply { digest }),
         ("unstamp-person-only", ConfigControlRequest::Unstamp {}),
+        ("unstamp-app-not-released", ConfigControlRequest::Unstamp {}),
     ];
     for (name, request) in samples {
+        if name == "unstamp-app-not-released" {
+            mark_as_an_alfonso_that_is_not_released(&fixture);
+        }
         let mut wire = serde_json::to_value(&request).unwrap();
         let frame = Frame::build(
             FrameType::Request,

@@ -159,7 +159,7 @@ pub(super) fn definition_stays<R: CommandRunner>(
         return Ok(false);
     }
     use sha2::{Digest, Sha256};
-    let desired = runtime::desired_definition_checked(platform, paths)?;
+    let desired = runtime::updated_definition(platform, paths)?;
     Ok(files::digest(&paths.definition)?
         == Some(format!("{:x}", Sha256::digest(desired.as_bytes()))))
 }
@@ -214,7 +214,7 @@ pub(crate) fn why_not_back(
         &super::PlatformObservation::current().to_string(),
     )?;
     let runner = &mut runtime::SystemCommandRunner;
-    let lifecycle = super::protected::Decision::read(&root, platform, &paths, runner).lifecycle();
+    let lifecycle = super::protected::Decision::read(&root, platform, &paths, runner)?.lifecycle();
     let stays = definition_stays(platform, lifecycle, &paths, &inventory, runner)?;
     Ok((!stays).then(|| "the service manager needs another definition of the service".into()))
 }

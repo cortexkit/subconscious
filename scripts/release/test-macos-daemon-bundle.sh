@@ -117,6 +117,7 @@ assert plistlib.loads((contents / "Info.plist").read_bytes()) == {
     "CFBundleShortVersionString": "1.2.3",
     "LSUIElement": True,
     "LSMinimumSystemVersion": "15.0",
+    "NSLocalNetworkUsageDescription": "CortexKit looks for updates through the proxy that's set on this Mac.",
 }
 assert (contents / "Resources/THIRD-PARTY-NOTICES.md").read_text() == "daemon notices\n"
 log = (root / "sign.log").read_text()

@@ -585,7 +585,8 @@ impl SystemDaemon {
         deadline: Instant,
         call_timeout: Duration,
     ) -> RpcResult<(Self, oneshot::Receiver<()>)> {
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(RpcError::TimedOut);
         }
         let opts = ConsumerOptions {
@@ -593,11 +594,21 @@ impl SystemDaemon {
             call_timeout,
             ..ConsumerOptions::default()
         };
-        let consumer =
-            tokio::time::timeout_at(deadline.into(), SubcConsumer::connect(path, opts.clone()))
-                .await
-                .map_err(|_| RpcError::TimedOut)?
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
+        // The SDK uses the same timeout for all calls on a connection. Give the
+        // initial describe the diagnostic budget; each later read is still
+        // bounded by its own deadline in doctor.
+        let diagnostic_opts = ConsumerOptions {
+            handshake_timeout: remaining,
+            call_timeout: call_timeout.max(remaining),
+            ..opts.clone()
+        };
+        let consumer = tokio::time::timeout_at(
+            deadline.into(),
+            SubcConsumer::connect(path, diagnostic_opts),
+        )
+        .await
+        .map_err(|_| RpcError::TimedOut)?
+        .map_err(|error| RpcError::Failed(error.to_string()))?;
         let fence = Arc::new(ConnectionFence::default());
         let observed = Arc::clone(&fence);
         // The SDK may reconnect in the background. This pass never uses that

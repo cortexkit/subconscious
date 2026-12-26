@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.4
+
+- Discovery skips a refused endpoint from the caller's `XDG_DATA_HOME` when the installed service has a readable connection file. A service definition's data home still takes precedence over the usual `~/.local/share` location, and a named connection file never falls back.
+- `discover` and `discover_reachable` find a service that keeps its data in another folder: below `XDG_DATA_HOME`, and without that variable where the definition of the installed service says. `connection_file::run_dir` says for the service and for every reader where the file lies.
+- Add `ServiceHomes`: the data folder and the settings folder that the definition of the installed service names, for a program whose environment doesn't have them.
+- `ServiceHomes` finds the folders in a systemd unit with spaces around the equals sign of `Environment`.
+- Add `ServiceHomes::read_definition`, which tells a folder that can't be read from one that isn't named, and `ServiceHomes::installed_definition`, the text of the installed definition.
+- `ServiceHomes` reads a service definition as launchd and systemd do. It took a folder from a line that somebody had commented out, and in a systemd unit from the first of two `Environment=` lines for the same variable, although the last one counts. Where it isn't certain which folder the service uses, `read_definition` gives an error.
+
 ## 0.20.2
 
 - No change in behaviour: its dependencies are newer.

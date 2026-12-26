@@ -234,6 +234,59 @@ async fn status_running() {
     });
 }
 
+/// The menu asks this way every few minutes. One question to the service has to
+/// be enough for it; the plain form has no such view (`status-running`).
+#[tokio::test]
+async fn a_quick_status_has_the_modules_as_the_list_has_them() {
+    let fixture = fixture("stack-status-quick", true);
+    let (aft, claustrum) = (live_child(), live_child());
+    write_live_roster(&fixture, &aft, &claustrum);
+    let module = |name: &str, state: &str, enabled, health| {
+        SupervisorEntry::new(name, state, enabled, enabled, health)
+    };
+    let modules = vec![
+        module("aft", "running", true, SupervisorHealthStatus::Degraded)
+            .with_configured_enabled(Some(true)),
+        module(
+            "claustrum",
+            "disabled",
+            false,
+            SupervisorHealthStatus::Unknown,
+        ),
+        module("my-own", "restarting", true, SupervisorHealthStatus::Ok),
+    ];
+    let mut daemon = ScriptedDaemon::start(
+        "stack-status-quick-daemon",
+        vec![ScriptedControlStep {
+            expected: ClientControlRequest::SupervisorList {},
+            action: ScriptedControlAction::Reply(Box::new(ClientControlResponse::SupervisorList {
+                generation: 1,
+                modules,
+                daemon: Some(DaemonResources::new(42, 1234, "1.2.3")),
+                agent_commands: None,
+            })),
+        }],
+    )
+    .await;
+    fs::copy(&daemon.connection_file_path, daemon_connection(&fixture)).unwrap();
+    let output = run(&fixture, &["stack", "status", "--quick", "--json"], None).await;
+    daemon.assert_complete().await;
+    assert_exit(&output, 0);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["source"], "daemon");
+    assert_eq!(
+        report["menu"],
+        json!({ "modules": [
+            { "module_id": "aft", "display_name": "Agent Foundational Toolkit",
+              "state": "running", "enabled": true, "configured_enabled": true,
+              "health": "degraded" },
+            { "module_id": "claustrum", "display_name": "Credential Vault",
+              "state": "disabled", "enabled": false, "health": "unknown" },
+            { "module_id": "my-own", "state": "restarting", "enabled": true, "health": "ok" },
+        ]})
+    );
+}
+
 #[tokio::test]
 async fn status_offline() {
     let fixture = fixture("stack-status-offline", true);

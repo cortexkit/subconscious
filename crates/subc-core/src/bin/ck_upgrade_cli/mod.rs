@@ -226,7 +226,7 @@ struct Report {
     left_stopped: BTreeSet<String>,
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
     not_running: Vec<setup::StillDown>,
-    /// The review of a dry run: its `plan`, or its `error`.
+    /// The review of a dry run (`plan` or `error`), or an error from checking.
     review: Option<Result<Value, Value>>,
     /// The `ck` on the disk isn't the running one any more, and has to go on.
     hand_over: bool,
@@ -330,7 +330,7 @@ pub(super) async fn upgrade_command(
             report.review,
             running.as_deref(),
         );
-        if options.check {
+        if options.check && output.get("error").is_none() {
             output["updates"] = serde_json::json!(report.updates);
         }
         if !report.not_running.is_empty() {
@@ -486,13 +486,17 @@ async fn look(
     #[cfg(not(all(feature = "key-list", feature = "test-support")))]
     let status = None;
     let review = dry_run && json;
-    if let Some(unfinished) = setup::current_install()
-        .filter(|_| review)
-        .and_then(|install| setup::unfinished(&install).ok().flatten())
-    {
-        out.line(unfinished.sentence());
-        summary.review = Some(Err(unfinished.error()));
-        return Err(CkError::RenderedExit { exit_code: 1 });
+    if let Some(install) = setup::current_install().filter(|_| check || review) {
+        let error = match setup::unfinished(&install) {
+            Ok(None) => None,
+            Ok(Some(unfinished)) => Some((unfinished.sentence().to_owned(), unfinished.error())),
+            Err(error) => Some((error.clone(), plan_error("discovery_failed", &error))),
+        };
+        if let Some((sentence, error)) = error {
+            out.line(&sentence);
+            summary.review = Some(Err(error));
+            return Err(CkError::RenderedExit { exit_code: 1 });
+        }
     }
     let source = status
         .or_else(|| {
@@ -831,7 +835,7 @@ async fn apply_command(
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
-        if vault_lock::look(subc).await == vault_lock::Vault::Locked {
+        if vault_lock::look(subc).await == vault_lock::Vault::PasswordNeeded {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
             let sentence = vault_lock::locked().replace('`', "");
@@ -1084,12 +1088,22 @@ async fn apply_command(
         }
         let sizes = preview.parts.iter().map(|part| part.download_bytes());
         let mut progress = (!json).then(|| progress::Downloads::at_stdout(sizes));
-        let downloads = setup::prefetch(preview, &mut |part, done, total| {
-            if let Some(recorder) = &mut recorder {
-                recorder.downloading(part, done, total);
+        let downloads = setup::prefetch(preview, &mut |seen| match seen {
+            setup::Downloading::Part { part, done, total } => {
+                if let Some(recorder) = &mut recorder {
+                    recorder.downloading(part, done, total);
+                }
+                if let Some(progress) = &mut progress {
+                    progress.part(part, done, total);
+                }
             }
-            if let Some(progress) = &mut progress {
-                progress.part(part, done, total);
+            setup::Downloading::StandsStill(sentence) => {
+                if let Some(run) = run {
+                    run.notice(sentence);
+                }
+                if let Some(progress) = &mut progress {
+                    progress.say(sentence);
+                }
             }
         });
         if let Some(progress) = progress {
@@ -1275,7 +1289,9 @@ async fn apply_command(
             let error = failure.to_string();
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);
-            let said = to_log.and_then(|run| run.failure_for_terminal(&error));
+            let said = run
+                .filter(|_| !json)
+                .and_then(|run| run.failure_for_terminal(&error));
             Err(CkError::rejected(said.unwrap_or(error)))
         }
     }
@@ -1298,12 +1314,12 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
     }
 }
 
-/// Name the parts that don't run after the update, as before it, once more at
-/// the end.
+/// Name the parts that don't run after the update, as before it, or that wait
+/// for another part, once more at the end.
 fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report, out: Out) {
     summary.not_running = report.still_down().to_vec();
-    for down in &summary.not_running {
-        out.line(down.advice());
+    for line in report.advice() {
+        out.line(line);
     }
 }
 

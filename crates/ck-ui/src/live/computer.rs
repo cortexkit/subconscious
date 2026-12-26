@@ -47,7 +47,12 @@ impl Computer {
                 Duration::from_secs(10)
             };
             let result = this.callosum.call(method, params, timeout).await;
-            let result = reply(result);
+            let result = if result == Err(CallFailure::Lost) && !super::pairing::only_reads(method)
+            {
+                Err(Refusal::code(computer::NO_ANSWER))
+            } else {
+                reply(result)
+            };
             let event = match command {
                 Command::ReadRendezvous { ticket } => Event::Rendezvous {
                     ticket,

@@ -1,14 +1,16 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use super::{
     apply::extension,
     callosum,
     components::digest_file,
-    install_journal,
+    config, install_journal,
     inventory::Inventory,
     model::Component,
     runtime::{self, CommandRunner, RuntimePaths, RuntimePlatform},
@@ -128,10 +130,123 @@ pub(super) fn component_retention_notes(
 pub struct UninstallReport {
     pub removed: Vec<PathBuf>,
     pub retained: Vec<String>,
+    parts: BTreeMap<Component, PartRemoval>,
 }
 
-/// Remove only paths named by the ownership inventory. Configuration and stores
-/// are deliberately retention-only categories, even when setup created them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PartRemoval {
+    removed: bool,
+    kept: BTreeSet<PathBuf>,
+}
+
+impl UninstallReport {
+    pub(super) fn part_result(&self, component: Component) -> String {
+        match self.parts.get(&component) {
+            Some(part) if !part.kept.is_empty() => {
+                let paths: Vec<_> = part
+                    .kept
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                let prefix = if part.removed {
+                    "partly removed; kept"
+                } else {
+                    "kept"
+                };
+                format!("{prefix}: {}", paths.join(", "))
+            }
+            Some(part) if part.removed => "removed".into(),
+            _ => "no managed program to remove".into(),
+        }
+    }
+}
+
+/// What the person should know before CortexKit goes. The vault stays, but nothing
+/// here can use it any more.
+#[doc(hidden)]
+pub const BEFORE_REMOVAL: &str = "Sign in to your services on another computer first if you still need them there, and remove this computer from your account with `ck account devices remove`.";
+
+const DOWNLOADED_MODELS: &str = "downloaded models";
+const MODEL_SIZE_LIMIT: Duration = Duration::from_secs(2);
+
+/// The data that an uninstall leaves on this computer, each with its name for the
+/// person. All of it is in the data folder.
+pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let vault = [
+        ("Credential Vault", config::claustrum_data_dir(data_dir)),
+        (
+            "key of the Credential Vault",
+            config::claustrum_key_dir(data_dir),
+        ),
+    ];
+    let models = data_dir.join("models");
+    let models = models.is_dir().then_some((DOWNLOADED_MODELS, models));
+    std::iter::once((
+        "all data, with your chats and memories",
+        data_dir.to_owned(),
+    ))
+    .chain(vault)
+    .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
+    .chain(models)
+    .collect()
+}
+
+fn retained_data_line(name: &str, path: &Path, size_limit: Duration) -> String {
+    let size = (name == DOWNLOADED_MODELS)
+        .then(|| model_size_within(path.to_owned(), size_limit))
+        .flatten();
+    match size {
+        Some(bytes) => format!(
+            "{name}, {}: {}",
+            super::presentation::rough_size(bytes),
+            path.display()
+        ),
+        None => format!("{name}: {}", path.display()),
+    }
+}
+
+fn model_size_within(path: PathBuf, limit: Duration) -> Option<u64> {
+    let deadline = Instant::now() + limit;
+    // A filesystem operation can block past the deadline. The report doesn't
+    // wait for the worker in that case, and the walk stops once it can run again.
+    let (send, receive) = mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(model_size(&path, deadline));
+        })
+        .ok()?;
+    receive
+        .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+        .ok()
+        .flatten()
+}
+
+fn model_size(path: &Path, deadline: Instant) -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut dirs = vec![fs::read_dir(path).ok()?];
+    while let Some(dir) = dirs.last_mut() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let Some(entry) = dir.next() else {
+            dirs.pop();
+            continue;
+        };
+        let entry = entry.ok()?;
+        // DirEntry::metadata doesn't follow links, so files outside the model
+        // folder don't count and links to ancestors can't make a loop.
+        let metadata = entry.metadata().ok()?;
+        if metadata.is_dir() {
+            dirs.push(fs::read_dir(entry.path()).ok()?);
+        } else if metadata.is_file() {
+            bytes = bytes.saturating_add(metadata.len());
+        }
+    }
+    (Instant::now() < deadline).then_some(bytes)
+}
+
+/// Remove only paths named by the ownership inventory. Configuration and `kept`
+/// data are deliberately retention-only categories, even when setup created them.
 pub fn uninstall<R: CommandRunner>(
     platform: RuntimePlatform,
     runtime_paths: &RuntimePaths,
@@ -139,7 +254,7 @@ pub fn uninstall<R: CommandRunner>(
     runner: &mut R,
     inventory: &mut Inventory,
     config_path: &Path,
-    store_paths: &[PathBuf],
+    kept: &[(&str, PathBuf)],
 ) -> Result<UninstallReport, String> {
     use super::{components::OWNED_BINARY_KINDS, menu_lifecycle};
 
@@ -181,7 +296,7 @@ pub fn uninstall<R: CommandRunner>(
     for menu in &menus {
         menu_lifecycle::forget(menu)?;
     }
-    let mut report = uninstall_user_data(platform, inventory, config_path, store_paths)?;
+    let mut report = uninstall_user_data(platform, inventory, config_path, kept)?;
     if inventory.owns_path("runtime-registration", &runtime_paths.definition) {
         if let Some(transaction) = inventory.transaction() {
             let mut service = super::install_journal::registration::Service {
@@ -216,6 +331,7 @@ pub fn uninstall<R: CommandRunner>(
         &mut report,
     )?;
 
+    let mut programs = Vec::new();
     for kind in ["managed-link", "managed-binary", "binary-placement"] {
         for path in inventory.paths_for_kind(kind) {
             let component = (kind != "managed-link")
@@ -227,6 +343,9 @@ pub fn uninstall<R: CommandRunner>(
                         .into_iter()
                         .find(|c| c.label() == label)
                 });
+            if let Some(component) = component {
+                programs.push((component, kind, path.clone()));
+            }
             #[cfg(unix)]
             if super::app_bundle::AppBundle::Desktop
                 .containing_bundle(&path)
@@ -291,6 +410,24 @@ pub fn uninstall<R: CommandRunner>(
     super::apply::app_offer::forget_all(inventory);
     super::apply::joining::forget(inventory);
 
+    // A changed program keeps its inventory record. A removed bundle is reported
+    // by its directory, which contains the program named in the record.
+    for (component, kind, path) in programs {
+        let part = report.parts.entry(component).or_default();
+        if inventory.owns_path(kind, &path) {
+            part.kept.insert(path);
+        } else if report
+            .removed
+            .iter()
+            .any(|removed| path.starts_with(removed))
+        {
+            part.removed = true;
+        }
+    }
+    if report.removed.contains(&runtime_paths.definition) {
+        report.parts.entry(Component::Core).or_default().removed = true;
+    }
+
     Ok(report)
 }
 
@@ -353,14 +490,16 @@ pub(super) fn uninstall_user_data(
     platform: RuntimePlatform,
     inventory: &mut Inventory,
     config_path: &Path,
-    store_paths: &[PathBuf],
+    kept: &[(&str, PathBuf)],
 ) -> Result<UninstallReport, String> {
     let mut report = UninstallReport::default();
     report
         .retained
         .push(format!("configuration: {}", config_path.display()));
-    for store in store_paths {
-        report.retained.push(format!("store: {}", store.display()));
+    for (name, path) in kept {
+        report
+            .retained
+            .push(retained_data_line(name, path, MODEL_SIZE_LIMIT));
     }
     for path in callosum::owned_profiles(inventory) {
         remove_owned_path(
@@ -930,7 +1069,7 @@ mod tests {
             &mut SuccessfulRunner,
             &mut inventory,
             &config,
-            std::slice::from_ref(&store),
+            &[("store", store.clone())],
         )
         .expect("uninstall");
         assert!(!managed.exists());
@@ -942,6 +1081,63 @@ mod tests {
             .iter()
             .any(|line| line.contains("configuration")));
         assert!(report.retained.iter().any(|line| line.contains("store")));
+    }
+
+    /// An uninstall named a folder in which nothing of the vault is.
+    #[test]
+    fn uninstall_names_the_folders_in_which_the_vault_and_its_key_stay() {
+        let data = fixture_dir("uninstall-kept-data");
+        let vault = data.join("claustrum");
+        let key = data.join("claustrum-key");
+        let kept = || {
+            let mut inventory = mac_inventory(&data.join("installer-manifest.json"));
+            let config = data.join("subc.jsonc");
+            let kept = kept_data(&data);
+            let report =
+                uninstall_user_data(RuntimePlatform::Linux, &mut inventory, &config, &kept);
+            report.unwrap().retained[1..].to_vec()
+        };
+        let all = format!("all data, with your chats and memories: {}", data.display());
+        assert!(kept().starts_with(std::slice::from_ref(&all)));
+        assert!(!kept().iter().any(|line| line.contains("claustrum")));
+        fs::create_dir(&vault).unwrap();
+        fs::create_dir(&key).unwrap();
+        let lines = [
+            all,
+            format!("Credential Vault: {}", vault.display()),
+            format!("key of the Credential Vault: {}", key.display()),
+        ];
+        assert!(kept().starts_with(&lines), "{:?}", kept());
+        assert!(!kept().iter().any(|line| line.contains("stores")));
+    }
+
+    #[test]
+    fn uninstall_names_downloaded_models_and_only_reports_the_size_in_time() {
+        let data = fixture_dir("uninstall-kept-models");
+        let models = data.join("models");
+        assert!(!kept_data(&data).iter().any(|(_, path)| *path == models));
+        fs::create_dir_all(models.join("weights")).unwrap();
+        for path in [models.join("model"), models.join("weights").join("part")] {
+            fs::File::create(path)
+                .unwrap()
+                .set_len(1_200_000_000)
+                .unwrap();
+        }
+        let mut inventory = mac_inventory(&data.join("installer-manifest.json"));
+        let report = uninstall_user_data(
+            RuntimePlatform::Linux,
+            &mut inventory,
+            &data.join("subc.jsonc"),
+            &kept_data(&data),
+        )
+        .unwrap();
+        assert!(report
+            .retained
+            .contains(&format!("downloaded models, 2.4 GB: {}", models.display())));
+        assert_eq!(
+            retained_data_line("downloaded models", &models, Duration::ZERO),
+            format!("downloaded models: {}", models.display())
+        );
     }
 
     #[test]
@@ -987,6 +1183,45 @@ mod tests {
             .retained
             .iter()
             .any(|line| line.contains("modified managed destination retained")));
+    }
+
+    #[test]
+    fn uninstall_row_reports_the_kept_program_of_a_partly_removed_module() {
+        let root = fixture_dir("uninstall-partly-removed");
+        let kept = root.join("ck-basal");
+        let removed = root.join("ck-basal-worker");
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "linux-x64").unwrap();
+        for path in [&kept, &removed] {
+            fs::write(path, "original bytes").unwrap();
+            let fields = serde_json::json!({
+                "sha256": digest_file(path).unwrap(),
+                "component": Component::Basal.label(),
+            });
+            inventory.record("managed-binary", path, fields.as_object().unwrap().clone());
+        }
+        fs::write(&kept, "modified bytes").unwrap();
+        let paths = RuntimePaths {
+            definition: root.join("unit"),
+            daemon: root.join("ck-subc"),
+            config_store_root: root.join("config-store"),
+        };
+        let report = uninstall(
+            RuntimePlatform::Linux,
+            &paths,
+            None,
+            &mut SuccessfulRunner,
+            &mut inventory,
+            &root.join("subc.jsonc"),
+            &[],
+        )
+        .unwrap();
+        assert!(kept.exists());
+        assert!(!removed.exists());
+        assert_eq!(
+            report.part_result(Component::Basal),
+            format!("partly removed; kept: {}", kept.display())
+        );
     }
 
     /// A `ck` and a `ckni` symlink row as setup records them, with whatever

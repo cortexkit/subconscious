@@ -1275,12 +1275,17 @@ async fn tightening_map_entry_edit() -> Value {
 /// written and checked by the safety-level tests in `settings_safety_tests.rs`.
 fn plan_vector(name: &str) -> bool {
     // Other tests record the samples of `config.plan_level`,
-    // `config.plan_program` and of a plan in words. The reply for a change that waits
-    // is `subc-control`'s, which has a test with its sample.
+    // `config.plan_program`, of a plan in words and of one with its authors. The reply
+    // for a change that waits is `subc-control`'s, which has a test with its sample.
     (name.starts_with("plan-")
         && !name.starts_with("plan-level-")
         && !name.starts_with("plan-program.")
-        && name != "plan-field-texts.json")
+        && ![
+            "plan-authors.json",
+            "plan-field-texts.json",
+            "plan-service-file-authors.json",
+        ]
+        .contains(&name))
         || (name.starts_with("apply-") && name != "apply-waiting.json")
         || name.starts_with("revert-")
         || name.starts_with("settings-card-")

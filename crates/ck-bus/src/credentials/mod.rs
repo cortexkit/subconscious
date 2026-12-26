@@ -16,6 +16,7 @@ pub mod custody;
 pub mod identity;
 pub mod issue;
 pub mod jwt;
+pub mod latest_issue;
 pub mod lifetime;
 pub mod nkey;
 pub mod refusal;
@@ -27,6 +28,8 @@ pub mod wire;
 use std::sync::Arc;
 
 use custody::KeyCustody;
+use issue::{IssueError, SignedUserJwt, UserJwtRequest};
+use latest_issue::LatestIssue;
 use lifetime::JwtLifetime;
 use roots::KeyIdLedger;
 use vault::{ClaustrumRoute, VaultSigning};
@@ -37,6 +40,8 @@ pub struct Credentials {
     pub vault: Arc<dyn VaultSigning>,
     pub custody: KeyCustody,
     pub key_ids: KeyIdLedger,
+    /// How far back a revocation has to reach to cover every JWT signed here.
+    pub latest_issue: LatestIssue,
     /// The `exp` every user JWT this process signs carries, and when it is renewed.
     pub lifetime: JwtLifetime,
     /// The JWT each of ck-bus's own users presents on its next connect, kept current by
@@ -59,6 +64,7 @@ impl Credentials {
             vault,
             custody: KeyCustody::new(),
             key_ids: KeyIdLedger::new(),
+            latest_issue: LatestIssue::default(),
             lifetime,
             own_jwts: renewal::OwnJwts::default(),
             federation_account_update: tokio::sync::Mutex::new(()),
@@ -73,5 +79,15 @@ impl Credentials {
             Arc::new(ClaustrumRoute::supervised()?),
             JwtLifetime::for_process()?,
         ))
+    }
+
+    /// Signs a user JWT and remembers its `iat` for later revocations. Everything in
+    /// ck-bus that gives out a user JWT signs it through here.
+    pub async fn sign_user(
+        &self,
+        request: &UserJwtRequest<'_>,
+    ) -> Result<SignedUserJwt, IssueError> {
+        self.latest_issue.note(request.issued_at);
+        issue::sign_user_jwt(self.vault.as_ref(), &self.key_ids, request).await
     }
 }

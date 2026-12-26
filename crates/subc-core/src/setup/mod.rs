@@ -1,4 +1,6 @@
 mod app_bundle;
+#[cfg(target_os = "macos")]
+pub(crate) use app_bundle::introduce_new as introduce_new_apps;
 pub use app_bundle::{damaged_apps, AppDamage, DamagedApp};
 pub(crate) use app_bundle::{is_module_app, launch_path, module_app_program, remove_empty_home};
 #[cfg(unix)]
@@ -28,6 +30,7 @@ mod definition;
 mod desktop;
 mod desktop_computer;
 mod desktop_session;
+mod download_watch;
 pub(crate) mod file_modes;
 #[doc(hidden)]
 pub mod first_app;
@@ -102,6 +105,8 @@ mod test_downloads;
 mod test_exec;
 pub mod text;
 mod uninstall;
+#[doc(hidden)]
+pub use uninstall::BEFORE_REMOVAL;
 mod update_cache;
 mod update_check;
 mod update_first;
@@ -123,7 +128,7 @@ pub mod update_run;
 pub(crate) mod upgrade_assets;
 mod upgrade_prefetch;
 #[doc(hidden)]
-pub use upgrade_prefetch::prefetch;
+pub use upgrade_prefetch::{prefetch, Downloading};
 mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;
@@ -206,6 +211,7 @@ pub use upgrade::{
 // only the fixture CLI's simulated apply renders the completion line directly.
 #[doc(hidden)]
 pub use owner_control::ModuleControl;
+pub(crate) use upgrade::sentence_for_person;
 #[cfg(feature = "test-support")]
 pub use upgrade::upgraded_line;
 pub use upgrade_executor::{

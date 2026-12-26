@@ -24,6 +24,10 @@ The run keeps these artifacts:
 | `subc-core-candidate-<system>-<arch>` | The archives of one platform with their `.sha256` files. `linux-x64` also has the documentation pages. |
 | `subc-core-candidate-sums` | `SHA256SUMS` over every file of the release, sorted by name. The run's summary shows the same list. |
 
+Each platform is built in parts on several machines at once. One job for each platform puts the
+parts together, signs, checks and packs them. The run keeps the parts for 3 days as
+`subc-core-part-<system>-<arch>-<part>`. Nothing publishes them.
+
 Without `-f candidate=true` the run is a *rehearsal*: its macOS programs are signed but not
 notarized, it adds a `ck` that can read a test release index, and it keeps its artifacts for
 7 days. A tag refuses a rehearsal.
@@ -72,7 +76,9 @@ git push origin subc-core-v<version>
 ## What the tag's run does
 
 1. It compares the tag with the crate's version, and refuses unless the commit's own run of
-   `ci.yml` passed. It doesn't repeat those checks.
+   `ci.yml` passed. It doesn't repeat those checks. On master, that run may itself rely on the
+   green run of the pull request, if both have exactly the same files. Its checks then name
+   the run that did the tests.
 2. It refuses unless the named run is a successful manual run of `release.yml` in this
    repository, for the tagged commit, with every candidate artifact present and not expired.
 3. It creates a draft release, downloads the artifacts, compares `SHA256SUMS` with the digest

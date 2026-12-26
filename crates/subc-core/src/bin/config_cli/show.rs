@@ -8,7 +8,9 @@ use subc_control::config::{
     ConfigControlResponse as Response, ConfigSettingNote, ConfigShowReply, EARLIER_VERSION,
 };
 
-use super::*;
+use subc_daemon::config_gate::settings_file_problem;
+
+use super::{super::safety_cli::plain_text, *};
 
 /// `None` when the reply isn't one this version can read.
 pub(super) fn text(reply: &Value) -> Option<String> {
@@ -30,15 +32,13 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             "Settings protection is off, so these come from the settings files as they are.\n",
         );
     }
+    if let Some(error) = file_error {
+        let problem = settings_file_problem(&module_id, &error);
+        let _ = writeln!(text, "{}", plain_text(&problem));
+    }
     let mut line = |indent: &str, content: &str| {
         let _ = writeln!(text, "{indent}{}", terminal_safe_string(content));
     };
-    if let Some(error) = file_error {
-        line(
-            "",
-            &format!("The settings file has a mistake: {}", error.message),
-        );
-    }
     for note in notes.iter().filter(|note| note.path.is_empty()) {
         line("", &note.message);
     }
@@ -105,6 +105,21 @@ mod tests {
             "a\n  /interval = 60 (kept from an earlier version)\n      Version 1.4.0 suggests 30 instead of 60.\n  /language = \"en\" (built in)\n      New in version 1.4.0.\n  /proxy = \"\" (built in)\n      New in version 1.4.0.\n      Your settings file sets this, and the setting is new in version 1.4.0. The line isn't used until you approve it in Alfonso.\n  /threads = 4 (built in)\n      Version 1.4.0 doesn't accept 32 any more, so 4 applies.\n\nEvery detail: ck config show a --json\n"
         );
         assert!(text(&json!({"op":"config.show","later":true})).is_none());
+    }
+
+    #[test]
+    fn config_show_names_the_refused_setting_and_its_file() {
+        let shown = text(&json!({"op":"config.show","module_id":"aft","stamped":true,
+            "base_generation":1,"effective":{},"sources":{},"layers":[],
+            "file_error":{"code":"value_invalid","message":"aft: /format_on_edits",
+                "path":"/srv/cortexkit/aft.jsonc","pointer":"/format_on_edits"}}))
+        .unwrap();
+        assert!(
+            shown.contains(
+                "\nCortexKit doesn't accept `format_on_edits` in /srv/cortexkit/aft.jsonc.\n"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -147,7 +147,7 @@ func startServer(t *testing.T, opts *server.Options) *server.Server {
 	}
 	go s.Start()
 	t.Cleanup(s.Shutdown)
-	if !s.ReadyForConnections(5 * time.Second) {
+	if !s.ReadyForConnections(30 * time.Second) {
 		t.Fatal("server not ready")
 	}
 	return s

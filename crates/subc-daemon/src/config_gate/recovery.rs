@@ -292,13 +292,29 @@ impl RuntimeOwner {
         }
     }
 
-    pub(crate) fn take_unstamp_hint(&self, connection: ConnectionId) -> Result<bool> {
+    /// The hints that wait for this connection: the generation for one about the
+    /// anchor, and whether its settings changed without protection. A module's
+    /// worker asks for both on each pass, so they share one wait for the owner.
+    pub(crate) fn take_config_hints(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<(Option<u64>, bool)> {
         let mut state = self.lock()?;
+        let anchor = Self::take_anchor_hint_from(&mut state, connection);
+        Ok((anchor, Self::take_unstamp_hint_from(&mut state, connection)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_unstamp_hint(&self, connection: ConnectionId) -> Result<bool> {
+        Ok(Self::take_unstamp_hint_from(&mut self.lock()?, connection))
+    }
+
+    fn take_unstamp_hint_from(state: &mut OwnerGuard<'_>, connection: ConnectionId) -> bool {
         // Test before removing: an absent hint leaves the owner unchanged.
-        Ok(state.authority_exit.is_none()
+        state.authority_exit.is_none()
             && state.store.loaded_admission_state().0 == StoreState::Unstamped
             && state.unstamp_hints.contains(&connection)
-            && state.unstamp_hints.remove(&connection))
+            && state.unstamp_hints.remove(&connection)
     }
 
     /// Remember only a refusal returned to an opted-in connection. Recovery may
@@ -319,28 +335,30 @@ impl RuntimeOwner {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn take_anchor_hint(&self, connection: ConnectionId) -> Result<Option<u64>> {
-        let mut state = self.lock()?;
+        Ok(Self::take_anchor_hint_from(&mut self.lock()?, connection))
+    }
+
+    fn take_anchor_hint_from(state: &mut OwnerGuard<'_>, connection: ConnectionId) -> Option<u64> {
         if state.store_read(ConfigStore::status).anchor_pending
             || !state.anchor_hints.contains(&connection)
             || !state.anchor_hints.remove(&connection)
         {
-            return Ok(None);
+            return None;
         }
-        let Some((module, _)) = state.declarations.get(&connection) else {
-            return Ok(None);
-        };
+        let (module, _) = state.declarations.get(&connection)?;
         let (store_state, body) = state.store.loaded_admission_state();
         if store_state == crate::config_store::StoreState::Unstamped {
-            return Ok(Some(0));
+            return Some(0);
         }
-        Ok(Some(
+        Some(
             body.versions
                 .iter()
                 .find(|(tuple, _)| &tuple.module == module && tuple.project.is_none())
                 .and_then(|(_, versions)| versions.active.or(versions.pending))
                 .unwrap_or(0),
-        ))
+        )
     }
 }
 

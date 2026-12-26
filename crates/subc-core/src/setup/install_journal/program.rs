@@ -7,6 +7,8 @@
 //! after nothing leads to it any more. Undoing them in reverse keeps both rules.
 
 use super::{bundle, files, sync_parent, Action, FileStep, Journal, Step};
+#[cfg(target_os = "macos")]
+use crate::setup::app_bundle::make_known;
 use crate::setup::{
     app_bundle::{linked_app, AppBundle},
     runtime::CommandRunner,
@@ -23,9 +25,27 @@ use std::path::{Path, PathBuf};
 pub(in crate::setup) struct Placement(Vec<usize>);
 
 impl Placement {
+    pub(in crate::setup) fn steps(&self) -> Vec<usize> {
+        self.0.clone()
+    }
+
     pub(in crate::setup) fn apply(
         &self,
         journal: &mut Journal,
+        runner: &mut impl CommandRunner,
+    ) -> Result<(), String> {
+        self.apply_for(
+            journal,
+            subc_os::real_user_home_dir().ok().as_deref(),
+            runner,
+        )
+    }
+
+    /// `account_home` decides whether macOS hears of the new app.
+    fn apply_for(
+        &self,
+        journal: &mut Journal,
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] account_home: Option<&Path>,
         runner: &mut impl CommandRunner,
     ) -> Result<(), String> {
         for &index in &self.0 {
@@ -33,6 +53,9 @@ impl Placement {
                 act(journal, index)?;
             } else {
                 bundle::act(journal, index, runner)?;
+                // Does nothing for an app that this placement takes away.
+                #[cfg(target_os = "macos")]
+                make_known(&journal.step(index).target, account_home, runner);
             }
         }
         Ok(())
@@ -256,7 +279,10 @@ pub(super) fn restore(id: &str, step: &Step) -> Result<(), String> {
 
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
     subc_os::durable_replace(from, to).map_err(|error| message(to, error))?;
-    sync_parent(from)
+    sync_parent(from)?;
+    #[cfg(test)]
+    super::may_be_cut_off();
+    Ok(())
 }
 
 fn expect(path: &Path, expected: &Option<String>) -> Result<(), String> {

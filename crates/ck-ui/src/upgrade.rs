@@ -151,7 +151,7 @@ pub enum RollbackAnswer {
     RollBack,
     Keep,
     /// The app went away before the person answered. The engine keeps the
-    /// new version, as `ck upgrade` does unless told otherwise.
+    /// new version, because nobody has decided against it.
     NoAnswer,
 }
 

@@ -112,6 +112,8 @@ impl PendingDesktopAnswer {
                 Ok(ProviderResult::Approved) => Outcome::Confirmed,
                 Ok(ProviderResult::Declined | ProviderResult::LocalAuthenticationError {
                     failure: OperatorOsErrorKind::Declined, ..
+                } | ProviderResult::ProviderError {
+                    reason: subc_presence::NOT_AUTHENTICATED,
                 }) => Outcome::CheckFailed,
                 _ => Outcome::LocalUnavailable,
             },

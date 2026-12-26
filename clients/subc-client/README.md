@@ -146,7 +146,7 @@ ref must be non-empty strings, and `scopeEpoch` must be present and a safe
 non-negative integer (zero is valid); invalid selectors fail locally before I/O.
 
 Managed routes are cached separately by target, bind and consumer identities,
-reverse capabilities, and the whole scope selector (owner, ref, epoch). Scoped
+reverse-request registry, and the whole scope selector (owner, ref, epoch). Scoped
 and unscoped calls never share a route, nor do different scopes or daemon
 incarnations. A reconnect opens no routes: the next managed call opens a fresh
 one under its selector. Handles from `routeOpen()` and subscriptions end with the
@@ -156,6 +156,38 @@ within the caller's deadline. A scope-revocation close (such as `scope_ended` or
 `scope_carrier_removed`) is terminal: no later managed call reopens that cache
 entry, not even after a reconnect. Use a new selector for a new
 session; reload and restart close reasons still permit reopens.
+
+### Answering a provider's questions
+
+A provider can ask the caller something during a call. Register the handlers in
+a `ReverseRequestRegistry` and pass it with the call:
+
+```ts
+import { ReverseRequestRegistry } from "@cortexkit/subc-client";
+
+const reverseRequests = new ReverseRequestRegistry();
+reverseRequests.onRequest("elicitation", (body, { signal }) => askThePerson(body, signal));
+await client.call("provider", "deploy", {}, { reverseRequests });
+await client.closeManagedRoute(target, identity, { reverseRequests });
+```
+
+`signal` aborts when the module takes its question back, for example because it
+waited too long, or when the route ends. Close the question on the screen then:
+the module no longer gets the answer.
+
+Managed calls share a route only when they carry the same registry object, so a
+question always reaches the handlers of its own call. Calls without handlers go
+on sharing one route. Use one registry for all calls that share a route, and
+don't make a new one for each call: every registry keeps a route open until you
+close it. When you're done with a registry, close its route with
+`closeManagedRoute()`. If you pass a registry that no call has carried, all
+routes with the same method families and otherwise matching options are closed.
+
+A call's `timeoutMs` covers opening the route and the one resend after a refusal
+too. When the time has run out before the request is sent, the call ends with
+kind `not_sent`. Decide by the kind, not by the code: the code is
+`request_deadline`, or that of the last refusal such as `module_reloading`, or
+absent when the call was still waiting for a free place to open its route.
 
 ### Tool provider calls
 
@@ -258,6 +290,30 @@ await provider.closed;
   To read what other modules declare, call `readCatalogHooks(entry)` on a catalog
   entry. It keeps `malformed` (say that the declaration can't be read, and leave
   the module out) apart from `undeclared`.
+
+`onBind`, `onBound` and `onRouteGone` run beside the SDK's frame reader, so each
+of them can wait for a request on the same provider, such as a settings read:
+
+- For one route channel they run one after another: `onBind`, `onBound`, then
+  `onRouteGone`, and only then the `onBind` of the channel's next route. Different
+  channels don't wait for each other, so callbacks of different routes can
+  overlap at every `await`. At most 16 `onBind` calls run at a time.
+- A route that the daemon gives up before its `onBind` has started never reaches
+  the module.
+- A route's requests reach `handler` once its `onBound` has finished, so prepare
+  in `onBound` what they need. Start work that lasts as long as the route without
+  returning its promise.
+- When a route ends, its requests are aborted at once. `onRouteGone` follows when
+  the route's earlier callbacks have finished. At the end of the connection, the
+  SDK waits up to two seconds for `onRouteGone` calls that are still running.
+- After a reconnect or a live upgrade, the new connection doesn't wait for the old
+  one's callbacks. They can overlap with new ones, also for the same channel
+  number, so keep a route's state under its handle. `onRouteGone` of an old route
+  still comes after its `onBind` and `onBound`.
+
+The provider runs at most 64 requests at a time; more wait for a free slot.
+`health` doesn't wait for one, so a busy module still answers its health check.
+Keep `health` quick: the daemon restarts a module that doesn't answer in time.
 
 Declare a capability only when the module does what it promises. Some of them
 make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and

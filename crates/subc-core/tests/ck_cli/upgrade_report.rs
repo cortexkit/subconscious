@@ -467,15 +467,23 @@ fn report_does_not_recover_or_print_a_pending_install_journal() {
     assert!(index.requests.lock().unwrap().is_empty());
     assert_eq!(fs::read(&journal).unwrap(), pending);
 
-    let legacy = fixture
+    let plain = fixture
+        .command(&index, &["upgrade", "--check"])
+        .output()
+        .unwrap();
+    assert_exit(&plain, 1);
+    assert!(text(&plain.stdout).contains(message), "{plain:?}");
+
+    let json = fixture
         .command(&index, &["--json", "upgrade", "--check"])
         .output()
         .unwrap();
-    assert_exit(&legacy, 0);
-    assert!(
-        text(&legacy.stderr).starts_with("An install transaction needs recovery at "),
-        "{legacy:?}"
-    );
+    assert_exit(&json, 1);
+    let output: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(output["error"]["code"], "recovery_needed");
+    assert_eq!(output["error"]["sentence"], message);
+    assert!(output.get("updates").is_none(), "{output}");
+    assert!(index.requests.lock().unwrap().is_empty());
     assert_eq!(fs::read(&journal).unwrap(), pending);
 }
 

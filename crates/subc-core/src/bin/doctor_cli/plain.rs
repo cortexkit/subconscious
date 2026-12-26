@@ -77,7 +77,12 @@ pub(super) fn write_summary(
         if options.verbose
             || matches!(
                 note.id.as_str(),
-                "network.inspected" | "window.closed_low_space" | "window.low_space_blocked"
+                "network.inspected"
+                    | "window.closed_low_space"
+                    | "window.low_space_blocked"
+                    // Otherwise nobody learns why a project's setting does nothing.
+                    | "module.project_setting_unused"
+                    | "module.project_settings_unused_partial"
             )
         {
             write_finding(out, report, note, "  ", options.verbose)?;
@@ -485,6 +490,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             P::say(finding.summary.trim_end_matches('.')),
         (Layer::Service, "service.not_loaded") => start("The stack's background service isn't installed in the service manager", "ck stack start"),
         (Layer::Service, "service.not_running") => start("The stack's background service is loaded but isn't running", "ck stack start"),
+        (Layer::Service, "service.unknown") if text("hint").is_some() => P::say("Couldn't tell whether the stack's background service is running").hint(text("hint")),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
         (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
         (Layer::Service, "service.operator_prompt" | "service.program_protection") => {
@@ -508,7 +514,11 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             };
             P::say(message).command("To keep it", text("command").unwrap_or("ck account delete --cancel"))
         }
-        (Layer::Service, "vault.locked") => P::say("Your vault is locked since this computer started").command("Enter its password", text("command").unwrap_or("ck auth unlock")),
+        (Layer::Service, "vault.locked") => match text("command") {
+            Some(command) => P::say("Your vault is locked since this computer started")
+                .command("Enter its password", command),
+            None => P::say(&finding.summary),
+        },
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }
@@ -522,7 +532,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         }
         (Layer::Daemon, "daemon.not_running") => start("The CortexKit service isn't running", "ck stack start"),
         (Layer::Daemon, "daemon.unreachable") if !local => P::say("The CortexKit service selected with a connection override didn't answer"),
-        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval").run("ck daemon triage"),
+        (Layer::Daemon, "daemon.unreachable") if text("manager") == Some("running") => P::say("The CortexKit service is running but didn't answer in time. It may be busy, for example right after a start. Run ck doctor again in a minute").run("ck daemon triage"),
         (Layer::Daemon, "daemon.unreachable") => P::say("The CortexKit service didn't answer").run("ck daemon triage"),
         (Layer::Daemon, "daemon.connection_lost") => P::say("The CortexKit service disconnected before the checks could finish").run("ck stack status"),
         (Layer::Daemon, "daemon.resources") => match daemon_resources(report) {

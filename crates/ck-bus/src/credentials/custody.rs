@@ -94,7 +94,7 @@ impl KeyCustody {
     /// Records that `user_public` is being revoked and drops its key. Called before the
     /// revocation's first step, so a renewal that checks `is_revoked` after signing
     /// either sees the mark or signed with an `iat` no later than the revocation's
-    /// timestamp, which nats-server's revocation list then covers.
+    /// timestamp (see `latest_issue`), which nats-server's revocation list then covers.
     pub fn mark_revoked(&self, user_public: &str) {
         self.revoked
             .lock()

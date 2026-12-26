@@ -1023,3 +1023,6 @@ fn config_recovery_desktop_unstamp_still_uses_the_fixed_os_sentence() {
         .unwrap()
         .starts_with("Turn off Settings protection, so that any program"));
 }
+
+#[path = "setting_list_tests.rs"]
+mod setting_list;

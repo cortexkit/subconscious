@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use cortexkit_bus_naming::AccountNames;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -122,22 +123,59 @@ impl Mirror {
             self.journal.event("ckbus.activity.entries_lost", json!({"first_seq": first, "last_seq": last, "reason": "no longer retained by the ledger"}));
         }
     }
+    /// Publishes what the ledger holds after `checkpoint`, and returns its head.
+    ///
+    /// Numbers normally rise throughout the ledger. An older daemon version that couldn't
+    /// read the newest entries has given their numbers out again, though. Then the checkpoint's
+    /// number doesn't tell which of two entries were published, so both are: one that comes
+    /// twice does no harm, because consumers tell entries apart by incarnation and number.
     async fn recover(&self, checkpoint: ActivityCursor) -> Result<ActivityCursor, String> {
         let mut page = self.source.query(None, PAGE_SIZE).await?;
         let head = page.head.clone();
+        // A daemon that gives numbers out again can have its head below the checkpoint.
+        let floor = checkpoint.seq.min(head.seq);
         let mut entries = Vec::new();
+        // Entries up to the checkpoint's number that may not have been published.
+        let mut again = Vec::new();
+        // The checkpoint is from before this daemon started, so none of its entries has been
+        // published, whatever their numbers.
+        let restarted = head.daemon_incarnation != checkpoint.daemon_incarnation;
         loop {
             if page.head.daemon_incarnation != head.daemon_incarnation {
                 return Err("daemon restarted during activity recovery".into());
             }
-            let done = page.entries.iter().any(|entry| entry.seq <= checkpoint.seq);
-            entries.extend(
-                page.entries
-                    .into_iter()
-                    .filter(|entry| entry.seq > checkpoint.seq && entry.seq <= head.seq),
-            );
+            // All entries with one number come on the same page.
+            let mut numbers = HashSet::new();
+            let mut open: HashSet<u64> = page
+                .entries
+                .iter()
+                .map(|entry| entry.seq)
+                .filter(|seq| !numbers.insert(*seq))
+                .collect();
+            for entry in page.entries {
+                let running = entry.daemon_incarnation == head.daemon_incarnation;
+                if entry.seq > checkpoint.seq {
+                    // The feed brings what was appended after the first page.
+                    if !running || entry.seq <= head.seq {
+                        entries.push(entry);
+                    }
+                    continue;
+                }
+                if running && restarted {
+                    open.insert(entry.seq);
+                }
+                if open.contains(&entry.seq)
+                    && entry.daemon_incarnation != checkpoint.daemon_incarnation
+                {
+                    again.push(entry);
+                }
+            }
+            let done = numbers
+                .iter()
+                .min()
+                .is_some_and(|lowest| *lowest <= floor && !open.contains(lowest));
             match page.cursor {
-                Some(before) if !done && before > checkpoint.seq => {
+                Some(before) if !done => {
                     page = self.source.query(Some(before), PAGE_SIZE).await?;
                     if page.cursor.is_some_and(|next| next >= before) {
                         return Err("activity query continuation did not advance".into());
@@ -146,14 +184,26 @@ impl Mirror {
                 _ => break,
             }
         }
-        entries.sort_by_key(|entry| entry.seq);
+        let repeated = again.iter().map(|entry| entry.seq);
+        if let (Some(first), Some(last)) = (repeated.clone().min(), repeated.max()) {
+            self.journal.event("ckbus.activity.numbers_repeated", json!({"first_seq": first, "last_seq": last, "reason": "an older daemon version gave these numbers out again; publishing every entry with them"}));
+        }
+        entries.append(&mut again);
+        // The running daemon's entries come last, also when their numbers are lower. Once
+        // the checkpoint names this daemon, its feed resumes there without another recovery.
+        entries.sort_by_key(|entry| {
+            (
+                entry.daemon_incarnation == head.daemon_incarnation,
+                entry.seq,
+            )
+        });
         let mut next = checkpoint.seq.saturating_add(1);
         for entry in entries {
             if entry.seq > next {
                 self.lost(next, entry.seq - 1);
             }
             self.publish(&entry).await?;
-            next = entry.seq.saturating_add(1);
+            next = next.max(entry.seq.saturating_add(1));
         }
         self.lost(next, head.seq);
         // Retained entries can name older incarnations. Only the query head is a

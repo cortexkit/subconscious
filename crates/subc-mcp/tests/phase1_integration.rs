@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-#[path = "phase1_integration/scope_identity.rs"]
-mod scope_identity;
-
+#[path = "phase1_integration/gateway_restart.rs"]
+mod gateway_restart;
 #[path = "phase1_integration/mcp_2026.rs"]
 mod mcp_2026;
-
+#[path = "phase1_integration/scope_identity.rs"]
+mod scope_identity;
 #[path = "phase1_integration/settings_fixture.rs"]
 mod settings_fixture;
 
@@ -624,6 +624,12 @@ impl ScriptedProvider {
     async fn send_reverse_request(&self, route: WireRoute, corr: u64, body: Value) {
         let body = serde_json::to_vec(&body).unwrap();
         self.send_frame(data_request(route, corr, &body)).await;
+    }
+
+    async fn withdraw_reverse_request(&self, route: WireRoute, corr: u64) {
+        let mut cancel = data_request(route, corr, b"");
+        cancel.header.ty = FrameType::Cancel;
+        self.send_frame(cancel).await;
     }
 
     async fn send_route_response(&self, request: &Frame, body: Value) {
@@ -2462,6 +2468,11 @@ async fn mcp_tools_call_cancel_sends_route_cancel() {
         .await
         .unwrap();
     let request_id = handle.id.clone();
+    // A call that is cancelled before it is sent never reaches the module.
+    wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
+        event["kind"] == "request_received"
+    })
+    .await;
     peer.notify_cancelled(CancelledNotificationParam::new(
         Some(request_id),
         Some("test cancellation".to_owned()),
@@ -2483,15 +2494,10 @@ async fn mcp_tools_call_cancel_sends_route_cancel() {
         ),
     }
 
-    let cancel = wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
-        event.get("kind") == Some(&Value::String("cancel".to_owned()))
-            && event.get("claimed") == Some(&Value::Bool(true))
+    wait_for_stub_event(&harness.events_path, READ_TIMEOUT, |event| {
+        event["kind"] == "cancel" && event["claimed"] == true
     })
     .await;
-    assert_eq!(
-        cancel.get("kind"),
-        Some(&Value::String("cancel".to_owned()))
-    );
 
     harness.shutdown().await;
 }
@@ -2779,30 +2785,24 @@ async fn mcp_module_outage_drain_waits_for_refusal_before_release() {
     harness.shutdown().await;
 }
 
-/// A daemon still refusing work when the budget expires returns the shared
-/// outage block; no attempt reached the draining provider.
+/// A daemon still refusing work when the budget expires returns the same
+/// timeout as a restart of the service; no attempt reached the provider.
 #[tokio::test]
-async fn mcp_module_outage_past_the_budget_returns_the_shared_block() {
+async fn mcp_module_outage_past_the_budget_reports_cortexkit_not_answering() {
     let harness = draining_outage_harness("mcp-outage-budget", "1500").await;
     let release = hold_provider_drain(&harness).await;
     let started = Instant::now();
     let call = spawn_draining_tool_call(&harness);
-    let result = timeout(READ_TIMEOUT, call).await.unwrap().unwrap().unwrap();
+    let result = timeout(READ_TIMEOUT, call).await.unwrap().unwrap();
     assert!(started.elapsed() >= Duration::from_millis(1500));
-    assert_eq!(
-        serde_json::to_value(&result).unwrap(),
-        json!({
-            "content": [{
-                "type": "text",
-                "text": "The module that provides this tool is unavailable.\n\
-                         module: provider\n\
-                         code: module_reloading\n\
-                         nothing was sent\n\
-                         retry: the module was restarting or starting up; the call can be retried in a minute",
-            }],
-            "isError": true,
-        })
+    let Err(ServiceError::McpError(error)) = result else {
+        panic!("expected a pre-send timeout, got {result:?}");
+    };
+    assert!(
+        error.message.contains("CortexKit hasn't answered"),
+        "{error:?}"
     );
+    assert_eq!(error.data.unwrap()["send_outcome"], "not_sent");
     assert_no_stub_event_within(&harness.events_path, Duration::ZERO, |event| {
         event["kind"] == "tool_call"
     })

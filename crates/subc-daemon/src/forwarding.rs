@@ -235,6 +235,7 @@ impl From<ForwardingError> for RouteBindReservationError {
 }
 
 mod accepting_drain;
+mod by_owner;
 #[path = "forwarding_capability_fence.rs"]
 mod capability_fence;
 mod registration;
@@ -243,6 +244,7 @@ mod target_authority;
 
 use accepting_drain::AcceptingDrain;
 pub(crate) use accepting_drain::AcceptingDrainFinish;
+use by_owner::ByOwner;
 use capability_fence::refuse_acked_bind_locked;
 pub(crate) use capability_fence::CapabilityFence;
 use route_authority::{
@@ -372,8 +374,7 @@ pub(crate) fn principal_label(principal: &Principal) -> String {
 fn connection_principals_locked(inner: &ForwardingInner, connection_id: ConnectionId) -> String {
     let labels = inner
         .client_to_module
-        .iter()
-        .filter(|(key, _)| key.connection_id == connection_id)
+        .of(connection_id)
         .map(|(_, route)| principal_label(&route.principal))
         .collect::<std::collections::BTreeSet<_>>();
     if labels.is_empty() {
@@ -553,7 +554,6 @@ pub(crate) struct ModuleDrainTarget {
 }
 
 /// One registered module connection, with its endpoint-bound output sink.
-#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleConnectionTarget {
     pub module_id: String,
@@ -759,7 +759,6 @@ struct ForwardingInner {
     upgrade_fenced: bool,
     operator_confirms: Arc<crate::operator_confirm::OperatorConfirms>,
     daemon_draining: bool,
-    #[cfg(unix)]
     daemon_shutdown_waits: HashMap<ModuleEndpointId, tokio::sync::oneshot::Sender<()>>,
     /// Whether forwarding reached quiescence during daemon shutdown, for each
     /// active endpoint present when shutdown began. A pending wait is false
@@ -808,17 +807,19 @@ struct ForwardingInner {
     /// those a pending bind still names, so they cannot pile up.
     dead_spawns: HashSet<SpawnKey>,
     next_generation: u64,
-    reserved_client: HashMap<ClientRouteKey, ModuleRouteKey>,
-    reserved_module: HashMap<ModuleRouteKey, ClientRouteKey>,
+    reserved_client: ByOwner<ClientRouteKey, ModuleRouteKey>,
+    reserved_module: ByOwner<ModuleRouteKey, ClientRouteKey>,
     next_client_channel: HashMap<ConnectionId, u16>,
     next_module_channel: HashMap<ModuleEndpointId, u16>,
-    client_slot_epochs: HashMap<ClientRouteKey, u32>,
-    module_slot_epochs: HashMap<ModuleRouteKey, u32>,
-    last_published_epoch: HashMap<ClientRouteKey, u32>,
-    client_to_module: HashMap<ClientRouteKey, Arc<RouteBinding>>,
-    module_to_client: HashMap<ModuleRouteKey, Arc<RouteBinding>>,
-    status: HashMap<(ClientRouteKey, u32), String>,
-    pending_relays: HashMap<(ModuleEndpointId, u64), PendingRouteBindRelayEntry>,
+    client_slot_epochs: ByOwner<ClientRouteKey, u32>,
+    module_slot_epochs: ByOwner<ModuleRouteKey, u32>,
+    last_published_epoch: ByOwner<ClientRouteKey, u32>,
+    client_to_module: ByOwner<ClientRouteKey, Arc<RouteBinding>>,
+    module_to_client: ByOwner<ModuleRouteKey, Arc<RouteBinding>>,
+    status: ByOwner<(ClientRouteKey, u32), String>,
+    /// Each holds its reservation in `reserved_client` and `reserved_module`
+    /// until it is removed.
+    pending_relays: ByOwner<(ModuleEndpointId, u64), PendingRouteBindRelayEntry>,
     /// Pending relays removed without a module reply before `route.open`
     /// marked them enqueued. `route.open` consumes its key when it marks the
     /// relay (and sends the GOODBYE the removal could not send safely) or when
@@ -1323,7 +1324,6 @@ impl ForwardingTable {
     /// daemon that went away unannounced. Closing while the daemon is still
     /// alive lets it wait for the modules' own teardowns before it ends
     /// whatever is left.
-    #[cfg(unix)]
     pub(crate) fn close_all_connections(&self, reason: &CloseReason) -> usize {
         self.lock_close_registry()
             .values_mut()
@@ -1334,7 +1334,6 @@ impl ForwardingTable {
     /// Every registered module connection, whichever slot it occupies (active,
     /// swap candidate, or superseded incumbent), once each. Daemon shutdown
     /// uses this to tell each of them it is a planned stop before closing it.
-    #[cfg(unix)]
     pub(crate) fn module_connections(
         &self,
     ) -> Result<Vec<ModuleConnectionTarget>, ForwardingError> {
@@ -2940,10 +2939,11 @@ impl ForwardingTable {
 
     pub fn has_route_channel(&self, route_channel: u16) -> Result<bool, ForwardingError> {
         let inner = self.read_inner()?;
-        Ok(inner
+        let found = inner
             .client_to_module
             .keys()
-            .any(|key| key.channel == route_channel))
+            .any(|key| key.channel == route_channel);
+        Ok(found)
     }
 
     /// Whether daemon-wide shutdown has begun draining all providers.
@@ -2964,7 +2964,6 @@ impl ForwardingTable {
         }))
     }
 
-    #[cfg(unix)]
     pub(crate) fn record_daemon_drain_result(
         &self,
         endpoint: ModuleEndpointId,
@@ -2982,7 +2981,6 @@ impl ForwardingTable {
 
     /// Gate every provider atomically, including registrations racing shutdown.
     /// No supervisor lock is held while taking the forwarding lock.
-    #[cfg(unix)]
     pub(crate) fn begin_daemon_drain(
         &self,
     ) -> Result<Vec<(String, ModuleEndpointId)>, ForwardingError> {
@@ -3081,10 +3079,9 @@ fn begin_drain_locked(
         inner.draining_endpoints.insert(endpoint, reason);
 
         let flows = inner
-            .client_to_module
-            .values()
-            .filter(|route| route.module_endpoint == endpoint)
-            .map(|route| Arc::clone(&route.flow))
+            .module_to_client
+            .of(endpoint)
+            .map(|(_, route)| Arc::clone(&route.flow))
             .collect::<Vec<_>>();
         let excluded_subscriptions = flows
             .into_iter()
@@ -3093,9 +3090,8 @@ fn begin_drain_locked(
 
         let pending_keys = inner
             .pending_relays
-            .keys()
-            .filter(|(pending_endpoint, _)| *pending_endpoint == endpoint)
-            .copied()
+            .of(endpoint)
+            .map(|(key, _)| *key)
             .collect::<Vec<_>>();
         let mut abandoned_bindings = Vec::new();
         for key in pending_keys {
@@ -3188,10 +3184,7 @@ impl ForwardingTable {
         let inner = self.read_inner()?;
         let mut holdouts = DrainHoldouts::default();
         let mut by_connection: HashMap<u64, usize> = HashMap::new();
-        for (key, route) in &inner.client_to_module {
-            if route.module_endpoint != endpoint {
-                continue;
-            }
+        for (_, route) in inner.module_to_client.of(endpoint) {
             holdouts.total_routes += 1;
             let held = route.flow.drain_in_flight();
             if held == 0 {
@@ -3199,7 +3192,9 @@ impl ForwardingTable {
             }
             holdouts.requests += held;
             holdouts.routes += 1;
-            *by_connection.entry(key.connection_id.get()).or_default() += held;
+            *by_connection
+                .entry(route.client_connection_id.get())
+                .or_default() += held;
             holdouts.held.extend(
                 route
                     .flow
@@ -3223,10 +3218,9 @@ impl ForwardingTable {
     ) -> Result<usize, ForwardingError> {
         let inner = self.read_inner()?;
         Ok(inner
-            .client_to_module
-            .values()
-            .filter(|route| route.module_endpoint == endpoint)
-            .map(|route| route.flow.drain_in_flight())
+            .module_to_client
+            .of(endpoint)
+            .map(|(_, route)| route.flow.drain_in_flight())
             .sum())
     }
 
@@ -3271,8 +3265,7 @@ impl ForwardingTable {
         let mut inner = self.write_inner()?;
         let routes = inner
             .module_to_client
-            .iter()
-            .filter(|(module_key, _)| module_key.endpoint == endpoint)
+            .of(endpoint)
             .map(|(module_key, route)| (*module_key, route.module_epoch))
             .collect::<Vec<_>>();
         let mut released = Vec::with_capacity(routes.len());
@@ -3394,11 +3387,7 @@ impl ForwardingTable {
         let mut unknown_root_bindings = 0;
         let mut total_bindings = 0;
         if let Some(endpoint) = endpoint {
-            for binding in inner
-                .module_to_client
-                .values()
-                .filter(|binding| binding.module_endpoint == endpoint)
-            {
+            for (_, binding) in inner.module_to_client.of(endpoint) {
                 total_bindings += 1;
                 let workdir = binding
                     .scope
@@ -3417,11 +3406,7 @@ impl ForwardingTable {
                     roots.entry(workdir.to_path_buf()).or_insert((0, 0)).0 += 1;
                 }
             }
-            for pending in inner
-                .pending_relays
-                .values()
-                .filter(|pending| pending.reservation.module_key.endpoint == endpoint)
-            {
+            for (_, pending) in inner.pending_relays.of(endpoint) {
                 total_bindings += 1;
                 if let Some(root) = &pending.reservation.project_root {
                     let entry = roots.entry(root.as_path().to_path_buf()).or_insert((0, 0));
@@ -3526,8 +3511,7 @@ impl ForwardingTable {
     ) -> Vec<GoodbyeTarget> {
         let routes = inner
             .client_to_module
-            .iter()
-            .filter(|(key, _)| key.connection_id == connection_id)
+            .of(connection_id)
             .map(|(key, route)| (*key, route.client_epoch))
             .collect::<Vec<_>>();
         let mut released = Vec::with_capacity(routes.len());
@@ -3539,9 +3523,16 @@ impl ForwardingTable {
             }
         }
 
-        let pending_keys = inner
-            .pending_relays
-            .iter()
+        // A pending relay keeps its reservation, so only the modules this client
+        // has a reservation at can have one of its relays.
+        let modules = inner
+            .reserved_client
+            .of(connection_id)
+            .map(|(_, module)| module.endpoint)
+            .collect::<HashSet<_>>();
+        let pending_keys = modules
+            .into_iter()
+            .flat_map(|endpoint| inner.pending_relays.of(endpoint))
             .filter(|(_, pending)| pending.reservation.client_key.connection_id == connection_id)
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
@@ -3571,23 +3562,16 @@ impl ForwardingTable {
 
         let orphaned = inner
             .reserved_client
-            .iter()
-            .filter(|(key, _)| key.connection_id == connection_id)
+            .of(connection_id)
             .map(|(client, module)| (*client, *module))
             .collect::<Vec<_>>();
         for (client_key, module_key) in orphaned {
             release_reserved_route_locked(inner, client_key, module_key);
         }
         inner.next_client_channel.remove(&connection_id);
-        inner
-            .client_slot_epochs
-            .retain(|key, _| key.connection_id != connection_id);
-        inner
-            .last_published_epoch
-            .retain(|key, _| key.connection_id != connection_id);
-        inner
-            .status
-            .retain(|(key, _), _| key.connection_id != connection_id);
+        inner.client_slot_epochs.remove_owner(connection_id);
+        inner.last_published_epoch.remove_owner(connection_id);
+        inner.status.remove_owner(connection_id);
 
         released
     }
@@ -3711,7 +3695,7 @@ impl ForwardingTable {
             by_scope.insert((change.owner.as_str(), change.scope_ref.as_str()), change);
         }
         let mut selected = Vec::new();
-        for (client_key, route) in &inner.client_to_module {
+        for (client_key, route) in inner.client_to_module.iter() {
             let Some(scope) = &route.scope else {
                 continue;
             };
@@ -3786,8 +3770,7 @@ impl ForwardingTable {
         self.read_inner()
             .unwrap()
             .client_to_module
-            .iter()
-            .filter(|(key, _)| key.connection_id == client)
+            .of(client)
             .map(|(_, route)| {
                 (
                     route.caller_authority.clone(),
@@ -3938,14 +3921,8 @@ fn connection_has_client_routes_locked(
     inner: &ForwardingInner,
     connection_id: ConnectionId,
 ) -> bool {
-    inner
-        .client_to_module
-        .keys()
-        .any(|key| key.connection_id == connection_id)
-        || inner
-            .reserved_client
-            .keys()
-            .any(|key| key.connection_id == connection_id)
+    inner.client_to_module.has_owner(connection_id)
+        || inner.reserved_client.has_owner(connection_id)
 }
 
 fn check_module_connection_role_locked(
@@ -3977,8 +3954,7 @@ fn endpoint_routes_locked(
     let draining = drain_reason.is_some();
     let mut routes = inner
         .module_to_client
-        .iter()
-        .filter(|(module_key, _)| module_key.endpoint == endpoint)
+        .of(endpoint)
         .map(|(_, route)| EndpointRoute {
             goodbye_target: GoodbyeTarget {
                 connection_id: route.client_connection_id,
@@ -4045,7 +4021,9 @@ fn release_reserved_route_locked(
     if inner.reserved_module.get(&module_key).copied() == Some(client_key) {
         inner.reserved_module.remove(&module_key);
     }
-    inner.status.retain(|(key, _), _| *key != client_key);
+    inner
+        .status
+        .retain_of(client_key.connection_id, |(key, _)| *key != client_key);
 }
 
 fn release_client_route_locked(
@@ -4332,7 +4310,6 @@ fn remove_module_connection_locked(
     inner.operator_confirms.module_closed(endpoint);
     inner.draining_endpoints.remove(&endpoint);
     inner.accepting_drains.remove(&endpoint);
-    #[cfg(unix)]
     inner.daemon_shutdown_waits.remove(&endpoint);
     inner.daemon_drain_results.remove(&endpoint);
     let module_id = inner.module_id_by_endpoint.remove(&endpoint);
@@ -4359,14 +4336,11 @@ fn remove_module_connection_locked(
     inner
         .health_probe_tombstones
         .retain(|(pending_endpoint, _), _| *pending_endpoint != endpoint);
-    inner
-        .module_slot_epochs
-        .retain(|key, _| key.endpoint != endpoint);
+    inner.module_slot_epochs.remove_owner(endpoint);
     let reserved_module_keys: Vec<ModuleRouteKey> = inner
         .reserved_module
-        .keys()
-        .filter(|module_key| module_key.endpoint == endpoint)
-        .copied()
+        .of(endpoint)
+        .map(|(module_key, _)| *module_key)
         .collect();
     for module_key in reserved_module_keys {
         if let Some(client_key) = inner.reserved_module.get(&module_key).copied() {
@@ -4376,9 +4350,8 @@ fn remove_module_connection_locked(
 
     let pending_keys: Vec<_> = inner
         .pending_relays
-        .keys()
-        .filter(|(pending_endpoint, _)| *pending_endpoint == endpoint)
-        .copied()
+        .of(endpoint)
+        .map(|(key, _)| *key)
         .collect();
     let pending: Vec<_> = pending_keys
         .into_iter()
@@ -4426,8 +4399,7 @@ fn remove_module_connection_locked(
 
     let module_routes = inner
         .module_to_client
-        .iter()
-        .filter(|(module_key, _)| module_key.endpoint == endpoint)
+        .of(endpoint)
         .map(|(module_key, route)| (*module_key, route.module_epoch))
         .collect::<Vec<_>>();
     let mut released = Vec::with_capacity(module_routes.len());
@@ -4593,11 +4565,6 @@ impl ChannelFlow {
         self.record_credit(&mut state.credits, corr, subscription, false);
         permit.forget();
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release(&self) {
-        self.release_corr(0);
     }
 
     pub(crate) fn release_corr(&self, corr: u64) {

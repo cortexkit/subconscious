@@ -63,6 +63,9 @@ mod key_list_off;
 mod message_bus;
 #[path = "ck_cli/policy_root.rs"]
 mod policy_root;
+#[cfg(windows)]
+#[path = "common/redirected_terminal.rs"]
+mod redirected_terminal;
 #[cfg(unix)]
 #[path = "ck_cli/setup_app_offer.rs"]
 mod setup_app_offer;
@@ -1234,6 +1237,32 @@ fn ckni_external_face_passes_ansi_own_json_stderr_and_exit_seven_unchanged() {
         );
         assert_eq!(output.stderr, b"face error\n");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn external_domain_waits_for_child_exit_after_console_ctrl_c() {
+    let data = TempDir::new("ck-external-ctrl-c");
+    let bin = data.join("cortexkit/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_external-face-fixture"),
+        bin.join(platform_binary("ck-example-face")),
+    )
+    .unwrap();
+    let mut command = ck_command();
+    command
+        .current_dir(data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .env("LOCALAPPDATA", data.path())
+        .args(["example-face", "wait-for-interrupt"]);
+    let mut tty = redirected_terminal::Tty::start(&command);
+    tty.expect("face ready for Ctrl-C", 1);
+    tty.interrupt();
+    // The launcher returns ck's status, not the module's. A premature exit
+    // from ck loses both the cleanup line and the module's exit code.
+    let (stdout, _) = tty.finish(203);
+    assert_eq!(stdout, "face cleanup complete\n");
 }
 
 #[cfg(target_os = "linux")]
@@ -3977,7 +4006,11 @@ fn setup_without_a_terminal_or_with_yes_does_not_ask_for_a_hub_choice() {
 async fn setup_noninteractive_fresh_install_becomes_its_own_hub() {
     let fixture = SetupFixture::fresh("ck-setup-auto-hub");
     let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
-    let mut daemon = ScriptedDaemon::start("ck-setup-auto-hub", new_hub_steps()).await;
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "ck-setup-auto-hub",
+        vec![vec![vault_is_open()], new_hub_steps()],
+    )
+    .await;
     let output = fixture
         .command(&index, &[])
         .args(["setup", "--yes"])
@@ -4001,6 +4034,7 @@ async fn setup_noninteractive_leaves_a_previously_linked_computer_alone() {
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-linked-hub",
         vec![
+            vec![vault_is_open()],
             vec![vault_is_open()],
             vec![setup_recovery_devices_read(no_hub_roster())],
             vec![
@@ -4040,7 +4074,12 @@ async fn setup_noninteractive_skips_the_hub_when_connected_devices_is_missing() 
     ));
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-no-connected-devices",
-        vec![vec![vault_is_open()], vec![recovery_read], vec![hub_read]],
+        vec![
+            vec![vault_is_open()],
+            vec![vault_is_open()],
+            vec![recovery_read],
+            vec![hub_read],
+        ],
     )
     .await;
     let output = fixture
@@ -4096,6 +4135,7 @@ async fn a_computer_that_joins_others_gets_no_hub_from_a_later_setup() {
         let mut daemon = ScriptedDaemon::start_sessions(
             "ck-setup-joins-others",
             vec![
+                vec![vault_is_open()],
                 vec![vault_is_open()],
                 vec![setup_recovery_devices_read(no_hub_roster())],
                 steps,
@@ -4198,6 +4238,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
         "ck-setup-hub-declined",
         vec![
             vec![vault_is_open()],
+            vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]}),
             )],
@@ -4238,7 +4279,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
 }
 
 /// Setup and upgrade ask an installed vault whether it is locked before they do
-/// anything else.
+/// anything else, and setup again before the step with the recovery key.
 fn vault_is_open() -> ScriptedControlStep {
     let response = serde_json::from_value(json!({
         "op": "supervisor.health_probe", "module_id": "claustrum", "status": "ok",
@@ -4365,6 +4406,7 @@ async fn setup_first_computer_puts_the_registry_refusal_in_the_log_not_the_summa
     let mut daemon = ScriptedDaemon::start_sessions(
         "ck-setup-registry-key-missing",
         vec![
+            vec![vault_is_open()],
             vec![vault_is_open()],
             vec![setup_recovery_devices_read(
                 json!({"hub":{"source":"self"},"self":{"fingerprint":"local"},"devices":[]}),
@@ -5665,6 +5707,17 @@ fn setup_callosum_uses_defaults_and_keeps_owned_legacy_profile_until_uninstall()
         .output()
         .unwrap();
     assert_exit(&output, 0);
+    let said = String::from_utf8_lossy(&output.stdout);
+    let removed = said
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Done. ")?
+                .strip_suffix(" parts were removed.")
+        })
+        .unwrap_or_else(|| panic!("{said}"));
+    let (done, all) = removed.split_once(" of ").unwrap();
+    assert!(done == all && done != "1", "{said}");
+    assert!(!said.contains("Recovery key"), "{said}");
     assert!(!path.exists());
     let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     assert!(!inventory["mutations"]
@@ -7646,11 +7699,7 @@ fn exercise_runner_upgrade(
         assets.insert(format!("/{binary}.zip"), archive.clone());
         (index, assets)
     });
-    let output = fixture
-        .command(&index, &["upgrade"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
-        .output()
-        .unwrap();
+    let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     let after: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     if fails_warm_exec {
         assert!(
@@ -7806,7 +7855,6 @@ fn upgrade_prints_no_undo_on_success_or_failure() {
     });
     let failed = fixture
         .command(&index, &["upgrade", "--no-backup"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
         .output()
         .unwrap();
     assert_exit(&failed, 1);
@@ -10569,6 +10617,210 @@ async fn quota_empty_result_has_a_next_step_and_json_has_no_footer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_first_use_shows_how_to_connect_an_account() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_absent", "error": "no session"},
+        {"provider": "codex", "errorClass": "credential_absent", "error": "no session"}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    for args in [["quota"].as_slice(), ["quota", "--verbose"].as_slice()] {
+        let output = ck_command()
+            .args(args)
+            .arg("--subc")
+            .arg(&server.connection_file_path)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        let last = stdout.lines().last().unwrap();
+        assert!(last.contains("ck auth login"), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_reports_the_locked_vault_instead_of_missing_accounts() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor_with_fast_health(&server);
+    let vault = spawn_stub_with_env(
+        &server,
+        &supervisor,
+        "claustrum",
+        vec![
+            ("FAKE_AFT_ADVERTISE_HEALTH", "1"),
+            ("FAKE_AFT_HEALTH_STATUS", "degraded"),
+            ("FAKE_AFT_HEALTH_METRICS", r#"{"locked":"password_needed"}"#),
+        ],
+    )
+    .await;
+    wait_for_health_status(
+        &server.connection_file_path,
+        "claustrum",
+        SupervisorHealthStatus::Degraded,
+    )
+    .await;
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_absent", "error": "no session"}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("vault is locked"), "stdout:\n{stdout}");
+    assert!(stdout.contains("ck auth unlock"), "stdout:\n{stdout}");
+    assert!(
+        !stdout.contains("no connected accounts"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!stdout.contains("ck auth login"), "stdout:\n{stdout}");
+
+    let body = assert_json_success(ck_with_subc(
+        &server.connection_file_path,
+        ["quota", "--json"],
+    ));
+    assert_eq!(body["result"], fixture);
+
+    module.stop().await.unwrap();
+    vault.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_verbose_preserves_the_whole_unavailable_reason() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let head = "The provider did not recognize the saved credentials for this account, so Usage Limits could not read usage windows.";
+    let advice = "Sign in again to restore the reading.";
+    let error = format!("{head} {advice}");
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_unusable", "error": error},
+        {"provider": "codex", "usage": {}, "error": error}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let default = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&default, 0);
+    let stdout = text(&default.stdout);
+    assert!(stdout.contains(&format!("{head}…")), "stdout:\n{stdout}");
+    assert!(!stdout.contains(advice), "stdout:\n{stdout}");
+
+    let verbose = ck_with_subc(&server.connection_file_path, ["quota", "--verbose"]);
+    assert_exit(&verbose, 0);
+    let stdout = text(&verbose.stdout);
+    assert_eq!(stdout.matches(&error).count(), 2, "stdout:\n{stdout}");
+    assert!(!stdout.contains('…'), "stdout:\n{stdout}");
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_names_failed_accounts_by_email_or_credential_reference() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([
+        {
+            "provider": "codex", "account": "01234567-aaaa-bbbb-cccc-000000000001",
+            "credentialRef": "chatgpt:openai:work", "errorClass": "credential_unusable",
+            "error": "Sign in again with chatgpt:openai:work."
+        },
+        {
+            "provider": "codex", "account": "89abcdef-aaaa-bbbb-cccc-000000000001",
+            "accountInfo": {"email": "team@example.test"}, "credentialRef": "chatgpt:openai:team",
+            "errorClass": "credential_unusable", "error": "Sign in again as team@example.test."
+        }
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("○ chatgpt:openai:work ["),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("○ team@example.test ["),
+        "stdout:\n{stdout}"
+    );
+    for hidden in ["01234567", "89abcdef", "chatgpt:openai:team"] {
+        assert!(!stdout.contains(hidden), "stdout:\n{stdout}");
+    }
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota", "--redact"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.matches("○ account ").count(), 2, "stdout:\n{stdout}");
+    for hidden in [
+        "chatgpt:openai:",
+        "team@example.test",
+        "01234567",
+        "89abcdef",
+    ] {
+        assert!(!stdout.contains(hidden), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_shows_unavailable_no_plan_rows_on_request() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let reason = "This account has no subscription that reports usage.";
+    let fixture = json!([
+        {"provider": "copilot", "errorClass": "no_quota_reported", "error": reason}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let default = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&default, 0);
+    assert!(!text(&default.stdout).contains(reason));
+
+    for arg in ["--verbose", "copilot"] {
+        let output = ck_with_subc(&server.connection_file_path, ["quota", arg]);
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains("Copilot — 1 account"), "stdout:\n{stdout}");
+        assert!(stdout.contains(reason), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_credit_dates_follow_local_days() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([{
+        "provider": "claude-console", "usage": {},
+        "spend": [{
+            "label": "Credit", "remaining": {"minor": 5, "exponent": 0, "unit": "USD"},
+            "expiresAt": "2027-01-01T00:00:00Z", "resetsAt": "2026-07-01T04:30:00Z"
+        }]
+    }]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_command()
+        .env("TZ", "America/New_York")
+        .args(["quota", "--subc"])
+        .arg(&server.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(
+        text(&output.stdout),
+        "Claude Console — 1 account\n  ● account\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
+    );
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quota_reports_local_provider_not_running_in_one_line() {
     let server = TestServer::start().await;
     let supervisor = supervisor(&server);
@@ -10843,7 +11095,9 @@ fn discovery_failure_when_the_installed_daemon_is_stopped_lists_tried_paths() {
     let text_stderr = text(&text_output.stderr);
     assert!(text_stderr.contains("next:"), "stderr:\n{text_stderr}");
     assert!(
-        text_stderr.contains("ck daemon --subc <connection-file>"),
+        ["ck stack start", "Try again in a moment"]
+            .iter()
+            .any(|step| text_stderr.contains(step)),
         "stderr:\n{text_stderr}"
     );
 }

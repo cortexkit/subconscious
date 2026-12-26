@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use ck_ui::live::map::{self, CpuTracker};
 use ck_ui::live::{action_progress, assemble, LiveProcess, State};
 use ck_ui::model::{
-    ActionKind, ActionPhase, ActivityLog, ActivityRowKind, Fault, LogLevel, ProcessEvent,
-    ProcessEventKind, Status,
+    ActionKind, ActionPhase, ActivityKey, ActivityLog, ActivityRowKind, Fault, LogLevel,
+    ProcessEvent, ProcessEventKind, Status,
 };
 use ck_ui::time::Timestamp;
 use serde_json::{json, Value};
@@ -1002,6 +1002,18 @@ fn the_capture_prefix_and_level_word_are_stripped() {
     assert_eq!(map::parse_log_text("[WARN] disk low").0, LogLevel::Warn);
 }
 
+#[test]
+fn a_log_line_that_starts_like_no_time_keeps_its_text_whatever_its_characters() {
+    // Long enough for a time, with a character of two bytes where the date
+    // would end.
+    let line = "abcdefghiéabcdefghijk rest";
+    assert_eq!(
+        map::parse_log_line(line),
+        (None, LogLevel::Info, line.to_string())
+    );
+    assert_eq!(map::parse_rfc3339("2026-10-2é18:43:15.441Z"), None);
+}
+
 #[tokio::test]
 async fn where_many_waits_for_identity_then_asks_in_batches_of_64() {
     use std::sync::{Arc, Mutex};
@@ -1133,6 +1145,23 @@ fn credit_pools_add_up_across_a_providers_accounts() {
     ]});
     let p = &map::usage(&mixed, now()).unwrap()[0];
     assert_eq!(p.balance.as_deref(), Some("2 credit pools"));
+
+    // So are pools that remain in one unit and are limited in another.
+    let mut in_two_units = pool(150, 0, "USD", None);
+    in_two_units["total"] = json!({ "exponent": 0, "minor": 20, "unit": "credits" });
+    let mixed = json!({ "result": [
+        row("console-1", vec![in_two_units.clone()]),
+        row("console-2", vec![in_two_units.clone()]),
+    ]});
+    let p = &map::usage(&mixed, now()).unwrap()[0];
+    assert_eq!(p.balance.as_deref(), Some("2 credit pools"));
+
+    // A single one adds nothing up, so it shows both amounts.
+    let one = json!({ "result": [ row("console-1", vec![in_two_units]) ] });
+    assert_eq!(
+        map::usage(&one, now()).unwrap()[0].balance.as_deref(),
+        Some("$1.50 of 20 credits left")
+    );
 
     // One pool: no count.
     let one = json!({ "result": [ row("console-1", vec![pool(19663, 20000, "USD", None)]) ] });
@@ -1856,6 +1885,78 @@ fn when_history_ends_before_a_loaded_entry_a_label_separates_the_ranges() {
     assert_eq!(gap.row, ActivityRowKind::Gap);
     assert_eq!(gap.what, "Entries here are no longer kept");
     assert_eq!((l.rows[199].seq, l.rows[201].seq), (Some(301), Some(100)));
+}
+
+/// An older service version can give seqs out again. Both entries show, whether they come
+/// with the newest page, with an older one, or after one of them was dropped.
+#[test]
+fn entries_of_two_daemons_with_one_seq_both_show() {
+    let of = |incarnation: &str, seq: u64| {
+        let at_ms = NOW as u64 + seq * 1_000;
+        let mut e = lifecycle(seq, at_ms, "directed", "broca", json!({}));
+        e.daemon_incarnation = incarnation.into();
+        e
+    };
+    let loaded = |s: &State| -> Vec<(u64, String)> {
+        let entries = s.ledger.entries.iter();
+        entries
+            .map(|e| (e.seq, e.daemon_incarnation.clone()))
+            .collect()
+    };
+    let mut s = State::empty("This computer");
+    first_page(&mut s, page(vec![of("i", 12), of("i", 11)], Some(11)));
+    let newest = [
+        ("i", 13),
+        ("again", 12),
+        ("i", 12),
+        ("again", 11),
+        ("i", 11),
+    ];
+    let newest = newest.map(|(incarnation, seq)| of(incarnation, seq)).into();
+    let mut refill = s.ledger.begin_refill(true);
+    assert_eq!(
+        s.record_refill_page(&mut refill, page(newest, Some(11)), now()),
+        None
+    );
+    s.record_older_page(page(vec![of("i", 10), of("again", 10)], None), now());
+    let expected = [
+        (13, "i"),
+        (12, "again"),
+        (12, "i"),
+        (11, "again"),
+        (11, "i"),
+        (10, "again"),
+        (10, "i"),
+    ];
+    assert_eq!(loaded(&s), expected.map(|(seq, i)| (seq, i.to_owned())));
+
+    // 2,000 rows stay loaded, and the last of them is one of two with seq 2. The next page
+    // has to bring the other one again.
+    let mut s = State::empty("This computer");
+    let mut all: Vec<WireActivity> = (1..=2_001).rev().map(|seq| of("i", seq)).collect();
+    all.push(of("again", 2));
+    first_page(&mut s, page(all, None));
+    assert_eq!(loaded(&s).last(), Some(&(2, "again".to_owned())));
+    s.set_activity_view(None, true);
+    assert_eq!(s.take_older_wanted(), Some(3));
+    let older = vec![of("again", 2), of("i", 2), of("i", 1)];
+    s.set_activity_view(
+        Some(ActivityKey::Entry {
+            incarnation: "again".into(),
+            seq: 2,
+        }),
+        false,
+    );
+    s.record_older_page(page(older, None), now());
+    let loaded = loaded(&s);
+    assert_eq!(
+        loaded[loaded.len() - 3..],
+        [
+            (2, "again".to_owned()),
+            (2, "i".to_owned()),
+            (1, "i".to_owned())
+        ]
+    );
 }
 
 #[test]

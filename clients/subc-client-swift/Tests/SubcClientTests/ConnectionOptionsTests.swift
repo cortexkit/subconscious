@@ -327,6 +327,52 @@ final class ConnectionOptionsTests: XCTestCase {
         expectPeerEOF(peer)
     }
 
+    func testTimedCallSwitchesTheSocketModeOnceEachWay() throws {
+        var sockets: [Int32] = [-1, -1]
+        try requireSuccess(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), "socketpair")
+        let transport = POSIXTransport(connectedSocket: sockets[0])
+        let client = SubcClient(transport: transport, timeout: .seconds(3))
+        defer { client.close() }
+        let peerSocket = sockets[1]
+        try capTestIO(peerSocket, option: SO_RCVTIMEO)
+        let answered = expectation(description: "both calls answered")
+        DispatchQueue.global().async {
+            defer { answered.fulfill() }
+            let peer = POSIXTransport(connectedSocket: peerSocket)
+            do {
+                for _ in 0..<2 {
+                    let request = try readFrame(from: peer)
+                    // A frame that isn't the answer adds reads, but no switches.
+                    try peer.writeAll(encodeFrame(ty: .push, flags: 0, channel: 0, epoch: 0, corr: 0, body: Data("{}".utf8)))
+                    try peer.writeAll(response(to: request, ["modules": []]))
+                }
+            } catch { XCTFail("fake daemon failed: \(error)") }
+        }
+        for call in 1...2 {
+            XCTAssertTrue(try client.catalogList().isEmpty)
+            XCTAssertEqual(transport.modeSwitches, call * 2)
+            XCTAssertEqual(Darwin.fcntl(sockets[0], F_GETFL) & O_NONBLOCK, 0, "a call without a deadline must block")
+        }
+        wait(for: [answered], timeout: 7)
+    }
+
+    func testSocketModeIsRestoredWhenTheLastDeadlineEnds() throws {
+        var sockets: [Int32] = [-1, -1]
+        try requireSuccess(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), "socketpair")
+        defer { Darwin.close(sockets[1]) }
+        let transport = POSIXTransport(connectedSocket: sockets[0])
+        defer { transport.close() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        transport.beginOperation(until: deadline)
+        transport.capabilityProbeDeadline = deadline
+        try transport.writeAll(Data([1]))
+        transport.capabilityProbeDeadline = nil
+        XCTAssertNotEqual(Darwin.fcntl(sockets[0], F_GETFL) & O_NONBLOCK, 0)
+        try transport.endOperation()
+        XCTAssertEqual(Darwin.fcntl(sockets[0], F_GETFL) & O_NONBLOCK, 0)
+        XCTAssertEqual(transport.modeSwitches, 2)
+    }
+
     func testBackpressuredCallWriteSharesTheDeadlineAndReportsUnknown() throws {
         var sockets: [Int32] = [-1, -1]
         try requireSuccess(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), "socketpair")

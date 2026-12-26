@@ -2746,7 +2746,37 @@ async fn refused_by_backoff(
     let answer = decision(restart_from(f, Some(caller), connection, connection)).await;
     assert_eq!(body(&answer)["code"], error_codes::OPERATOR_DECLINED);
     assert_reason(&answer, "backoff");
+    let retry_after_ms = body(&answer)["detail"]["retry_after_ms"].as_u64();
+    assert!(
+        retry_after_ms.is_some_and(|ms| (1..=600_000).contains(&ms)),
+        "{retry_after_ms:?}"
+    );
     assert!(events.try_recv().is_err(), "no prompt during the cooldown");
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_refused_but_never_counts_as_a_decline() {
+    let wrong = ProviderResult::ProviderError {
+        reason: NOT_AUTHENTICATED,
+    };
+    let f = privileged_fixture(
+        Arc::new(Immediate(wrong.clone())),
+        OperatorLimits::default(),
+    );
+    let caller = child_caller().await;
+    for connection in 900..905 {
+        let answer = decision(restart_from(&f, Some(&caller), connection, connection)).await;
+        assert_eq!(body(&answer)["code"], error_codes::OPERATOR_DECLINED);
+        assert_reason(&answer, "not_authenticated");
+    }
+
+    // The shorter pause between the questions of one module doesn't start, either.
+    let f = Fixture::new(Arc::new(Immediate(wrong)), short_limits());
+    let mut module = f.module("m", 1, "nonce").await;
+    for corr in 4..6 {
+        assert!(f.request(&module, corr, "valid").await.is_empty());
+        assert_reason(&receive(&mut module.rx).await, "not_authenticated");
+    }
 }
 
 const COOLDOWN_WARNING: &str =

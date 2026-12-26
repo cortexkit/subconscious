@@ -150,6 +150,9 @@ pub struct JsoncObjectSpan {
 /// The range includes one separator comma, leaving other member bytes intact.
 /// A final member with a trailing comma includes both its leading and trailing
 /// commas when another member precedes it.
+///
+/// Of a repeated key it is the last copy, which JSON readers keep. Removing that
+/// one exposes the copy before it.
 pub fn jsonc_member_span(
     doc: &str,
     path: &[&str],
@@ -167,7 +170,7 @@ pub fn jsonc_member_span(
         return Ok(None);
     };
     for segment in parents {
-        let Some(member) = object.members.iter().find(|member| member.key == *segment) else {
+        let Some(member) = object.members.iter().rfind(|member| member.key == *segment) else {
             return Ok(None);
         };
         let Some(child) = &member.object else {
@@ -179,7 +182,7 @@ pub fn jsonc_member_span(
         .members
         .iter()
         .enumerate()
-        .find(|(_, member)| member.key == *key)
+        .rfind(|(_, member)| member.key == *key)
     else {
         return Ok(None);
     };
@@ -196,7 +199,8 @@ pub fn jsonc_member_span(
 
 /// Finds an object's closing brace by key path while treating comments and
 /// strings as lexical content rather than syntax. This is useful for editors
-/// that must preserve the original JSONC bytes around an added member.
+/// that must preserve the original JSONC bytes around an added member. Of a
+/// repeated key it is the object in the last copy, which JSON readers keep.
 pub fn jsonc_object_span(doc: &str, path: &[&str]) -> Result<Option<JsoncObjectSpan>, String> {
     let tokens = tokenize(doc)?;
     let mut parser = Parser::new(&tokens);
@@ -208,7 +212,7 @@ pub fn jsonc_object_span(doc: &str, path: &[&str]) -> Result<Option<JsoncObjectS
         return Ok(None);
     };
     for segment in path {
-        let Some(member) = object.members.iter().find(|member| member.key == *segment) else {
+        let Some(member) = object.members.iter().rfind(|member| member.key == *segment) else {
             return Ok(None);
         };
         let Some(child) = &member.object else {
@@ -695,6 +699,27 @@ mod tests {
         assert!(!span.is_empty);
         assert!(span.has_trailing_comma);
         assert_eq!(&doc[span.closing_brace..=span.closing_brace], "}");
+    }
+
+    #[test]
+    fn an_added_member_goes_into_the_copy_of_a_repeated_key_that_readers_keep() {
+        for doc in [
+            r#"{"modules": {"aft": {"program": "old"}, "aft": {"program": "new"}}}"#,
+            r#"{"modules": {"aft": {"program": "old"}}, "modules": {"aft": {"program": "new"}}}"#,
+        ] {
+            let mut updated = doc.to_string();
+            insert_member(&mut updated, &["modules", "aft", "reserved"], &json!(true)).unwrap();
+            let parsed: Value = serde_json::from_str(&jsonc_to_json(&updated).unwrap()).unwrap();
+            assert_eq!(
+                parsed.pointer("/modules/aft"),
+                Some(&json!({"program": "new", "reserved": true})),
+                "{updated}"
+            );
+            let span = jsonc_member_span(doc, &["modules", "aft"])
+                .unwrap()
+                .unwrap();
+            assert!(doc[span].contains("new"));
+        }
     }
 
     #[test]

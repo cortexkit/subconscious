@@ -6,6 +6,11 @@ const reverseRequests = new WeakMap<RouteHandle, ReverseRequestRegistry>();
 export interface ReverseRequestContext {
   readonly corr: bigint;
   readonly method: string;
+  /**
+   * Aborts when the module takes its question back or the route ends. Stop asking
+   * the person then: the module no longer gets the answer.
+   */
+  readonly signal: AbortSignal;
 }
 
 export type ReverseRequestHandler = (

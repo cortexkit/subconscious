@@ -44,11 +44,27 @@ impl Prior {
     }
 }
 
+/// What the service says to a stop for an update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::setup) enum StopAnswer {
+    /// The module stops because of this request.
+    Stopped,
+    /// The module was switched off already, so somebody else has done it.
+    WasOff,
+    /// The request was sent, and its answer got lost.
+    Unknown,
+}
+
 pub(in crate::setup) trait Control {
     /// Results come from the authenticated daemon or manager. An observation
     /// failure is not evidence that the service stopped.
     fn live(&mut self, module: Option<&str>) -> Result<Option<Live>, String>;
     fn stop(&mut self, module: Option<&str>) -> Result<(), String>;
+    /// Stop a module that comes back with another program. This can return
+    /// before the module has ended.
+    fn stop_for_update(&mut self, module: &str) -> Result<StopAnswer, String> {
+        self.stop(Some(module)).map(|()| StopAnswer::Stopped)
+    }
     fn start(&mut self, module: Option<&str>) -> Result<(), String>;
     fn restart(&mut self, module: Option<&str>) -> Result<(), String>;
     fn capture(&mut self, module: Option<&str>) -> Result<Prior, String> {
@@ -204,17 +220,113 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
     wait_verified(step, control)
 }
 
+/// Stop `module` for its update and wait until its process has ended, as long as
+/// a restart may take. It finishes its work first, as before a restart.
+///
+/// `claim` writes down whether the update is what stops the module, always before
+/// that can be true: whoever finds the update cut off then knows whether to start
+/// the module again. Returns whether the update has stopped it. `keeps` is the
+/// version that the module has if it doesn't end: "old" or "new".
+pub(in crate::setup) fn stop_for_update(
+    control: &mut impl Control,
+    module: &str,
+    keeps: &str,
+    completion: std::time::Duration,
+    mut claim: impl FnMut(bool) -> Result<(), String>,
+) -> Result<bool, String> {
+    // A module that finishes its work after the person stopped it still has a
+    // process, but its switch is off.
+    let by_update = if is_switched_off(control, module) {
+        false
+    } else {
+        claim(true)?;
+        match control.stop_for_update(module)? {
+            StopAnswer::Stopped => true,
+            StopAnswer::WasOff => false,
+            StopAnswer::Unknown => {
+                // The module was on a moment ago, and the service takes longer
+                // for its answer whenever the module has work to finish. If the
+                // claim were dropped, every such module would stay off.
+                crate::setup::presentation::log(format!(
+                    "no answer to the stop of {module} for its update; it counts as stopped by the update"
+                ));
+                true
+            }
+        }
+    };
+    if !by_update {
+        claim(false)?;
+    }
+    let mut wait = RestartWait::new(completion, std::time::Instant::now());
+    let _quiet = quiet_wait(Some(module));
+    loop {
+        let began = std::time::Instant::now();
+        // No answer says nothing about the process.
+        let ended = control
+            .same_process(Some(module), None)
+            .is_ok_and(|ended| ended)
+            && is_switched_off(control, module);
+        if ended {
+            return Ok(by_update);
+        }
+        follow_drain(&mut wait, Some(module), control);
+        if wait.expired(std::time::Instant::now()) {
+            return Err(format!(
+                "{} didn't end in time, so it keeps its {keeps} version. Start the update again later.",
+                crate::setup::Component::module_display_name(module).unwrap_or(module)
+            ));
+        }
+        std::thread::sleep(pause_after_look(began.elapsed(), LOOK_AGAIN));
+    }
+}
+
+/// The switch alone. Its process can still be there. No answer counts as on.
+fn is_switched_off(control: &mut (impl Control + ?Sized), module: &str) -> bool {
+    control
+        .intent(Some(module))
+        .is_ok_and(|intent| intent == Some(Intent::Module { enabled: false }))
+}
+
+/// Whether nothing of `module` runs and the service won't start it by itself.
+pub(in crate::setup) fn is_down(control: &mut impl Control, module: &str) -> Result<bool, String> {
+    Ok(control.same_process(Some(module), None)?
+        && control.intent(Some(module))? == Some(Intent::Module { enabled: false }))
+}
+
+/// Whether the new program of a module may have run. Its files are in their
+/// place, and the service starts a module that ends by itself again from there.
+pub(in crate::setup) fn new_may_have_run(
+    step: &Step,
+    control: &mut impl Control,
+) -> Result<bool, String> {
+    let (Some(module), before, _) = facts(step) else {
+        return Ok(false);
+    };
+    if before.is_some() && control.same_process(Some(module), before)? {
+        // The old process never ended.
+        return Ok(false);
+    }
+    // While a module is switched off, only a person starts it.
+    Ok(!is_down(control, module)?)
+}
+
 pub(super) fn start_new_again(step: &Step, control: &mut impl Control) -> Result<(), String> {
     let (module, _, _) = facts(step);
-    if !control.daemon_live()? {
-        return Err(daemon_needed(step, "daemon is not running"));
+    // A service that starts later starts its modules by itself.
+    if !control.daemon_live()? || verify(step, control)? {
+        return Ok(());
     }
-    let works = control
-        .restart(module)
-        .and_then(|()| wait_verified(step, control));
+    // The command that placed it may have stopped it before that.
+    let stopped = module.is_some_and(|module| is_switched_off(control, module));
+    let works = if stopped {
+        control.start(module)
+    } else {
+        control.restart(module)
+    }
+    .and_then(|()| wait_verified(step, control));
     if let Err(error) = works {
         crate::setup::presentation::log(format!(
-            "the new version stays, because its data was updated: {error}"
+            "the new version stays although it didn't start: {error}"
         ));
     }
     Ok(())
@@ -414,6 +526,17 @@ pub(in crate::setup) fn undo(
             if before.is_some() && control.same_process(module, before).is_ok_and(|same| same) {
                 return Ok(());
             }
+            let is_off = module.is_some()
+                && control
+                    .intent(module)
+                    .is_ok_and(|intent| intent == Some(Intent::Module { enabled: false }))
+                && control.same_process(module, None).is_ok_and(|ended| ended);
+            if is_off {
+                // The update has stopped it, and no start is queued. Another
+                // stop would end the programs that a module keeps running over a
+                // restart, such as the terminals it hosts.
+                return Ok(());
+            }
             // A requested start can still be queued while it has no PID.
             // Cancel it before restoring any files, even if no process is visible.
             control.stop(module)?;
@@ -535,18 +658,6 @@ pub(super) fn undo_with_store_fallback(
     control: &mut impl Control,
 ) -> Result<(), String> {
     use crate::window::upgrade_recording::record;
-    if let (
-        Undo::Reactivate,
-        Action::Activation {
-            module: Some(module),
-            ..
-        },
-    ) = (phase, &step.action)
-    {
-        // The new version is stopped and the old program is back. It must not
-        // start on data that the new version has updated.
-        record(|recording| recording.restore_data(module))?;
-    }
     let result = undo(step, phase, control);
     if let (
         Err(_),
@@ -571,6 +682,19 @@ pub(super) fn undo_with_store_fallback(
         }
     }
     result
+}
+
+/// Have a module started again whose old process still finishes its work and then
+/// ends, because the update had told it to.
+pub(super) fn start_if_draining(step: &Step, control: &mut impl Control) {
+    let (Some(module), _, _) = facts(step) else {
+        return;
+    };
+    if control.draining(module).is_some() {
+        if let Err(error) = control.start(Some(module)) {
+            crate::setup::presentation::log(format!("{module} may stay stopped: {error}"));
+        }
+    }
 }
 
 fn daemon_needed(step: &Step, reason: &str) -> String {
@@ -630,6 +754,6 @@ fn refusal(step: &Step, reason: &str) -> String {
     format!("refusal: journaled activation {name}{module}: {reason}")
 }
 
-pub(super) mod system;
+pub(in crate::setup) mod system;
 #[cfg(test)]
 mod tests;

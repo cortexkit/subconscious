@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.52.33
+
+- `find_provider` reports ambiguity if two providers start between its catalog requests, rather than saying the service can't tell who offers the capability.
+- When CortexKit restarts, a call or a subscription that hasn't been sent waits up to a minute for the service to return, also if it already had its route when the connection was lost. Before, a request that already had its route gave up after about 3 seconds, and one that still had to open a route went on for up to 90. The call's own `timeout` can still end the wait sooner. It is 30 seconds by default, so set a longer one if you want the full minute. A `reconnect_backoff` that you choose keeps its own limit, and calls that may have been received are still not repeated.
+- When CortexKit doesn't answer in that time, the error says so in plain words, that the call wasn't sent, and what to do: try again once later, or have the computer checked with `ck doctor`.
+- Use `RESTART_SELF_OS_PERMISSION_GRANTED` to ask for a new process after a person grants an OS permission.
+- A module whose request for its settings gets no answer in time asks again, after 5 seconds at first and after a minute at most, until the service answers. Before, a module that started while the computer was busy could wait for its first settings until somebody changed one. Modules that call `refresh_config` for this themselves can keep it; it does no harm.
+- Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
+- Many small messages cost less processor time: a connection reads those that arrive together at once, not each in two or three parts.
+- A call or subscription with a body over 64 MiB fails at once and names the size. Before, it opened new routes in a loop until its time was up.
+- A module's question is answered by the handlers of the call it belongs to. Before, calls with different `ReverseRequestRegistry` values shared a route when their handlers had the same names, and the first call's handlers answered for all. Give one registry, or clones of it, to the calls that should share a route, and close the route when you are done with it: a new registry for each call opens a new route each time.
+- `operator_app_candidates` and the connections of the desktop app find a service that was installed with another data folder. They read it from the definition of the service, still not from the environment.
+- `SubcConsumer::find_provider` tells an installed provider that restarts, was stopped or failed (`Away`) from one that nobody has here (`NotOffered`), and says `Unknown` while the service can't tell. `resolve_provider` answers `CapabilityUnprovided` to all three, so a caller that goes on without the provider did that also during an update.
+- `resolve_provider` and `resolve_providers` ask the service only for the modules with that capability, not for the whole list of modules. Older services still send it.
+- Add `ModuleHandle::config_edit_note` for Agent Foundational Toolkit: it tells the service which agent changed a settings file. A service that doesn't list `config.edit_note` gives `ScopeCallError::NotSupported`, and nothing is sent.
+- Export `ConfigPlanAuthor`, `ConfigAuthorRow` and `ConfigAuthorBy`, the types of the new members of `ConfigPlanView` that say who changed a plan's settings files.
+- When a module takes a question back, it can go away instead of staying on the screen. Register the handler with the new `on_request_cancellable`, whose token is cancelled when the module takes its question back or the route ends. For handlers registered as before, only the late answer is dropped.
+- An answer to a module's question is never sent over a new connection when the one that the question came on is lost. Before, in rare cases another module could get it as the answer to its own question.
+- A question that a module takes back at the moment its answer is ready always ends as cancelled. Before, the answer could still be sent.
+- A module with large requests needs less memory: a request's body is kept a second time only if it is binary.
+- The documentation of `close_route` says when it closes more than one route: with a `ReverseRequestRegistry` that no call has carried.
+
 ## 0.52.32
 
 - A connection that a module opens before it has registered is refused ("the module's own connection isn't open") where it has no launch nonce, as with Settings protection on. Open it again after registering. Before, the connection stayed open without a proof, and the service treated all its routes as those of any local program: after a restart of the computer, the message bus could not read its hub until it was restarted.

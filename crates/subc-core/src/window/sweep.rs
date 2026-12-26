@@ -2,9 +2,11 @@
 //! nobody needs the way back any more.
 //!
 //! An update's copies go when every module it changed was seen healthy for a day
-//! in total, or a week after the update if one of them is off or doesn't get
-//! well. A module that never gets well would otherwise keep them for good, and
-//! after a week the way back would cost the person a week of data.
+//! in total, or a week after the update if one of them is off or didn't work
+//! before it either. While a module that worked before the update isn't well, the
+//! copies stay, because the way back may be what helps. After a month they go all
+//! the same: a module that never gets well would keep them for good, and the way
+//! back would cost the person a month of data.
 //!
 //! Only time that was really seen counts. The service looks every ten minutes,
 //! and the time between two looks counts if both found the module healthy. The
@@ -19,7 +21,7 @@ use std::{
 };
 
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
-use subc_control::{SupervisorEntry, SupervisorHealthStatus};
+use subc_control::{CatalogEntry, SupervisorEntry, SupervisorHealthStatus};
 
 use super::{
     journal::{self, durable, id, paths, Action, Activation, Locked, Owner, Role, Snapshot, State},
@@ -37,6 +39,8 @@ use crate::setup::{
 pub(crate) const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 pub(crate) const LOW_SPACE_BYTES: u64 = 5 << 30;
 const WEEK_MS: u64 = 7 * DAY_MS;
+/// The longest that an update's copies stay.
+const MONTH_MS: u64 = 30 * DAY_MS;
 /// The most that the time between two looks counts. The service looks again after
 /// ten minutes awake, so whatever is beyond that may be sleep.
 const LOOK_MS: u64 = 10 * 60 * 1000;
@@ -63,7 +67,17 @@ pub(crate) struct LowSpaceBlocked {
     pub(crate) free_bytes: u64,
 }
 
-type Roster = BTreeMap<String, Health>;
+type Roster = BTreeMap<String, Found>;
+
+/// How one look found a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Found {
+    health: Health,
+    /// It doesn't run or reports a failure. A module that is only degraded works,
+    /// and one that also says what the person can do is healthy here.
+    failing: bool,
+    ready: Option<bool>,
+}
 
 /// What one look at the running service found.
 struct Seen {
@@ -71,7 +85,7 @@ struct Seen {
     /// `None` when the service didn't answer.
     roster: Option<Roster>,
     /// The service looks by itself. Nobody asked, so this look leaves no note for
-    /// `ck doctor`, which offers to undo an update that ever had an unwell module.
+    /// `ck doctor`, which can offer to undo an update with such a note.
     unasked: bool,
 }
 
@@ -89,6 +103,8 @@ impl Windows {
 
     /// `ck upgrade --clean-up`, which the service runs with every update check.
     pub fn clean_up(connection: Option<&Path>) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        setup::introduce_new_apps(&setup::data_directory()?);
         Self::sweep_install(connection, true)
     }
 
@@ -157,8 +173,11 @@ impl Windows {
     fn left_over(&self, snapshot: &Snapshot) -> Result<Option<(PathBuf, String)>, String> {
         let directory = journal::dir(&self.root, &snapshot.id)?;
         let metadata = UpdateMetadata::read(&directory).ok().flatten();
-        let closed = snapshot.state(Owner::liveness) == State::Kept
-            || metadata.as_ref().is_some_and(closed_by_sweep);
+        // An undone update has put its copies back already.
+        let closed = matches!(
+            snapshot.state(Owner::liveness),
+            State::Kept | State::Reverted
+        ) || metadata.as_ref().is_some_and(closed_by_sweep);
         let title = metadata.map_or_else(|| legacy_title(snapshot), |meta| meta.title);
         Ok(closed.then_some((directory, title)))
     }
@@ -243,14 +262,25 @@ impl Pending {
         self.finished?;
         let meta = self.metadata.as_ref()?;
         let ran_well = |module| {
-            meta.health.get(module).is_some_and(|sample| {
-                sample.healthy_ms >= DAY_MS && sample.status != Health::Unhealthy
-            })
+            !meta.newly_not_ready.contains(module)
+                && meta.health.get(module).is_some_and(|sample| {
+                    sample.healthy_ms >= DAY_MS && sample.status != Health::Unhealthy
+                })
         };
         if !meta.modules.is_empty() && meta.modules.iter().all(ran_well) {
             return Some(HEALTHY);
         }
-        (self.age(now)? >= WEEK_MS && meta.seen_running_ms >= DAY_MS).then_some(EXPIRED)
+        // Where nobody knows how the module was before, it may have worked.
+        let troubled = meta.modules.iter().any(|module| {
+            meta.newly_not_ready.contains(module)
+                || (meta.was_better(module) != Some(false)
+                    && meta
+                        .health
+                        .get(module)
+                        .is_some_and(|sample| sample.failing || sample.status == Health::Unhealthy))
+        });
+        let limit = if troubled { MONTH_MS } else { WEEK_MS };
+        (self.age(now)? >= limit && meta.seen_running_ms >= DAY_MS).then_some(EXPIRED)
     }
 
     fn observe(&mut self, windows: &Windows, now: u64, seen: &Seen) -> Result<(), String> {
@@ -265,21 +295,39 @@ impl Pending {
             _ => 0,
         };
         for module in &meta.modules {
-            let status = seen
+            let found = seen
                 .roster
                 .as_ref()
-                .and_then(|roster| roster.get(module).copied())
-                .unwrap_or(Health::Unknown);
-            let sample = meta.health.entry(module.clone()).or_insert(Observation {
-                status: Health::Unknown,
-                sampled_ms: now,
-                first_unhealthy_ms: None,
-                healthy_ms: 0,
-            });
+                .and_then(|roster| roster.get(module).copied());
+            let status = found.map_or(Health::Unknown, |found| found.health);
+            let was_newly_not_ready = meta.newly_not_ready.contains(module);
+            // A missing catalog entry doesn't show that a module has become ready again.
+            if let Some(ready) = found.and_then(|found| found.ready) {
+                if !ready
+                    && !meta.not_ready_before.contains(module)
+                    && meta.was_better(module) != Some(false)
+                {
+                    meta.newly_not_ready.insert(module.clone());
+                } else {
+                    meta.newly_not_ready.remove(module);
+                }
+            }
+            let sample = meta
+                .health
+                .entry(module.clone())
+                .or_insert(Observation::first(Health::Unknown, now));
+            // A module that somebody stopped because it failed is still a failed one.
+            if let Some(found) = found.filter(|found| found.health != Health::Unknown) {
+                sample.failing = found.failing;
+            }
             if status == Health::Unhealthy && !seen.unasked {
                 sample.first_unhealthy_ms.get_or_insert(now);
             }
-            if status == Health::Healthy && sample.status == Health::Healthy {
+            if status == Health::Healthy
+                && sample.status == Health::Healthy
+                && !was_newly_not_ready
+                && !meta.newly_not_ready.contains(module)
+            {
                 sample.healthy_ms = sample.healthy_ms.saturating_add(passed);
             }
             sample.status = status;
@@ -493,16 +541,35 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
                 .await
                 .ok()?;
             let list = client.supervisor_list().await.ok()?;
+            let readiness = client.catalog_list().await.ok();
+            let readiness = catalog_readiness(readiness.into_iter().flat_map(|list| list.modules));
+            let degraded = |row: &SupervisorEntry| row.health == SupervisorHealthStatus::Degraded;
+            // The list doesn't have the sentences of the modules.
+            let mut sentences = BTreeMap::new();
+            if list.modules.iter().any(degraded) {
+                let reports = client.supervisor_health().await.ok();
+                let reports = reports.into_iter().flat_map(|health| health.modules);
+                sentences.extend(reports.map(|report| (report.module_id, report.summary)));
+            }
             let mut roster: Roster = list
                 .modules
                 .into_iter()
                 .map(|row| {
-                    let health = module_health(&row);
+                    let sentence = sentences.get(&row.module_id).and_then(Option::as_deref);
+                    let mut health = module_health(&row, sentence);
+                    if row.live {
+                        health.ready = readiness.get(&row.module_id).copied();
+                    }
                     (row.module_id, health)
                 })
                 .collect();
             // The daemon isn't a child in the roster. A successful list is its health sample.
-            roster.insert(DAEMON.into(), Health::Healthy);
+            let healthy = Found {
+                health: Health::Healthy,
+                failing: false,
+                ready: None,
+            };
+            roster.insert(DAEMON.into(), healthy);
             Some(roster)
         })
         .await
@@ -511,20 +578,36 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
     })
 }
 
-fn module_health(row: &SupervisorEntry) -> Health {
-    if !row.enabled {
-        return Health::Unknown;
-    }
-    match (row.state.as_str(), row.health) {
+fn catalog_readiness(entries: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<String, bool> {
+    entries
+        .into_iter()
+        .map(|entry| (entry.module_id, entry.ready))
+        .collect()
+}
+
+/// `summary` is what the module says about its health.
+fn module_health(row: &SupervisorEntry, summary: Option<&str>) -> Found {
+    let (health, failing) = match (row.state.as_str(), row.health) {
+        _ if !row.enabled => (Health::Unknown, false),
         ("failed" | "unresponsive", _)
-        | (
-            "running",
-            SupervisorHealthStatus::Degraded
-            | SupervisorHealthStatus::Failing
-            | SupervisorHealthStatus::Unresponsive,
-        ) => Health::Unhealthy,
-        ("running", SupervisorHealthStatus::Ok) if row.live => Health::Healthy,
-        _ => Health::Unknown,
+        | ("running", SupervisorHealthStatus::Failing | SupervisorHealthStatus::Unresponsive) => {
+            (Health::Unhealthy, true)
+        }
+        // `ck upgrade` counts such a module as updated. It works, and an older
+        // version of it would have the same trouble, for example with a login.
+        ("running", SupervisorHealthStatus::Degraded)
+            if row.live && setup::sentence_for_person(summary).is_some() =>
+        {
+            (Health::Healthy, false)
+        }
+        ("running", SupervisorHealthStatus::Degraded) => (Health::Unhealthy, false),
+        ("running", SupervisorHealthStatus::Ok) if row.live => (Health::Healthy, false),
+        _ => (Health::Unknown, false),
+    };
+    Found {
+        health,
+        failing,
+        ready: None,
     }
 }
 

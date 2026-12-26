@@ -32,7 +32,7 @@ ck auth unlock
 
 Until then, your Fonsos on this computer wait, and your phone can't reach it. The vault stays open until the next restart. `ck setup` and `ck upgrade` need it open, and ask for the password if it's locked.
 
-CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup offers to make that key when it creates the vault. It is 24 words, and they are shown only once, so write them on paper. If you skipped it, make the key in Alfonso under Sign-ins & keys, or with `ck auth recovery-key create`. If you have no key and forget your password, everything saved in CortexKit on this computer is lost.
+CortexKit doesn't store the password anywhere, and nobody can reset it for you. If you forget it, only your recovery key opens the vault. Setup offers to make that key when it creates the vault. It is 24 words, and they are shown only once, so write them on paper. Or save it in a file that a password of its own protects. If you skipped it, make the key in Alfonso under Sign-ins & keys, or with `ck auth recovery-key create`. If you have no key and forget your password, everything saved in CortexKit on this computer is lost.
 
 ### If you forgot the password
 
@@ -46,7 +46,7 @@ ck auth recover --data-dir ~/.local/share/cortexkit/claustrum
 ck module start claustrum
 ```
 
-`ck auth recover` asks for the 24 words, and then for a new password if this computer needs one. If you set `XDG_DATA_HOME`, the folder is `$XDG_DATA_HOME/cortexkit/claustrum`.
+`ck auth recover` asks for the 24 words, and then for a new password if this computer needs one. If your recovery key is a protected file, add `--recovery-file <file>`, and it asks for the file's password instead. If you set `XDG_DATA_HOME`, the folder is `$XDG_DATA_HOME/cortexkit/claustrum`.
 
 If you removed CortexKit and `ck setup` asks for the password of the vault that it kept, leave that question open. Run only the middle command, in another terminal, then type the new password in Setup.
 

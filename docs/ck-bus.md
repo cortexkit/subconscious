@@ -239,9 +239,8 @@ Repository and dependencies.
   non-unix host (Windows), where the A1 rows assert nothing. No row is restricted to
   Linux. The argv read is the portable `ps -ww -o args= -p <pid>`.
 - `ck-bus` dev-depends on `subc-daemon` with `features = ["test-support"]` as a
-  workspace path dep resolving to subc-daemon >= 0.20.5. The floor is checked against
-  the workspace source, not a wire op: `ServerDescribe` carries `protocol_ver`,
-  `build_git_sha` and `build_lock_digest` but no crate version. Every such test calls
+  workspace path dep. The version requirement in `crates/ck-bus/Cargo.toml` is the floor
+  for these tests: Cargo refuses an older daemon. Every such test calls
   `BootstrapConfig::with_capture_logs_dir` and `with_terminal_journal_path` with
   fixture-tree paths. The capture directory carries stdout and stderr only, so no arm
   reads argv from it. Wire types come from `subc-protocol`, `subc-transport` and
@@ -287,7 +286,7 @@ Repository and dependencies.
   slice shows the quoted material byte-for-byte in the copy. With no copy and no
   operator-supplied extract, it records the D gate and reconstructs nothing.
 
-Durable store: eight shapes and nothing else, under the store root below.
+Durable store: nine shapes and nothing else, under the store root below.
 - `spawn_cursor.json`: last processed spawn cursor.
 - `epoch_high_water.json`: the highest (generation, epoch) issued per module.
 - `sentinel_verdict.json`: the last verdict plus the incarnation id that wrote it.
@@ -300,6 +299,9 @@ Durable store: eight shapes and nothing else, under the store root below.
   and, once federation lands, federation-account users, plus the earlier box users
   still pending revocation. Written before each first connect so the next
   incarnation can revoke its box users.
+- `latest_issue.json`: the latest saved `iat` for a user JWT issued by ck-bus.
+  The bus tries to save it before signing, but keeps issuing credentials if the
+  write fails. Revocations need this time when the clock was set back.
 - `revocation_progress/{module_id}.g{generation}.e{epoch}.json`, one file per
   in-flight revocation. It carries that identity, `highest_completed_step` (inclusive
   domain 0..=3), the user public key, the `user_jwt_id`, and the kick target.
@@ -322,6 +324,8 @@ Durability and damage.
 - `own_users.json` damaged: left untouched, path named in the report and start-up
   log. The previous incarnation's users are then not revoked by name; they die by
   expiry (R16: at most 15 minutes). Nothing guesses a key.
+- `latest_issue.json` damaged: named in the start-up log, read as absent and replaced
+  by the next signing.
 - `account.json` damaged: fails closed. The module refuses to create streams or issue
   credentials, answers health down with class `Unavailable` naming the file, and never
   rewrites it. A wrong `{acct}` would build a second plane silently.
@@ -634,7 +638,14 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
      public key to the box account JWT's `revocations`, have the operator key sign the
      updated account JWT through `credential.sign`, and push it over the system-account
      user's claims-update subject. The subject string comes from A9's golden. The
-     directory resolver persists it.
+     directory resolver persists it. The server refuses a revoked key's JWT only if its
+     `iat` isn't later than the revocation's time, so that time is the later of the clock
+     and the latest `iat` ck-bus knows. A JWT signed while the clock was ahead is
+     revoked too after the clock is set back, unless the bus couldn't save the
+     issue time, then stopped before a retry saved it. If the clock is set back
+     after that stop, the next bus knows only the last saved issue time, and the
+     revocation can miss the JWT. A bus that stays running remembers the time
+     and tries to save it again the next time it issues a credential.
   2. Delete the census key.
   3. Kick the client over `$SYS`.
 
@@ -649,6 +660,12 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
   `$SYS` disconnect event for the target in the run's capture. Replays are required to
   be no-ops: re-adding a present revocation leaves the claims equal, and a repeated kick
   of a gone client emits no new event. The arms assert this, and nothing assumes it.
+
+  When recovering from a storage failure, look for the
+  `ckbus.credentials.latest_issue_unwritten` warning in the bus log. It includes
+  the write error in `reason`. If the bus stopped before saving the time and the
+  clock was set back, do not rely on a revocation alone to reject a credential
+  issued while the clock was ahead; its expiry still applies.
 - JWT expiry is the foundation's second revocation half, with the lifetime R16 pins:
   every user JWT carries `exp` 15 minutes after issue, and about 10 minutes in its
   holder renews it through `ckbus.credential_renew`, a same-key re-sign at the same
@@ -1035,7 +1052,9 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   previous inbox until the next grant renewal finds the previous inbox empty.
   Purging removes messages strictly before a cut. The cut advances through confirmed
   acknowledgements, and only verified frames can set it. A deferred frame that expires or an
-  acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it. A failed
+  acknowledgement that was not recorded leaves a gap; ck-bus does not purge past it while the
+  local inbox still holds the frame. When the mover starts, and then every hour, the cut goes on
+  past gaps whose frames have left the local inbox, because they can't arrive any more. A failed
   purge does not interrupt delivery, is counted in `fed.hub_purge_failures`, and leaves the
   seven-day max-age bound in place. The mover's federation-account grant includes
   `$JS.hub.API.STREAM.INFO.HUB_INBOX_{box}_{hub}` for exactly its own inbox at the
@@ -1187,6 +1206,12 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   delivery id, and advances only after the publish ack. A redelivered local original
   whose delivery id matches the reservation reuses its sequence, so a crash neither
   skips nor reuses a number.
+  - Epoch. Beside the sequence, each frame carries the sender's epoch, a random number
+    that ck-bus makes anew at every start. The sequences then begin at 1 again. A store
+    can't tell from the inside that it was put back from a backup, or that a second
+    computer uses a copy of it. With an epoch that lives as long as the store, both would
+    give out numbers again that the recipient drops as repeats. A frame that is sealed
+    already keeps its epoch and sequence, so a crash still delivers nothing twice.
 - Opening. For each inbound frame on its own inbox, ck-bus makes one call:
   `credential.open {credential_id, enc_b64, ciphertext_b64, info_b64, aad_b64}`,
   answered `{plaintext_b64, key_id}`, by `credential_id` and never by handle. No
@@ -1203,7 +1228,13 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   reported. ck-bus then verifies the inner signature against the sender's current
   `msgsig` record and checks the signed machine ids against the sender and itself. It rejects any
   mismatch between the opened destination and the arrival subject, and dedupes on
-  (sender, sequence) against `fed_recv/{sender}.json`, which it fsyncs before acking.
+  (sender, epoch, sequence) against `fed_recv/{sender}.json`, which it fsyncs before
+  acking. Several epochs of one sender stand beside each other, and a frame of an older
+  epoch is still delivered after the first of a new one. A receipt is kept for 8 days, a
+  day longer than a frame can wait. The highest sequence of an epoch, kept for gap
+  reports, goes with its last receipt once the sender uses another epoch. A dropped
+  repeat is logged as `ckbus.federation.repeats_dropped` with `sender`, its machine id,
+  and `count`, at most one line a minute for each sender.
   It reports gaps as `fed.gap`. Unsigned, unverifiable, mismatched, retired-generation
   or unopenable frames are quarantined under their own terminal disposition. They are
   never acked as delivered, and never `Absent` or a digest mismatch. While Claustrum is
@@ -1356,7 +1387,7 @@ records it.
 | Row | Consumes | served-by | Gates named | State |
 | --- | --- | --- | --- | --- |
 | Module declaration and registration | daemon config parse; nonce echo; `supervisor.list`, `catalog.list`, `supervisor.provenance` | none | none row-specific | green (slice 0) |
-| A1 supervised server lifecycle | acceptance daemon >= 0.20.5; real `nats-server` under `protocol: "none"`; stand-in child | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
+| A1 supervised server lifecycle | acceptance daemon from the workspace; real `nats-server` under `protocol: "none"`; stand-in child | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
 | A1 argv non-injection | the same spawn; provenance pid; `ps -ww -o args= -p <pid>`; effective `connection_file_path` | none | `a1-signal-unix-only` (C) | green on Linux and macOS (slice 1) |
 | Grant generation | naming crate generator; vendored foundation and golden | none | none row-specific | gates now |
 | Signer wire shape | `credential.sign`, `credential.public_key` shapes cited at claustrum `57a501b`; golden request/reply pair | harness-signer; claustrum-binary for the real-binary half | `claustrum-binary-absent` (C, real-binary half only) | harness half gates now |
@@ -1405,7 +1436,8 @@ Row contents.
 - A1 supervised server lifecycle, unix (kept). The declared `nats-server` is launched
   directly under `protocol: "none"`, with no wrapper and no stand-in for the primary
   arm.
-  - Precondition: the recorded subc-daemon version is >= 0.20.5.
+  - Precondition: none on the version. ck-bus's manifest names the daemon it needs; the first
+    run used 0.20.5 (`crates/ck-bus/tests/fixtures/FIRE-TIME-RECORD.md`).
   - Terminal records come from the fixture journal, cross-read against
     `supervisor.terminals`. "Inside the budget" means the record's completion timestamp
     minus the instant captured just before teardown, against `drain_timeout_ms` from
@@ -1836,6 +1868,52 @@ The index summarizes normative requirements; where an index line and a section d
     holds no ack grant on Fonso durables and cannot release it. Prefrontal escalates to
     the operator when `pending == in_flight` (non-zero) persists past
     `max_deliver x ack_wait` (5 x 30 s on a bound durable).
+  - `ckbus.module_reader_rewind` (`module-reader-rewind/v1`) is separate from the
+    Fonso operations above. A module whose local database was restored calls it at
+    startup, **before opening its reader**, with the last sequence the database knows
+    about. It uses the daemon-attested module on an unscoped route, never an identity
+    in the request. Local agent scopes, flows, direct clients, and requests for another
+    module's readers are refused. A route relayed from another computer without a
+    scope stamp counts as the carrier's own; even that route can rewind only readers
+    owned by the carrier. Only bootstrap's local EVENT, PEER and WAKE module
+    readers are eligible; hub, Fonso and dead-letter readers are not. Omit `durable`
+    if the caller owns exactly one reader on that stream. If it owns several, the
+    refusal to an omitted `durable` lists their names.
+
+    ```json
+    {"method":"ckbus.module_reader_rewind","params":{"stream":"EVENT","after_seq":1}}
+    ```
+
+    ```json
+    {"result":{"outcome":"rewound","stream":"EVENT","durable":"m_prefrontal","previous_ack_floor":3,"from_seq":2}}
+    ```
+
+    Allow unfamiliar strings in `outcome` so future versions can add new results.
+    `rewound` starts at `after_seq + 1`; if that
+    sequence is inside the retained range but missing, JetStream reads from the
+    next message that exists. `rewound_to_oldest` starts at the oldest retained
+    sequence, which `from_seq` reports. Both recreate the reader with its bootstrap
+    filters, ack policy and limits. Bootstrap finishes an interrupted rewind before
+    making any replacement reader with the ordinary start policy. If a reader
+    already exists in place of the old one, bootstrap keeps its cursor and clears
+    the intent. If it has a different start, the bus logs
+    `ckbus.bootstrap.reader_rewind_recovered` with both positions. `lost: true`
+    warns that the replacement starts too late (or has no known sequence start),
+    so it may skip some of the requested messages.
+
+    `unknown_position` leaves the reader alone when `after_seq` exceeds the
+    stream's last sequence (for example after the stream was recreated).
+    Otherwise `not_behind` leaves it alone when `after_seq` is at or above the
+    ack floor, or nothing retained can move the reader back. Neither outcome has
+    `from_seq`. `rewound_to_oldest` and a `not_behind` caused by missing history have
+    `lost: true`; this reports only loss before the stream's oldest retained message
+    (or when none remain), not gaps inside its retained range. The reader still
+    matches only its configured subjects.
+
+    A pull already waiting on the old consumer ends with `409 Consumer Deleted`.
+    After the rewind completes, try the pull again: it uses the replacement reader
+    under the same name.
+
   Merge is prefrontal's, not a ck-bus op, and no stream-to-stream copy runs (this replaces an
   earlier copy order). A merge is decided core-side,
   in prefrontal's store, where the message bodies live: it terminalizes the source Fonso,

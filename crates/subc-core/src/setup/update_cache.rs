@@ -44,12 +44,17 @@ pub struct UpdateMetadata {
 }
 
 impl UpdateMetadata {
-    pub fn age_at(&self, now_unix_secs: u64) -> Duration {
-        Duration::from_secs(now_unix_secs.saturating_sub(self.checked_at_unix_secs))
+    /// `None` for a check that lies in the future: the clock was set back since,
+    /// so nobody knows how old it is.
+    pub fn age_at(&self, now_unix_secs: u64) -> Option<Duration> {
+        now_unix_secs
+            .checked_sub(self.checked_at_unix_secs)
+            .map(Duration::from_secs)
     }
 
     pub fn is_fresh_at(&self, now_unix_secs: u64) -> bool {
-        self.age_at(now_unix_secs) < UPDATE_CACHE_TTL
+        self.age_at(now_unix_secs)
+            .is_some_and(|age| age < UPDATE_CACHE_TTL)
     }
 }
 
@@ -199,6 +204,15 @@ mod tests {
         let metadata = metadata(10_000);
         assert!(metadata.is_fresh_at(10_000 + UPDATE_CACHE_TTL.as_secs() - 1));
         assert!(!metadata.is_fresh_at(10_000 + UPDATE_CACHE_TTL.as_secs()));
+    }
+
+    #[test]
+    fn a_check_from_the_future_has_no_age_and_is_not_fresh() {
+        let metadata = metadata(10_000);
+        assert_eq!(metadata.age_at(10_000), Some(Duration::ZERO));
+        assert!(metadata.is_fresh_at(10_000));
+        assert_eq!(metadata.age_at(9_999), None);
+        assert!(!metadata.is_fresh_at(9_999));
     }
 
     #[test]

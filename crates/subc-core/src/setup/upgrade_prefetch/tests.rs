@@ -112,8 +112,10 @@ fn unpacked_programs_wait_beside_two_archives_at_most() {
     let assets = assets(&targets, &server);
     let archive = assets.iter().map(|asset| asset.bytes).max().unwrap();
     let mut reported = Vec::new();
-    let (downloads, failed) = download(&assets, true, false, &mut |part, bytes| {
-        reported.push((part, bytes));
+    let (downloads, failed) = download(&assets, true, false, &mut |part, seen| {
+        if let Seen::Bytes(bytes) = seen {
+            reported.push((part, bytes));
+        }
         look();
     });
     look();

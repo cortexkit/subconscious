@@ -18,6 +18,7 @@ use crate::stderr_tail::split_capture_stamp;
 
 mod follow;
 pub(crate) mod supervisor;
+mod times;
 pub use follow::{read_bounded_log_slice_observed, LogCursor, LogFollower};
 
 #[derive(Debug)]
@@ -61,6 +62,8 @@ pub struct LogEntry {
     pub level: Option<ParsedLevel>,
     pub tag: Option<String>,
     pub source_order: usize,
+    /// Whether the line is from [`LogSource::capture`].
+    capture: bool,
     text_start: usize,
     offset: u64,
 }
@@ -173,11 +176,7 @@ fn collect_sources_in_dir(
         if !include_rotated && generation != 0 {
             continue;
         }
-        let base = if generation == 0 {
-            name
-        } else {
-            name.rsplit_once('.').map_or(name, |(base, _)| base)
-        };
+        let base = name_before_rotation(name, generation);
         // Under fleet-logging r2 a module's log is `<id>.<YYYY-MM-DD>.log` and
         // every lane (module process, each harness plugin) writes the same
         // segment, distinguished by the `harness=` bound field on the line, so
@@ -227,6 +226,15 @@ pub fn rotation_generation(path: &Path) -> u32 {
         .and_then(|name| name.rsplit_once('.'))
         .and_then(|(_, suffix)| suffix.parse().ok())
         .unwrap_or(0)
+}
+
+/// The name of a log file of this generation while it was the active one.
+fn name_before_rotation(name: &str, generation: u32) -> &str {
+    if generation == 0 {
+        name
+    } else {
+        name.rsplit_once('.').map_or(name, |(base, _)| base)
+    }
 }
 
 /// Reads one source's text into `output`, line by line, as
@@ -801,6 +809,7 @@ impl<'a> SourceLines<'a> {
             level: parsed.as_ref().map(|parsed| parsed.level),
             tag: parsed.and_then(|parsed| parsed.component.map(str::to_string)),
             source_order: order,
+            capture: source.capture,
             text_start: if text.is_empty() {
                 line.len()
             } else {

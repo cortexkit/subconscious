@@ -457,7 +457,7 @@ fn ceremony(c: &mut Canvas, v: &View, flow: &Flow, session: &Session, l: i32, to
             }
         }
     }
-    if let Some(error) = &flow.error {
+    if let Some(error) = flow.error.as_ref().or(flow.unknown.as_ref()) {
         c.put(l, by - 1, &trunc(error, 96), St::W);
     }
 }
@@ -648,7 +648,7 @@ pub fn details(c: &mut Canvas, v: &View, flow: &Flow) {
             ),
             St::D,
         );
-        if let Some(error) = &flow.error {
+        if let Some(error) = flow.error.as_ref().or(flow.unknown.as_ref()) {
             c.put(l, y + 6, &trunc(error, 70), St::W);
         }
         if flow.busy {

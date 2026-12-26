@@ -11,8 +11,8 @@ use crate::{
 };
 use subc_config::safety_line_forbidden;
 use subc_control::{
-    operator_prompt::ACCOUNT_WITHOUT_PASSWORD, ops, AppConfirmAction, AppConfirmReply,
-    AppConfirmRequest, AppConfirmTargets,
+    operator_prompt::{ACCOUNT_WITHOUT_PASSWORD, NOT_AUTHENTICATED},
+    ops, AppConfirmAction, AppConfirmReply, AppConfirmRequest, AppConfirmTargets,
 };
 use subc_protocol::{error_codes, ErrorBody, Frame};
 
@@ -159,6 +159,9 @@ impl ControlHandler {
                 | ProviderResult::LocalAuthenticationError {
                     failure: OperatorOsErrorKind::Declined,
                     ..
+                }
+                | ProviderResult::ProviderError {
+                    reason: NOT_AUTHENTICATED,
                 },
             ) => Err("check_failed"),
             Ok(

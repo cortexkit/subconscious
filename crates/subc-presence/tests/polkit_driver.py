@@ -255,13 +255,15 @@ try:
     exercise("old policy away from the screen", "SetupRequired", policy_ready=False)
     POLICY.write_text(XML)
     exercise("right password and literal text", "Approved", "right", policy_ready=True)
-    exercise("wrong password", "Declined", "wrong")
+    # Nobody said no: a mistyped password must not count as one.
+    not_authenticated = 'ProviderErrorWithReason { reason: "not_authenticated" }'
+    exercise("wrong password", not_authenticated, "wrong")
     exercise("no agent", "NoPresence")
     exercise("withdraw cancels the agent request", "Declined", "withdraw")
     asker = start_program()
     try:
         exercise("a program's question in its terminal", "Approved", "right", program=asker)
-        exercise("a wrong password there", "Declined", "wrong", program=asker)
+        exercise("a wrong password there", not_authenticated, "wrong", program=asker)
         exercise("a program without an agent", "NoPresence", program=asker)
         # While the program has an agent, this process's own question stays away
         # from it.

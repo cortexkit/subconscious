@@ -1079,6 +1079,217 @@ mod accepting_drain {
         assert!(!module.status().unwrap().process_alive);
     }
 
+    /// An update stops the module to replace its program. Running work and
+    /// clients see a restart, but the module stays down until it is started.
+    #[tokio::test]
+    async fn a_stop_for_an_update_drains_like_a_restart_and_starts_nothing() {
+        let mut rig = Rig::new(true).await;
+        let home = cortexkit_test_support::ScratchDir::new("accepting-drain-for-update");
+        let spec = ModuleSpec {
+            module_id: ID.into(),
+            ..serving_spec(home.path(), ModuleProtocol::Subc)
+        };
+        let policy = RestartPolicy::new(3, Duration::ZERO);
+        let supervisor = Supervisor::new_for_test(rig.registry.clone(), policy)
+            .with_forwarding(rig.forwarding.clone());
+        let module = supervisor
+            .supervise_configured_with_health(spec, true, HealthConfig::default(), None, policy)
+            .unwrap();
+        let before = running_child(&module, 1).await;
+        let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
+        let (channel, _) = rig.bind(2).await;
+        let stop = tokio::spawn({
+            let module = module.clone();
+            async move {
+                module
+                    .stop_for_update(Duration::from_secs(1800), None)
+                    .await
+            }
+        });
+        let notice = next(&mut rig.module_rx).await;
+        assert_eq!(body(&notice)["op"], "module.draining");
+        assert_eq!(body(&notice)["reason"], "restart");
+        assert_eq!(body(&notice)["accepting"], true);
+        assert_eq!(limit_ms(&notice), 600_000);
+        rig.ready(&rig.module, 3).await;
+        assert_eq!(
+            next(&mut rig.module_rx).await.header.ty,
+            FrameType::Response
+        );
+        for op in ["route.closing", "route.closed"] {
+            let push = body(&next(&mut rig.client_rx).await);
+            assert_eq!(push["op"], op, "{push}");
+            assert_eq!(push["reason"], "restart", "{push}");
+            assert_eq!(push["channels"], json!([channel]), "{push}");
+            if op == "route.closed" {
+                assert_eq!(push["terminal"], false, "{push}");
+            }
+        }
+        rig.forwarding
+            .cleanup_connection(rig.module.connection_id)
+            .unwrap();
+        rig.registry
+            .deregister_connection(rig.module.connection_id)
+            .unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let (applied, _) = timeout(Duration::from_secs(10), stop)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(applied);
+
+        // The backoff is zero, so a start that anything asked for would have
+        // come by now.
+        sleep(Duration::from_millis(200)).await;
+        let down = module.status().unwrap();
+        assert_eq!(down.state, ModuleState::Disabled);
+        assert!(!down.enabled && !down.process_alive);
+        assert_eq!(down.spawn_generation, before.spawn_generation);
+        assert!(matches!(
+            module.restart(None).await,
+            Err(SuperviseError::Disabled { .. })
+        ));
+
+        assert!(module.set_enabled(true).await.unwrap());
+        running_child(&module, before.spawn_generation + 1).await;
+        module.stop().await.unwrap();
+    }
+
+    /// A module can get ten minutes to finish its work before an update. Who
+    /// wants something from another module doesn't wait for that, and who wants
+    /// something from this one doesn't make the others wait.
+    #[tokio::test]
+    async fn a_stop_for_an_update_leaves_the_operations_on_other_modules_free() {
+        const OTHER: &str = "another-module";
+        let mut rig = Rig::new(true).await;
+        let home = cortexkit_test_support::ScratchDir::new("stop-beside-operations");
+        let config_path = home.path().join("subc.jsonc");
+        let write_config = |drain_timeout_ms: Option<u64>| {
+            let entry = |id: &str, protocol: &str| {
+                let home = home.path().join(id);
+                std::fs::create_dir_all(&home).unwrap();
+                let spec = serving_spec(&home, ModuleProtocol::None);
+                let env: std::collections::BTreeMap<_, _> = spec.env.into_iter().collect();
+                json!({"program": spec.program, "args": spec.args, "env": env, "protocol": protocol})
+            };
+            let mut modules = json!({ID: entry(ID, "subc"), OTHER: entry(OTHER, "none")});
+            if let Some(limit) = drain_timeout_ms {
+                modules[ID]["drain_timeout_ms"] = json!(limit);
+            }
+            let config = json!({"version": 1, "modules": modules});
+            std::fs::write(&config_path, config.to_string()).unwrap();
+        };
+        write_config(None);
+        let policy = RestartPolicy::new(3, Duration::ZERO);
+        let handle = SupervisorHandle::new();
+        let supervisor = Supervisor::new_for_test(rig.registry.clone(), policy)
+            .with_handle(handle.clone())
+            .with_forwarding(rig.forwarding.clone());
+        for configured in crate::daemon_config::load(&config_path)
+            .unwrap()
+            .unwrap()
+            .modules
+        {
+            let spec = configured.module_spec();
+            supervisor
+                .supervise_configured_with_health(spec, true, configured.health, None, policy)
+                .unwrap();
+        }
+        let module = handle.get(ID).unwrap();
+        let other = handle.get(OTHER).unwrap();
+        let before = running_child(&module, 1).await;
+        running_child(&other, 1).await;
+        let pid = rustix::process::Pid::from_raw(before.pid.unwrap() as i32).unwrap();
+        let handler = Arc::new(
+            crate::control::ControlHandler::with_forwarding(
+                rig.registry.clone(),
+                rig.forwarding.clone(),
+            )
+            .with_supervisor(handle.clone())
+            .with_supervisor_rescan(supervisor, &config_path, None),
+        );
+        let ask = |request: serde_json::Value| {
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let (ctx, _replies) = connection(103);
+                let replies = handler
+                    .handle_control_frame(&ctx, frame(FrameType::Request, 1, request))
+                    .await
+                    .unwrap();
+                body(&replies[0])
+            })
+        };
+        let answer = |request: serde_json::Value| {
+            let reply = ask(request.clone());
+            async move {
+                timeout(Duration::from_secs(20), reply)
+                    .await
+                    .unwrap_or_else(|_| panic!("{request} waits for another module's stop"))
+                    .unwrap()
+            }
+        };
+        let enable = |id: &str, enabled: bool| json!({"op": "supervisor.set_enabled", "module_id": id, "enabled": enabled});
+        let rescan = json!({"op": "supervisor.rescan"});
+
+        let stop = ask(json!({"op": "supervisor.stop_for_update", "module_id": ID}));
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await)["op"],
+            "module.draining"
+        );
+
+        assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
+        // This one changes nothing about the module that stops.
+        write_config(None);
+        let rescanned = answer(rescan.clone()).await;
+        assert_eq!(rescanned["enabled_changes"], json!([OTHER]), "{rescanned}");
+        // The service itself isn't replaced now, though no operation has the lock.
+        let upgrade = handle.check_upgrade().map_err(|busy| format!("{busy:?}"));
+        assert_eq!(upgrade, Err("ModuleLifecycle".to_owned()));
+
+        // These two do, so they wait for the end of the stop.
+        let start = ask(enable(ID, true));
+        write_config(Some(5_000));
+        let change = ask(rescan);
+        timeout(Duration::from_secs(20), async {
+            while module.waiting_for_update_stop() < 2 {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("operations on the module wait for the end of its stop");
+        assert_eq!(answer(enable(OTHER, false)).await["applied"], true);
+        assert!(!stop.is_finished() && !start.is_finished() && !change.is_finished());
+
+        rig.ready(&rig.module, 3).await;
+        rig.forwarding
+            .cleanup_connection(rig.module.connection_id)
+            .unwrap();
+        rig.registry
+            .deregister_connection(rig.module.connection_id)
+            .unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let stopped = timeout(Duration::from_secs(20), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped["applied"], true, "{stopped}");
+        for reply in [start, change] {
+            let reply = timeout(Duration::from_secs(20), reply)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(reply.get("code").is_none(), "{reply}");
+        }
+        running_child(&module, before.spawn_generation + 1).await;
+        assert_eq!(
+            module.drain_limit().unwrap(),
+            DrainLimit::Set(Duration::from_secs(5))
+        );
+        module.stop().await.unwrap();
+        other.stop().await.unwrap();
+    }
+
     #[tokio::test]
     async fn accepting_drain_ready_restarts_the_supervised_child() {
         let mut rig = Rig::new(true).await;

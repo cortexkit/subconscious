@@ -264,6 +264,7 @@ pub(super) fn exit_code(error: &CkError) -> i32 {
         | CkError::TriageExit { exit_code }
         | CkError::RenderedExit { exit_code } => i32::from(*exit_code != 0),
         CkError::Rejected { .. }
+        | CkError::ApprovalTimedOut
         | CkError::Message(_)
         | CkError::Json(_)
         | CkError::UpdateCheck(_)
@@ -307,6 +308,10 @@ fn error_parts(error: &CkError) -> Option<(&str, String, String)> {
             code.as_deref().unwrap_or("failed"),
             "Check the refusal above before retrying the command.".into(),
         ),
+        CkError::ApprovalTimedOut => (
+            subc_protocol::error_codes::APPROVAL_DECLINED,
+            "Try again when you can answer the question.".into(),
+        ),
         CkError::WithFooter { error, footer } => {
             let (code, message, _) = error_parts(error)?;
             return Some((code, message, footer.clone()));
@@ -343,6 +348,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{ffi::OsString, time::Duration};
+
+    #[test]
+    fn ckni_preserves_the_approval_code_and_the_timeout_sentence() {
+        let error = CkError::rejected_frame(
+            br#"{"code":"approval_declined","message":"Nobody answered before the question ended.","detail":{"reason":"timeout"}}"#,
+        );
+        assert_eq!(exit_code(&error), 1);
+        let (code, message, _) = error_parts(&error).unwrap();
+        assert_eq!(code, "approval_declined");
+        assert_eq!(message, "Nobody answered before the question ended.");
+    }
 
     #[test]
     fn ckni_health_table_has_summary_and_verbose_only_diagnostics_without_trimming() {

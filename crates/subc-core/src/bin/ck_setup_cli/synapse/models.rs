@@ -60,6 +60,10 @@ pub(super) struct Offer {
 }
 
 impl Offer {
+    pub fn needs_embedding(&self) -> bool {
+        self.embedding.download_bytes.is_some()
+    }
+
     fn models(&self) -> impl Iterator<Item = &Model> {
         std::iter::once(&self.embedding).chain(self.reranker.iter())
     }
@@ -70,22 +74,44 @@ impl Offer {
 
     pub fn choice(&self) -> SearchModelChoice {
         let embedding = &self.embedding;
-        let models = match &self.reranker {
-            Some(reranker) if embedding.publisher == reranker.publisher => format!(
-                "{} + {}, from huggingface.co, published by {}.",
-                embedding.name, reranker.name, embedding.publisher
+        let (label, models) = match &self.reranker {
+            Some(reranker) if !self.needs_embedding() => (
+                if reranker.english_only {
+                    "English-only reranker"
+                } else {
+                    "Reranker"
+                },
+                format!(
+                    "{}, from huggingface.co, published by {}.",
+                    reranker.name, reranker.publisher
+                ),
             ),
-            Some(reranker) => format!(
-                "{} by {} + {} by {}, both from huggingface.co.",
-                embedding.name, embedding.publisher, reranker.name, reranker.publisher
+            Some(reranker) if reranker.download_bytes.is_none() => (
+                if embedding.english_only {
+                    "English only"
+                } else {
+                    "Any language"
+                },
+                embedding_description(embedding),
             ),
-            None => format!(
-                "{}, an embedding model from huggingface.co, published by {}.",
-                embedding.name, embedding.publisher
+            Some(reranker) if embedding.publisher == reranker.publisher => (
+                self.label,
+                format!(
+                    "{} + {}, from huggingface.co, published by {}.",
+                    embedding.name, reranker.name, embedding.publisher
+                ),
             ),
+            Some(reranker) => (
+                self.label,
+                format!(
+                    "{} by {} + {} by {}, both from huggingface.co.",
+                    embedding.name, embedding.publisher, reranker.name, reranker.publisher
+                ),
+            ),
+            None => (self.label, embedding_description(embedding)),
         };
         SearchModelChoice {
-            label: self.label,
+            label,
             bytes: self
                 .downloads()
                 .filter_map(|model| model.download_bytes)
@@ -94,6 +120,13 @@ impl Offer {
             has_reranker: self.reranker.is_some(),
         }
     }
+}
+
+fn embedding_description(embedding: &Model) -> String {
+    format!(
+        "{}, an embedding model from huggingface.co, published by {}.",
+        embedding.name, embedding.publisher
+    )
 }
 
 #[derive(Debug)]
@@ -111,7 +144,20 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
         .into_iter()
         .map(|info| runnable_model(rows, info))
         .collect::<Result<Vec<_>, _>>()?;
-    let models = models.into_iter().flatten().collect::<Vec<_>>();
+    let mut models = models.into_iter().flatten().collect::<Vec<_>>();
+    // Keep an installed model in each role instead of suggesting a replacement
+    // just because a different model would be recommended on a new installation.
+    for role in [
+        [QWEN_EMBEDDING, GTE_EMBEDDING],
+        [QWEN_RERANKER, GTE_RERANKER],
+    ] {
+        if models
+            .iter()
+            .any(|model| role.contains(&model.id) && model.download_bytes.is_none())
+        {
+            models.retain(|model| !role.contains(&model.id) || model.download_bytes.is_none());
+        }
+    }
     let Some(recommended) = recommended_pair(&models, macos) else {
         return Ok(ModelOptions::Unavailable);
     };
@@ -129,10 +175,7 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
     let offers = std::iter::once(recommended)
         .chain(english)
         .collect::<Vec<_>>();
-    if offers
-        .iter()
-        .any(|offer| offer.downloads().next().is_none())
-    {
+    if offers[0].downloads().next().is_none() {
         Ok(ModelOptions::Installed)
     } else {
         Ok(ModelOptions::Available(offers))

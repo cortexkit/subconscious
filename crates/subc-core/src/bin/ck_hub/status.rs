@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use subc_control::HubUnreachableReason;
 
 use super::{
-    callosum, format_json_output, join::Name, message, output_line, terminal_safe_string,
+    callosum, format_json_output, join::Name, message, output_line, refusal, terminal_safe_string,
     CallFailure, CkError, JsonOutput, ModuleCalls, REGISTRY,
 };
 
@@ -516,6 +516,30 @@ impl RegistryStatus {
     fn shows_move(&self) -> bool {
         self.moves_held || matches!(self.state, RegistryState::Seeding | RegistryState::Fenced)
     }
+
+    /// Whether the shared lists on this computer and on hub `hub_id` have the same beginning
+    /// and then went apart. Agents and Projects stops for other causes as well and doesn't
+    /// say which. In this one it is on its way to the hub, so it still has the records of
+    /// another hub, and holds the moves of Fonsos.
+    fn is_parted_from(&self, hub_id: &str) -> bool {
+        self.state == RegistryState::Fenced
+            && self.moves_held
+            && self
+                .installed_hub_id
+                .as_deref()
+                .is_some_and(|installed| installed != hub_id)
+    }
+}
+
+/// What the projects and Fonsos on this computer are to those on a hub.
+#[derive(PartialEq, Eq)]
+pub(super) enum Records {
+    /// They are the same.
+    Shared,
+    /// Both were changed separately after a common beginning.
+    Parted,
+    /// Anything else, also when nobody answered.
+    Other,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -557,10 +581,21 @@ pub(super) async fn old_hub_id(
 
 /// Whether the projects and Fonsos on this computer are the ones of hub `hub_id`.
 pub(super) async fn has_records_of(calls: &mut impl ModuleCalls, hub_id: &str) -> bool {
-    read_registry(calls, None).await.is_ok_and(|registry| {
-        registry.state == RegistryState::Installed
-            && registry.installed_hub_id.as_deref() == Some(hub_id)
-    })
+    records_on(calls, hub_id).await == Records::Shared
+}
+
+/// How this computer's projects and Fonsos stand to those on hub `hub_id`.
+pub(super) async fn records_on(calls: &mut impl ModuleCalls, hub_id: &str) -> Records {
+    match read_registry(calls, None).await {
+        Ok(registry)
+            if registry.state == RegistryState::Installed
+                && registry.installed_hub_id.as_deref() == Some(hub_id) =>
+        {
+            Records::Shared
+        }
+        Ok(registry) if registry.is_parted_from(hub_id) => Records::Parted,
+        _ => Records::Other,
+    }
 }
 
 async fn read_registry(
@@ -731,7 +766,11 @@ impl Progress {
                     .any(|old| old.fingerprint == row.fingerprint && old.state == row.state)
             });
             if !unchanged {
-                output_line(out, format_args!("{}: {}", row.label(), row.state.text()))?;
+                let message = row.message.as_deref();
+                let state = message
+                    .filter(|_| row.state == State::NeedsAttention)
+                    .map_or_else(|| row.state.text().to_owned(), terminal_safe_string);
+                output_line(out, format_args!("{}: {state}", row.label()))?;
             }
         }
         Ok(())
@@ -891,6 +930,18 @@ fn apply_sample(
     row.entorhinal_state = registry.as_ref().map(|status| status.state);
     if row.entorhinal_state == Some(RegistryState::Fenced) {
         row.state = State::NeedsAttention;
+        let hub_id = bus.as_ref().and_then(BusStatus::linked_id);
+        if hub_id
+            .zip(registry.as_ref())
+            .is_some_and(|(hub_id, registry)| registry.is_parted_from(hub_id))
+        {
+            let who = if row.this_computer {
+                "This computer"
+            } else {
+                &row.name
+            };
+            row.message = Some(format!("{who} {}", refusal::PARTED));
+        }
         return;
     }
     if row.entorhinal_state == Some(RegistryState::JoinPending) {

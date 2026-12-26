@@ -1,27 +1,48 @@
 #![forbid(unsafe_code)]
 
+mod app_pipe;
 mod catalog_feed;
 mod connecting;
 mod connection_publish;
+mod conversation_routes;
 mod doctor;
+mod gateway_process;
 mod held_call;
 mod managed_settings;
 mod manifest;
 mod meta_tools;
+mod open_questions;
 mod outage_output;
 mod prompts;
+mod provider_routes;
+mod relay_link;
+mod restart_wait;
 mod result_size;
+mod session_bindings;
 mod session_scope;
 mod settings;
 mod tasks;
+#[cfg(test)]
+mod test_support;
+mod tool_search;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
 use connecting::{connect_authenticated, connect_to_daemon, ConnectionService, DaemonLink};
+use conversation_routes::ConversationRoute;
 use held_call::{next_held_event, HeldCall, HeldCallEvent, HeldCalls, InputWaiterGuard};
 use meta_tools::{
     is_reserved_meta_tool_name, meta_tool, search_meta_tools, tool_description, TOOLS_INVOKE_NAME,
     TOOLS_SEARCH_NAME,
 };
+use open_questions::{Question, CALL_ENDED};
+#[cfg(test)]
+use provider_routes::PROVIDER_OPEN_WAIT;
+use provider_routes::{
+    closed_routes, open_provider_routes, provider_open_slots, LateOpens, ProviderSlot, RouteOpening,
+};
+use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
+use restart_wait::{unsent_attempt, CallContext, RelayNotSent, NO_ANSWER_MESSAGE};
+use session_bindings::ProviderTool;
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -47,7 +68,7 @@ use std::{
 };
 
 use prompts::{
-    PendingBackend, PromptBackend, PromptBackendError, PromptBackendUnavailable, PromptService,
+    PromptBackend, PromptBackendError, PromptBackendUnavailable, PromptService,
     StatusBackendFuture, WrapupBackendFuture, WrapupEnqueueStatus, WrapupEnqueued,
 };
 use rmcp::{
@@ -69,7 +90,9 @@ use rmcp::{
     RoleServer, ServerHandler,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use subc_control::{CatalogEntry, ClientControlRequest, ClientControlResponse, ConsumerIdentity};
+use subc_control::{
+    CatalogEntry, CatalogListReply, ClientControlRequest, ClientControlResponse, ConsumerIdentity,
+};
 use subc_protocol::{
     manifest::{ExecutionMode, ProviderRole, Tool as ManifestTool},
     scope::ScopeSelector,
@@ -83,9 +106,9 @@ use subc_transport::{
     read_frame, write_frame,
 };
 use tokio::{
-    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter},
+    io::{self as tokio_io, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{broadcast, mpsc, watch, Mutex, Notify},
     task::JoinHandle,
     time,
 };
@@ -118,8 +141,8 @@ const SUBC_CONNECTION_LOST_CODE: &str = "subc_connection_lost";
 /// Code carried by an MCP error for a request refused before it was sent
 /// because no daemon connection was available for it.
 const SUBC_CONNECTION_UNAVAILABLE_CODE: &str = "subc_connection_unavailable";
-const DAEMON_UNAVAILABLE_MESSAGE: &str = "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.";
 const GATEWAY_UNAVAILABLE_MESSAGE: &str = "CortexKit's gateway is not running or can't be reached on this computer, so no tool call was sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to run `ck setup` or restart the CortexKit service, then try again after they confirm it is running. The CortexKit service's status is unknown.";
+const GATEWAY_NO_ANSWER_MESSAGE: &str = "CortexKit's gateway isn't answering on this computer, so no tool call was sent. Try again once later; CortexKit may still be starting. If it still doesn't answer, ask the person using this computer to check it with `ck doctor`.";
 /// Reason health.check gives, in its detail and metrics, while the module has
 /// no live relay connection.
 const RELAY_DISCONNECTED_REASON: &str = "relay_disconnected";
@@ -153,22 +176,15 @@ const CLAUDE_CODE_TOOL_USE_ID_META_KEY: &str = "claudecode/toolUseId";
 /// about reaches it on the provider wire; this leaves margin over that.
 const CONVERSATION_RESOLVE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Most conversation-bound routes one MCP connection may hold open. Each
-/// distinct (module, conversation, scope selector) tuple costs one route; a
-/// call that would need one more is refused with a tool error rather than
-/// evicting a route a running subagent may still be using.
+/// distinct (module, conversation, scope selector) tuple costs one route. A
+/// call that would need one more takes the place of the route that has been
+/// idle longest, and is refused with a tool error when all are in use.
 const MAX_CONVERSATION_ROUTES: usize = 32;
-/// Longest a tool call waits, in total, for its provider module to come back
-/// after a refusal that proves the call never reached it and that the daemon
-/// marks retryable (a module restarting or starting up). A call that then
-/// succeeds returns its normal result, so a short restart never reaches the
-/// host; one still refused after this returns the shared outage block.
-const DEFAULT_OUTAGE_WAIT: Duration = Duration::from_secs(90);
 /// First pause between attempts while waiting out an outage; it doubles up to
 /// `OUTAGE_RETRY_DELAY_MAX`.
 const OUTAGE_RETRY_DELAY_INITIAL: Duration = Duration::from_millis(250);
 const OUTAGE_RETRY_DELAY_MAX: Duration = Duration::from_secs(5);
-/// Overrides `DEFAULT_OUTAGE_WAIT` in debug builds. The integration tests
-/// set it so a module that stays down is reported in seconds, not 90 s.
+/// Shortens the tool-call budget in debug builds so tests can run faster.
 const OUTAGE_WAIT_MS_ENV: &str = "SUBC_MCP_OUTAGE_WAIT_MS";
 /// The outage block's `message`: one plain sentence for the model.
 const OUTAGE_MESSAGE: &str = "The module that provides this tool is unavailable.";
@@ -177,6 +193,7 @@ const OUTAGE_RETRY_HINT: &str =
     "the module was restarting or starting up; the call can be retried in a minute";
 
 static NEXT_CONNECTION_TOKEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_QUESTION_ID: AtomicU64 = AtomicU64::new(1);
 static LOGGER_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 const USAGE: &str = "usage:\n  subc-mcp shim [--module-connection-file <path>] [--harness <name>]\n  subc-mcp module --subc <subc-connection-file> [--connection-file <path>]";
@@ -322,8 +339,7 @@ struct RelayPeerState {
 /// of a tool result.
 #[derive(Debug)]
 struct InputAsk {
-    /// The relay's pending entry for the module's reverse request.
-    pending_key: PendingKey,
+    question: Question,
     request: InputRequest,
     /// When the module asked. The host's answer has to arrive within the
     /// relay TTL counted from here, the same bound the reverse-request relay
@@ -340,19 +356,23 @@ struct InputWaiter {
     /// The forward request's corr on the route, which the module sees too and
     /// may name in a reverse request's `in_reply_to`.
     corr: u64,
-    tx: mpsc::Sender<InputAsk>,
     /// Whether the call's request declared elicitation on a protocol version
     /// with `inputRequests` answers. Calls that did not are still listed, so
     /// a question without `in_reply_to` is never guessed onto the one eligible
     /// call when another call on the route may be the one asking.
     eligible: bool,
-    /// Set while a question for this call is outstanding: a call carries at
-    /// most one at a time.
-    asked: bool,
+    /// The question for this call that is outstanding: a call carries at most
+    /// one at a time. Empty again once it is answered or withdrawn.
+    asked: Option<Question>,
+    /// That question, until the call takes it to the host.
+    ask: Option<InputAsk>,
+    /// Wakes the call when one of the two above has changed.
+    changed: Arc<Notify>,
 }
 
 #[derive(Debug)]
 struct RelaySession {
+    /// The shim's id for this connection. Unlike the bind session it is never shared.
     id: String,
     peer_state: RwLock<RelayPeerState>,
     local_scope: Option<LocalSessionScope>,
@@ -367,6 +387,7 @@ struct RelaySession {
     /// and older). Such a session is never offered MCP tasks, so what it is
     /// told and answered stays exactly what it was before tasks existed.
     initialize_host: OnceLock<()>,
+    late_opens: LateOpens,
     input_waiters: std::sync::Mutex<Vec<InputWaiter>>,
     next_input_waiter: AtomicU64,
     /// Tool and prompt list changes for a host that started without
@@ -394,6 +415,7 @@ impl RelaySession {
             unscoped_warning_logged: AtomicBool::new(false),
             inline_host: OnceLock::new(),
             initialize_host: OnceLock::new(),
+            late_opens: LateOpens::default(),
             input_waiters: std::sync::Mutex::new(Vec::new()),
             next_input_waiter: AtomicU64::new(1),
             list_changes: broadcast::channel(SUBC_EVENT_BUFFER).0,
@@ -475,32 +497,19 @@ impl RelaySession {
         route: RouteHandle,
         corr: u64,
         eligible: bool,
-    ) -> (u64, mpsc::Receiver<InputAsk>) {
+    ) -> (u64, Arc<Notify>) {
         let id = self.next_input_waiter.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel(1);
+        let changed = Arc::new(Notify::new());
         self.lock_input_waiters().push(InputWaiter {
             id,
             route,
             corr,
-            tx,
             eligible,
-            asked: false,
+            asked: None,
+            ask: None,
+            changed: Arc::clone(&changed),
         });
-        (id, rx)
-    }
-
-    fn remove_input_waiter(&self, id: u64) {
-        self.lock_input_waiters().retain(|waiter| waiter.id != id);
-    }
-
-    fn clear_input_asked(&self, id: u64) {
-        if let Some(waiter) = self
-            .lock_input_waiters()
-            .iter_mut()
-            .find(|waiter| waiter.id == id)
-        {
-            waiter.asked = false;
-        }
+        (id, changed)
     }
 
     /// Hands a module question to the tools/call it belongs to. A reverse
@@ -561,16 +570,15 @@ impl RelaySession {
                 None,
             ));
         }
-        if waiter.asked {
+        if waiter.asked.is_some() {
             return Err(ErrorData::internal_error(
                 "the tool call already has a question waiting for the MCP host",
                 None,
             ));
         }
-        waiter.tx.try_send(ask).map_err(|_| {
-            ErrorData::internal_error("the tool call can no longer carry a question", None)
-        })?;
-        waiter.asked = true;
+        waiter.asked = Some(ask.question);
+        waiter.ask = Some(ask);
+        waiter.changed.notify_one();
         Ok(())
     }
 
@@ -644,8 +652,8 @@ struct ReverseMcpRequest {
     params: Option<serde_json::Value>,
     /// The corr of the module's forward request on the same route that this
     /// question belongs to (the daemon rewrites only channel and epoch, so it
-    /// is the corr the gateway sent). Optional: only a 2026-07-28 host needs
-    /// it, to show the question under the right tool call.
+    /// is the corr the gateway sent). Optional: it shows the question under the
+    /// right tool call and lets a cancelled call take only its own along.
     #[serde(default)]
     in_reply_to: Option<u64>,
 }
@@ -674,11 +682,18 @@ impl RelayCancelHandle {
 #[derive(Clone)]
 struct PendingRequest {
     reply: PendingTx,
-    route_session: Option<Arc<RelaySession>>,
+    opening: Option<RouteOpening>,
 }
 
 struct PendingRelayEntry {
+    /// The `id` of its [`Question`].
+    id: u64,
     session_id: String,
+    /// The call that the question belongs to, if the module named it.
+    in_reply_to: Option<u64>,
+    /// Whether a call was running on the route when the module asked. If the
+    /// module named none, the question may belong to any of them.
+    asked_in_call: bool,
     created_at: time::Instant,
     cancel: Option<RelayCancelHandle>,
     task: Option<JoinHandle<()>>,
@@ -687,7 +702,10 @@ struct PendingRelayEntry {
 impl PendingRelayEntry {
     fn new(session_id: String) -> Self {
         Self {
+            id: NEXT_QUESTION_ID.fetch_add(1, Ordering::Relaxed),
             session_id,
+            in_reply_to: None,
+            asked_in_call: false,
             created_at: time::Instant::now(),
             cancel: None,
             task: None,
@@ -731,6 +749,11 @@ impl AckOnlyAckMetrics {
 struct ReverseRelay {
     tx: mpsc::Sender<SubcFrame>,
     connection_token: u64,
+    /// The gateway's own requests that wait for an answer. This lock decides
+    /// whether a route, a call on it and a question of that call still exist:
+    /// whoever ends a route or a call, or adds a call or a question, holds it
+    /// from the check to the change. It is taken before the locks below.
+    calls: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     routes: Arc<Mutex<HashMap<RouteHandle, Arc<RelaySession>>>>,
     live_epochs: Arc<Mutex<HashMap<u16, u32>>>,
     pending: Arc<Mutex<HashMap<PendingKey, PendingRelayEntry>>>,
@@ -738,6 +761,11 @@ struct ReverseRelay {
     ack_only_acks: Arc<AckOnlyAckMetrics>,
     ttl: Duration,
     max_pending_per_session: usize,
+    liveness: Arc<Liveness>,
+    waiting: Arc<std::sync::Mutex<WaitingFrames>>,
+    /// Ends the connection: the writer stops, and with it the reader, which
+    /// settles everything outstanding.
+    shutdown: watch::Sender<bool>,
 }
 
 impl ReverseRelay {
@@ -745,6 +773,7 @@ impl ReverseRelay {
         Self {
             tx,
             connection_token,
+            calls: Arc::default(),
             routes: Arc::new(Mutex::new(HashMap::new())),
             live_epochs: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -752,6 +781,9 @@ impl ReverseRelay {
             ack_only_acks: Arc::new(AckOnlyAckMetrics::default()),
             ttl: reverse_relay_ttl_from_env(),
             max_pending_per_session: REVERSE_RELAY_PENDING_PER_SESSION,
+            liveness: Arc::default(),
+            waiting: Arc::default(),
+            shutdown: watch::Sender::new(false),
         }
     }
 
@@ -760,15 +792,11 @@ impl ReverseRelay {
     /// shared so health metrics and ack-only bindings carry over.
     fn successor(&self, tx: mpsc::Sender<SubcFrame>, connection_token: u64) -> Self {
         Self {
-            tx,
-            connection_token,
-            routes: Arc::new(Mutex::new(HashMap::new())),
-            live_epochs: Arc::new(Mutex::new(HashMap::new())),
-            pending: Arc::new(Mutex::new(HashMap::new())),
             stale_epoch_drops: Arc::clone(&self.stale_epoch_drops),
             ack_only_acks: Arc::clone(&self.ack_only_acks),
             ttl: self.ttl,
             max_pending_per_session: self.max_pending_per_session,
+            ..Self::new(tx, connection_token)
         }
     }
 
@@ -807,12 +835,12 @@ impl ReverseRelay {
                 handle.channel, handle.epoch
             )));
         }
-        self.live_epochs
-            .lock()
-            .await
-            .insert(handle.channel, handle.epoch);
+        let mut live_epochs = self.live_epochs.lock().await;
+        let replaced = live_epochs.insert(handle.channel, handle.epoch);
         let mut routes = self.routes.lock().await;
-        routes.retain(|existing, _| existing.channel != handle.channel);
+        if let Some(epoch) = replaced {
+            routes.remove(&self.route_handle(handle.channel, epoch));
+        }
         routes.insert(handle, session);
         Ok(())
     }
@@ -843,8 +871,12 @@ impl ReverseRelay {
         self.routes.lock().await.get(&handle).cloned()
     }
 
+    async fn is_open(&self, channel: u16, epoch: u32) -> bool {
+        self.live_epochs.lock().await.get(&channel) == Some(&epoch)
+    }
+
     async fn validate_ingress(&self, channel: u16, epoch: u32, frame_type: FrameType) -> bool {
-        let valid = self.live_epochs.lock().await.get(&channel) == Some(&epoch);
+        let valid = self.is_open(channel, epoch).await;
         if !valid {
             self.stale_epoch_drops.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(target: "route",
@@ -854,6 +886,8 @@ impl ReverseRelay {
         valid
     }
 
+    /// Takes a module's question. The connection's reader comes through here for
+    /// every session, so nothing in here waits for a host or for the service.
     async fn handle_reverse_request(&self, frame: SubcFrame) {
         let route_handle = self.route_handle(frame.header.channel, frame.header.epoch);
         let reverse_corr = frame.header.corr;
@@ -866,21 +900,20 @@ impl ReverseRelay {
         let request = match serde_json::from_slice::<ReverseMcpRequest>(&frame.body) {
             Ok(request) => request,
             Err(error) => {
-                self.send_reverse_error(
+                self.refuse(
                     route_handle,
                     reverse_corr,
                     ErrorData::invalid_params(
                         format!("malformed reverse MCP request body: {error}"),
                         None,
                     ),
-                )
-                .await;
+                );
                 return;
             }
         };
 
         let Some(capability) = ReverseCapability::for_method(&request.method) else {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::new(
@@ -888,13 +921,12 @@ impl ReverseRelay {
                     format!("unsupported reverse MCP method '{}'", request.method),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         };
 
         let Some(session) = self.route_session(route_handle).await else {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::internal_error(
@@ -904,8 +936,7 @@ impl ReverseRelay {
                     ),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         };
 
@@ -918,106 +949,24 @@ impl ReverseRelay {
         let peer = match session.peer_for_capability(&request.method, capability) {
             Ok(peer) => peer,
             Err(error) => {
-                self.send_reverse_error(route_handle, reverse_corr, error)
-                    .await;
+                self.refuse(route_handle, reverse_corr, error);
                 return;
             }
         };
 
-        let Some(created_at) = self.admit_pending(key, &session).await else {
+        let Some((question, created_at)) =
+            self.admit_pending(key, &session, request.in_reply_to).await
+        else {
             return;
         };
 
         let host_request =
             ServerRequest::CustomRequest(CustomRequest::new(request.method, request.params));
-        let host_handle = match peer
-            .send_cancellable_request(host_request, PeerRequestOptions::no_options())
-            .await
-        {
-            Ok(handle) => handle,
-            Err(error) => {
-                let frame = self.build_reverse_error(
-                    route_handle,
-                    reverse_corr,
-                    service_error_to_reverse_error(error),
-                );
-                self.settle_pending_frame(key, frame).await;
-                return;
-            }
-        };
-
-        let cancel_handle = RelayCancelHandle {
-            peer: host_handle.peer.clone(),
-            request_id: host_handle.id.clone(),
-        };
-        let relay = self.clone();
         let ttl_deadline = created_at + self.ttl;
-        let task = tokio::spawn(async move {
-            tokio::select! {
-                result = host_handle.await_response() => {
-                    relay.settle_host_answer(key, result).await;
-                }
-                _ = time::sleep_until(ttl_deadline) => {
-                    relay.expire_pending(key).await;
-                }
-            }
-        });
-
-        let mut task = Some(task);
-        let mut cancel_if_gone = None;
-        {
-            let mut pending = self.pending.lock().await;
-            if let Some(entry) = pending.get_mut(&key) {
-                entry.cancel = Some(cancel_handle.clone());
-                entry.task = task.take();
-            } else {
-                cancel_if_gone = Some(cancel_handle);
-            }
-        }
-        if let Some(task) = task {
-            task.abort();
-        }
-        if let Some(cancel) = cancel_if_gone {
-            cancel
-                .cancel("reverse MCP request was settled before the host request started")
-                .await;
-        }
-    }
-
-    /// Admits a reverse request into the pending table, bounded per MCP
-    /// session. Returns when it was admitted, or `None` when the same request
-    /// is already pending (it is ignored) or the session is at its cap (the
-    /// module is answered with an Error frame here).
-    async fn admit_pending(
-        &self,
-        key: PendingKey,
-        session: &RelaySession,
-    ) -> Option<time::Instant> {
-        let mut pending = self.pending.lock().await;
-        if pending.contains_key(&key) {
-            return None;
-        }
-        let session_pending = pending
-            .values()
-            .filter(|entry| entry.session_id == session.id())
-            .count();
-        if session_pending >= self.max_pending_per_session {
-            drop(pending);
-            self.send_reverse_error(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(
-                    "too many pending reverse MCP requests for this MCP session",
-                    None,
-                ),
-            )
-            .await;
-            return None;
-        }
-        let entry = PendingRelayEntry::new(session.id().to_owned());
-        let created_at = entry.created_at;
-        pending.insert(key, entry);
-        Some(created_at)
+        tokio::spawn(
+            self.clone()
+                .ask_host(peer, question, host_request, ttl_deadline),
+        );
     }
 
     /// The reverse-request relay for a host on MCP 2026-07-28 or later. That
@@ -1037,7 +986,7 @@ impl ReverseRelay {
     ) {
         let reverse_corr = key.2;
         if !matches!(capability, ReverseCapability::Elicitation) {
-            self.send_reverse_error(
+            self.refuse(
                 route_handle,
                 reverse_corr,
                 ErrorData::new(
@@ -1048,8 +997,7 @@ impl ReverseRelay {
                     ),
                     None,
                 ),
-            )
-            .await;
+            );
             return;
         }
         let in_reply_to = request.in_reply_to;
@@ -1059,177 +1007,30 @@ impl ReverseRelay {
         })) {
             Ok(input_request @ InputRequest::Elicitation(_)) => input_request,
             Ok(_) | Err(_) => {
-                self.send_reverse_error(
+                self.refuse(
                     route_handle,
                     reverse_corr,
                     ErrorData::invalid_params(
                         "malformed elicitation/create params in reverse MCP request",
                         None,
                     ),
-                )
-                .await;
+                );
                 return;
             }
         };
-        let Some(asked_at) = self.admit_pending(key, session).await else {
+        let Some((question, asked_at)) = self.admit_pending(key, session, in_reply_to).await else {
             return;
         };
         let ask = InputAsk {
-            pending_key: key,
+            question,
             request: input_request,
             asked_at,
         };
         if let Err(error) = session.deliver_input_ask(route_handle, in_reply_to, ask) {
-            let frame = self.build_reverse_error(route_handle, reverse_corr, error);
-            self.settle_pending_frame(key, frame).await;
-        }
-    }
-
-    async fn settle_host_answer(
-        &self,
-        key: PendingKey,
-        result: std::result::Result<ClientResult, ServiceError>,
-    ) {
-        let handle = self.route_handle(key.0, key.1);
-        let frame = match result {
-            Ok(result) => self.build_reverse_response(handle, key.2, result),
-            Err(error) => {
-                self.build_reverse_error(handle, key.2, service_error_to_reverse_error(error))
-            }
-        };
-        self.settle_pending_frame(key, frame).await;
-    }
-
-    async fn settle_pending_frame(&self, key: PendingKey, frame: Option<SubcFrame>) {
-        let Some(frame) = frame else {
-            return;
-        };
-        // Wait for writer capacity without blocking pending-request inspection.
-        // Ownership removal and enqueue are atomic with respect to teardown:
-        // fail_session either owns the request or sees its terminal frame queued.
-        let permit = match self.tx.reserve().await {
-            Ok(permit) => permit,
-            Err(error) => {
-                tracing::error!(target: "relay", "failed to reserve reverse relay frame: {error}");
-                return;
-            }
-        };
-        let mut pending = self.pending.lock().await;
-        if pending.remove(&key).is_some() {
-            permit.send(frame);
-        }
-    }
-
-    async fn expire_pending(&self, key: PendingKey) {
-        let Some(entry) = self.remove_pending_for_current_task(key).await else {
-            return;
-        };
-        if let Some(cancel) = entry.cancel {
-            cancel.cancel("reverse MCP request relay expired").await;
-        }
-    }
-
-    async fn fail_session(&self, session: &RelaySession, message: &'static str) {
-        let entries = self
-            .remove_pending_where(|_, entry| entry.session_id == session.id())
-            .await;
-        for (key, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel(message).await;
-            }
-            self.send_reverse_error(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(message.to_owned(), None),
-            )
-            .await;
-        }
-    }
-
-    async fn drop_route(&self, handle: RouteHandle) {
-        if handle.connection_token != self.connection_token {
-            return;
-        }
-        self.routes.lock().await.remove(&handle);
-        {
-            let mut live_epochs = self.live_epochs.lock().await;
-            if live_epochs.get(&handle.channel) == Some(&handle.epoch) {
-                live_epochs.remove(&handle.channel);
+            if self.remove_question(question).await.is_some() {
+                self.refuse(route_handle, reverse_corr, error);
             }
         }
-        let entries = self
-            .remove_pending_where(|(channel, epoch, _), _| {
-                *channel == handle.channel && *epoch == handle.epoch
-            })
-            .await;
-        for (_, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-        }
-    }
-
-    async fn cancel_route_prompts(&self, handle: RouteHandle, message: &'static str) {
-        if handle.connection_token != self.connection_token {
-            return;
-        }
-        let entries = self
-            .remove_pending_where(|(channel, epoch, _), _| {
-                *channel == handle.channel && *epoch == handle.epoch
-            })
-            .await;
-        for (key, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel(message).await;
-            }
-            self.send_reverse_error(
-                self.route_handle(key.0, key.1),
-                key.2,
-                ErrorData::internal_error(message.to_owned(), None),
-            )
-            .await;
-        }
-    }
-
-    async fn clear_all(&self) {
-        self.routes.lock().await.clear();
-        self.live_epochs.lock().await.clear();
-        let entries = self.remove_pending_where(|_, _| true).await;
-        for (_, mut entry) in entries {
-            if let Some(task) = entry.task.take() {
-                task.abort();
-            }
-            if let Some(cancel) = entry.cancel.take() {
-                cancel.cancel("subc connection closed").await;
-            }
-        }
-    }
-
-    async fn remove_pending_for_current_task(&self, key: PendingKey) -> Option<PendingRelayEntry> {
-        self.pending.lock().await.remove(&key)
-    }
-
-    async fn remove_pending_where<F>(
-        &self,
-        mut predicate: F,
-    ) -> Vec<(PendingKey, PendingRelayEntry)>
-    where
-        F: FnMut(&PendingKey, &PendingRelayEntry) -> bool,
-    {
-        let mut pending = self.pending.lock().await;
-        let keys = pending
-            .iter()
-            .filter_map(|(key, entry)| predicate(key, entry).then_some(*key))
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| pending.remove(&key).map(|entry| (key, entry)))
-            .collect()
     }
 
     fn build_reverse_response(
@@ -1251,14 +1052,6 @@ impl ReverseRelay {
         }
     }
 
-    async fn send_reverse_error(&self, handle: RouteHandle, reverse_corr: u64, error: ErrorData) {
-        if let Some(frame) = self.build_reverse_error(handle, reverse_corr, error) {
-            if let Err(error) = self.tx.send(frame).await {
-                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
-            }
-        }
-    }
-
     fn build_reverse_error(
         &self,
         handle: RouteHandle,
@@ -1275,7 +1068,14 @@ impl ReverseRelay {
         self.build_reverse_frame(FrameType::Error, handle, reverse_corr, body)
     }
 
-    async fn send_reverse_frame(
+    /// Answers a question with `error`.
+    fn refuse(&self, handle: RouteHandle, reverse_corr: u64, error: ErrorData) {
+        if let Some(frame) = self.build_reverse_error(handle, reverse_corr, error) {
+            self.queue_frame(frame);
+        }
+    }
+
+    fn send_reverse_frame(
         &self,
         ty: FrameType,
         handle: RouteHandle,
@@ -1283,9 +1083,7 @@ impl ReverseRelay {
         body: Vec<u8>,
     ) {
         if let Some(frame) = self.build_reverse_frame(ty, handle, reverse_corr, body) {
-            if let Err(error) = self.tx.send(frame).await {
-                tracing::error!(target: "relay", "failed to send reverse relay frame: {error}");
-            }
+            self.queue_frame(frame);
         }
     }
 
@@ -1365,50 +1163,12 @@ fn service_error_to_reverse_error(error: ServiceError) -> ErrorData {
 }
 
 fn main() -> process::ExitCode {
+    subc_os::protect_current_thread().expect("protect main thread");
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
     subc_os::keep_new_files_private();
-    run_gateway()
-}
-
-#[tokio::main]
-async fn run_gateway() -> ! {
-    if manifest::print_offline_probe() {
-        process::exit(0);
-    }
-
-    let code = match run_from_env().await {
-        Ok(()) => 0,
-        Err(error) => {
-            if LOGGER_INSTALLED.load(Ordering::Relaxed) {
-                tracing::error!("subc-mcp: {error}");
-            } else {
-                // Argument and attestation refusals precede logger initialization.
-                eprintln!("subc-mcp: {error}");
-            }
-            let mut source = error.source();
-            while let Some(err) = source {
-                if LOGGER_INSTALLED.load(Ordering::Relaxed) {
-                    tracing::error!("caused by: {err}");
-                } else {
-                    // Startup refusals still need a channel before logging exists.
-                    eprintln!("  caused by: {err}");
-                }
-                source = err.source();
-            }
-            1
-        }
-    };
-    // Terminate via an explicit exit instead of returning into the tokio runtime's
-    // drop. The shim pipes the host's stdin through `tokio::io::stdin()`, which is
-    // backed by an UNCANCELLABLE blocking-read thread parked on fd 0; when the
-    // socket side closes first (e.g. the module rejects the attach), the async body
-    // finishes but runtime shutdown would block forever waiting for that stranded
-    // stdin thread, so the process would not exit until the host closed stdin. A
-    // host waiting for a response never closes stdin, so fail-closed would hang the
-    // host. stdout is already flushed in `pipe_stdio` before this point.
-    process::exit(code);
+    gateway_process::run()
 }
 
 async fn run_from_env() -> Result<()> {
@@ -1423,7 +1183,7 @@ async fn run_from_env() -> Result<()> {
             ))?;
             LOGGER_INSTALLED.store(true, Ordering::Relaxed);
             tracing::info!(target: "shim", "shim starting");
-            run_shim(args).await
+            app_pipe::run_shim(args).await
         }
         CommandMode::Module(args) => {
             require_spawn_attestation()?;
@@ -1506,6 +1266,8 @@ struct AttachedSession {
 struct CatalogSnapshot {
     version: CatalogVersion,
     modules: Vec<CatalogEntry>,
+    /// Whether every module that is set up is listed, if the service says so.
+    complete: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1536,6 +1298,9 @@ struct SessionInner {
     routes: HashMap<String, RouteHandle>,
     tools: Vec<ExposedTool>,
     bindings: HashMap<String, ToolBinding>,
+    /// Previous owners of names without a live binding to them. These carry
+    /// no route and are deliberately absent from the advertised tool surface.
+    displaced: HashMap<String, ProviderTool>,
 }
 
 /// Ack-only calls must not write to the provider route because their effect is
@@ -1586,6 +1351,7 @@ struct DesiredTool {
 /// (channel, epoch) pairs this connection's daemon session handed out.
 struct SubcConnection {
     tx: mpsc::Sender<SubcFrame>,
+    /// The relay's `calls`.
     pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     /// Set by the reader, while holding the `pending` lock, when the
     /// connection ends. A request registers under that same lock and is
@@ -1594,8 +1360,10 @@ struct SubcConnection {
     closed: Arc<AtomicBool>,
     relay: Arc<ReverseRelay>,
     connection_token: u64,
-    writer_shutdown: watch::Sender<bool>,
+    opened: time::Instant,
     link: DaemonLink,
+    /// How many more provider routes may be opened at the moment.
+    provider_opens: Arc<tokio::sync::Semaphore>,
 }
 
 impl SubcConnection {
@@ -1624,7 +1392,6 @@ impl SubcConnection {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let (tx, rx) = mpsc::channel(128);
-        let pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let connection_token = checked_increment(&NEXT_CONNECTION_TOKEN)
             .expect("subc connection token space exhausted");
@@ -1632,26 +1399,27 @@ impl SubcConnection {
             Some(previous) => previous.successor(tx.clone(), connection_token),
             None => ReverseRelay::new(tx.clone(), connection_token),
         });
-        let (writer_shutdown, writer_shutdown_rx) = watch::channel(false);
 
+        let writer = subc_writer_loop(write_half, rx, relay.shutdown.subscribe());
         let reader = tokio::spawn(subc_reader_loop_until_closed(
-            read_half,
-            Arc::clone(&pending),
+            // A frame is read in up to three pieces, and many come at a time.
+            tokio_io::BufReader::new(read_half),
             Arc::clone(&closed),
             events,
             Arc::clone(&relay),
+            tokio::spawn(writer),
         ));
-        tokio::spawn(subc_writer_loop(write_half, rx, writer_shutdown_rx));
 
         (
             Arc::new(Self {
                 tx,
-                pending,
+                pending: Arc::clone(&relay.calls),
                 closed,
                 relay,
                 connection_token,
-                writer_shutdown,
+                opened: time::Instant::now(),
                 link,
+                provider_opens: provider_open_slots(),
             }),
             reader,
         )
@@ -1659,46 +1427,6 @@ impl SubcConnection {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
-    }
-
-    /// Registers `frame`'s reply queue and queues the frame for the writer.
-    ///
-    /// Fails with [`RelayNotSent`] when this connection has already ended or
-    /// its writer is gone: in both cases the frame never left this process.
-    async fn register_and_send(
-        &self,
-        frame: SubcFrame,
-        route_session: Option<Arc<RelaySession>>,
-    ) -> Result<mpsc::Receiver<SubcReply>> {
-        let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
-        let (reply_tx, reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER + 1);
-        let pending_request = PendingRequest {
-            reply: reply_tx,
-            route_session,
-        };
-        {
-            let mut pending = self.pending.lock().await;
-            if self.is_closed() {
-                return Err(Box::new(RelayNotSent::Transient(
-                    "the subc connection closed before the request was sent".to_owned(),
-                )));
-            }
-            if pending.insert(key, pending_request).is_some() {
-                return Err(other_error(format!(
-                    "duplicate pending subc request for handle ({}, {}) corr {}",
-                    key.0, key.1, key.2
-                )));
-            }
-        }
-
-        if let Err(err) = self.tx.send(frame).await {
-            self.pending.lock().await.remove(&key);
-            return Err(Box::new(RelayNotSent::Transient(format!(
-                "subc writer is closed: {err}"
-            ))));
-        }
-
-        Ok(reply_rx)
     }
 }
 
@@ -1710,27 +1438,6 @@ struct RelayOutage {
     down_since: Option<time::Instant>,
     reconnect_attempts: u64,
 }
-
-/// A request refused before its bytes left this process. `Unavailable` means
-/// no daemon connection replaced the closed one within `SUBC_RESPONSE_TIMEOUT`.
-/// `Transient` also covers stale route handles, which must be discarded before
-/// opening new routes on the replacement connection.
-#[derive(Debug)]
-enum RelayNotSent {
-    Transient(String),
-    Unavailable,
-}
-
-impl std::fmt::Display for RelayNotSent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Transient(reason) => write!(f, "subc request not sent: {reason}"),
-            Self::Unavailable => f.write_str(DAEMON_UNAVAILABLE_MESSAGE),
-        }
-    }
-}
-
-impl std::error::Error for RelayNotSent {}
 
 /// The module's tool-call relay to the daemon.
 ///
@@ -1874,28 +1581,11 @@ impl SubcClient {
         self.current.borrow().connection_token
     }
 
-    /// The current connection once it is open, waiting up to
-    /// `SUBC_RESPONSE_TIMEOUT` for a replacement while it is down.
-    async fn live_connection(&self) -> Result<Arc<SubcConnection>> {
-        let mut updates = self.current.subscribe();
-        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
-        loop {
-            let connection = Arc::clone(&updates.borrow_and_update());
-            if !connection.is_closed() {
-                return Ok(connection);
-            }
-            match time::timeout_at(deadline, updates.changed()).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(_)) | Err(_) => return Err(Box::new(RelayNotSent::Unavailable)),
-            }
-        }
-    }
-
     fn next_corr(&self) -> Result<u64> {
         match allocate_corr(&self.last_corr) {
             Some(corr) => Ok(corr),
             None => {
-                let _ = self.connection().writer_shutdown.send(true);
+                let _ = self.relay().shutdown.send(true);
                 Err(other_error(
                     "subc correlation space exhausted; connection was closed before reuse",
                 ))
@@ -1941,16 +1631,18 @@ impl SubcClient {
         build_frame(ty, flags, handle.channel, handle.epoch, corr, body)
     }
 
-    async fn send_route_frame(&self, handle: RouteHandle, frame: SubcFrame) -> Result<()> {
+    /// Sends a frame that gets no answer on `handle`'s route, without waiting
+    /// for the service to take it.
+    fn send_route_frame(&self, handle: RouteHandle, frame: SubcFrame) -> Result<()> {
         let connection = self.connection_for_route(handle)?;
         if frame.header.channel != handle.channel || frame.header.epoch != handle.epoch {
             return Err(other_error("route frame does not match its route handle"));
         }
-        connection
-            .tx
-            .send(frame)
-            .await
-            .map_err(|err| other_error(format!("subc writer is closed: {err}")))
+        if connection.tx.is_closed() {
+            return Err(other_error("subc writer is closed"));
+        }
+        connection.relay.queue_frame(frame);
+        Ok(())
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<SubcEvent> {
@@ -1962,7 +1654,7 @@ impl SubcClient {
     }
 
     /// Sends a request on `handle`'s route, which must belong to the current
-    /// connection.
+    /// connection. Only the sending has a deadline, the answer has none.
     async fn request_route_frames(
         &self,
         handle: RouteHandle,
@@ -1971,20 +1663,19 @@ impl SubcClient {
         if frame.header.channel != handle.channel || frame.header.epoch != handle.epoch {
             return Err(other_error("route frame does not match its route handle"));
         }
+        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
         self.connection_for_route(handle)?
-            .register_and_send(frame, None)
+            .register_and_send(frame, None, deadline)
             .await
+            .map(|(replies, _)| replies)
     }
 
     async fn abandon_request(&self, handle: RouteHandle, corr: u64) {
         let Ok(connection) = self.connection_for_route(handle) else {
             return;
         };
-        connection
-            .pending
-            .lock()
-            .await
-            .remove(&(handle.channel, handle.epoch, corr));
+        let key = (handle.channel, handle.epoch, corr);
+        connection.relay.end_call(key, CALL_ENDED).await;
     }
 
     async fn request(&self, frame: SubcFrame, wait: Duration) -> Result<SubcFrame> {
@@ -2004,68 +1695,13 @@ impl SubcClient {
         let connection = self.connection_for_route(handle)?;
         await_terminal(&connection, frame, wait, None).await
     }
-
-    /// Sends route.open on the live connection. Returns the answer with the
-    /// token of the connection that carried it: the route it opens exists
-    /// only on that connection.
-    /// `frame` makes the request for the connection that carries it, because
-    /// what proves the gateway there depends on the connection.
-    async fn request_route_open(
-        &self,
-        frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,
-        wait: Duration,
-        route_session: Arc<RelaySession>,
-    ) -> Result<(SubcFrame, u64)> {
-        let connection = self.live_connection().await?;
-        let frame = frame(connection.link)?;
-        let response = await_terminal(&connection, frame, wait, Some(route_session)).await?;
-        Ok((response, connection.connection_token))
-    }
-}
-
-async fn await_terminal(
-    connection: &SubcConnection,
-    frame: SubcFrame,
-    wait: Duration,
-    route_session: Option<Arc<RelaySession>>,
-) -> Result<SubcFrame> {
-    let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
-    let retain_late_route_open = route_session.is_some();
-    let mut reply_rx = connection.register_and_send(frame, route_session).await?;
-
-    match time::timeout(wait, async {
-        loop {
-            let Some(frame) = reply_rx.recv().await else {
-                return Err(other_error(format!(
-                    "subc connection closed before response for handle ({}, {}) corr {}",
-                    key.0, key.1, key.2
-                )));
-            };
-            if is_terminal_frame_type(frame.header.ty) {
-                return Ok(frame.frame);
-            }
-        }
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_elapsed) => {
-            if !retain_late_route_open {
-                connection.pending.lock().await.remove(&key);
-            }
-            Err(other_error(format!(
-                "timed out waiting {wait:?} for subc response on handle ({}, {}) corr {}",
-                key.0, key.1, key.2
-            )))
-        }
-    }
 }
 
 /// Keeps the module's relay connected for the life of the process. Each time
-/// the current connection's reader ends, the dead connection's writer is
-/// stopped, a new connection is authenticated with capped exponential
-/// backoff. The catalog feed then fetches the catalog on the new connection,
-/// and with it the sessions reopen their provider routes.
+/// the current connection's reader ends, and with it the connection, a new
+/// connection is authenticated with capped exponential backoff. The catalog
+/// feed then fetches the catalog on the new connection, and with it the
+/// sessions reopen their provider routes.
 async fn maintain_subc_connection(
     client: SubcClient,
     connection_file_path: PathBuf,
@@ -2074,7 +1710,6 @@ async fn maintain_subc_connection(
     loop {
         let _ = (&mut reader).await;
         let dead = client.connection();
-        let _ = dead.writer_shutdown.send(true);
         tracing::warn!("subc relay connection ended; reconnecting");
         *client.outage() = RelayOutage {
             down_since: Some(time::Instant::now()),
@@ -2200,41 +1835,6 @@ fn parse_module_args(args: impl IntoIterator<Item = OsString>) -> Result<ModuleA
 fn take_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsString> {
     args.next()
         .ok_or_else(|| invalid_input(format!("missing value for {flag}.\n{USAGE}")))
-}
-
-async fn run_shim(args: ShimArgs) -> Result<()> {
-    let project_root = resolve_project_root()?;
-    let connection_file_path = args
-        .module_connection_file
-        .unwrap_or_else(default_module_connection_file_path);
-    let mut stream =
-        connect_authenticated(&connection_file_path, ConnectionService::Gateway).await?;
-
-    let hello = ShimHello {
-        schema: SHIM_SCHEMA_VERSION,
-        operation: ShimOperation::SettingsGet,
-        project_root,
-        harness: args.harness,
-        shim_session_id: generated_id("shim")?,
-        instance_token: instance_token_from_env(),
-    };
-    write_json_message(&mut stream, &hello, MAX_SHIM_CONTROL_MESSAGE_LEN).await?;
-
-    let ack: ShimHelloAck = read_json_message(&mut stream, MAX_SHIM_CONTROL_MESSAGE_LEN).await?;
-    if ack.schema != SHIM_SCHEMA_VERSION {
-        return Err(other_error(format!(
-            "module replied with unsupported ShimHelloAck schema {} (expected {SHIM_SCHEMA_VERSION})",
-            ack.schema
-        )));
-    }
-    if ack.settings_status == Some(ShimSettingsStatus::Unavailable) {
-        return Err(other_error(
-            ack.message
-                .unwrap_or_else(|| "MCP settings unavailable".into()),
-        ));
-    }
-
-    pipe_stdio(stream).await
 }
 
 async fn run_module(args: ModuleArgs) -> Result<()> {
@@ -2443,6 +2043,7 @@ async fn handle_shim_connection(
         .await;
     let mut routes = attached.state.route_handles();
     routes.extend(conversation.close());
+    routes.extend(attached.relay_session.late_opens.end());
     let goodbye_result = send_route_goodbyes(&subc, routes).await;
     if let Some(local) = &attached.relay_session.local_scope {
         local.end(&subc).await;
@@ -2472,7 +2073,8 @@ async fn attach_session(
         .as_deref()
         .is_some_and(valid_instance_token);
     tracing::info!(session = %identity.session, owner = if gateway_owned { "gateway" } else { "subc-mcp" }, "MCP session owner selected");
-    let mut relay_session = RelaySession::new(identity.session.clone());
+    // Not the bind session: all connections of a launch have the same instance token.
+    let mut relay_session = RelaySession::new(hello.shim_session_id.clone());
     if !gateway_owned {
         match LocalSessionScope::new(hello.project_root.clone()) {
             Ok(local) => relay_session.local_scope = Some(local),
@@ -2490,6 +2092,7 @@ async fn attach_session(
             routes: HashMap::new(),
             tools: Vec::new(),
             bindings: HashMap::new(),
+            displaced: HashMap::new(),
             surface_mode: config.effective.surface_mode,
         };
         return Ok(AttachedSession {
@@ -2506,39 +2109,42 @@ async fn attach_session(
     // down. The provider is removed from `desired` so the tool surface and the
     // route map stay consistent (a desired provider without a route is a
     // construction error downstream).
-    let mut refused = Vec::new();
-    for provider in &desired.providers {
-        match open_provider_route(
-            subc,
-            &provider.module_id,
-            &identity,
-            relay_session.consumer_capabilities(),
-            Arc::clone(&relay_session),
-            None,
-        )
-        .await
-        {
+    let module_ids = desired
+        .providers
+        .iter()
+        .map(|provider| provider.module_id.clone())
+        .collect();
+    let capabilities = relay_session.consumer_capabilities();
+    let opened = open_provider_routes(
+        subc,
+        module_ids,
+        &identity,
+        capabilities,
+        &relay_session,
+        None,
+    )
+    .await;
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            subc.relay().unregister_session_routes(&relay_session).await;
+            let _ = send_route_goodbyes(subc, relay_session.late_opens.end()).await;
+            return Err(error);
+        }
+    };
+    for (module_id, opened) in opened {
+        match opened {
             Ok(route) => {
-                routes.insert(provider.module_id.clone(), route);
-            }
-            Err(error) if error.is::<RouteOpenRefused>() => {
-                tracing::error!(
-                    "skipping provider '{}' for this session: {error}",
-                    provider.module_id
-                );
-                refused.push(provider.module_id.clone());
+                routes.insert(module_id, route);
             }
             Err(error) => {
-                subc.relay().unregister_session_routes(&relay_session).await;
-                let opened_routes = routes.values().copied().collect::<Vec<_>>();
-                let _ = send_route_goodbyes(subc, opened_routes).await;
-                return Err(error);
+                tracing::error!("skipping provider '{module_id}' for this session: {error}");
             }
         }
     }
     desired
         .providers
-        .retain(|provider| !refused.contains(&provider.module_id));
+        .retain(|provider| routes.contains_key(&provider.module_id));
 
     let opened_routes = routes.values().copied().collect::<Vec<_>>();
     let inner = match session_inner_from_desired(
@@ -2551,6 +2157,8 @@ async fn attach_session(
         Ok(inner) => inner,
         Err(error) => {
             subc.relay().unregister_session_routes(&relay_session).await;
+            let mut opened_routes = opened_routes;
+            opened_routes.extend(relay_session.late_opens.end());
             let _ = send_route_goodbyes(subc, opened_routes).await;
             return Err(error);
         }
@@ -2578,22 +2186,15 @@ async fn catalog_list_on(
 
     match response.header.ty {
         FrameType::Response if response.header.channel == 0 => {
-            match serde_json::from_slice::<ClientControlResponse>(&response.body)? {
-                ClientControlResponse::CatalogList {
-                    generation,
-                    modules,
-                    ..
-                } => Ok(CatalogSnapshot {
-                    version: CatalogVersion {
-                        connection_token: connection.connection_token,
-                        generation,
-                    },
-                    modules,
-                }),
-                other => Err(other_error(format!(
-                    "unexpected catalog.list response body: {other:?}"
-                ))),
-            }
+            let reply = serde_json::from_slice::<CatalogListReply>(&response.body)?;
+            Ok(CatalogSnapshot {
+                version: CatalogVersion {
+                    connection_token: connection.connection_token,
+                    generation: reply.generation,
+                },
+                modules: reply.modules,
+                complete: reply.catalog_complete,
+            })
         }
         FrameType::Error => Err(error_response("subc rejected catalog.list", &response.body)),
         ty => Err(other_error(format!(
@@ -2610,6 +2211,7 @@ async fn open_provider_route(
     consumer_capabilities: Option<Vec<String>>,
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
+    timing: RouteOpenTiming,
 ) -> Result<RouteHandle> {
     open_scoped_route(
         subc,
@@ -2621,6 +2223,7 @@ async fn open_provider_route(
         consumer_capabilities,
         route_session,
         scope,
+        timing,
     )
     .await
 }
@@ -2675,8 +2278,15 @@ async fn open_route(
         consumer_capabilities,
         route_session,
         None,
+        RouteOpenTiming::Control,
     )
     .await
+}
+
+enum RouteOpenTiming {
+    Control,
+    Attach(ProviderSlot),
+    Conversation { until: time::Instant },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2688,6 +2298,7 @@ async fn open_scoped_route(
     consumer_capabilities: Option<Vec<String>>,
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
+    timing: RouteOpenTiming,
 ) -> Result<RouteHandle> {
     let corr = subc.next_corr()?;
     let frame = |link: DaemonLink| {
@@ -2705,7 +2316,7 @@ async fn open_scoped_route(
         build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)
     };
     let (response, connection_token) = subc
-        .request_route_open(frame, SUBC_RESPONSE_TIMEOUT, route_session)
+        .request_route_open(frame, route_session, timing)
         .await?;
 
     match response.header.ty {
@@ -2973,6 +2584,7 @@ fn session_inner_from_desired(
         routes,
         tools,
         bindings,
+        displaced: HashMap::new(),
     })
 }
 
@@ -3033,10 +2645,6 @@ impl SessionState {
         }
     }
 
-    fn resolved_tools(&self) -> Vec<ExposedTool> {
-        self.read_inner().tools.clone()
-    }
-
     fn get_tool(&self, name: &str) -> Option<ExposedTool> {
         let inner = self.read_inner();
         match inner.surface_mode {
@@ -3053,22 +2661,6 @@ impl SessionState {
                     .cloned()
             }),
         }
-    }
-
-    fn direct_binding(&self, name: &str) -> Option<ToolBinding> {
-        let inner = self.read_inner();
-        match inner.surface_mode {
-            SurfaceMode::Full => inner.bindings.get(name).cloned(),
-            SurfaceMode::Search => inner
-                .tools
-                .iter()
-                .find(|tool| tool.upfront && tool.manifest.name == name)
-                .and_then(|_| inner.bindings.get(name).cloned()),
-        }
-    }
-
-    fn private_binding(&self, name: &str) -> Option<ToolBinding> {
-        self.read_inner().bindings.get(name).cloned()
     }
 
     fn surface_mode(&self) -> SurfaceMode {
@@ -3093,55 +2685,6 @@ impl SessionState {
 
     fn route_snapshot(&self) -> HashMap<String, RouteHandle> {
         self.read_inner().routes.clone()
-    }
-
-    fn remove_route(&self, handle: RouteHandle) -> bool {
-        let mut inner = self.write_inner();
-        let old_tools = inner.tools.clone();
-        let removed_modules = inner
-            .routes
-            .iter()
-            .filter(|(_, route)| **route == handle)
-            .map(|(module_id, _)| module_id.clone())
-            .collect::<HashSet<_>>();
-        if removed_modules.is_empty() {
-            return false;
-        }
-
-        inner
-            .routes
-            .retain(|module_id, _| !removed_modules.contains(module_id));
-        // Ack-only bindings survive route death: they never touch the route, so
-        // the tool stays serviceable while the provider reconnects.
-        inner.bindings.retain(|_, binding| match binding {
-            ToolBinding::Forward(forward) => forward.route != handle,
-            ToolBinding::AckOnly { .. } => true,
-        });
-        let live_names = inner.bindings.keys().cloned().collect::<HashSet<_>>();
-        inner
-            .tools
-            .retain(|tool| live_names.contains(&tool.manifest.name));
-        old_tools != inner.tools
-    }
-
-    fn replace_inner(&self, mut next: SessionInner) -> bool {
-        let mut inner = self.write_inner();
-        let changed = inner.surface_mode != next.surface_mode || inner.tools != next.tools;
-
-        // Clients can call an item from a stale advertised tools/list before they
-        // process tools/list_changed. Keep removed AckOnly bindings as hidden
-        // tombstones only in `bindings`, never `tools`, so that window gets the
-        // inert acknowledgment without retaining a provider route. Forward bindings
-        // are never retained because they own provider route state that must disappear
-        // with the policy.
-        for (name, binding) in &inner.bindings {
-            if matches!(binding, ToolBinding::AckOnly { .. }) && !next.bindings.contains_key(name) {
-                next.bindings.insert(name.clone(), binding.clone());
-            }
-        }
-
-        *inner = next;
-        changed
     }
 }
 
@@ -3192,7 +2735,9 @@ async fn reconcile_session_reporting_refusals(
     let live_token = subc.connection_token();
     let relay = subc.relay();
     let mut existing_routes = HashMap::new();
-    for (module_id, handle) in state.route_snapshot() {
+    let late_routes = relay_session.late_opens.opened();
+    let known_routes = state.route_snapshot().into_iter();
+    for (module_id, handle) in known_routes.chain(late_routes.iter().cloned()) {
         // The relay forgets a route when the daemon closes it, which this
         // session may hear only after the catalog of the module's next run.
         if handle.connection_token == live_token && relay.route_session(handle).await.is_some() {
@@ -3209,58 +2754,49 @@ async fn reconcile_session_reporting_refusals(
         .filter_map(|(module_id, handle)| (!desired_modules.contains(module_id)).then_some(*handle))
         .collect::<Vec<_>>();
 
-    let mut routes = HashMap::new();
+    let mut routes = existing_routes;
+    routes.retain(|module_id, _| desired_modules.contains(module_id));
+    let missing = desired
+        .providers
+        .iter()
+        .map(|provider| provider.module_id.clone())
+        .filter(|module_id| !routes.contains_key(module_id))
+        .collect();
+    let capabilities = state
+        .catalog_version()
+        .and_then(|_| relay_session.consumer_capabilities());
+    let scope = session_scope::provider_scope(relay_session.scope.get());
     let mut opened_routes = Vec::new();
     // Same refusal scoping as attach_session: a per-target refusal drops that
     // provider from this reconcile pass rather than failing the whole refresh.
-    let mut refused = Vec::new();
     let mut refusals = HashMap::new();
     let mut desired = desired;
-    for provider in &desired.providers {
-        if let Some(route) = existing_routes.get(&provider.module_id) {
-            routes.insert(provider.module_id.clone(), *route);
-            continue;
-        }
-        let route = match open_provider_route(
-            subc,
-            &provider.module_id,
-            &state.identity,
-            if state.catalog_version().is_none() {
-                None
-            } else {
-                relay_session.consumer_capabilities()
-            },
-            Arc::clone(relay_session),
-            session_scope::provider_scope(relay_session.scope.get()),
-        )
-        .await
-        {
-            Ok(route) => route,
-            Err(error) if error.is::<RouteOpenRefused>() => {
-                tracing::error!(target: "catalog",
-                    "skipping provider '{}' on policy refresh: {error}",
-                    provider.module_id
-                );
-                if let Some(refusal) = error.downcast_ref::<RouteOpenRefused>() {
-                    refusals.insert(provider.module_id.clone(), refusal.outage_refusal());
-                }
-                refused.push(provider.module_id.clone());
-                continue;
+    for (module_id, opened) in open_provider_routes(
+        subc,
+        missing,
+        &state.identity,
+        capabilities,
+        relay_session,
+        scope,
+    )
+    .await?
+    {
+        match opened {
+            Ok(route) => {
+                opened_routes.push(route);
+                routes.insert(module_id, route);
             }
             Err(error) => {
-                for route in &opened_routes {
-                    subc.relay().drop_route(*route).await;
-                }
-                let _ = send_route_goodbyes(subc, opened_routes).await;
-                return Err(error);
+                tracing::error!(target: "catalog",
+                    "skipping provider '{module_id}' on policy refresh: {error}"
+                );
+                refusals.insert(module_id, error.outage_refusal());
             }
-        };
-        opened_routes.push(route);
-        routes.insert(provider.module_id.clone(), route);
+        }
     }
     desired
         .providers
-        .retain(|provider| !refused.contains(&provider.module_id));
+        .retain(|provider| routes.contains_key(&provider.module_id));
 
     let inner = match session_inner_from_desired(
         subc,
@@ -3278,7 +2814,15 @@ async fn reconcile_session_reporting_refusals(
             return Err(error);
         }
     };
-    let changed = state.replace_inner(inner);
+    let mut changed = state.replace_inner_keeping(inner, |name, owner| {
+        owner.permitted(name, config) && catalog.may_restore_tool(owner)
+    });
+    relay_session.late_opens.hand_over(&late_routes);
+    // A module can close its route while the others are opening. That event finds
+    // nothing to remove if it comes before the route is part of the session.
+    for route in closed_routes(subc, state).await {
+        changed |= state.remove_route(route);
+    }
     if !removed_routes.is_empty() {
         for route in &removed_routes {
             subc.relay().drop_route(*route).await;
@@ -3408,6 +2952,9 @@ async fn session_lifecycle(
     // The settings may have changed since the session read them.
     let mut settings_due = true;
     let mut catalog_due: Option<Arc<CatalogSnapshot>> = None;
+    // `events` tells only of what closed after the session subscribed to it. The
+    // first routes can be older, and a tool on a closed one would fail for good.
+    let mut routes_due = !closed_routes(&subc, &state).await.is_empty();
     let mut retry = RetryPause::new();
     loop {
         if settings_due {
@@ -3447,7 +2994,27 @@ async fn session_lifecycle(
                 }
             }
         }
-        let retry_at = if settings_due || catalog_due.is_some() {
+        if routes_due {
+            let reconciliation = {
+                let _reconcile_guard = reconcile_gate.lock().await;
+                if *shutdown.borrow() {
+                    break;
+                }
+                reconcile_session_now(&subc, &state, &relay_session).await
+            };
+            match reconciliation {
+                Ok((changed, _refusals)) => {
+                    routes_due = false;
+                    if changed && !notify_tool_list_changed(&peer, &relay_session).await {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after its routes could not be checked: {error}");
+                }
+            }
+        }
+        let retry_at = if settings_due || catalog_due.is_some() || routes_due {
             Some(time::Instant::now() + retry.next())
         } else {
             retry.reset();
@@ -3470,30 +3037,13 @@ async fn session_lifecycle(
                         }
                     }
                     // Closed routes may be among the lost events.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let reconciliation = {
-                            let _reconcile_guard = reconcile_gate.lock().await;
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                            reconcile_session_now(&subc, &state, &relay_session).await
-                        };
-                        match reconciliation {
-                            Ok((changed, _refusals)) => {
-                                if changed && !notify_tool_list_changed(&peer, &relay_session).await {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                tracing::error!(target: "catalog", "keeping previous MCP tool snapshot after lagged catalog reconciliation failed: {error}");
-                            }
-                        }
-                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => routes_due = true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
             _ = settings.changed() => settings_due = true,
             catalog = catalogs.changed() => catalog_due = Some(catalog),
+            () = relay_session.late_opens.changed() => routes_due = true,
             () = time::sleep_until(retry_at.unwrap_or_else(time::Instant::now)), if retry_at.is_some() => {}
         }
     }
@@ -3760,15 +3310,11 @@ impl PromptRouteClient for SubcPromptRouteClient {
 
 struct RouteBackend {
     routes: Arc<dyn PromptRouteClient>,
-    pending: PendingBackend,
 }
 
 impl RouteBackend {
     fn new(routes: Arc<dyn PromptRouteClient>) -> Self {
-        Self {
-            routes,
-            pending: PendingBackend,
-        }
+        Self { routes }
     }
 }
 
@@ -3807,7 +3353,9 @@ impl PromptBackend for RouteBackend {
     fn status<'a>(&'a self, instance_token: Option<&'a str>) -> StatusBackendFuture<'a> {
         Box::pin(async move {
             let Some(instance_token) = instance_token else {
-                return self.pending.status(None).await;
+                return Err(PromptBackendError::Unavailable(
+                    PromptBackendUnavailable::RetrySoon,
+                ));
             };
             // Two-hop resolution: instance tokens are thalamus's identity
             // namespace, so the token is first resolved to the conversation
@@ -3871,7 +3419,9 @@ impl PromptBackend for RouteBackend {
     ) -> WrapupBackendFuture<'a> {
         Box::pin(async move {
             let Some(instance_token) = instance_token else {
-                return self.pending.enqueue_wrapup(None, keep).await;
+                return Err(PromptBackendError::Unavailable(
+                    PromptBackendUnavailable::RetrySoon,
+                ));
             };
             let mut params = serde_json::Map::from_iter([
                 (
@@ -4110,8 +3660,8 @@ type ConversationRouteKey = (String, String, String);
 /// string of the agent that made it, and sent on a route bound to exactly
 /// that string. Those routes are opened on first use with the attach identity
 /// except for the session. A gateway-supplied scope selector is forwarded,
-/// and the route is reused only while that selector is unchanged. All routes
-/// close with the MCP connection.
+/// and the route is reused only while that selector is unchanged. A route
+/// closes to make room for another one, or with the MCP connection.
 struct ConversationRouter {
     subc: SubcClient,
     /// The attach bind identity. Conversation routes copy it and replace only
@@ -4128,7 +3678,7 @@ struct ConversationRouter {
     resolve_timeout: Duration,
     route_limit: usize,
     /// `None` once the MCP connection has ended and the routes were closed.
-    routes: std::sync::Mutex<Option<HashMap<ConversationRouteKey, RouteHandle>>>,
+    routes: std::sync::Mutex<Option<HashMap<ConversationRouteKey, ConversationRoute>>>,
     /// Serializes route opens, so two concurrent first calls for the same
     /// conversation open one route rather than two.
     open_gate: Mutex<()>,
@@ -4155,15 +3705,6 @@ impl ConversationRouter {
         }
     }
 
-    fn lock_routes(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Option<HashMap<ConversationRouteKey, RouteHandle>>> {
-        self.routes.lock().unwrap_or_else(|poisoned| {
-            tracing::warn!("recovering from poisoned conversation route lock");
-            poisoned.into_inner()
-        })
-    }
-
     /// The route a call to `binding`'s tool goes out on.
     ///
     /// The attach route unless all of these hold: the module opted in, the
@@ -4176,6 +3717,7 @@ impl ConversationRouter {
         &self,
         binding: &ForwardBinding,
         tool_use_id: ToolUseIdMeta<'_>,
+        until: time::Instant,
     ) -> std::result::Result<RouteHandle, ConversationRouteRefusal> {
         if !binding.conversation_binding {
             return Ok(binding.route);
@@ -4194,7 +3736,7 @@ impl ConversationRouter {
         );
         match self.resolve(instance_token, tool_use_id).await? {
             ConversationResolution::Session(session, scope) => {
-                self.route_for_session(&binding.module_id, session, scope)
+                self.route_for_session(&binding.module_id, session, scope, until)
                     .await
             }
             ConversationResolution::GatewayNotPerCall => {
@@ -4232,112 +3774,6 @@ impl ConversationRouter {
                 PromptRouteFailure::Malformed => ConversationRouteRefusal::GatewayReplyMalformed,
             })?;
         parse_conversation_resolve_reply(reply)
-    }
-
-    /// The route bound to `session` and `scope` for `module_id`, opened if missing.
-    async fn route_for_session(
-        &self,
-        module_id: &str,
-        session: String,
-        scope: Option<ScopeSelector>,
-    ) -> std::result::Result<RouteHandle, ConversationRouteRefusal> {
-        // A new epoch or selector must never reuse a route bound to an old one.
-        let scope_key = serde_json::to_string(&scope)
-            .map_err(|_| ConversationRouteRefusal::GatewayReplyMalformed)?;
-        let key = (module_id.to_owned(), session, scope_key);
-        if let Some(route) = self.live_route(&key)? {
-            return Ok(route);
-        }
-        let _open_guard = self.open_gate.lock().await;
-        if let Some(route) = self.live_route(&key)? {
-            return Ok(route);
-        }
-        {
-            let routes = self.lock_routes();
-            let routes = routes.as_ref().ok_or(ConversationRouteRefusal::Closed)?;
-            if routes.len() >= self.route_limit {
-                return Err(ConversationRouteRefusal::RouteLimit(self.route_limit));
-            }
-        }
-
-        let mut identity = self.identity.clone();
-        identity.session = key.1.clone();
-        let route = open_provider_route(
-            &self.subc,
-            module_id,
-            &identity,
-            self.relay_session.consumer_capabilities(),
-            Arc::clone(&self.relay_session),
-            scope,
-        )
-        .await
-        .map_err(|error| {
-            tracing::debug!(target: "conversation",
-                "failed to open a conversation route to '{module_id}': {error}"
-            );
-            match error.downcast_ref::<RouteOpenRefused>() {
-                Some(refusal) => {
-                    ConversationRouteRefusal::RouteOpenRefused(refusal.outage_refusal())
-                }
-                None => ConversationRouteRefusal::RouteOpenFailed(error.to_string()),
-            }
-        })?;
-
-        let closed = {
-            let mut routes = self.lock_routes();
-            match routes.as_mut() {
-                Some(routes) => {
-                    routes.insert(key, route);
-                    false
-                }
-                None => true,
-            }
-        };
-        if closed {
-            // The connection ended while this route was opening: close it
-            // here, since the disconnect already closed the ones it knew of.
-            self.subc.relay().drop_route(route).await;
-            let _ = send_route_goodbye(&self.subc, route).await;
-            return Err(ConversationRouteRefusal::Closed);
-        }
-        Ok(route)
-    }
-
-    /// The open route for `key`, if any. Routes minted on an earlier relay
-    /// connection closed with it and are forgotten here.
-    fn live_route(
-        &self,
-        key: &ConversationRouteKey,
-    ) -> std::result::Result<Option<RouteHandle>, ConversationRouteRefusal> {
-        let live_token = self.subc.connection_token();
-        let mut routes = self.lock_routes();
-        let routes = routes.as_mut().ok_or(ConversationRouteRefusal::Closed)?;
-        routes.retain(|_, handle| handle.connection_token == live_token);
-        Ok(routes.get(key).copied())
-    }
-
-    /// Forgets a route the daemon closed (its provider went away), so the
-    /// next call for that conversation opens a fresh one.
-    fn forget_route(&self, handle: RouteHandle) {
-        if let Some(routes) = self.lock_routes().as_mut() {
-            routes.retain(|_, route| *route != handle);
-        }
-    }
-
-    /// Marks the router closed and returns its routes on the live relay
-    /// connection, for the caller to send GOODBYE on. Routes on an earlier
-    /// connection closed with it and are not returned.
-    fn close(&self) -> Vec<RouteHandle> {
-        let live_token = self.subc.connection_token();
-        let mut routes = self
-            .lock_routes()
-            .take()
-            .unwrap_or_default()
-            .into_values()
-            .filter(|handle| handle.connection_token == live_token)
-            .collect::<Vec<_>>();
-        routes.sort_unstable_by_key(|handle| (handle.channel, handle.epoch));
-        routes
     }
 }
 
@@ -4413,25 +3849,23 @@ fn mutation_replay_protected_tool(bare_tool_name: &str) -> bool {
 /// returns the stored response instead of double-writing), distinct across
 /// connections so per-connection request-id counters restarting from 1 can
 /// never collide two different logical calls into a false dedup, which would
-/// silently drop a write. The relay session id is minted per shim connection
+/// silently drop a write. The shim mints `connection_id` for each connection
 /// from a CSPRNG, so it is exactly the scope where request ids are unique. A
-/// conscious re-issue (new request id, or a reconnect creating a new session)
-/// deliberately writes twice.
-fn mutation_command_id(session_id: &str, request_id: &RequestId) -> String {
+/// conscious re-issue (new request id, or a reconnect) deliberately writes twice.
+fn mutation_command_id(connection_id: &str, request_id: &RequestId) -> String {
     let id_json =
         serde_json::to_string(request_id).unwrap_or_else(|_| String::from("unserializable"));
-    let raw = format!("{session_id}:{id_json}");
+    let raw = format!("{connection_id}:{id_json}");
     if raw.len() <= 128 {
         return raw;
     }
-    // Pathologically long string request ids: keep the session prefix (the
-    // cross-connection uniqueness component) and collapse the request id to a
-    // fixed-width hash. DefaultHasher is deterministic within one build, and
-    // stability is only required within one live session anyway.
+    // Either part can be long, so the hash covers both. DefaultHasher is
+    // deterministic within one build, and stability is only required within
+    // one live connection anyway.
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hasher.write(id_json.as_bytes());
-    format!("{session_id}:h{:016x}", hasher.finish())
+    hasher.write(raw.as_bytes());
+    format!("h{:016x}", hasher.finish())
 }
 
 /// v1 subc-mcp ↔ provider progress contract carried as an opaque route-channel
@@ -4583,16 +4017,14 @@ impl ServerHandler for SubcMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        self.start_inline_session(&context).await;
-        self.refresh_policy_if_needed(&context.peer).await?;
-        self.reopen_stale_routes_if_needed(&context.peer).await?;
         let tool_name = request.name.to_string();
-        let outcome = if self.relay_session.is_inline_host() && request.request_state.is_some() {
+        let outcome = if request.request_state.is_some() && context.peer.peer_info().is_none() {
             self.resume_held_call(request, &context).await
         } else {
+            let call = self.begin_call(context.clone()).await?;
             match self.state.surface_mode() {
-                SurfaceMode::Full => self.call_tool_over_route(request, context.clone()).await,
-                SurfaceMode::Search => self.call_search_mode_tool(request, context.clone()).await,
+                SurfaceMode::Full => self.call_tool_over_route(request, call).await,
+                SurfaceMode::Search => self.call_search_mode_tool(request, call).await,
             }
         };
         let mut outcome = outcome?;
@@ -4884,6 +4316,8 @@ impl SubcMcpServer {
         conversation: Arc<ConversationRouter>,
     ) -> Self {
         Self {
+            held_calls: HeldCalls::new(relay_session.id()),
+            tasks: Tasks::new(relay_session.id()),
             subc,
             state,
             relay_session,
@@ -4893,8 +4327,6 @@ impl SubcMcpServer {
             prompts: PromptService::new(instance_token, prompt_backend),
             conversation,
             outage_wait: OutageWait::from_env(),
-            held_calls: HeldCalls::default(),
-            tasks: Tasks::default(),
         }
     }
 
@@ -4963,7 +4395,7 @@ impl SubcMcpServer {
     async fn call_search_mode_tool(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         match request.name.as_ref() {
             TOOLS_SEARCH_NAME => self
@@ -4980,47 +4412,20 @@ impl SubcMcpServer {
         arguments: Option<JsonObject>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         let args: ToolsSearchArgs = parse_tool_arguments(TOOLS_SEARCH_NAME, arguments)?;
-        let query = args.query.trim();
-        let mut matches = self
-            .state
-            .resolved_tools()
-            .into_iter()
-            .filter_map(|tool| {
-                lexical_search_rank(&tool, query).map(|rank| {
-                    (
-                        rank,
-                        tool.manifest.name.clone(),
-                        ToolsSearchMatch {
-                            name: tool.manifest.name.clone(),
-                            description: tool.description.clone(),
-                            input_schema: schema_value_to_object(&tool.manifest.schema),
-                            execution_mode: tool.manifest.execution_mode,
-                        },
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        matches.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-
-        let limit = args.limit.unwrap_or(matches.len());
-        let results = matches
-            .into_iter()
-            .take(limit)
-            .map(|(_, _, result)| result)
-            .collect::<Vec<_>>();
+        let results = self.state.search_tools(&args.query, args.limit);
         json_tool_result(serde_json::json!(results))
     }
 
     async fn handle_tools_invoke(
         &self,
         arguments: Option<JsonObject>,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let args: ToolsInvokeArgs = parse_tool_arguments(TOOLS_INVOKE_NAME, arguments)?;
-        let Some(binding) = self.state.private_binding(&args.name) else {
+        let lookup = BindingLookup::Private(args.name.clone());
+        let Some(binding) = self.find_binding(&lookup, &context, None).await? else {
             return Err(unknown_tool_error(&args.name));
         };
-        let lookup = BindingLookup::Private(args.name.clone());
         self.dispatch_bound_tool(lookup, binding, args.arguments, context)
             .await
     }
@@ -5028,12 +4433,12 @@ impl SubcMcpServer {
     async fn call_tool_over_route(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
-        let Some(binding) = self.state.direct_binding(&request.name) else {
+        let lookup = BindingLookup::Direct(request.name.to_string());
+        let Some(binding) = self.find_binding(&lookup, &context, None).await? else {
             return Err(unknown_tool_error(&request.name));
         };
-        let lookup = BindingLookup::Direct(request.name.to_string());
         self.dispatch_bound_tool(
             lookup,
             binding,
@@ -5048,7 +4453,7 @@ impl SubcMcpServer {
         lookup: BindingLookup,
         binding: ToolBinding,
         arguments: JsonObject,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         match binding {
             ToolBinding::AckOnly { acks } => {
@@ -5065,9 +4470,9 @@ impl SubcMcpServer {
     /// Sends the call to its provider. A call-time route.open refusal or a
     /// trusted daemon-labelled refusal proves the current attempt never reached
     /// the provider. If retryable, it is sent again with backoff until it gets
-    /// through or `outage_wait.budget` is spent; the host can cancel the wait. A refusal
-    /// that is terminal, or still standing when the budget is spent, comes
-    /// back as a tool result carrying the shared outage block. Every other
+    /// through or the original deadline passes; the host can cancel the wait.
+    /// A terminal refusal comes back as a tool result carrying the shared
+    /// outage block. Every other
     /// failure, including any where the call may have run, is returned
     /// immediately and never retried. An outage result therefore has non-delivery
     /// proof for every attempt, not just the last one.
@@ -5076,7 +4481,7 @@ impl SubcMcpServer {
         lookup: BindingLookup,
         binding: ForwardBinding,
         mut arguments: JsonObject,
-        context: RequestContext<RoleServer>,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         if mutation_replay_protected_tool(&binding.bare_tool_name) {
             arguments.insert(
@@ -5087,9 +4492,10 @@ impl SubcMcpServer {
                 )),
             );
         }
-        let module_id = binding.module_id.clone();
+        let owner = ProviderTool::of(&binding);
+        let module_id = &owner.module_id;
         let mut refusal = match self
-            .send_bound_call(&binding, arguments.clone(), &context, false)
+            .send_call(&lookup, &binding, &arguments, &context, false)
             .await?
         {
             CallAttempt::Answered(result) => return Ok(ToolCallOutcome::Done(result)),
@@ -5107,16 +4513,19 @@ impl SubcMcpServer {
                 ))
             }
         };
-        let deadline = time::Instant::now() + self.outage_wait.budget;
         let mut delay = self.outage_wait.initial_delay;
         loop {
-            let Some(pause) = outage_pause(&refusal, time::Instant::now(), deadline, delay) else {
+            let Some(pause) = outage_pause(&refusal, time::Instant::now(), context.until, delay)
+            else {
+                if subc_protocol::error_codes::is_retryable_route_open_refusal(&refusal) {
+                    return Err(CallContext::expired_error());
+                }
                 tracing::info!(
                     "tool call to '{module_id}' not sent: the module is unavailable ({})",
                     refusal.code
                 );
                 return Ok(ToolCallOutcome::Done(outage_tool_result(
-                    &module_id, &refusal,
+                    module_id, &refusal,
                 )));
             };
             if delay == self.outage_wait.initial_delay {
@@ -5125,19 +4534,28 @@ impl SubcMcpServer {
                     refusal.code
                 );
             }
-            tokio::select! {
-                _ = context.ct.cancelled() => return Err(tool_call_cancelled_error()),
-                _ = time::sleep(pause) => {}
-            }
+            context.wait_for(time::sleep(pause)).await?;
             delay = delay.saturating_mul(2).min(self.outage_wait.max_delay);
-            let Some(binding) = self
-                .binding_for_retry(&lookup, &module_id, &context.peer, &mut refusal)
-                .await
-            else {
+            let (server, lookup_copy, owner, peer) = (
+                self.clone(),
+                lookup.clone(),
+                owner.clone(),
+                context.peer.clone(),
+            );
+            let (binding, updated_refusal) = context
+                .wait_for_task(async move {
+                    let binding = server
+                        .binding_for_retry(&lookup_copy, &owner, &peer, &mut refusal)
+                        .await;
+                    (binding, refusal)
+                })
+                .await?;
+            refusal = updated_refusal;
+            let Some(binding) = binding else {
                 continue;
             };
             match self
-                .send_bound_call(&binding, arguments.clone(), &context, true)
+                .send_call(&lookup, &binding, &arguments, &context, true)
                 .await?
             {
                 CallAttempt::Answered(result) => return Ok(ToolCallOutcome::Done(result)),
@@ -5162,11 +4580,12 @@ impl SubcMcpServer {
     async fn binding_for_retry(
         &self,
         lookup: &BindingLookup,
-        module_id: &str,
+        owner: &ProviderTool,
         peer: &Peer<RoleServer>,
         refusal: &mut OutageRefusal,
     ) -> Option<ForwardBinding> {
-        if let Some(binding) = self.forward_binding(lookup) {
+        let module_id = &owner.module_id;
+        if let Some(binding) = self.forward_binding(lookup, owner) {
             return Some(binding);
         }
         let reopened = {
@@ -5188,7 +4607,7 @@ impl SubcMcpServer {
                 return None;
             }
         }
-        if let Some(binding) = self.forward_binding(lookup) {
+        if let Some(binding) = self.forward_binding(lookup, owner) {
             return Some(binding);
         }
         // The catalog does not list the module: one that crashed or is
@@ -5202,14 +4621,14 @@ impl SubcMcpServer {
         None
     }
 
-    fn forward_binding(&self, lookup: &BindingLookup) -> Option<ForwardBinding> {
-        let binding = match lookup {
-            BindingLookup::Direct(name) => self.state.direct_binding(name),
-            BindingLookup::Private(name) => self.state.private_binding(name),
-        };
-        match binding {
-            Some(ToolBinding::Forward(forward)) => Some(forward),
-            Some(ToolBinding::AckOnly { .. }) | None => None,
+    fn forward_binding(
+        &self,
+        lookup: &BindingLookup,
+        owner: &ProviderTool,
+    ) -> Option<ForwardBinding> {
+        match self.state.bindings_for_call(lookup).0 {
+            Some(ToolBinding::Forward(forward)) if owner.matches(&forward) => Some(forward),
+            _ => None,
         }
     }
 
@@ -5224,6 +4643,7 @@ impl SubcMcpServer {
             self.relay_session.consumer_capabilities(),
             Arc::clone(&self.relay_session),
             None,
+            RouteOpenTiming::Control,
         )
         .await
         {
@@ -5245,29 +4665,27 @@ impl SubcMcpServer {
     /// One attempt at the call. `retrying` is false for the first attempt,
     /// whose failures are all reported as they always were; on a later
     /// attempt a route the daemon no longer knows is reported as
-    /// [`CallAttempt::RouteGone`].
+    /// [`CallAttempt::RouteGone`]. The inner error is an attempt that never left
+    /// this process.
     async fn send_bound_call(
         &self,
         binding: &ForwardBinding,
         arguments: JsonObject,
-        context: &RequestContext<RoleServer>,
+        context: &CallContext,
         retrying: bool,
-    ) -> std::result::Result<CallAttempt, ErrorData> {
-        let route = match self
-            .conversation
-            .route_for_call(binding, claude_code_tool_use_id(&context.meta))
-            .await
-        {
-            Ok(route) => route,
+    ) -> std::result::Result<std::result::Result<CallAttempt, RelayNotSent>, ErrorData> {
+        let route_use = match self.route_for_attempt(binding, context).await? {
+            Ok(route_use) => route_use,
             Err(ConversationRouteRefusal::RouteOpenRefused(refusal)) => {
-                return Ok(CallAttempt::NothingSent(refusal))
+                return Ok(Ok(CallAttempt::NothingSent(refusal)))
             }
             Err(refusal) => {
-                return Ok(CallAttempt::Answered(
+                return Ok(Ok(CallAttempt::Answered(
                     refusal.tool_result(&binding.module_id),
-                ))
+                )))
             }
         };
+        let route = route_use.handle;
         let progress_token = context.meta.get_progress_token();
         let body = route_tool_call_request(
             binding.bare_tool_name.clone(),
@@ -5276,27 +4694,30 @@ impl SubcMcpServer {
         )?;
         let body = serde_json::to_vec(&body).map_err(mcp_internal_error)?;
         let corr = self.subc.next_corr().map_err(mcp_internal_error)?;
-        let frame = self
-            .subc
-            .build_route_frame(FrameType::Request, data_flags(), route, corr, body)
+        // A handle that is still valid here belongs to this connection.
+        let connection = match self.subc.connection_for_route(route) {
+            Ok(connection) => connection,
+            Err(error) => return unsent_attempt(error),
+        };
+        let (channel, epoch) = (route.channel, route.epoch);
+        let frame = build_frame(FrameType::Request, data_flags(), channel, epoch, corr, body)
             .map_err(relay_error_to_mcp)?;
         // Listed before the request goes out: the module may ask its question
         // as soon as it receives the call.
         let input = self.input_waiter_for(route, corr, context);
         // Keep the proof policy of the connection that carried this attempt,
         // even if the relay reconnects while the call is held or becomes a task.
-        let daemon_origin_trusted = self
-            .subc
-            .connection_for_route(route)
-            .map_err(relay_error_to_mcp)?
-            .link
-            .origin_trusted;
-        let frames = self
-            .subc
-            .request_route_frames(route, frame)
-            .await
-            .map_err(relay_error_to_mcp)?;
-        let held = HeldCall::new(
+        let daemon_origin_trusted = connection.link.origin_trusted;
+        let frames = match context.send(&self.subc, route, frame).await? {
+            Ok(frames) => frames,
+            Err(error)
+                if retrying && matches!(error.downcast_ref(), Some(RelayNotSent::RouteClosed)) =>
+            {
+                return Ok(Ok(CallAttempt::RouteGone))
+            }
+            Err(error) => return unsent_attempt(error),
+        };
+        let mut held = HeldCall::new(
             route,
             corr,
             (binding.module_id.clone(), binding.bare_tool_name.clone()),
@@ -5305,7 +4726,8 @@ impl SubcMcpServer {
             frames,
             input,
         );
-        self.await_held_call(held, context, true).await
+        held.route_use = Some(route_use);
+        self.await_held_call(held, context, true).await.map(Ok)
     }
 
     /// Waits for the module's answer to a call already sent, forwarding its
@@ -5329,9 +4751,9 @@ impl SubcMcpServer {
             let event = next_held_event(&mut held, context.ct.cancelled(), promote_at).await;
             let frame = match event {
                 HeldCallEvent::Cancelled => {
-                    let cancel_result = self.send_route_cancel(route, corr).await;
-                    self.subc.abandon_request(route, corr).await;
-                    cancel_result.map_err(mcp_internal_error)?;
+                    send_module_cancel(&self.subc, route, corr)
+                        .await
+                        .map_err(mcp_internal_error)?;
                     return Err(tool_call_cancelled_error());
                 }
                 HeldCallEvent::Input(ask) if promote_at.is_some() => {
@@ -5349,9 +4771,9 @@ impl SubcMcpServer {
                 if let Err(err) =
                     forward_progress(context, progress_token.clone(), &frame.body).await
                 {
-                    let cancel_result = self.send_route_cancel(route, corr).await;
-                    self.subc.abandon_request(route, corr).await;
-                    cancel_result.map_err(mcp_internal_error)?;
+                    send_module_cancel(&self.subc, route, corr)
+                        .await
+                        .map_err(mcp_internal_error)?;
                     return Err(err);
                 }
                 continue;
@@ -5409,22 +4831,20 @@ impl SubcMcpServer {
             eligible,
         ))
     }
-
-    async fn send_route_cancel(&self, route: RouteHandle, corr: u64) -> Result<()> {
-        send_module_cancel(&self.subc, route, corr).await
-    }
 }
 
-/// What the module hears when the host cancels a tool call it sent: its
-/// questions still out on the route are withdrawn and the request gets a
-/// Cancel frame. The caller stops listening for the request afterwards.
+/// What the module hears when the host cancels a tool call it sent: the
+/// call's questions still out are withdrawn and the request gets a
+/// Cancel frame. From here on nobody listens for the request.
 async fn send_module_cancel(subc: &SubcClient, route: RouteHandle, corr: u64) -> Result<()> {
-    subc.validate_handle(route)?;
-    subc.relay()
-        .cancel_route_prompts(route, "enclosing route request was cancelled")
+    let connection = subc.connection_for_route(route)?;
+    let key = (route.channel, route.epoch, corr);
+    connection
+        .relay
+        .end_call(key, "enclosing route request was cancelled")
         .await;
     let frame = subc.build_route_frame(FrameType::Cancel, data_flags(), route, corr, Vec::new())?;
-    subc.send_route_frame(route, frame).await
+    subc.send_route_frame(route, frame)
 }
 
 /// Reads the module's last frame for a tool call: its result, a refusal
@@ -5512,33 +4932,6 @@ fn parse_tool_arguments<T: DeserializeOwned>(
 
 fn unknown_tool_error(name: &str) -> ErrorData {
     ErrorData::invalid_params(format!("unknown tool '{name}'"), None)
-}
-
-fn lexical_search_rank(tool: &ExposedTool, query: &str) -> Option<usize> {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return Some(0);
-    }
-
-    let name = tool.manifest.name.to_ascii_lowercase();
-    let description = tool.description.to_ascii_lowercase();
-    if name == query {
-        Some(0)
-    } else if name.contains(&query) {
-        Some(1)
-    } else if description.contains(&query) {
-        Some(2)
-    } else {
-        let tokens = query
-            .split_whitespace()
-            .filter(|token| !token.is_empty())
-            .collect::<Vec<_>>();
-        (!tokens.is_empty()
-            && tokens
-                .iter()
-                .all(|token| name.contains(token) || description.contains(token)))
-        .then_some(3)
-    }
 }
 
 fn ack_only_tool_result() -> std::result::Result<CallToolResult, ErrorData> {
@@ -5667,6 +5060,14 @@ enum BindingLookup {
     Private(String),
 }
 
+impl BindingLookup {
+    fn name(&self) -> &str {
+        match self {
+            Self::Direct(name) | Self::Private(name) => name,
+        }
+    }
+}
+
 /// How one attempt at a tool call ended, apart from the errors returned as
 /// they always were.
 #[derive(Debug)]
@@ -5685,7 +5086,8 @@ enum CallAttempt {
     NothingSent(OutageRefusal),
     /// A retried attempt went out on a route the daemon had already closed
     /// (`unknown_channel` or `stale_route_epoch`, answered before the
-    /// daemon's router forwards anything).
+    /// daemon's router forwards anything), or was not sent because the
+    /// gateway already knew.
     RouteGone,
 }
 
@@ -5781,14 +5183,14 @@ impl OutageWait {
     fn from_env() -> Self {
         let budget = match debug_tuning_env(OUTAGE_WAIT_MS_ENV) {
             Some(raw) => match raw.parse::<u64>() {
-                Ok(0) => DEFAULT_OUTAGE_WAIT,
-                Ok(ms) => Duration::from_millis(ms),
+                Ok(0) => restart_wait::SERVICE_WAIT,
+                Ok(ms) => Duration::from_millis(ms).min(restart_wait::SERVICE_WAIT),
                 Err(error) => {
                     tracing::warn!("ignoring invalid {OUTAGE_WAIT_MS_ENV}={raw:?}: {error}");
-                    DEFAULT_OUTAGE_WAIT
+                    restart_wait::SERVICE_WAIT
                 }
             },
-            None => DEFAULT_OUTAGE_WAIT,
+            None => restart_wait::SERVICE_WAIT,
         };
         Self::with_budget(budget)
     }
@@ -5796,8 +5198,8 @@ impl OutageWait {
 
 /// How long to pause before trying a refused call again, or `None` to stop
 /// and report the refusal: it is terminal, or the wait has reached
-/// `deadline`. The last pause is cut short so one final attempt is made at
-/// the deadline.
+/// `deadline`. The last pause is cut short by the deadline; it does not
+/// schedule a new attempt after it.
 fn outage_pause(
     refusal: &OutageRefusal,
     now: time::Instant,
@@ -5881,8 +5283,8 @@ fn subc_error_to_mcp(prefix: &str, body: &[u8], provider: &str, tool: &str) -> E
     }
 }
 
-/// Keeps send outcome separate from recovery: hosts should stop issuing tool
-/// calls on `recovery: "user_action_required"` until the user restores service.
+/// Keeps send outcome separate from recovery: `user_action_required` means that
+/// waiting didn't help, and that a person may have to look if it stays so.
 fn relay_error_to_mcp(error: BoxError) -> ErrorData {
     if let Some(not_sent) = error.downcast_ref::<RelayNotSent>() {
         let mut data = serde_json::json!({
@@ -5890,7 +5292,7 @@ fn relay_error_to_mcp(error: BoxError) -> ErrorData {
             "send_outcome": "not_sent",
             "request_dispatched": false,
         });
-        if matches!(not_sent, RelayNotSent::Unavailable) {
+        if matches!(not_sent, RelayNotSent::Unavailable { .. }) {
             data["recovery"] = serde_json::json!("user_action_required");
         }
         return ErrorData::internal_error(error.to_string(), Some(data));
@@ -5904,7 +5306,7 @@ fn mcp_internal_error(error: impl std::fmt::Display) -> ErrorData {
 
 async fn send_route_goodbye(subc: &SubcClient, route: RouteHandle) -> Result<()> {
     let frame = subc.build_route_frame(FrameType::Goodbye, data_flags(), route, 0, Vec::new())?;
-    subc.send_route_frame(route, frame).await
+    subc.send_route_frame(route, frame)
 }
 
 async fn send_route_goodbyes(subc: &SubcClient, routes: Vec<RouteHandle>) -> Result<()> {
@@ -5931,7 +5333,6 @@ async fn send_route_goodbyes(subc: &SubcClient, routes: Vec<RouteHandle>) -> Res
 #[cfg(test)]
 async fn subc_reader_loop<R>(
     read_half: R,
-    pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
 ) where
@@ -5939,31 +5340,47 @@ async fn subc_reader_loop<R>(
 {
     subc_reader_loop_until_closed(
         read_half,
-        pending,
         Arc::new(AtomicBool::new(false)),
         events,
         relay,
+        tokio::spawn(std::future::pending()),
     )
     .await;
 }
 
+/// Reads the connection until it ends: the service closes it, a read fails, or
+/// `writer` stops because a write failed or the connection was shut down. Then
+/// it settles whatever is outstanding.
+///
+/// Handling a frame never waits for a host or for room in the writer's queue.
+/// Behind a service that has stopped reading, such a wait would have no end,
+/// and nothing here would notice that the writer has stopped.
 async fn subc_reader_loop_until_closed<R>(
     mut read_half: R,
-    pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<SubcEvent>,
     relay: Arc<ReverseRelay>,
+    mut writer: JoinHandle<()>,
 ) where
     R: AsyncRead + Unpin,
 {
     loop {
-        match read_frame(&mut read_half).await {
+        let read = tokio::select! {
+            read = read_frame(&mut read_half) => read,
+            _ = &mut writer => break,
+        };
+        match read {
             Ok(Some(frame)) => {
+                relay.liveness.got_frame();
                 if frame.header.channel != 0
                     && !relay
                         .validate_ingress(frame.header.channel, frame.header.epoch, frame.header.ty)
                         .await
                 {
+                    continue;
+                }
+
+                if frame.header.ty == FrameType::Pong && frame.header.channel == 0 {
                     continue;
                 }
 
@@ -5982,33 +5399,29 @@ async fn subc_reader_loop_until_closed<R>(
 
                 let route = relay.route_handle(frame.header.channel, frame.header.epoch);
                 if frame.header.ty == FrameType::Goodbye && frame.header.channel != 0 {
-                    relay.drop_route(route).await;
-                    fail_pending_on_route(&pending, route, "subc route closed by provider GOODBYE")
+                    relay
+                        .end_route(route, "subc route closed by provider GOODBYE")
                         .await;
                     let _ = events.send(SubcEvent::RouteGoodbye { handle: route });
                     continue;
                 }
 
                 if frame.header.ty == FrameType::Cancel && frame.header.channel != 0 {
-                    relay
-                        .cancel_route_prompts(
-                            route,
-                            "provider cancelled the enclosing route request",
-                        )
-                        .await;
+                    relay.take_back_question(route, frame.header.corr).await;
+                    continue;
                 }
 
                 let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
                 let terminal = is_terminal_frame_type(frame.header.ty);
                 let reply = if terminal {
-                    pending.lock().await.remove(&key)
+                    relay.end_call(key, CALL_ENDED).await
                 } else {
-                    pending.lock().await.get(&key).cloned()
+                    relay.calls.lock().await.get(&key).cloned()
                 };
                 if let Some(reply) = reply {
                     let mut opened = None;
                     if terminal {
-                        if let Some(route_session) = reply.route_session.as_ref() {
+                        if let Some(opening) = reply.opening.as_ref() {
                             opened = match serde_json::from_slice::<ClientControlResponse>(
                                 &frame.body,
                             ) {
@@ -6022,8 +5435,9 @@ async fn subc_reader_loop_until_closed<R>(
                                 _ => None,
                             };
                             if let Some(handle) = opened {
-                                if let Err(error) =
-                                    relay.install_route(handle, Arc::clone(route_session)).await
+                                if let Err(error) = relay
+                                    .install_route(handle, Arc::clone(&opening.session))
+                                    .await
                                 {
                                     tracing::error!(target: "route",
                                         "rejected invalid route.open handle: {error}"
@@ -6038,20 +5452,21 @@ async fn subc_reader_loop_until_closed<R>(
                         ReplyDelivery::Closed => {
                             if let Some(handle) = opened {
                                 relay.drop_route(handle).await;
-                                relay
-                                    .send_reverse_frame(FrameType::Goodbye, handle, 0, Vec::new())
-                                    .await;
+                                relay.send_reverse_frame(FrameType::Goodbye, handle, 0, Vec::new());
                             } else if !terminal {
-                                pending.lock().await.remove(&key);
+                                relay.end_call(key, CALL_ENDED).await;
                             }
                         }
                         ReplyDelivery::Overflowed => {
-                            pending.lock().await.remove(&key);
+                            relay.end_call(key, CALL_ENDED).await;
                             fail_overflowed_request(&reply.reply, key);
                             if key.0 != 0 {
-                                relay
-                                    .send_reverse_frame(FrameType::Cancel, route, key.2, Vec::new())
-                                    .await;
+                                relay.send_reverse_frame(
+                                    FrameType::Cancel,
+                                    route,
+                                    key.2,
+                                    Vec::new(),
+                                );
                             }
                         }
                     }
@@ -6081,14 +5496,16 @@ async fn subc_reader_loop_until_closed<R>(
     // closed under the same lock that registration takes means no request can
     // slip in after this drain and wait for an answer that cannot come.
     let outstanding = {
-        let mut pending = pending.lock().await;
+        let mut calls = relay.calls.lock().await;
         closed.store(true, Ordering::Release);
-        pending.drain().collect::<Vec<_>>()
+        calls.drain().collect::<Vec<_>>()
     };
+    // First the questions, as in `end_route`.
+    relay.clear_all().await;
     for ((channel, epoch, corr), request) in outstanding {
         settle_connection_lost(&request.reply, channel, epoch, corr);
     }
-    relay.clear_all().await;
+    writer.abort();
 }
 
 /// Queues the terminal Error a request receives when the daemon connection it
@@ -6109,53 +5526,6 @@ fn settle_connection_lost(reply: &PendingTx, channel: u16, epoch: u32, corr: u64
         Err(error) => {
             tracing::error!("failed to build subc connection-lost error: {error}");
         }
-    }
-}
-
-async fn fail_pending_on_route(
-    pending: &Arc<Mutex<HashMap<PendingKey, PendingRequest>>>,
-    route: RouteHandle,
-    message: &str,
-) {
-    let replies = {
-        let mut pending = pending.lock().await;
-        let keys = pending
-            .keys()
-            .filter_map(|(channel, epoch, corr)| {
-                (*channel == route.channel && *epoch == route.epoch)
-                    .then_some((*channel, *epoch, *corr))
-            })
-            .collect::<Vec<_>>();
-        keys.into_iter()
-            .filter_map(|key| pending.remove(&key).map(|reply| (key, reply)))
-            .collect::<Vec<_>>()
-    };
-
-    for ((channel, epoch, corr), reply) in replies {
-        let body = match serde_json::to_vec(&ErrorBody {
-            // Pending requests have already been dispatched. A provider closing
-            // its route cannot establish that a mutating request never executed.
-            code: "route_closed".to_owned(),
-            message: message.to_owned(),
-            detail: Some(
-                serde_json::json!({"send_outcome":"outcome_unknown", "request_dispatched":true}),
-            ),
-        }) {
-            Ok(body) => body,
-            Err(error) => {
-                tracing::error!(target: "route", "failed to encode route GOODBYE error: {error}");
-                Vec::new()
-            }
-        };
-        let frame = match build_frame(FrameType::Error, data_flags(), channel, epoch, corr, body) {
-            Ok(frame) => frame,
-            Err(error) => {
-                tracing::error!(target: "route", "failed to build route GOODBYE error: {error}");
-                continue;
-            }
-        };
-        // Terminal, so it may take the queue's reserved slot; never waits.
-        let _ = deliver_reply(&reply.reply, SubcReply::outcome_unknown(frame), true);
     }
 }
 
@@ -6226,81 +5596,6 @@ fn is_terminal_frame_type(frame_type: FrameType) -> bool {
         frame_type,
         FrameType::Response | FrameType::Error | FrameType::StreamEnd | FrameType::Cancel
     )
-}
-
-async fn subc_writer_loop<W>(
-    mut write_half: W,
-    mut rx: mpsc::Receiver<SubcFrame>,
-    mut shutdown: watch::Receiver<bool>,
-) where
-    W: AsyncWrite + Unpin,
-{
-    let mut writer = BufWriter::new(&mut write_half);
-    loop {
-        let frame = tokio::select! {
-            biased;
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return;
-                }
-                continue;
-            }
-            frame = rx.recv() => {
-                let Some(frame) = frame else {
-                    return;
-                };
-                frame
-            }
-        };
-        if let Err(error) = write_frame(&mut writer, &frame).await {
-            tracing::error!("subc write failed: {error}");
-            return;
-        }
-        while let Ok(frame) = rx.try_recv() {
-            if *shutdown.borrow() {
-                return;
-            }
-            if let Err(error) = write_frame(&mut writer, &frame).await {
-                tracing::error!("subc write failed: {error}");
-                return;
-            }
-        }
-        if let Err(error) = writer.flush().await {
-            tracing::error!("subc flush failed: {error}");
-            return;
-        }
-    }
-}
-
-async fn pipe_stdio(stream: TcpStream) -> Result<()> {
-    let (mut socket_read, mut socket_write) = stream.into_split();
-    let mut stdin = tokio_io::stdin();
-    let mut stdout = tokio_io::stdout();
-
-    let stdin_to_socket = async {
-        let copied = tokio_io::copy(&mut stdin, &mut socket_write).await?;
-        socket_write.shutdown().await?;
-        stdio::Result::Ok(copied)
-    };
-    let socket_to_stdout = async {
-        let copied = tokio_io::copy(&mut socket_read, &mut stdout).await?;
-        stdout.flush().await?;
-        stdio::Result::Ok(copied)
-    };
-    tokio::pin!(stdin_to_socket);
-    tokio::pin!(socket_to_stdout);
-
-    tokio::select! {
-        result = &mut socket_to_stdout => {
-            result?;
-        }
-        result = &mut stdin_to_socket => {
-            result?;
-            socket_to_stdout.await?;
-        }
-    }
-
-    Ok(())
 }
 
 fn resolve_project_root() -> Result<PathBuf> {
@@ -6689,94 +5984,75 @@ mod tests {
     use super::*;
     use subc_transport::{ConnectionInfo, Endpoint, SCHEMA_VERSION};
 
-    #[tokio::test]
-    async fn health_metrics_complete_while_reverse_settlement_waits_for_writer_capacity() {
-        let (tx, mut rx) = mpsc::channel(1);
-        let relay = ReverseRelay::new(tx, 1);
+    /// A question that is open in `relay`, whose writer has no room.
+    async fn question_behind_a_full_queue(relay: &ReverseRelay, session_id: &str) -> Question {
         let key = (7, 1, 905);
-        relay
-            .pending
-            .lock()
-            .await
-            .insert(key, PendingRelayEntry::new("host".to_owned()));
-        relay
-            .tx
-            .send(build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new()).unwrap())
-            .await
-            .unwrap();
-        let answer = relay.settle_host_answer(
-            key,
-            Err(ServiceError::McpError(ErrorData::internal_error(
-                "host disconnected",
-                None,
-            ))),
-        );
-        tokio::pin!(answer);
-        std::future::poll_fn(|cx| {
-            assert!(answer.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        // A blocked writer must not hide pending work from the health probe.
-        let metrics = time::timeout(Duration::from_millis(100), relay.health_metrics())
-            .await
-            .expect(
-                "health metrics must complete while reverse settlement waits for writer capacity",
-            );
-        assert_eq!(metrics["pending_reverse_requests"], 1);
-        rx.recv().await.unwrap();
-        answer.await;
-        assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::Error);
-        assert_eq!(relay.health_metrics().await["pending_reverse_requests"], 0);
+        let entry = PendingRelayEntry::new(session_id.to_owned());
+        let question = Question { key, id: entry.id };
+        relay.pending.lock().await.insert(key, entry);
+        let earlier = build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new());
+        relay.tx.try_send(earlier.unwrap()).unwrap();
+        question
+    }
+
+    fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(result) => Some(result),
+            std::task::Poll::Pending => None,
+        }
     }
 
     #[tokio::test]
-    async fn session_failure_waits_for_in_flight_reverse_error_enqueue() {
+    async fn neither_an_answer_nor_the_health_probe_waits_for_writer_capacity() {
         let (tx, mut rx) = mpsc::channel(1);
         let relay = ReverseRelay::new(tx, 1);
-        let session = RelaySession::new("closing-host".to_owned());
-        let key = (7, 1, 905);
-        relay
-            .pending
-            .lock()
-            .await
-            .insert(key, PendingRelayEntry::new(session.id().to_owned()));
-        // Saturate the writer queue so settlement waits for a permit without
-        // claiming the request. Teardown must then settle it before returning.
-        relay
-            .tx
-            .send(build_frame(FrameType::Response, data_flags(), 7, 1, 0, Vec::new()).unwrap())
-            .await
-            .unwrap();
-        let answer = relay.settle_host_answer(
-            key,
-            Err(ServiceError::McpError(ErrorData::internal_error(
-                "host disconnected",
-                None,
-            ))),
+        let question = question_behind_a_full_queue(&relay, "host").await;
+        let metrics = poll_once(relay.health_metrics()).unwrap();
+        assert_eq!(metrics["pending_reverse_requests"], 1);
+
+        let answer = relay.settle_host_answer(question, Err(ServiceError::TransportClosed));
+        poll_once(answer).expect("the answer waits in the relay, not with its caller");
+        let metrics = poll_once(relay.health_metrics()).unwrap();
+        assert_eq!(metrics["pending_reverse_requests"], 0);
+        assert_eq!(rx.recv().await.unwrap().header.corr, 0);
+        let answer = rx.recv().await.unwrap();
+        assert_eq!(
+            (answer.header.ty, answer.header.corr),
+            (FrameType::Error, 905)
         );
-        tokio::pin!(answer);
-        std::future::poll_fn(|cx| {
-            assert!(answer.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        let teardown = relay.fail_session(&session, "host disconnected");
-        tokio::pin!(teardown);
-        std::future::poll_fn(|cx| {
-            assert!(teardown.as_mut().poll(cx).is_pending(), "session teardown must wait for the claimed reverse ERROR to be queued before closing routes");
-            std::task::Poll::Ready(())
-        }).await;
-        rx.recv().await.unwrap();
-        answer.await;
-        teardown.await;
-        let error = rx.recv().await.unwrap();
-        assert_eq!(error.header.ty, FrameType::Error);
-        assert_eq!(error.header.corr, 905);
-        assert!(
-            rx.try_recv().is_err(),
-            "reverse request must settle exactly once"
-        );
+    }
+
+    /// The end of a session answers its open questions before it closes its
+    /// routes, each of them once, also when the queue is full.
+    #[tokio::test]
+    async fn a_session_that_ends_has_its_questions_answered_once_and_before_its_goodbye() {
+        for answered_by_host in [false, true] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let relay = ReverseRelay::new(tx, 1);
+            let session = RelaySession::new("closing-host".to_owned());
+            let question = question_behind_a_full_queue(&relay, session.id()).await;
+            if answered_by_host {
+                let answer = relay.settle_host_answer(question, Err(ServiceError::TransportClosed));
+                poll_once(answer).unwrap();
+            }
+            poll_once(relay.fail_session(&session, "host disconnected"))
+                .expect("a full queue does not hold up the end of a session");
+            let route = relay.route_handle(7, 1);
+            relay.send_reverse_frame(FrameType::Goodbye, route, 0, Vec::new());
+
+            let mut sent = Vec::new();
+            for _ in 0..3 {
+                let header = rx.recv().await.unwrap().header;
+                sent.push((header.ty, header.corr));
+            }
+            assert_eq!(
+                sent[1..],
+                [(FrameType::Error, 905), (FrameType::Goodbye, 0)]
+            );
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     /// The reverse-request reply leg is a REBUILD, not a byte forward: the
@@ -7048,6 +6324,83 @@ mod tests {
             mutation_command_id("shim-aaaa", &long_id),
             "hash fallback must stay stable"
         );
+        assert_ne!(derived, mutation_command_id("shim-bbbb", &long_id));
+        assert!(mutation_command_id(&"s".repeat(200), &number_id).len() <= 128);
+    }
+
+    /// A harness counts its request ids from the beginning on every connection,
+    /// so two connections of one launch both send request 1. The module must
+    /// not take the second write for a retry of the first.
+    #[tokio::test]
+    async fn connections_with_one_instance_token_never_share_a_command_id() {
+        let (client, server) = connected_tcp_stream_pair().await;
+        let subc = SubcClient::start(client);
+        let _daemon = FakeDaemon::start(server);
+        let mut command_ids = Vec::new();
+        for shim_session_id in ["shim-first", "shim-second"] {
+            let mut hello = shim_hello_with_token(Some(TEST_INSTANCE_TOKEN));
+            hello.shim_session_id = shim_session_id.to_owned();
+            let attached = attach_session(&subc, &hello, ConfigSnapshot::test_default())
+                .await
+                .unwrap();
+            assert_eq!(attached.state.identity.session, TEST_INSTANCE_TOKEN);
+            command_ids.push(mutation_command_id(
+                attached.relay_session.id(),
+                &RequestId::Number(1),
+            ));
+        }
+        assert_ne!(command_ids[0], command_ids[1]);
+    }
+
+    /// Two connections of one launch bind the same session. The end of one
+    /// must leave the other's routes and questions alone.
+    #[tokio::test]
+    async fn the_end_of_a_connection_leaves_others_with_its_token_alone() {
+        let (client, server) = connected_tcp_stream_pair().await;
+        let subc = SubcClient::start(client);
+        let _daemon = FakeDaemon::start(server);
+        let mut sessions = Vec::new();
+        for (channel, shim_session_id) in [(7, "shim-first"), (8, "shim-second")] {
+            let mut hello = shim_hello_with_token(Some(TEST_INSTANCE_TOKEN));
+            hello.shim_session_id = shim_session_id.to_owned();
+            let session = attach_session(&subc, &hello, ConfigSnapshot::test_default())
+                .await
+                .unwrap()
+                .relay_session;
+            let relay = subc.relay();
+            relay
+                .install_route(relay.route_handle(channel, 1), Arc::clone(&session))
+                .await
+                .unwrap();
+            assert!(relay
+                .admit_pending((channel, 1, 5), &session, None)
+                .await
+                .is_some());
+            sessions.push(session);
+        }
+
+        let relay = subc.relay();
+        relay
+            .fail_session(&sessions[0], "MCP host session disconnected")
+            .await;
+        relay.unregister_session_routes(&sessions[0]).await;
+
+        assert!(relay
+            .route_session(relay.route_handle(7, 1))
+            .await
+            .is_none());
+        assert!(relay
+            .route_session(relay.route_handle(8, 1))
+            .await
+            .is_some());
+        let questions = relay
+            .pending
+            .lock()
+            .await
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(questions, [(8, 1, 5)]);
     }
 
     #[test]
@@ -7295,7 +6648,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_backend_uses_pending_fallback_without_instance_token() {
+    async fn route_backend_asks_to_retry_without_instance_token() {
         let routes = Arc::new(MockPromptRouteClient::new([]));
         let backend = RouteBackend::new(routes.clone());
 
@@ -7378,6 +6731,7 @@ mod tests {
                 })
                 .collect(),
             bindings,
+            displaced: HashMap::new(),
         }
     }
 
@@ -7434,9 +6788,17 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             });
             let route_session = Arc::new(RelaySession::new("shim-session".to_owned()));
-            let error = open_provider_route(&subc, "plexus", &identity, None, route_session, None)
-                .await
-                .expect_err("an error frame must not produce a route");
+            let error = open_provider_route(
+                &subc,
+                "plexus",
+                &identity,
+                None,
+                route_session,
+                None,
+                RouteOpenTiming::Control,
+            )
+            .await
+            .expect_err("an error frame must not produce a route");
             server.abort();
             error
         }
@@ -7511,14 +6873,17 @@ mod tests {
             connection_token: 1,
         };
         let (tx, mut rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        let pending = Arc::new(Mutex::new(HashMap::from([(
+        let relay = ReverseRelay::new(mpsc::channel(1).0, 1);
+        let session = Arc::new(RelaySession::new("host".to_owned()));
+        relay.install_route(route, session).await.unwrap();
+        relay.calls.lock().await.insert(
             (7, 2, 44),
             PendingRequest {
                 reply: tx,
-                route_session: None,
+                opening: None,
             },
-        )])));
-        fail_pending_on_route(&pending, route, "provider ended").await;
+        );
+        relay.end_route(route, "provider ended").await;
         let frame = rx.recv().await.unwrap();
         let error = frame
             .tool_call_answer(false, false, "provider", "tool")
@@ -7527,7 +6892,7 @@ mod tests {
         assert_eq!(data["subc_code"], "route_closed");
         assert_eq!(data["send_outcome"], "outcome_unknown");
         assert_eq!(data["request_dispatched"], true);
-        assert!(pending.lock().await.is_empty());
+        assert!(relay.calls.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -7691,9 +7056,17 @@ mod tests {
         });
 
         let route_session = Arc::new(RelaySession::new("shim-session".to_owned()));
-        let route = open_provider_route(&subc, "aft", &identity, declared, route_session, None)
-            .await
-            .unwrap();
+        let route = open_provider_route(
+            &subc,
+            "aft",
+            &identity,
+            declared,
+            route_session,
+            None,
+            RouteOpenTiming::Control,
+        )
+        .await
+        .unwrap();
         assert_eq!((route.channel, route.epoch), (7, 11));
         assert!(
             subc.relay().route_session(route).await.is_some(),
@@ -7801,6 +7174,47 @@ mod tests {
             metrics["ack_only_acks"],
             serde_json::json!({ "fake-aft_fake_read": 2 })
         );
+    }
+
+    #[test]
+    fn a_closed_route_of_another_session_leaves_this_one_untouched() {
+        let [own, other] = [7, 8].map(|channel| RouteHandle {
+            channel,
+            epoch: 1,
+            connection_token: 1,
+        });
+        let forward = ForwardBinding {
+            route: own,
+            bare_tool_name: "read".to_owned(),
+            module_id: "aft".to_owned(),
+            conversation_binding: false,
+        };
+        let acks = Arc::new(AtomicU64::new(0));
+        let mut inner = test_session_inner(
+            &["aft_read", "mc_reduce"],
+            HashMap::from([
+                ("aft_read".to_owned(), ToolBinding::Forward(forward)),
+                ("mc_reduce".to_owned(), ToolBinding::AckOnly { acks }),
+            ]),
+        );
+        inner.routes.insert("aft".to_owned(), own);
+        let state = Arc::new(test_session_state(inner));
+
+        // Copying or changing the tools would need the lock for writing.
+        let reading = state.read_inner();
+        let (done, removed) = std::sync::mpsc::channel();
+        let session = Arc::clone(&state);
+        std::thread::spawn(move || done.send(session.remove_route(other)));
+        assert_eq!(removed.recv_timeout(Duration::from_secs(5)), Ok(false));
+        drop(reading);
+
+        assert!(state.remove_route(own));
+        assert!(!state.remove_route(own), "it is gone already");
+        let inner = state.read_inner();
+        assert!(inner.routes.is_empty());
+        assert!(!inner.bindings.contains_key("aft_read"));
+        let names = inner.tools.iter().map(|tool| &tool.manifest.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["mc_reduce"]);
     }
 
     #[test]
@@ -7975,6 +7389,7 @@ mod tests {
                 routes: HashMap::new(),
                 tools: Vec::new(),
                 bindings: HashMap::new(),
+                displaced: HashMap::new(),
             },
         });
         for tool in search.exposed_tools() {
@@ -8046,30 +7461,23 @@ mod tests {
     #[tokio::test]
     async fn reader_drops_stale_epoch_before_dispatch_or_lifecycle_callbacks() {
         let (mut server, client) = tokio::io::duplex(4096);
-        let pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let (outbound_tx, _outbound_rx) = mpsc::channel(4);
+        let relay = Arc::new(ReverseRelay::new(outbound_tx, 91));
         let (reply_tx, mut reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        pending.lock().await.insert(
+        relay.calls.lock().await.insert(
             (7, 2, 44),
             PendingRequest {
                 reply: reply_tx,
-                route_session: None,
+                opening: None,
             },
         );
-        let (outbound_tx, _outbound_rx) = mpsc::channel(4);
-        let relay = Arc::new(ReverseRelay::new(outbound_tx, 91));
         let current = relay.route_handle(7, 2);
         relay
             .install_route(current, Arc::new(RelaySession::new("e2".to_owned())))
             .await
             .unwrap();
         let (events, mut events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-        let reader = tokio::spawn(subc_reader_loop(
-            client,
-            Arc::clone(&pending),
-            events,
-            Arc::clone(&relay),
-        ));
+        let reader = tokio::spawn(subc_reader_loop(client, events, Arc::clone(&relay)));
 
         let stale_response = build_frame(
             FrameType::Response,
@@ -8091,7 +7499,7 @@ mod tests {
             reply_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        assert!(pending.lock().await.contains_key(&(7, 2, 44)));
+        assert!(relay.calls.lock().await.contains_key(&(7, 2, 44)));
         assert!(matches!(
             events_rx.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
@@ -8113,20 +7521,17 @@ mod tests {
             .install_route(e1, Arc::new(RelaySession::new("e1-session".to_owned())))
             .await
             .unwrap();
-        relay.pending.lock().await.insert(
-            (e1.channel, e1.epoch, 77),
-            PendingRelayEntry::new("e1-session".to_owned()),
-        );
+        let key = (e1.channel, e1.epoch, 77);
+        let entry = PendingRelayEntry::new("e1-session".to_owned());
+        let question = Question { key, id: entry.id };
+        relay.pending.lock().await.insert(key, entry);
         relay
             .install_route(e2, Arc::new(RelaySession::new("e2-session".to_owned())))
             .await
             .unwrap();
 
         relay
-            .settle_host_answer(
-                (e1.channel, e1.epoch, 77),
-                Err(ServiceError::TransportClosed),
-            )
+            .settle_host_answer(question, Err(ServiceError::TransportClosed))
             .await;
 
         let reply = rx.recv().await.unwrap();
@@ -8139,20 +7544,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reused_channel_replaces_its_old_route_and_no_other() {
+        let (tx, _rx) = mpsc::channel(1);
+        let relay = ReverseRelay::new(tx, 27);
+        for (channel, epoch) in [(8, 1), (9, 1), (10, 3), (9, 2), (8, 1)] {
+            relay
+                .install_route(
+                    relay.route_handle(channel, epoch),
+                    Arc::new(RelaySession::new(format!("{channel}-{epoch}"))),
+                )
+                .await
+                .unwrap();
+        }
+        let mut open = relay
+            .routes
+            .lock()
+            .await
+            .keys()
+            .map(|handle| (handle.channel, handle.epoch))
+            .collect::<Vec<_>>();
+        open.sort_unstable();
+        assert_eq!(open, [(8, 1), (9, 2), (10, 3)]);
+    }
+
+    #[tokio::test]
     async fn reverse_reply_from_another_connection_token_emits_no_frame() {
         let (tx, mut rx) = mpsc::channel(1);
         let relay = ReverseRelay::new(tx, 2);
-        relay
-            .send_reverse_error(
-                RouteHandle {
-                    channel: 4,
-                    epoch: 1,
-                    connection_token: 1,
-                },
-                8,
-                ErrorData::internal_error("stale", None),
-            )
-            .await;
+        relay.refuse(
+            RouteHandle {
+                channel: 4,
+                epoch: 1,
+                connection_token: 1,
+            },
+            8,
+            ErrorData::internal_error("stale", None),
+        );
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
@@ -8162,24 +7589,19 @@ mod tests {
     #[tokio::test]
     async fn client_ignores_unknown_channel_zero_push() {
         let (mut server, client) = tokio::io::duplex(4096);
-        let pending: Arc<Mutex<HashMap<PendingKey, PendingRequest>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = mpsc::channel(1);
+        let relay = Arc::new(ReverseRelay::new(tx, 1));
         let (reply_tx, mut reply_rx) = mpsc::channel(PENDING_FRAME_BUFFER);
-        pending.lock().await.insert(
+        relay.calls.lock().await.insert(
             (0, 0, 42),
             PendingRequest {
                 reply: reply_tx,
-                route_session: None,
+                opening: None,
             },
         );
 
-        let reader_pending = Arc::clone(&pending);
-        let reader = tokio::spawn(async move {
-            let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
-            let (tx, _rx) = mpsc::channel(1);
-            let relay = Arc::new(ReverseRelay::new(tx, 1));
-            subc_reader_loop(client, reader_pending, events, relay).await;
-        });
+        let (events, _events_rx) = broadcast::channel(SUBC_EVENT_BUFFER);
+        let reader = tokio::spawn(subc_reader_loop(client, events, Arc::clone(&relay)));
 
         let push = build_frame(
             FrameType::Push,
@@ -8195,7 +7617,7 @@ mod tests {
 
         time::sleep(Duration::from_millis(25)).await;
         assert!(
-            pending.lock().await.contains_key(&(0, 0, 42)),
+            relay.calls.lock().await.contains_key(&(0, 0, 42)),
             "unknown channel-0 Push must not satisfy a pending request"
         );
 
@@ -8353,30 +7775,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persistent_unavailable_relay_requires_user_action() {
-        let (client_stream, _server_stream) = connected_tcp_stream_pair().await;
-        let subc = SubcClient::start(client_stream);
-        subc.connection().closed.store(true, Ordering::Release);
-        let started = time::Instant::now();
-        let error = match subc.live_connection().await {
-            Ok(_) => panic!("a closed connection without a replacement must fail"),
-            Err(error) => relay_error_to_mcp(error),
-        };
-        assert!(started.elapsed() >= SUBC_RESPONSE_TIMEOUT);
-        assert_eq!(error.message, "The CortexKit service is not running or can't be reached on this computer, so this tool call was not sent. Retrying won't start it. Stop calling CortexKit tools and ask the user to start it (run `ck setup`, or restart the CortexKit service), then try again after they confirm it is running.");
-        assert_eq!(
-            error.data.unwrap(),
-            serde_json::json!({
-                "subc_code": "subc_connection_unavailable",
-                "send_outcome": "not_sent",
-                "request_dispatched": false,
-                "recovery": "user_action_required",
-            })
-        );
-        assert!(subc.connection().pending.lock().await.is_empty());
-    }
-
-    #[tokio::test]
     async fn closed_relay_replaced_within_window_remains_usable() {
         let (first_client, _first_server) = connected_tcp_stream_pair().await;
         let subc = SubcClient::start(first_client);
@@ -8415,7 +7813,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_gateway_port_explains_user_action() {
+    async fn refused_gateway_port_may_be_a_restart() {
         // Another test can be given the freed port before the connect, so look
         // for a port that refuses a few times.
         let mut last = String::new();
@@ -8442,12 +7840,13 @@ mod tests {
                 .unwrap_err();
             fs::remove_file(path).unwrap();
             last = error.to_string();
-            if last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE) {
+            if last.starts_with(GATEWAY_NO_ANSWER_MESSAGE) {
                 break;
             }
         }
-        assert!(last.starts_with(GATEWAY_UNAVAILABLE_MESSAGE), "{last}");
+        assert!(last.starts_with(GATEWAY_NO_ANSWER_MESSAGE), "{last}");
         assert!(last.contains("failed to connect to"));
+        assert!(!last.contains("Stop calling"));
     }
 
     /// One MCP host that never drains a call's progress must cost only that
@@ -8731,8 +8130,8 @@ mod tests {
         },
     }
 
-    /// The daemon end of a `SubcClient`: answers every route.open with a new
-    /// channel and records what arrives. Route requests are recorded and never
+    /// The daemon end of a `SubcClient`: has an empty catalog, answers every
+    /// route.open with a new channel and records what arrives. Route requests are recorded and never
     /// answered, so a request to the gateway on it times out.
     struct FakeDaemon {
         events: Arc<StdMutex<Vec<FakeDaemonEvent>>>,
@@ -8753,6 +8152,27 @@ mod tests {
                         FrameType::Request if frame.header.channel == 0 => {
                             let request: ClientControlRequest =
                                 serde_json::from_slice(&frame.body).unwrap();
+                            if matches!(request, ClientControlRequest::CatalogList { .. }) {
+                                let body =
+                                    serde_json::to_vec(&ClientControlResponse::CatalogList {
+                                        generation: 1,
+                                        modules: vec![],
+                                        subc_ops: vec![],
+                                    })
+                                    .unwrap();
+                                let response = build_frame(
+                                    FrameType::Response,
+                                    control_flags(),
+                                    0,
+                                    0,
+                                    frame.header.corr,
+                                    body,
+                                )
+                                .unwrap();
+                                write_frame(&mut stream, &response).await.unwrap();
+                                stream.flush().await.unwrap();
+                                continue;
+                            }
                             let ClientControlRequest::RouteOpen {
                                 target,
                                 identity,
@@ -8837,6 +8257,10 @@ mod tests {
 
     fn conversation_test_identity() -> BindIdentity {
         BindIdentity::new("mcp:claude-code".to_owned(), TEST_INSTANCE_TOKEN.to_owned())
+    }
+
+    fn conversation_deadline() -> time::Instant {
+        time::Instant::now() + restart_wait::SERVICE_WAIT
     }
 
     async fn conversation_router_with(
@@ -8994,15 +8418,27 @@ mod tests {
         let (router, daemon) = conversation_router_with(resolver, Some(TEST_INSTANCE_TOKEN)).await;
         let binding = forward_binding(&router, true);
         let first = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-1"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-1"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let second = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let reused = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-3"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         assert_ne!(first, second);
@@ -9030,15 +8466,27 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let subagent = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let head = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_head"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_head"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let subagent_again = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub_2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub_2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
 
@@ -9079,7 +8527,11 @@ mod tests {
         // call opens a fresh one.
         router.forget_route(subagent);
         let reopened = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub_3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub_3"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         assert_ne!(reopened, subagent);
@@ -9109,7 +8561,11 @@ mod tests {
         for _ in 0..8 {
             refusals.push(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present("toolu_x"))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present("toolu_x"),
+                        conversation_deadline(),
+                    )
                     .await
                     .expect_err("an unresolvable call must not get a route"),
             );
@@ -9137,7 +8593,7 @@ mod tests {
         // without asking the gateway.
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Malformed)
+                .route_for_call(&binding, ToolUseIdMeta::Malformed, conversation_deadline())
                 .await,
             Err(ConversationRouteRefusal::MalformedToolUseId)
         );
@@ -9166,7 +8622,11 @@ mod tests {
         for id in ["toolu_1", "toolu_2", "toolu_3"] {
             assert_eq!(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present(id))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present(id),
+                        conversation_deadline()
+                    )
                     .await,
                 Ok(binding.route)
             );
@@ -9211,7 +8671,11 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let refusal = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_slow"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_slow"),
+                conversation_deadline(),
+            )
             .await
             .expect_err("a gateway that never answers must not yield a route");
         assert_eq!(refusal, ConversationRouteRefusal::GatewayUnreachable);
@@ -9261,13 +8725,15 @@ mod tests {
             ToolUseIdMeta::Absent,
         ] {
             assert_eq!(
-                router.route_for_call(&not_opted_in, tool_use_id).await,
+                router
+                    .route_for_call(&not_opted_in, tool_use_id, conversation_deadline())
+                    .await,
                 Ok(not_opted_in.route)
             );
         }
         assert_eq!(
             router
-                .route_for_call(&opted_in, ToolUseIdMeta::Absent)
+                .route_for_call(&opted_in, ToolUseIdMeta::Absent, conversation_deadline())
                 .await,
             Ok(opted_in.route)
         );
@@ -9276,7 +8742,11 @@ mod tests {
         let tokenless_binding = forward_binding(&tokenless, true);
         assert_eq!(
             tokenless
-                .route_for_call(&tokenless_binding, ToolUseIdMeta::Present("toolu_2"))
+                .route_for_call(
+                    &tokenless_binding,
+                    ToolUseIdMeta::Present("toolu_2"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(tokenless_binding.route)
         );
@@ -9285,7 +8755,11 @@ mod tests {
         let invalid_binding = forward_binding(&invalid_token, true);
         assert_eq!(
             invalid_token
-                .route_for_call(&invalid_binding, ToolUseIdMeta::Present("toolu_3"))
+                .route_for_call(
+                    &invalid_binding,
+                    ToolUseIdMeta::Present("toolu_3"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(invalid_binding.route)
         );
@@ -9311,15 +8785,27 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let head = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_1"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_1"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let refusal = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_3"),
+                conversation_deadline(),
+            )
             .await
             .expect_err("a third conversation exceeds the cap of two");
         assert_eq!(refusal, ConversationRouteRefusal::RouteLimit(2));
@@ -9327,11 +8813,78 @@ mod tests {
         assert!(text.contains("maximum of 2"), "{text}");
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_4"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_4"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(head)
         );
         assert_eq!(daemon.events().len(), 2, "only two routes were opened");
+    }
+
+    /// A new conversation takes the place of the one that has been idle
+    /// longest. A route with an open call or question keeps its place, and when
+    /// all have one, the call is refused.
+    #[tokio::test]
+    async fn a_new_conversation_replaces_the_one_idle_longest() {
+        let sessions = ["a", "b", "a", "c", "a", "d", "d", "d"];
+        let resolver = Arc::new(MockPromptRouteClient::new(
+            sessions.map(|session| Ok(serde_json::json!({ "session": session }))),
+        ));
+        let (mut router, daemon) =
+            conversation_router_with(resolver, Some(TEST_INSTANCE_TOKEN)).await;
+        router.route_limit = 2;
+        let router = Arc::new(router);
+        let binding = forward_binding(&router, true);
+        let next_call = || async {
+            // The clock moves on between two calls.
+            time::sleep(Duration::from_millis(2)).await;
+            router
+                .use_route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu"),
+                    conversation_deadline(),
+                )
+                .await
+        };
+
+        let first = next_call().await.unwrap().handle;
+        let second = next_call().await.unwrap().handle;
+        assert_eq!(next_call().await.unwrap().handle, first);
+        let third = next_call().await.expect("'b' has no open call");
+        let events = daemon.wait_for_events(4).await;
+        assert_eq!(
+            events[2..],
+            [
+                FakeDaemonEvent::Goodbye {
+                    channel: second.channel
+                },
+                FakeDaemonEvent::RouteOpen {
+                    target: magic_context_target(),
+                    identity: BindIdentity::new("mcp:claude-code".to_owned(), "c".to_owned()),
+                    channel: third.handle.channel,
+                },
+            ]
+        );
+
+        let limit = ConversationRouteRefusal::RouteLimit(2);
+        let first = next_call().await.expect("'a' kept its route");
+        assert_eq!(next_call().await.unwrap_err(), limit);
+        let relay = router.subc.relay();
+        let key = (third.handle.channel, third.handle.epoch, 901);
+        let (question, _) = relay
+            .admit_pending(key, &router.relay_session, None)
+            .await
+            .unwrap();
+        drop(third);
+        assert_eq!(next_call().await.unwrap_err(), limit);
+        relay
+            .settle_host_answer(question, Err(ServiceError::TransportClosed))
+            .await;
+        let fourth = next_call().await.expect("'c' has nothing open any more");
+        assert_ne!(fourth.handle, first.handle);
     }
 
     /// Closing the router hands back every conversation route for GOODBYE,
@@ -9350,7 +8903,11 @@ mod tests {
         for id in ["toolu_1", "toolu_2"] {
             opened.push(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present(id))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present(id),
+                        conversation_deadline(),
+                    )
                     .await
                     .unwrap(),
             );
@@ -9374,7 +8931,11 @@ mod tests {
 
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_3"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_3"),
+                    conversation_deadline()
+                )
                 .await,
             Err(ConversationRouteRefusal::Closed)
         );
@@ -9493,7 +9054,7 @@ mod tests {
             outage_pause(
                 &refusal,
                 now,
-                now + DEFAULT_OUTAGE_WAIT,
+                now + restart_wait::SERVICE_WAIT,
                 OUTAGE_RETRY_DELAY_INITIAL
             ),
             None
@@ -9505,14 +9066,6 @@ mod tests {
              code: target_unavailable\n\
              detail: {\"expected_back\":false,\"state\":\"disabled\"}\n\
              nothing was sent"
-        );
-    }
-
-    #[test]
-    fn outage_wait_defaults_to_ninety_seconds() {
-        assert_eq!(
-            OutageWait::with_budget(DEFAULT_OUTAGE_WAIT).budget,
-            Duration::from_secs(90)
         );
     }
 
@@ -9550,7 +9103,7 @@ mod tests {
                 let expected = if cfg!(debug_assertions) {
                     (Duration::from_millis(25), Duration::from_millis(50))
                 } else {
-                    (Duration::from_secs(600), Duration::from_secs(90))
+                    (Duration::from_secs(600), Duration::from_secs(60))
                 };
                 assert_eq!(
                     (reverse_relay_ttl_from_env(), OutageWait::from_env().budget),
@@ -9663,7 +9216,11 @@ mod tests {
         let binding = forward_binding(&router, true);
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_1"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_1"),
+                    conversation_deadline()
+                )
                 .await,
             Err(ConversationRouteRefusal::RouteOpenRefused(
                 OutageRefusal::new("module_warming", "not ready")

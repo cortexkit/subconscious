@@ -192,3 +192,46 @@ fn a_program_that_cant_be_unpacked_stops_the_update_before_the_question() {
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert_eq!(server.asked()[..2], [aft.binary, mc.binary]);
 }
+
+/// The service is asked about the new programs with the new release list, which
+/// lies beside the kept ones for that. The update then makes the same copy the
+/// current one instead of writing a second one.
+#[cfg(feature = "test-support")]
+#[test]
+fn the_list_that_was_kept_for_the_question_becomes_the_current_one() {
+    use crate::setup::index_publication::{
+        self,
+        release_index_publication::{isolated, signed},
+    };
+    use cortexkit_release_index::kept::generation_names;
+
+    let test = concat!(
+        module_path!(),
+        "::the_list_that_was_kept_for_the_question_becomes_the_current_one"
+    );
+    isolated(test, || {
+        let mut fixture = Fixture::new("running");
+        let manifest = fixture.backend.inventory.manifest().to_owned();
+        // An update has the lock before its inventory, which only shares it. The
+        // fixture's inventory has it alone, so that one lets go first.
+        let wait = crate::setup::install_lock::WAIT;
+        fixture.backend.inventory = Inventory::load(manifest.clone(), "linux-x64").unwrap();
+        let _hold = InstallHold::take(&manifest, "test", wait).unwrap();
+        fixture.backend.inventory =
+            Inventory::load_locked(manifest.clone(), "linux-x64", "test", wait).unwrap();
+        fixture.backend.assets = ReleaseUpgradeAssetFetcher::from_signed_index(signed(1, &[]));
+        service(&mut fixture, &[], || Ok(true));
+        check(&mut fixture);
+        let root = index_publication::root(&manifest);
+        let kept = generation_names(&root).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(index_publication::current(&root).unwrap(), None);
+
+        fixture.backend.publish_index_once().unwrap();
+        assert_eq!(generation_names(&root).unwrap(), kept);
+        assert_eq!(
+            index_publication::current(&root).unwrap().as_ref(),
+            kept.first()
+        );
+    });
+}

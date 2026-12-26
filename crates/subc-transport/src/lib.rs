@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod connection_file;
 pub mod frame_io;
+pub mod service_homes;
 
 pub use auth::{
     authenticate_client, authenticate_client_with_role, authenticate_server, compute_proof,
@@ -23,3 +24,4 @@ pub use connection_file::{
     TriedCandidate, CONNECTION_FILE_NAME, DAEMON_ID_LEN, KEY_LEN, MIN_KEY_LEN, SCHEMA_VERSION,
 };
 pub use frame_io::{read_frame, write_frame, FrameIoError, ReadStage};
+pub use service_homes::ServiceHomes;

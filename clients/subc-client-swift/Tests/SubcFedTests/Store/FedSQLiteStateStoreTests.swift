@@ -319,6 +319,17 @@ final class FedSQLiteStateStoreTests: XCTestCase {
         XCTAssertEqual(reopened.document.global.localIncarnation, incarnation)
     }
 
+    func testTextWithANulInsideSurvivesReopening() async throws {
+        for id in ["enroll\0-2026-08", "\0", "enroll-ü\0"] {
+            let (store, dir) = try await openStore()
+            try await store.acknowledgeReenrollment(FedReenrollmentAcknowledgment(enrollmentID: id, atMs: 1))
+            try await store.close()
+
+            let reopened = try await FedSQLiteStateStore(directoryURL: dir).open(localPublicKey: localKey)
+            XCTAssertEqual(reopened.document.reenrollmentAcknowledgment?.enrollmentID, id)
+        }
+    }
+
     /// A database left half-built by an interrupted open is removed and never
     /// taken for the store.
     func testLeftoverBuildFileIsRemovedAndNeverUsed() async throws {

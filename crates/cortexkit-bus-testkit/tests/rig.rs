@@ -486,11 +486,14 @@ async fn spawned_executables_are_ckdev_copies() {
 
 fn test_module(id: &str) -> Module {
     // Cargo test builds examples in the profile folder's examples/, even with a
-    // custom target directory or a release profile. A direct executable
-    // preserves the image identity checked by macOS's privacy trampoline.
-    let executable = cortexkit_test_support::cargo_profile_dir()
-        .join("examples")
-        .join(format!("bus-test-module{}", std::env::consts::EXE_SUFFIX));
+    // custom target directory or a release profile. A test archive has the example in
+    // its fixture folder instead. A direct executable preserves the image identity
+    // checked by macOS's privacy trampoline.
+    let folder = match std::env::var_os("SUBC_TEST_FIXTURE_ROOT") {
+        Some(root) => PathBuf::from(root).join("default"),
+        None => cortexkit_test_support::cargo_profile_dir().join("examples"),
+    };
+    let executable = folder.join(format!("bus-test-module{}", std::env::consts::EXE_SUFFIX));
     assert!(
         executable.is_file(),
         "Cargo must build the bus-test-module example"

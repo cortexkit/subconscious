@@ -42,6 +42,7 @@ mod approval;
 #[path = "upgrade/basal_tests.rs"]
 mod basal_tests;
 mod health;
+pub(crate) use health::sentence_for_person;
 mod in_place;
 pub use in_place::replaces_service_in_place;
 mod journal;
@@ -62,6 +63,9 @@ mod nvidia_tests;
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
 #[cfg(all(test, unix))]
+#[path = "upgrade/ready_tests.rs"]
+mod ready_tests;
+#[cfg(all(test, unix))]
 #[path = "upgrade/still_down_tests.rs"]
 mod still_down_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -70,6 +74,9 @@ mod stop_tests;
 #[cfg(all(test, unix))]
 #[path = "upgrade/switched_off_tests.rs"]
 mod switched_off_tests;
+#[cfg(all(test, unix))]
+#[path = "upgrade/way_back_tests.rs"]
+pub(super) mod way_back_tests;
 
 #[cfg(all(test, unix))]
 const NATIVE_HOST: &str = "ck-cerebellum-native-host";
@@ -314,7 +321,7 @@ pub(super) fn authorize_upgrade_under_hold(
         platform,
         &paths,
         &mut super::runtime::SystemCommandRunner,
-    );
+    )?;
     let control = super::ModuleControl::new(connection, "ck upgrade")?;
     control.watch_prompts(prompts);
     control.preflight(&paths, platform, decision)?;
@@ -550,7 +557,7 @@ pub(super) fn ownership_outcomes(
                         .copied(),
                 )
                 .collect::<Vec<_>>();
-            let is_new = component.plain_name().is_some();
+            let by_program = component.is_installed_by_module_program();
             let any_owned = binaries
                 .iter()
                 .any(|binary| owned_program(&owned, binary).is_some());
@@ -562,12 +569,12 @@ pub(super) fn ownership_outcomes(
                     inventory,
                 ));
             }
-            if is_new && !any_owned {
+            if by_program && !any_owned {
                 left_alone.extend(paths.into_iter().map(|(_, path)| path));
             } else {
                 unowned.extend(paths.into_iter().map(|(_, path)| path));
             }
-            if is_new && owned_module_program(&owned, component).is_some() {
+            if by_program && owned_module_program(&owned, component).is_some() {
                 for binary in binaries
                     .iter()
                     .filter(|binary| !components::is_optional_companion(component, binary))
@@ -657,15 +664,15 @@ fn owned_module_program(owned: &[PathBuf], component: Component) -> Option<&Path
     owned_program(owned, components::module_program(component)?).filter(|path| path.is_file())
 }
 
-// The catalog, routing, browser and other selectable modules with plain names
-// count as installed when their owned module program is present. For the
-// remaining components, keep checking their whole program set.
+// Some components count as installed when their owned module program is present.
+// For the remaining ones, keep checking their whole program set.
 fn upgrade_components(inventory: &Inventory, owned: &[PathBuf]) -> Vec<Component> {
     installed_components(inventory)
         .into_iter()
-        .filter(|component| component.plain_name().is_none())
+        .filter(|component| !component.is_installed_by_module_program())
         .chain(Component::ALL.into_iter().filter(|&component| {
-            component.plain_name().is_some() && owned_module_program(owned, component).is_some()
+            component.is_installed_by_module_program()
+                && owned_module_program(owned, component).is_some()
         }))
         .collect()
 }
@@ -1345,14 +1352,23 @@ const NVIDIA_PART_REMOVED: &str = "Local AI Engine: the part for NVIDIA cards wa
 /// What decides whether a part that doesn't work goes back to its old version.
 #[derive(Default)]
 struct RollbackRule {
-    /// Decide alone, because nobody is there to ask.
+    /// Nobody is there to ask, or to start the command again.
     unattended: bool,
     data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
+    /// Databases to copy again once their module has stopped.
+    final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
+    /// Modules for which the open transaction says already that recovery finishes
+    /// their update.
+    decided: BTreeSet<&'static str>,
     /// The new version stays although it doesn't work, because the old one
     /// can't use the data any more.
     data_keeps_new: bool,
+    /// Modules whose data from before the update is back.
+    data_back: BTreeSet<&'static str>,
+    #[cfg(test)]
+    holds_lock: bool,
 }
 
 #[derive(Default)]
@@ -1616,10 +1632,11 @@ impl SystemUpgradeBackend {
     #[doc(hidden)]
     pub fn set_data_changes(&mut self, backup: &super::UpgradeBackupPlan, backed_up: bool) {
         self.rollback.data_changes = backup.data_changes(backed_up);
+        self.rollback.final_copies = backup.final_copies(backed_up);
     }
 
-    /// Nobody can answer a question. A part that doesn't work goes back to its
-    /// old version when that can still run.
+    /// Nobody can answer a question, and nobody is there to start the command
+    /// again.
     #[doc(hidden)]
     pub fn set_unattended(&mut self) {
         self.rollback.unattended = true;
@@ -1631,6 +1648,18 @@ impl SystemUpgradeBackend {
         self.rollback.data_keeps_new
     }
 
+    /// What an unattended run says about permissions after it went back. For a
+    /// person at a terminal, the way back has said it already.
+    pub(super) fn permissions_for_run(&self) -> Option<String> {
+        self.permissions_back().filter(|_| self.rollback.unattended)
+    }
+
+    /// The next update finds out how the hand-over of the service ended.
+    #[doc(hidden)]
+    pub fn is_left_open(&self) -> bool {
+        self.in_place.unknown()
+    }
+
     /// Modules of the open transaction whose new version may have updated their
     /// databases, and what is known about those.
     fn updated_data(&self) -> Vec<(&'static str, super::upgrade_backup::DataChange)> {
@@ -1640,10 +1669,7 @@ impl SystemUpgradeBackend {
             .started
             .iter()
             .filter_map(|label| self.targets.get(*label)?.target.component.module_id())
-            .map(|module| {
-                let change = self.rollback.data_changes.get(module).copied();
-                (module, change.unwrap_or(DataChange::Unknown))
-            })
+            .map(|module| (module, self.data_change(module)))
             .filter(|(_, change)| *change != DataChange::Same)
             .collect();
         modules.dedup();
@@ -1661,32 +1687,37 @@ impl SystemUpgradeBackend {
         }
     }
 
-    /// Whether the old version can run again. If this update's backup has the
-    /// data that changed, that goes back with the program.
-    fn prepare_rollback(&mut self) -> bool {
-        use super::upgrade_backup::DataChange;
-        let updated = self.updated_data();
-        let known = updated
-            .iter()
-            .all(|(_, change)| *change == DataChange::InBackup);
-        for (module, _) in updated
-            .iter()
-            .filter(|(_, change)| *change == DataChange::InBackup)
-        {
-            let noted = crate::window::upgrade_recording::record(|recording| {
-                recording.put_data_back(module)
-            });
-            if let Err(error) = noted {
-                super::presentation::log(format!("could not plan to put data back: {error}"));
-                return false;
-            }
+    /// Everything that belongs to the new version is in its place now. After a
+    /// cut-off, keep all of it.
+    fn note_complete_placement(&mut self, target: UpgradeTarget) -> Result<(), String> {
+        match target.component.module_id() {
+            Some(_) => self.inventory.keep_new_version(Vec::new()),
+            None => Ok(()),
         }
-        known
+    }
+
+    fn a_new_version_must_stay(&mut self) -> bool {
+        self.note_unasked_starts();
+        self.updated_data()
+            .iter()
+            .any(|(_, change)| *change == super::upgrade_backup::DataChange::Unknown)
+    }
+
+    fn data_change(&self, module: &str) -> super::upgrade_backup::DataChange {
+        self.rollback
+            .data_changes
+            .get(module)
+            .copied()
+            .unwrap_or(super::upgrade_backup::DataChange::Unknown)
     }
 
     fn publish_index_once(&mut self) -> Result<(), String> {
         if !self.index_published {
-            super::index_publication::publish(&mut self.inventory, self.assets.signed_index())?;
+            super::index_publication::publish_kept(
+                &mut self.inventory,
+                self.assets.signed_index(),
+                self.approval.kept_list.as_deref(),
+            )?;
             self.index_published = true;
         }
         Ok(())
@@ -2198,6 +2229,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.health_before.all_still_down()
     }
 
+    fn cannot_be_used_yet(&mut self) -> Vec<String> {
+        self.all_alone()
+    }
+
     fn needs_approval(
         &mut self,
         target: UpgradeTarget,
@@ -2224,12 +2259,17 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         // A grouped replacement has its own locked transaction and must
         // restore the entire pair rather than prompt after replacing only one binary.
-        if !self.grouped_placement
-            && !super::install_lock::InstallHold::is_held(self.inventory.manifest())
-        {
+        let held = super::install_lock::InstallHold::is_held(self.inventory.manifest());
+        // A process has only one such hold, and tests run beside each other.
+        #[cfg(test)]
+        let held = held || self.rollback.holds_lock;
+        if !self.grouped_placement && !held {
             return Ok(false);
         }
         if self.inventory.transaction_is_open() {
+            if self.a_new_version_must_stay() {
+                return Ok(false);
+            }
             self.close_upgrade_journal(false)?;
         }
         Ok(true)
@@ -2238,28 +2278,21 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         // The old version still runs, so this needs no approval.
         let undo = (self.rollback.unattended || self.in_place.not_confirmed())
             && self.rollback.started.is_empty()
-            && self.inventory.transaction_is_open();
+            && self.inventory.transaction_is_open()
+            && !self.a_new_version_must_stay();
         undo.then(|| {
             self.close_upgrade_journal(false)?;
             Ok("restored the previous installation; the new version was never started".into())
         })
     }
     fn leave_unconfirmed(&mut self, _target: UpgradeTarget) -> Result<(), String> {
-        use super::upgrade_backup::DataChange;
-        // Recovery, at the start of the next upgrade, tries the new version once
-        // more. If that still doesn't work, the old one may come back only
-        // together with its data.
-        let updated = self.updated_data();
-        for (module, _) in updated
-            .iter()
-            .filter(|(_, change)| *change == DataChange::InBackup)
-        {
-            crate::window::upgrade_recording::record(|recording| recording.put_data_back(module))?;
+        if self.is_left_open() {
+            // The service may still take over. Only the next command can see that.
+            return self.inventory.leave_transaction_unconfirmed();
         }
-        let keep_new = updated
-            .iter()
-            .any(|(_, change)| *change == DataChange::Unknown);
-        self.inventory.leave_transaction_unconfirmed(keep_new)
+        // The new version stays although it doesn't work. A later command could
+        // not decide anything else, so nothing is left open.
+        self.close_upgrade_journal(true)
     }
 
     fn finish_verified(&mut self, target: UpgradeTarget) -> Result<(), String> {
@@ -2616,11 +2649,25 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        self.rollback.started.insert(target.label());
+        if self.module_left_stopped(target) {
+            return Ok("module was switched off by the person; left stopped".into());
+        }
+        if self.journal_activations.contains_key(target.label()) {
+            self.note_complete_placement(target)?;
+            self.rollback.started.insert(target.label());
+        }
         let result = self
             .start_after_placement(target)
             .or_else(|error| self.start_failed_as_before(target, error));
         self.forget_refused_start(target);
+        if let (Ok(_), Some(module), Some(transaction)) =
+            (&result, target.module_id(), self.inventory.transaction())
+        {
+            if transaction.journal().stopped_by_update(module) {
+                // From now on it is the person who switches it off.
+                transaction.journal().note_update_stop(module, false)?;
+            }
+        }
         result
     }
 
@@ -2660,12 +2707,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .into());
         }
         let destination = &self.target(target)?.destination;
-        let output = Command::new(destination)
-            .arg("--version")
-            .output()
-            .map_err(|error| {
-                format!("could not warm-execute {}: {error}", destination.display())
-            })?;
+        let output = components::run_probe_tolerating_text_busy(
+            destination,
+            "--version",
+            components::ProbeSubject::PlacedBySetup,
+        )
+        .map_err(|error| format!("could not warm-execute {}: {error}", destination.display()))?;
         if !output.status.success() {
             return Err(format!(
                 "destination inode {} exited {}: {}",
@@ -2699,10 +2746,20 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        let stopped = self
+            .inventory
+            .transaction()
+            .is_some_and(|transaction| transaction.journal().stopped_by_update(module_id));
+        if stopped {
+            // It ended before its last copy and its new program.
+            self.start_module(target)?;
+            return Ok("start acknowledged".into());
+        }
         if self.module_left_stopped(target) || self.module_is_off(module_id) {
             self.left_stopped.insert(module_id.into());
             return Ok("module left stopped; no restart requested".into());
         }
+        self.note_complete_placement(target)?;
         self.rollback.started.insert(target.label());
         let result = if let Some(control) = &self.module_control {
             // No drain limit: the module's own decides how long its running
@@ -2775,7 +2832,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                     break;
                 }
                 return Err(format!(
-                    "completion did not become healthy within {} seconds",
+                    "completion {} within {} seconds",
+                    settling.missing(),
                     completion_timeout.as_secs()
                 ));
             }
@@ -2783,7 +2841,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         if let Some(report) = &settling.report {
             let line = format!(
-                "{} is updated and runs. It says: {report}",
+                "{} is updated and runs. {report}",
                 super::Component::module_name(None, module)
             );
             self.lines.completed(line.clone());
@@ -2916,12 +2974,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         } else {
             self.is_module_supervised(target)
         };
-        let (pid, healthy, running_image_matches_destination, version) = if is_supervised_module {
+        let (pid, fitness, running_image_matches_destination, version) = if is_supervised_module {
             let (pid, running_image_matches_destination) = self.module_provenance(target)?;
-            let healthy = self.module_ready(target)?;
+            let fitness = self.final_fitness(target)?;
             (
                 pid,
-                healthy,
+                fitness,
                 running_image_matches_destination,
                 binary_version(&destination)?,
             )
@@ -2942,19 +3000,24 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             // own build identity can tie the running process to the placed core.
             (
                 Some(info.pid),
-                true,
+                health::Fitness::Fit,
                 disk.matches_running(&running),
                 disk.core_version,
             )
         } else if target.is_self_replacing() {
             (
                 Some(process_id()),
-                true,
+                health::Fitness::Fit,
                 true,
                 binary_version(&destination)?,
             )
         } else {
-            (None, false, false, binary_version(&destination)?)
+            (
+                None,
+                health::Fitness::Unhealthy,
+                false,
+                binary_version(&destination)?,
+            )
         };
         let expected_version = if target.accepts_reported_version()
             || self.assets.accepts_reported_version(target, self.platform)
@@ -2985,7 +3048,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let evidence = VerificationEvidence {
             pid,
             inode: destination_inode(&destination)?,
-            healthy,
+            healthy: fitness != health::Fitness::Unhealthy,
+            ready: fitness != health::Fitness::NotReady,
             version,
             running_image_matches_destination,
         };
@@ -3055,31 +3119,44 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.lines.completed(line);
     }
 
-    fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+    fn rollback_refusal(&mut self) -> Option<String> {
+        use super::upgrade_backup::DataChange;
         if self.in_place.unknown() {
             // The hand-over may still end well. Going back would start another
             // service meanwhile, so the next command finds out what happened.
-            return RollbackDecision::Declined;
+            return Some("the service may still be taking over its new version".into());
         }
-        if self.rollback.unattended {
-            return if self.prepare_rollback() {
-                RollbackDecision::Accepted
-            } else {
-                self.rollback.data_keeps_new = true;
-                RollbackDecision::Declined
-            };
+        self.note_unasked_starts();
+        let (module, _) = self
+            .updated_data()
+            .into_iter()
+            .find(|(_, change)| *change == DataChange::Unknown)?;
+        self.rollback.data_keeps_new = true;
+        let sentence = format!(
+            "{} keeps its new version, because that one may have changed data that the old version can't use any more. Run `ck doctor` to see why it doesn't work, then start the update again.",
+            Component::module_display_name(module).unwrap_or(module)
+        );
+        // An unattended run reports it with the result of this part.
+        if !self.rollback.unattended {
+            super::messages::notice(sentence.clone());
         }
-        match env::var("CK_UPGRADE_ROLLBACK") {
-            Ok(value) if matches!(value.as_str(), "accept" | "accepted" | "yes") => {
-                self.prepare_rollback();
-                RollbackDecision::Accepted
-            }
-            _ => RollbackDecision::Declined,
-        }
+        Some(sentence)
+    }
+
+    fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
+        // `rollback_refusal` has kept every new version whose data the old one
+        // may not understand, so nothing speaks against the old version here.
+        RollbackDecision::Accepted
     }
 
     fn rollback(&mut self, _target: UpgradeTarget) -> Result<String, String> {
-        self.close_upgrade_journal(false)?;
+        let closed = self.close_upgrade_journal(false);
+        if !self.rollback.unattended {
+            if let Some(said) = self.permissions_back() {
+                super::messages::notice(said);
+            }
+        }
+        closed?;
         Ok("restored the previous installation from the install journal".into())
     }
 }
@@ -3128,10 +3205,12 @@ pub fn upgraded_line(target: UpgradeTarget, from: &str, to: &str) -> String {
 }
 
 pub fn binary_version(path: &Path) -> Result<String, String> {
-    let output = Command::new(path)
-        .arg("--version")
-        .output()
-        .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
+    let output = components::run_probe_tolerating_text_busy(
+        path,
+        "--version",
+        components::ProbeSubject::PlacedBySetup,
+    )
+    .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
     if !output.status.success() {
         return Err(super::components::version_probe_failed(path, &output));
     }

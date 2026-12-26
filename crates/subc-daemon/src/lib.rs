@@ -41,14 +41,13 @@ pub mod control;
 pub mod cortexkit_modules;
 pub mod daemon_config;
 mod disk_monitor;
-#[cfg(test)]
-pub(crate) mod dispatch_spike;
 pub mod fleet_lint;
 pub mod forwarding;
 #[cfg(unix)]
 mod group_recovery;
 mod health_summary;
 pub mod identity;
+mod line_file;
 mod live_children;
 pub mod local_listener;
 #[doc(hidden)]

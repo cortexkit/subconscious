@@ -86,7 +86,7 @@ On some Linux systems, such as Debian, Red Hat, Rocky Linux and AlmaLinux, any o
 
 `ck setup` and `ck setup operator-prompt` offer to turn that off, with the same password, also on a server without Alfonso. `ck doctor` tells you as long as it's on.
 
-They write one file, `/etc/sysctl.d/60-cortexkit.conf`, which sets `kernel.yama.ptrace_scope` to 1, now and after each restart. Afterwards a debugger needs `sudo` to look into a program that already runs. `ck setup operator-prompt --uninstall` removes the file again. If you remove CortexKit, the file stays, and `ck` names the command that deletes it.
+They write one file, `/etc/sysctl.d/60-cortexkit.conf`, which sets `kernel.yama.ptrace_scope` to 1, now and after each restart. Afterwards a debugger needs `sudo` to look into a program that already runs. `ck setup operator-prompt --uninstall` removes the file again. If you remove CortexKit, the file stays, and `ck` names the command that deletes it. The setting counts for the whole computer. So while another account on it uses CortexKit, `ck` leaves the file alone and says so.
 
 A few Linux kernels are built without this setting. Setup can't change anything there, so it offers nothing.
 

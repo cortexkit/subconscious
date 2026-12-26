@@ -21,9 +21,9 @@ Your computers share one hub: the computer that holds the shared records for all
 
    On Linux, a person has to confirm the pairing with a password. If that isn't set up yet, setup offers it first. See [Approval prompts on Linux](./install-linux.md#approval-prompts-on-linux).
 
-4. **Join.** Setup asks whether to use the other computer's message hub. Choose **Join the hub**, and approve the change when your computer asks.
+4. **Join.** A computer that has nothing of its own yet joins the other computer's message hub by itself right after the pairing.
 
-   If the new computer already has projects or Fonsos (your long-lived AI partners), `ck` prints a report that starts with `Joining the hub on <name>:`. The report lists the Fonsos that come along and any that stay behind. Read it, then confirm the join when asked. A computer that has nothing of its own yet joins without a report.
+   If the new computer already has projects or Fonsos (your long-lived AI partners), or if you paired it earlier, setup asks whether to use the other computer's message hub. Choose **Join the hub**, and approve the change when your computer asks. With projects or Fonsos of its own, `ck` prints a report that starts with `Joining the hub on <name>:`. The report lists the Fonsos that come along and any that stay behind. Read it, then confirm the join when asked.
 
 At its end, setup says `Joined your other computers.` If a step is still open, it names the step. Run `ck setup join` to finish it.
 

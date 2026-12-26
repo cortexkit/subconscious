@@ -476,12 +476,21 @@ fn config_wire_consent_v1_requester_and_responder_decode_shared_golden() {
 fn config_wire_consent_v1_display_rows_are_optional_and_outside_the_binding() {
     let bare = consent_request();
     let mut wire = serde_json::to_value(&bare).unwrap();
-    for member in ["field_directions", "field_texts"] {
+    for member in [
+        "field_directions",
+        "field_texts",
+        "authors",
+        "field_authors",
+    ] {
         assert!(wire.get(member).is_none(), "{member}");
     }
     wire["field_directions"] = json!([{"module_id":"sample","path":"/wait","direction":"loosens"}]);
     wire["field_texts"] = json!([{"module_id":"sample","path":"/wait","module_name":"Sample",
         "title":"Waiting time","from":"30 min","to":"2 h 15 min"}]);
+    wire["authors"] = json!([{"agent_id":"agent_a","by":"tool"},
+        {"by":"command","worker":true,"description":"Tidy the settings"},
+        {"by":"a later way"}]);
+    wire["field_authors"] = json!([{"authors":[0,1,2],"others":true}]);
     let shown: ConsentRequest = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(&shown).unwrap(), wire);
     assert_eq!(
@@ -489,6 +498,7 @@ fn config_wire_consent_v1_display_rows_are_optional_and_outside_the_binding() {
         bare.clone()
             .with_field_directions(shown.field_directions.clone())
             .with_field_texts(shown.field_texts.clone())
+            .with_authors(shown.authors.clone(), shown.field_authors.clone())
     );
     assert!(shown.is_consistent());
     assert_eq!(shown.plan_digest, bare.plan_digest);
@@ -646,5 +656,44 @@ fn config_wire_shared_refusal_codes_have_exact_intent_spellings() {
             "approval_declined",
             "not_delivery_target"
         ]
+    );
+}
+
+#[test]
+fn config_wire_an_edit_note_names_the_change_completely() {
+    use subc_protocol::session::{
+        ConfigEditBy, ConfigEditNote, ConfigEditNoteReply, CONFIG_EDIT_NOTE_OP,
+    };
+    let digest = subc_config::raw_digest(b"{}");
+    let mut note = ConfigEditNote::new(
+        "/config/a.jsonc",
+        None,
+        Some(digest.clone()),
+        ConfigEditBy::Command,
+    );
+    note.agent_id = Some("agent_a".into());
+    note.description = Some("Raise the limit".into());
+    let wire = json!({"op":CONFIG_EDIT_NOTE_OP,"path":"/config/a.jsonc","before":null,
+        "after":digest,"by":"command","agent_id":"agent_a","worker":false,
+        "description":"Raise the limit"});
+    assert_eq!(serde_json::to_value(&note).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<ConfigEditNote>(wire.clone()).unwrap(),
+        note
+    );
+    let refused = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+        let mut wire = wire.clone();
+        change(wire.as_object_mut().unwrap());
+        serde_json::from_value::<ConfigEditNote>(wire).unwrap_err();
+    };
+    refused(&|wire| drop(wire.insert("sender".into(), json!("another"))));
+    refused(&|wire| drop(wire.insert("by".into(), json!("guess"))));
+    refused(&|wire| drop(wire.insert("after".into(), json!("sha256:1"))));
+    // `null` says that there was no file. Without the member, nobody knows.
+    refused(&|wire| drop(wire.remove("before")));
+    refused(&|wire| drop(wire.remove("after")));
+    assert_eq!(
+        serde_json::to_value(ConfigEditNoteReply::new(false)).unwrap(),
+        json!({"op":CONFIG_EDIT_NOTE_OP,"recorded":false})
     );
 }

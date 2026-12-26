@@ -1026,9 +1026,21 @@ impl ControlHandler {
             config: loaded,
             approved_preview,
             guard: _operation_guard,
-        } = match self.rescan_input(&mode, &context).await {
-            Ok(input) => input,
-            Err(error) => return Ok(vec![error.into_frame(&frame)?]),
+        } = loop {
+            let input = match self.rescan_input(&mode, &context).await {
+                Ok(input) => input,
+                Err(error) => return Ok(vec![error.into_frame(&frame)?]),
+            };
+            let stopping = (!preview)
+                .then(|| self.update_stop_before_rescan(&input, &context))
+                .flatten();
+            let Some(stopping) = stopping else {
+                break input;
+            };
+            // The module takes its new entry only after the stop, which can take
+            // ten minutes. The operations on other modules don't wait for that.
+            drop(input);
+            drop(stopping.lock().await);
         };
         // `load` reports a missing file as Ok(None), which is correct at boot
         // (no config, nothing to supervise) and catastrophic here: rescan treats
@@ -1254,6 +1266,38 @@ impl Reconciled {
 }
 
 impl ControlHandler {
+    /// A stop for an update of a module that this rescan changes or removes.
+    fn update_stop_before_rescan(
+        &self,
+        input: &RescanInput,
+        context: &SupervisorRescanContext,
+    ) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let stopping: Vec<_> = self
+            .supervisor
+            .list()
+            .into_iter()
+            .filter_map(|module| Some((module.update_stop_underway()?, module)))
+            .collect();
+        if stopping.is_empty() {
+            return None;
+        }
+        let (config, _) = input.config.as_ref()?;
+        // An error here comes again when the rescan makes its plan.
+        let plan = self
+            .plan_rescan(
+                config.modules.clone(),
+                context.supervisor.default_drain_limit(),
+            )
+            .ok()?;
+        stopping.into_iter().find_map(|(stop, module)| {
+            let id = module.module_id();
+            (plan.removed.iter().any(|removed| removed == id)
+                || plan.configuration_changes.contains(id)
+                || plan.enabled_changes.contains(id))
+            .then_some(stop)
+        })
+    }
+
     /// Compare the configured module set with the supervised one, changing
     /// nothing. The staged spec each supervised module holds is what the
     /// configured entry is compared with.

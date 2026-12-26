@@ -29,6 +29,23 @@ pub(in crate::setup) fn stop_module_and_wait(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs between the last copy of a module's databases and the last look
+    /// whether the module is still stopped.
+    pub(super) static BEFORE_LAST_LOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn before_last_look() {
+    BEFORE_LAST_LOOK.with_borrow_mut(|act| {
+        if let Some(act) = act {
+            act();
+        }
+    });
+}
+
 #[derive(Debug)]
 pub(super) struct RollbackPrompt {
     snapshot: crate::setup::prompt::PromptSnapshot,
@@ -314,9 +331,6 @@ impl SystemUpgradeBackend {
             .inventory
             .transaction()
             .ok_or("upgrade target has no install transaction")?;
-        if let Some(module) = target.component.module_id() {
-            crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
-        }
         #[cfg(unix)]
         let app_placement = match &prepared.app_placement {
             Some(staged) => Some(staged.clone()),
@@ -327,7 +341,35 @@ impl SystemUpgradeBackend {
                 &mut self.runner,
             )?,
         };
-        match (prepared.replacement_step, bundle) {
+        // Only macOS has programs in apps.
+        #[cfg(unix)]
+        let app_steps = app_placement
+            .as_ref()
+            .map(|placement| placement.steps())
+            .unwrap_or_default();
+        #[cfg(not(unix))]
+        let app_steps = Vec::new();
+        let replacement_step = match prepared.replacement_step {
+            None if app_steps.is_empty() && bundle.is_none() => {
+                Some(transaction.prepare_replacement(destination, &prepared.candidate)?)
+            }
+            step => step,
+        };
+        // A companion that is placed on its own touches no database. Those belong
+        // to the module, which can still turn out not to be updated.
+        let owner = target
+            .component
+            .module_id()
+            .filter(|module| self.grouped_placement || target.module_id() == Some(*module));
+        if let Some(module) = owner {
+            let steps: Vec<_> = app_steps.into_iter().chain(replacement_step).collect();
+            self.before_first_placement(target, module, prepared, &steps)?;
+        }
+        let transaction = self
+            .inventory
+            .transaction()
+            .ok_or("upgrade target has no install transaction")?;
+        match (replacement_step, bundle) {
             #[cfg(unix)]
             _ if app_placement.is_some() => {
                 let placement = app_placement.as_ref().expect("checked placement");
@@ -414,6 +456,378 @@ impl SystemUpgradeBackend {
             "destination replaced; inode={}",
             destination_inode(destination)?
         ))
+    }
+
+    /// Call this right before the first new program of `module` is placed. From
+    /// then on the service, or a person, can start the new version at any moment,
+    /// and it may update the databases and go on working for days. So a command
+    /// that finds this update cut off finishes it, and that is written down here.
+    ///
+    /// `target` with its `steps` is the program that is placed first. Of a group,
+    /// the others are laid ready as well.
+    fn before_first_placement(
+        &mut self,
+        target: UpgradeTarget,
+        module: &'static str,
+        prepared: &PreparedUpgradeAsset,
+        steps: &[usize],
+    ) -> Result<(), String> {
+        use super::super::upgrade_backup::{self, DataChange};
+        if !self.rollback.decided.insert(module) {
+            return Ok(());
+        }
+        let main = self.main_program(module).unwrap_or(target);
+        let program = self.program_steps(main, target, steps);
+        // The databases are copied for the last time while the module is down.
+        // Whoever starts it before the new program is there makes that copy too
+        // old. That is repaired once; a second time somebody needs the module.
+        if let Some(plan) = self.rollback.final_copies.remove(module) {
+            let candidate = match self.prepared.get(main.label()) {
+                Some(prepared) if main != target => prepared.candidate.clone(),
+                _ => prepared.candidate.clone(),
+            };
+            let mut again = false;
+            loop {
+                if self.runs(main)? {
+                    if !self.journal_activations.contains_key(main.label()) {
+                        // It was off when this update looked at it first.
+                        self.prepare_journal_target(main, &candidate)?;
+                    }
+                    self.stop_module_for_update(
+                        main,
+                        "old",
+                        super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+                    )?;
+                }
+                let Some(folder) =
+                    upgrade_backup::final_data_folder(&self.config_path, module, &mut self.runner)?
+                else {
+                    // It has never saved anything, so there is nothing to copy. The
+                    // new version saves its first data at a place that isn't known.
+                    self.rollback
+                        .data_changes
+                        .insert(module.into(), DataChange::Unknown);
+                    crate::window::upgrade_recording::record(|recording| {
+                        recording.drop_copies(module).map(drop)
+                    })?;
+                    break;
+                };
+                upgrade_backup::copy_stores_again(module, &plan.clone().in_folder(folder))?;
+                #[cfg(test)]
+                before_last_look();
+                if !self.runs(main)? {
+                    break;
+                }
+                if std::mem::replace(&mut again, true) {
+                    return Err(format!(
+                        "{} was started again while it was being updated, so it keeps its old version. Start the update again later.",
+                        Component::module_display_name(module).unwrap_or(module)
+                    ));
+                }
+            }
+        }
+        crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
+        self.keep_new_before_placement(target, prepared, program)
+    }
+
+    fn main_program(&self, module: &str) -> Option<UpgradeTarget> {
+        self.targets
+            .values()
+            .map(|item| item.target)
+            .find(|target| target.module_id() == Some(module))
+    }
+
+    /// Put the databases back that the new version may have changed, before the old
+    /// program can find them. All of them are ready and checked before the first
+    /// one is exchanged. While the new program is still at its place, a cut-off is
+    /// harmless: that version reads older data as in any update.
+    ///
+    /// Returns modules that ran and that the journal doesn't start again, because
+    /// they were off when the update began.
+    fn put_data_back(&mut self) -> Result<Vec<UpgradeTarget>, String> {
+        use super::super::upgrade_backup::DataChange;
+        use crate::window::upgrade_recording::record;
+        let mut started_since = Vec::new();
+        for module in self.rollback.decided.clone() {
+            let Some(main) = self
+                .main_program(module)
+                .filter(|_| self.data_change(module) == DataChange::InBackup)
+            else {
+                continue;
+            };
+            let paths = self.runtime_paths()?;
+            let lifecycle = self.lifecycle();
+            let placed = self
+                .inventory
+                .transaction()
+                .ok_or("a rollback has no install transaction")?
+                .journal()
+                .new_program_is_there(&mut SystemRecovery {
+                    module_control: self.module_control.clone(),
+                    lifecycle,
+                    executable: &self.executable,
+                    connection: self.subc.as_deref(),
+                    platform: super::super::runtime::RuntimePlatform::current(),
+                    paths: &paths,
+                    runner: &mut self.runner,
+                })?;
+            if !placed {
+                // The old version may have run again and saved more than the copy has.
+                continue;
+            }
+            if self.runs(main)? {
+                if !self.journal_activations.contains_key(main.label()) {
+                    started_since.push(main);
+                }
+                self.stop_module_for_update(
+                    main,
+                    "new",
+                    super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+                )?;
+            }
+            let mut ready = None;
+            record(|recording| {
+                ready = Some(recording.ready_data(module)?);
+                Ok(())
+            })?;
+            let name = Component::module_display_name(module).unwrap_or(module);
+            let ready = ready.ok_or_else(|| {
+                format!("{name} keeps its new version, because the copy of its data is missing.")
+            })?;
+            if self.runs(main)? {
+                return Err(format!(
+                    "{name} was started again while its data was being put back, so it keeps its new version."
+                ));
+            }
+            let goes_back = !ready.is_empty();
+            record(|recording| recording.exchange_data(module, ready))?;
+            if goes_back {
+                self.rollback.data_back.insert(module);
+            }
+        }
+        Ok(started_since)
+    }
+
+    /// What going back did to permissions. Only modules whose data really went
+    /// back count: the others still know what the person has removed.
+    pub(super) fn permissions_back(&self) -> Option<String> {
+        use crate::window::permissions;
+        let modules = &self.rollback.data_back;
+        let root = self.inventory.manifest().parent()?;
+        let said = permissions::sentences(modules.iter().copied(), &permissions::holders(root));
+        if said.is_empty() {
+            return None;
+        }
+        let names: Vec<_> = modules
+            .iter()
+            .map(|module| Component::module_display_name(module).unwrap_or(module))
+            .collect();
+        Some(format!(
+            "The data of {} is again as it was before the update. {}",
+            names.join(" and "),
+            said.join(" ")
+        ))
+    }
+
+    /// The steps that place the program of `main`.
+    fn program_steps(
+        &self,
+        main: UpgradeTarget,
+        target: UpgradeTarget,
+        steps: &[usize],
+    ) -> Vec<usize> {
+        if main == target {
+            return steps.to_vec();
+        }
+        let Some(prepared) = self.prepared.get(main.label()) else {
+            return Vec::new();
+        };
+        #[cfg(unix)]
+        if let Some(placement) = &prepared.app_placement {
+            return placement.steps();
+        }
+        prepared.replacement_step.into_iter().collect()
+    }
+
+    /// Write down that recovery finishes this update, with the ownership record for
+    /// the programs that are about to be placed. The rows have no archive digest: the
+    /// next update then does this part once more, with everything that belongs to
+    /// it, such as license notices.
+    fn keep_new_before_placement(
+        &mut self,
+        target: UpgradeTarget,
+        prepared: &PreparedUpgradeAsset,
+        program: Vec<usize>,
+    ) -> Result<(), String> {
+        let declarations = self
+            .assets
+            .data_formats(target.component)
+            .transpose()?
+            .unwrap_or_default();
+        let stores = declarations
+            .stores
+            .as_ref()
+            .and_then(super::super::release_stores::inventory_field);
+        let formats = super::super::release_stores::inventory_field(&declarations.named);
+        let mut rows = Vec::new();
+        for item in self.targets.values() {
+            let candidate = if item.target == target {
+                &prepared.candidate
+            } else if self.grouped_placement && item.target.component == target.component {
+                match self.prepared.get(item.target.label()) {
+                    Some(prepared) => &prepared.candidate,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            rows.push((
+                item.target,
+                item.destination.clone(),
+                sha256_file(candidate)?,
+                self.expected_versions.get(item.target.label()).cloned(),
+            ));
+        }
+        let new_companions = &self.new_companions;
+        self.inventory.keep_new_version_as(program, |inventory| {
+            for (target, destination, digest, version) in rows {
+                if new_companions.contains(target.label()) {
+                    let component = Value::String(target.component.label().into());
+                    inventory.record(
+                        "binary-placement",
+                        &destination,
+                        serde_json::Map::from_iter([("component".into(), component)]),
+                    );
+                }
+                for kind in components::OWNED_BINARY_KINDS {
+                    if !inventory.owns_path(kind, &destination) {
+                        continue;
+                    }
+                    for (field, value) in [
+                        ("sha256", Some(Value::String(digest.clone()))),
+                        ("archive_sha256", None),
+                        (super::super::app_bundle::TREE_DIGEST, None),
+                        ("version", version.clone().map(Value::String)),
+                        ("stores", stores.clone()),
+                        ("formats", formats.clone()),
+                    ] {
+                        inventory.update_owned_field(kind, &destination, field, value)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether the module of `target` runs or can start by itself. A module that
+    /// the service doesn't know, or that is off with the service, does neither.
+    fn runs(&mut self, target: UpgradeTarget) -> Result<bool, String> {
+        let Some(module) = target
+            .module_id()
+            .filter(|_| self.is_module_supervised(target) && !self.person_stopped())
+        else {
+            return Ok(false);
+        };
+        self.with_module_control(target, |control| activation::is_down(control, module))
+            .map(|down| !down)
+    }
+
+    fn with_module_control<T>(
+        &mut self,
+        target: UpgradeTarget,
+        ask: impl FnOnce(
+            &mut activation::system::SystemControl<
+                '_,
+                Box<dyn crate::setup::runtime::CommandRunner>,
+            >,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let destination = self.target(target)?.destination.clone();
+        let paths = self.runtime_paths()?;
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle: self.lifecycle(),
+            executable: &self.executable,
+            connection: self.subc.as_deref(),
+            platform: super::super::runtime::RuntimePlatform::current(),
+            paths: &paths,
+            runner: &mut self.runner,
+        };
+        ask(&mut recovery.control(&destination, None))
+    }
+
+    /// Stop the module of `target`, and note who has stopped it. `keeps` is the
+    /// version that it has if it doesn't end.
+    pub(super) fn stop_module_for_update(
+        &mut self,
+        target: UpgradeTarget,
+        keeps: &str,
+        completion: Duration,
+    ) -> Result<(), String> {
+        let module = target.module_id().ok_or("an update stops only modules")?;
+        let destination = self.target(target)?.destination.clone();
+        let paths = self.runtime_paths()?;
+        let lifecycle = self.lifecycle();
+        let journal = self
+            .inventory
+            .transaction()
+            .ok_or("module stop has no install transaction")?
+            .journal();
+        let mut recovery = SystemRecovery {
+            module_control: self.module_control.clone(),
+            lifecycle,
+            executable: &self.executable,
+            connection: self.subc.as_deref(),
+            platform: super::super::runtime::RuntimePlatform::current(),
+            paths: &paths,
+            runner: &mut self.runner,
+        };
+        let by_update = activation::stop_for_update(
+            &mut recovery.control(&destination, None),
+            module,
+            keeps,
+            completion,
+            |by_update| journal.note_update_stop(module, by_update),
+        )?;
+        if by_update {
+            self.left_stopped.remove(module);
+        } else {
+            self.left_stopped.insert(module.into());
+        }
+        Ok(())
+    }
+
+    /// Notes which new versions may have run by now although this update hasn't
+    /// started them. Their old versions can't come back without their data.
+    pub(super) fn note_unasked_starts(&mut self) {
+        for module in self.rollback.decided.clone() {
+            if self.data_change(module) != super::super::upgrade_backup::DataChange::Unknown {
+                continue;
+            }
+            let Some(target) = self.main_program(module) else {
+                continue;
+            };
+            if self.rollback.started.contains(target.label())
+                || !self.is_module_supervised(target)
+                || self.person_stopped()
+            {
+                continue;
+            }
+            let step = self
+                .journal_activations
+                .get(target.label())
+                .copied()
+                .and_then(|index| {
+                    Some(self.inventory.transaction()?.journal().step(index).clone())
+                });
+            let may_have_run = self.with_module_control(target, |control| match &step {
+                Some(step) => activation::new_may_have_run(step, control),
+                None => activation::is_down(control, module).map(|down| !down),
+            });
+            if may_have_run.unwrap_or(true) {
+                self.rollback.started.insert(target.label());
+            }
+        }
     }
 
     pub(super) fn stop_for_placement(
@@ -507,8 +921,10 @@ impl SystemUpgradeBackend {
         )?;
         self.journal_activations
             .insert(target.label().into(), index);
-        stop_module_and_wait(&mut control, module, timeout)?;
-        Ok("module disabled and no longer live".into())
+        // None of these modules carries a process over its own restart, so the
+        // stop for an update ends the workers too, before their files change.
+        self.stop_module_for_update(target, "old", timeout)?;
+        Ok("module stopped for its update and no longer live".into())
     }
 
     pub(super) fn start_after_placement(
@@ -537,6 +953,11 @@ impl SystemUpgradeBackend {
     }
 
     pub(super) fn close_upgrade_journal(&mut self, commit: bool) -> Result<(), String> {
+        let started_since = if commit {
+            Vec::new()
+        } else {
+            self.put_data_back()?
+        };
         let paths = self.runtime_paths()?;
         let mut recovery = SystemRecovery {
             module_control: self.module_control.clone(),
@@ -554,9 +975,15 @@ impl SystemUpgradeBackend {
         } else {
             self.inventory.undo_transaction(&mut recovery)?;
         }
+        for target in started_since {
+            self.with_module_control(target, |control| {
+                activation::Control::start(control, target.module_id())
+            })?;
+        }
         self.journal_activations.clear();
         self.activated_inodes.clear();
         self.rollback.started.clear();
+        self.rollback.decided.clear();
         self.grouped_placement = false;
         Ok(())
     }
@@ -729,6 +1156,56 @@ mod retirement_tests {
         backend.inventory.start_transaction().unwrap();
         backend.finish_verified(target).unwrap();
         assert_eq!(fs::read(&managed).unwrap(), b"operator's program");
+    }
+
+    /// `ck` ends after it has removed a program that the new version doesn't need
+    /// any more, and before that is on record.
+    #[test]
+    fn a_cut_off_retirement_leaves_no_row_for_a_program_that_is_gone() {
+        let root = ScratchDir::new("synapse-retirement-cut");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let target = super::super::tests::upgrade_target("ck-synapse");
+        let program = bin.join(components::platform_binary(target.binary));
+        let helper = bin.join(components::platform_binary("ck-synapse-opctl"));
+        let mut backend = super::super::tests::managed_backend(&root, target, &program);
+        for path in [&program, &helper] {
+            fs::write(path, b"old program").unwrap();
+            let digest = files::digest(path).unwrap().unwrap();
+            let row = serde_json::Map::from_iter([("sha256".into(), digest.into())]);
+            backend.inventory.record("managed-binary", path, row);
+        }
+        backend.inventory.save().unwrap();
+        super::super::tests::stage_candidate(&mut backend, &root, target, b"new program");
+        // Without a backup nothing has a copy of the data, so the new version
+        // stays once it may have run.
+        backend.create_rollback_copy(target).unwrap();
+        backend.replace_destination(target).unwrap();
+        backend.note_complete_placement(target).unwrap();
+        backend
+            .retire_owned_bin_file("ck-synapse-opctl", Component::Synapse)
+            .unwrap();
+        assert!(!helper.exists());
+        let manifest = backend.inventory.manifest().to_owned();
+        drop(backend);
+
+        crate::setup::install_journal::bootstrap::recover_locked(
+            &manifest,
+            &mut FileRecovery,
+            false,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&program).unwrap(), b"new program");
+        let inventory = Inventory::read(manifest, "linux-x64").unwrap();
+        for path in [&program, &helper] {
+            let row = inventory.entry_for_path("managed-binary", path);
+            assert_eq!(
+                row.and_then(|row| row["sha256"].as_str().map(str::to_owned)),
+                files::digest(path).unwrap(),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     /// The service was a single file in `bin` once and is an app bundle now.
@@ -1206,10 +1683,7 @@ mod prompt_tests {
         backend
             .resume_app_rollback(RollbackDecision::Declined)
             .unwrap();
-        backend
-            .inventory
-            .leave_transaction_unconfirmed(false)
-            .unwrap();
+        backend.inventory.leave_transaction_unconfirmed().unwrap();
         assert_eq!(fs::read(path).unwrap(), b"unconfirmed");
         assert!(super::super::super::install_journal::Journal::exists(&manifest).unwrap());
     }

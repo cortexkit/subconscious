@@ -31,6 +31,17 @@ pub struct UpdateMetadata {
     pub modules: Vec<String>,
     #[serde(default)]
     pub health: BTreeMap<String, Observation>,
+    /// The modules that didn't run or reported a failure before the update. `None`
+    /// means that nobody knows: an older `ck` made the update, or the service
+    /// didn't answer then. An empty set says that every module was well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_before: Option<BTreeSet<String>>,
+    /// The modules that ran but were already not ready in the catalog before the update.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) not_ready_before: BTreeSet<String>,
+    /// Modules the catalog says aren't ready now, which may have worked before the update.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) newly_not_ready: BTreeSet<String>,
     /// How long the service was seen running since the update.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) seen_running_ms: u64,
@@ -39,10 +50,6 @@ pub struct UpdateMetadata {
     pub(crate) last_look: Option<Look>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) native_stores: BTreeMap<String, NativeStores>,
-    /// Modules whose databases go back together with their old program when the
-    /// open install transaction is undone.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) put_data_back: BTreeSet<String>,
     pub close_reason: Option<String>,
     pub closed_ms: Option<u64>,
     #[serde(default)]
@@ -119,6 +126,15 @@ pub struct Observation {
     pub status: Health,
     pub sampled_ms: u64,
     pub first_unhealthy_ms: Option<u64>,
+    /// The module didn't run or reported a failure at the last look that found
+    /// something out. A record without this field doesn't know of that: the module
+    /// was well, was only degraded, or an older ck looked, which didn't say.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failing: bool,
+    /// The update has changed the module's data, and the old version that is back
+    /// can't use it. That is worse than whatever the module had before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub data_changed: bool,
     /// How long the module was seen healthy since the update.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub healthy_ms: u64,
@@ -200,6 +216,20 @@ pub enum ChangeAction {
     },
 }
 
+impl Observation {
+    /// The module was `status` at `sampled_ms`, which nobody has looked at before.
+    pub(crate) fn first(status: Health, sampled_ms: u64) -> Self {
+        Self {
+            status,
+            sampled_ms,
+            first_unhealthy_ms: None,
+            failing: false,
+            data_changed: false,
+            healthy_ms: 0,
+        }
+    }
+}
+
 impl UpdateMetadata {
     pub fn new(title: String, owner: Option<Owner>) -> Self {
         Self {
@@ -213,15 +243,27 @@ impl UpdateMetadata {
             unbacked_committed: false,
             modules: Vec::new(),
             health: BTreeMap::new(),
+            down_before: None,
+            not_ready_before: BTreeSet::new(),
+            newly_not_ready: BTreeSet::new(),
             seen_running_ms: 0,
             last_look: None,
             native_stores: BTreeMap::new(),
-            put_data_back: BTreeSet::new(),
             close_reason: None,
             closed_ms: None,
             changes: Vec::new(),
             undo_done: BTreeSet::new(),
         }
+    }
+
+    /// Whether `module` was better off before the update than it is while it
+    /// fails. `None` if nobody knows.
+    pub(crate) fn was_better(&self, module: &str) -> Option<bool> {
+        let lost_its_data = |sample: &Observation| sample.data_changed;
+        if self.health.get(module).is_some_and(lost_its_data) {
+            return Some(true);
+        }
+        self.down_before.as_ref().map(|down| !down.contains(module))
     }
 
     pub fn read(directory: &Path) -> Result<Option<Self>, String> {

@@ -74,6 +74,11 @@ impl CatalogFeed {
         })
     }
 
+    /// The newest catalog, while a session is subscribed and one was fetched.
+    pub(super) fn latest(&self) -> Option<Arc<CatalogSnapshot>> {
+        self.latest.borrow().clone()
+    }
+
     fn publish(&self, catalog: Arc<CatalogSnapshot>) {
         self.latest.send_if_modified(|latest| {
             let newer = latest
@@ -139,7 +144,7 @@ impl SubcClient {
     }
 
     /// The current connection once it is open, however long that takes.
-    async fn open_connection(&self) -> Arc<SubcConnection> {
+    pub(super) async fn open_connection(&self) -> Arc<SubcConnection> {
         let mut updates = self.current.subscribe();
         loop {
             let connection = Arc::clone(&updates.borrow_and_update());
@@ -334,8 +339,9 @@ impl CatalogWatch {
         let corr = subc.next_corr().map_err(not_sent)?;
         let frame =
             build_frame(FrameType::Request, control_flags(), 0, 0, corr, body).map_err(not_sent)?;
-        let replies = connection
-            .register_and_send(frame, None)
+        let deadline = time::Instant::now() + SUBC_RESPONSE_TIMEOUT;
+        let (replies, slow_request) = connection
+            .register_and_send(frame, None, deadline)
             .await
             .map_err(not_sent)?;
         let mut watch = Self {
@@ -344,10 +350,13 @@ impl CatalogWatch {
             replies,
             ended: false,
         };
-        let generation = time::timeout(SUBC_RESPONSE_TIMEOUT, watch.next())
-            .await
-            .map_err(|_| WatchEnd::Refused("no answer to catalog.watch".to_owned()))??;
-        Ok((watch, generation))
+        let answer = time::timeout_at(deadline, watch.next()).await;
+        drop(slow_request);
+        let Ok(generation) = answer else {
+            connection.probe();
+            return Err(WatchEnd::Refused("no answer to catalog.watch".to_owned()));
+        };
+        Ok((watch, generation?))
     }
 
     async fn next(&mut self) -> std::result::Result<u64, WatchEnd> {
@@ -390,7 +399,7 @@ impl Drop for CatalogWatch {
             connection.pending.lock().await.remove(&(0, 0, corr));
             match build_frame(FrameType::Cancel, control_flags(), 0, 0, corr, Vec::new()) {
                 Ok(frame) => {
-                    let _ = connection.tx.send(frame).await;
+                    connection.relay.queue_frame(frame);
                 }
                 Err(error) => {
                     tracing::error!(target: "catalog", "failed to cancel catalog.watch: {error}");

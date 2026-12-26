@@ -27,6 +27,8 @@ mod cancel_r2_tests;
 mod cancel_r3_tests;
 #[path = "phone_cancel_r4_tests.rs"]
 mod cancel_r4_tests;
+#[path = "edit_note_tests.rs"]
+mod edit_note_tests;
 #[path = "phone_lifecycle_tests.rs"]
 mod lifecycle_tests;
 #[path = "one_card_tests.rs"]

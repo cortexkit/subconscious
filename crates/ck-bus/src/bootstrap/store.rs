@@ -17,7 +17,10 @@ use std::{
 use serde_json::{json, Value};
 use subc_protocol::MachineId;
 
-use crate::bootstrap::replace_file::{remove_leftovers, replace_file};
+use crate::{
+    bootstrap::replace_file::{remove_leftovers, replace_file},
+    credentials::latest_issue::LatestIssue,
+};
 
 pub const ACCOUNT_FILE: &str = "account.json";
 pub const OWN_USERS_FILE: &str = "own_users.json";
@@ -26,6 +29,7 @@ pub const OWN_USERS_FILE: &str = "own_users.json";
 pub const FED_ACCOUNT_FILE: &str = "fed_account.json";
 const LAST_LINKED_HUB_FILE: &str = "last_linked_hub.json";
 const LEAF_CONNECTION_FILE: &str = "leaf_connection.json";
+const LATEST_ISSUE_FILE: &str = "latest_issue.json";
 
 /// What `account.json` names: the machine id and `{acct}` this store last served, and
 /// the box account's identity public key (`A...`), which is the account's id on the
@@ -97,6 +101,7 @@ impl Store {
             FED_ACCOUNT_FILE,
             LAST_LINKED_HUB_FILE,
             LEAF_CONNECTION_FILE,
+            LATEST_ISSUE_FILE,
         ] {
             remove_leftovers(&self.root.join(name));
         }
@@ -201,6 +206,35 @@ impl Store {
 
     pub(crate) fn write_leaf_connection(&self, connection: &Value) -> io::Result<()> {
         write_atomic(&self.root.join(LEAF_CONNECTION_FILE), connection)
+    }
+
+    /// Has `latest` go on from the time an earlier process recorded, and records later
+    /// ones here. A file that can't be read is named and then replaced: refusing to sign
+    /// would do more harm than a revocation that misses a JWT from a clock that was ahead.
+    pub fn keep_latest_issue(&self, latest: &LatestIssue) {
+        let path = self.root.join(LATEST_ISSUE_FILE);
+        let recorded = read_json(&path).and_then(|value| {
+            value.map_or(Ok(0), |value| {
+                value["issued_at"]
+                    .as_i64()
+                    .ok_or_else(|| "issued_at is not a time".to_string())
+            })
+        });
+        let recorded = recorded.unwrap_or_else(|reason| {
+            super::log_event(
+                "ckbus.bootstrap.latest_issue_damaged",
+                json!({
+                    "level": "WARN",
+                    "path": path.display().to_string(),
+                    "reason": reason,
+                }),
+            );
+            0
+        });
+        latest.keep(
+            recorded,
+            Box::new(move |issued_at| write_atomic(&path, &json!({ "issued_at": issued_at }))),
+        );
     }
 
     pub fn read_own_users(&self) -> OwnUsersFile {

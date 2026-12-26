@@ -5,6 +5,9 @@
 //! computer whose graphics card it can't use. If it was so before the update and
 //! is so again, the new version made nothing worse, and the parts behind it get
 //! their turn. A module that was healthy has to become healthy again.
+//!
+//! Healthy alone isn't enough: a module answers its health check with `ok` while
+//! it still opens its store. So the service's catalog must also list it as ready.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +20,7 @@ use super::{
     super::{
         bus::{BusControl, BusRescan, BusStatus},
         bus_monitoring::{CKBUS_MODULE, NATS_SERVER_MODULE},
-        comeback::{Before, Comeback, StillDown, Verdict, SETTLED},
+        comeback::{Before, Comeback, NotReady, StillDown, Verdict, SETTLED},
         local_mcp,
         upgrade_executor::RESTART_COMPLETION_TIMEOUT,
         Component, UpgradeTarget,
@@ -44,17 +47,32 @@ enum ModuleHealth {
     Unready,
 }
 
+/// Whether a module does at least as well as before the update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fitness {
+    Fit,
+    /// Its health is `ok`, but it hasn't said that it is ready.
+    NotReady,
+    Unhealthy,
+}
+
 /// The modules that had trouble when this update began, and those that still
 /// don't run after it.
 pub(super) struct HealthBefore {
     /// `None` until the modules' health has been read.
     degraded: Option<BTreeSet<String>>,
     down: BTreeSet<String>,
+    /// The modules that ran and weren't ready, and why.
+    not_ready: BTreeMap<String, NotReady>,
     still_down: BTreeMap<String, StillDown>,
+    /// The modules whose new program works, while another one that they need
+    /// didn't run at that time.
+    alone: BTreeSet<String>,
     /// The modules that were well before and whose new program runs and reports
     /// something, see [`new_report`].
     reports: BTreeSet<String>,
     pub(super) settle: Duration,
+    pub(super) report_stays: Duration,
 }
 
 impl Default for HealthBefore {
@@ -62,9 +80,12 @@ impl Default for HealthBefore {
         Self {
             degraded: None,
             down: BTreeSet::new(),
+            not_ready: BTreeMap::new(),
+            alone: BTreeSet::new(),
             still_down: BTreeMap::new(),
             reports: BTreeSet::new(),
             settle: SETTLED,
+            report_stays: NEW_REPORT_STAYS,
         }
     }
 }
@@ -107,9 +128,12 @@ impl HealthBefore {
 pub(super) struct Settling {
     /// Since when the new program has been degraded.
     degraded: Option<Instant>,
+    /// Why the new program isn't ready although it says `ok`, and since when.
+    not_ready: Option<(NotReady, Instant)>,
     comeback: Option<Comeback>,
     words: Option<&'static str>,
-    /// What a module that was well before the update reports after it.
+    /// A sentence for the person about a module that is updated and has
+    /// something to say, or can't be used yet.
     pub(super) report: Option<String>,
 }
 
@@ -123,6 +147,25 @@ impl Settling {
             "is live and healthy"
         }
     }
+
+    /// What was missing at the last look.
+    pub(super) fn missing(&self) -> &'static str {
+        if self.not_ready.is_some() {
+            "did not become ready"
+        } else {
+            "did not become healthy"
+        }
+    }
+
+    /// Since when the module isn't ready for this reason.
+    fn not_ready_since(&mut self, why: &NotReady) -> Duration {
+        if self.not_ready.as_ref().is_none_or(|(last, _)| last != why) {
+            self.not_ready = Some((why.clone(), Instant::now()));
+        }
+        self.not_ready
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, since)| since.elapsed())
+    }
 }
 
 impl SystemUpgradeBackend {
@@ -133,17 +176,43 @@ impl SystemUpgradeBackend {
         }
         // Without an answer nothing counts as degraded or down before, so every
         // module has to become healthy.
-        let mut list = self.module_list();
         let started = Instant::now();
-        while list.as_ref().is_some_and(|list| self.one_is_starting(list))
-            && started.elapsed() < self.health_before.settle
-        {
+        let (list, answered, not_ready) = loop {
+            let list = self.module_list();
+            let answered = list.is_some();
+            let list = list.unwrap_or_default();
+            let not_ready = self.modules_not_ready();
+            if started.elapsed() >= self.health_before.settle
+                || !self.one_is_starting(&list, &not_ready)
+            {
+                break (list, answered, not_ready);
+            }
             std::thread::sleep(LOOK_AGAIN);
-            list = self.module_list();
-        }
-        let list = list.unwrap_or_default();
+        };
+        let running = modules(&list, |row| {
+            row["live"] == true
+                && matches!(row["health"].as_str(), Some("ok" | "healthy" | "degraded"))
+        });
+        self.health_before.not_ready = not_ready
+            .into_iter()
+            .filter(|(module, _)| running.contains(module))
+            .collect();
         self.health_before.degraded = Some(modules(&list, |row| row["health"] == "degraded"));
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
+        // Also when every module was well: without the note, that isn't known.
+        if answered {
+            let down = self.health_before.down.clone();
+            let not_ready = self.health_before.not_ready.keys().cloned().collect();
+            let noted = crate::window::upgrade_recording::record(|update| {
+                update.health_before(down, not_ready)
+            });
+            if let Err(error) = noted {
+                // Without this record, cleanup errs on the side of keeping the copies.
+                crate::setup::presentation::log(format!(
+                    "could not note which modules didn't run or weren't ready before the update: {error}"
+                ));
+            }
+        }
     }
 
     /// The same for the steps that follow the programs, if none was replaced.
@@ -163,9 +232,25 @@ impl SystemUpgradeBackend {
         serde_json::from_str(&output).ok()
     }
 
+    /// The entries of the service's catalog. Unlike the module list, it says
+    /// which modules are ready.
+    fn catalog(&mut self) -> Vec<Value> {
+        self.run_ck_with_runner(&["--json", "catalog"])
+            .ok()
+            .and_then(|output| serde_json::from_str(&output).ok())
+            .unwrap_or_default()
+    }
+
+    fn modules_not_ready(&mut self) -> BTreeMap<String, NotReady> {
+        self.catalog()
+            .iter()
+            .filter_map(|entry| Some((entry["module_id"].as_str()?.into(), NotReady::read(entry)?)))
+            .collect()
+    }
+
     /// Whether a module that this update may start again is in the middle of a
     /// start.
-    fn one_is_starting(&self, list: &Value) -> bool {
+    fn one_is_starting(&self, list: &Value, not_ready: &BTreeMap<String, NotReady>) -> bool {
         let mine = |row: &Value| {
             let id = row["module_id"].as_str();
             [CKBUS_MODULE, NATS_SERVER_MODULE, VAULT, local_mcp::MODULE]
@@ -177,8 +262,17 @@ impl SystemUpgradeBackend {
                 )
                 .any(|module| id == Some(module))
         };
+        // One that is degraded already says what it waits for.
+        let opens_its_store = |row: &Value| {
+            row["live"] == true
+                && matches!(row["health"].as_str(), Some("ok" | "healthy"))
+                && row["module_id"]
+                    .as_str()
+                    .and_then(|module| not_ready.get(module))
+                    .is_some_and(NotReady::still_starting)
+        };
         !modules(list, |row| {
-            Before::read(row) == Before::Starting && mine(row)
+            (Before::read(row) == Before::Starting || opens_its_store(row)) && mine(row)
         })
         .is_empty()
     }
@@ -189,6 +283,19 @@ impl SystemUpgradeBackend {
             .as_ref()
             .zip(target.module_id())
             .is_some_and(|(degraded, id)| degraded.contains(id))
+    }
+
+    /// Whether the module wasn't ready for the same reason before the update.
+    fn not_ready_before(&self, target: UpgradeTarget, why: &NotReady) -> bool {
+        target
+            .module_id()
+            .and_then(|id| self.health_before.not_ready.get(id))
+            == Some(why)
+    }
+
+    /// The same for a module that is degraded now. `None` means that it is ready.
+    fn as_ready_as_before(&self, target: UpgradeTarget, why: Option<&NotReady>) -> bool {
+        why.is_none_or(|why| !why.still_starting() || self.not_ready_before(target, why))
     }
 
     pub(super) fn down_before(&self, target: UpgradeTarget) -> bool {
@@ -206,6 +313,10 @@ impl SystemUpgradeBackend {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        self.status_of(module_id)
+    }
+
+    fn status_of(&mut self, module_id: &str) -> Result<Option<Value>, String> {
         // A module restart rides on the daemon; if the daemon itself is
         // between incarnations when this polls, the status call fails and
         // that is "not yet" under the completion budget, not a verdict.
@@ -214,23 +325,113 @@ impl SystemUpgradeBackend {
         };
         serde_json::from_str(&output)
             .map(Some)
-            .map_err(|error| format!("invalid module status JSON for {target}: {error}"))
+            .map_err(|error| format!("invalid module status JSON for {module_id}: {error}"))
     }
 
     /// The module runs at least as well as before the update.
     pub(super) fn module_ready(&mut self, target: UpgradeTarget) -> Result<bool, String> {
+        Ok(self.fitness(target)? == Fitness::Fit)
+    }
+
+    fn fitness(&mut self, target: UpgradeTarget) -> Result<Fitness, String> {
         let status = self.module_status(target)?;
+        let why = not_ready(status.as_ref());
+        let reported = target
+            .module_id()
+            .is_some_and(|id| self.health_before.reports.contains(id));
         Ok(match module_health(status.as_ref()) {
-            ModuleHealth::Healthy => true,
-            ModuleHealth::Degraded => {
-                self.degraded_before(target)
+            ModuleHealth::Healthy => match &why {
+                Some(why)
+                    if why.still_starting()
+                        && !reported
+                        && (self.degraded_before(target)
+                            || !self.not_ready_before(target, why)) =>
+                {
+                    Fitness::NotReady
+                }
+                _ => {
+                    self.note_alone(target, why.as_ref());
+                    Fitness::Fit
+                }
+            },
+            ModuleHealth::Degraded
+                if reported
                     || self.down_before(target)
-                    || target
-                        .module_id()
-                        .is_some_and(|id| self.health_before.reports.contains(id))
+                    || (self.degraded_before(target)
+                        && self.as_ready_as_before(target, why.as_ref())) =>
+            {
+                Fitness::Fit
             }
-            ModuleHealth::Unready => false,
+            _ => Fitness::Unhealthy,
         })
+    }
+
+    /// The last look at a module after its update. A module can stop being ready
+    /// for a moment, and that alone must not take a good update back.
+    pub(super) fn final_fitness(&mut self, target: UpgradeTarget) -> Result<Fitness, String> {
+        let started = Instant::now();
+        loop {
+            let fitness = self.fitness(target)?;
+            if fitness != Fitness::NotReady || started.elapsed() >= self.health_before.settle {
+                return Ok(fitness);
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+
+    /// Remembers a module that works but can't be used, because another one that
+    /// it needs doesn't run. It is looked at again when the update ends, since
+    /// the other one may be a later part of the same update.
+    fn note_alone(&mut self, target: UpgradeTarget, why: Option<&NotReady>) {
+        let new =
+            why.is_some_and(|why| !why.still_starting() && !self.not_ready_before(target, why));
+        if let Some(module) = target.module_id().filter(|_| new) {
+            self.health_before.alone.insert(module.into());
+        }
+    }
+
+    /// Why a module that works can't be used, in words that follow its name.
+    fn needs_another(&mut self, module: &str, why: Option<&NotReady>) -> Option<String> {
+        let why = why.filter(|why| !why.still_starting())?;
+        let Some(capability) = why.missing_capability() else {
+            return Some("can't be used yet.".into());
+        };
+        // The catalog keeps what a module provided when it last ran.
+        let provider = self.catalog().iter().find_map(|entry| {
+            let provides = entry["capabilities"]["provides"].as_array()?;
+            entry["module_id"]
+                .as_str()
+                .filter(|id| *id != module && provides.iter().any(|name| name == capability))
+                .map(|id| Component::module_name(None, id).to_owned())
+        });
+        Some(match provider {
+            Some(name) => format!("can't be used yet, because {name} isn't running."),
+            None => "can't be used yet, because a part that it needs is missing.".into(),
+        })
+    }
+
+    /// The updated modules that still wait for another one, each in a sentence.
+    pub(super) fn all_alone(&mut self) -> Vec<String> {
+        let modules = self.health_before.alone.clone();
+        modules
+            .iter()
+            .filter_map(|module| {
+                let status = self.status_of(module).ok()?;
+                let why = not_ready(status.as_ref());
+                let trouble = self.needs_another(module, why.as_ref())?;
+                Some(format!(
+                    "{} {trouble}",
+                    Component::module_name(None, module)
+                ))
+            })
+            .collect()
+    }
+
+    /// Whether the running program is the new one. Until the old one has ended,
+    /// it can answer with the same state.
+    fn new_program_runs(&mut self, target: UpgradeTarget) -> bool {
+        self.module_provenance(target)
+            .is_ok_and(|(_, matches_destination)| matches_destination)
     }
 
     /// `module_ready` for a module that was just restarted: the new program
@@ -243,41 +444,86 @@ impl SystemUpgradeBackend {
     ) -> Result<bool, String> {
         let status = self.module_status(target)?;
         let settle = self.health_before.settle.min(budget / 2);
+        let why = not_ready(status.as_ref());
         if self.down_before(target) {
             let comeback = settling
                 .comeback
                 .get_or_insert_with(|| Comeback::new(settle));
-            let verdict = comeback.look(status.as_ref(), Instant::now());
-            return Ok(verdict.is_some_and(|verdict| self.came_back(target, verdict, settling)));
+            let Some(verdict) = comeback.look(status.as_ref(), Instant::now()) else {
+                return Ok(false);
+            };
+            if verdict == Verdict::Degraded {
+                self.tell_alone(target, why.as_ref(), settling);
+            }
+            return Ok(self.came_back(target, verdict, settling));
         }
-        match module_health(status.as_ref()) {
-            ModuleHealth::Healthy => {
-                settling.degraded = None;
+        let health = module_health(status.as_ref());
+        if health == ModuleHealth::Healthy && why.is_none() {
+            settling.degraded = None;
+            return Ok(true);
+        }
+        if health == ModuleHealth::Unready || !self.new_program_runs(target) {
+            settling.degraded = None;
+            settling.not_ready = None;
+            return Ok(false);
+        }
+        let said_enough = self.health_before.report_stays.min(budget * 2 / 3);
+        if let (ModuleHealth::Healthy, Some(why)) = (health, &why) {
+            settling.degraded = None;
+            let since = settling.not_ready_since(why);
+            if !self.degraded_before(target) && self.not_ready_before(target, why) {
+                if since < settle {
+                    return Ok(false);
+                }
+                settling.words = Some("is live and not ready, as before the update,");
                 return Ok(true);
             }
-            // Until it has ended, the old program answers with the same state.
-            ModuleHealth::Degraded
-                if self
-                    .module_provenance(target)
-                    .is_ok_and(|(_, matches_destination)| matches_destination) =>
-            {
-                let since = settling.degraded.get_or_insert_with(Instant::now).elapsed();
-                if self.degraded_before(target) {
-                    return Ok(since >= settle);
-                }
-                let report = new_report(status.as_ref());
-                if since >= NEW_REPORT_STAYS.min(budget * 2 / 3) && report.is_some() {
-                    self.health_before
-                        .reports
-                        .extend(target.module_id().map(str::to_owned));
-                    settling.words = Some("is live and reports something");
-                    settling.report = report;
-                    return Ok(true);
-                }
+            // The module is done with its start. Going back to its old version
+            // wouldn't bring the other module.
+            if !why.still_starting() && since >= said_enough {
+                settling.words = Some("is live and waits for another module");
+                self.tell_alone(target, Some(why), settling);
+                return Ok(true);
             }
-            _ => settling.degraded = None,
+            return Ok(false);
+        }
+        settling.not_ready = None;
+        let since = settling.degraded.get_or_insert_with(Instant::now).elapsed();
+        if self.degraded_before(target) && self.as_ready_as_before(target, why.as_ref()) {
+            if since < settle {
+                return Ok(false);
+            }
+            self.tell_alone(target, why.as_ref(), settling);
+            return Ok(true);
+        }
+        let report = new_report(status.as_ref());
+        if since >= said_enough && report.is_some() {
+            self.health_before
+                .reports
+                .extend(target.module_id().map(str::to_owned));
+            self.note_alone(target, why.as_ref());
+            settling.words = Some("is live and reports something");
+            settling.report = report.map(|report| format!("It says: {report}"));
+            return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Lets the person know that the updated module can't be used yet, unless
+    /// that was so before.
+    fn tell_alone(
+        &mut self,
+        target: UpgradeTarget,
+        why: Option<&NotReady>,
+        settling: &mut Settling,
+    ) {
+        self.note_alone(target, why);
+        let module = target.module_id().unwrap_or_default();
+        if self.health_before.alone.contains(module) {
+            settling.report = self
+                .needs_another(module, why)
+                .map(|trouble| format!("It {trouble}"));
+        }
     }
 
     /// Whether the wait can end without a failure although there is no more time:
@@ -493,8 +739,20 @@ impl BusControl for BusAsBefore<'_> {
 /// computer could never get a newer version, because it's the installed `ck` that
 /// decides. A module that is degraded and has no such sentence fails the update.
 fn new_report(status: Option<&Value>) -> Option<String> {
-    let summary = status?["health"]["summary"].as_str()?.trim();
-    (!summary.is_empty()).then(|| summary.to_owned())
+    sentence_for_person(status?["health"]["summary"].as_str()).map(str::to_owned)
+}
+
+/// The sentence in the `summary` of a degraded module, if there is one. The
+/// clean-up after an update asks this, too, so that both agree on which module
+/// is well.
+pub(crate) fn sentence_for_person(summary: Option<&str>) -> Option<&str> {
+    summary.map(str::trim).filter(|summary| !summary.is_empty())
+}
+
+/// Why the module isn't ready, whatever its health says. `None` also where the
+/// service's catalog has nothing about it.
+fn not_ready(status: Option<&Value>) -> Option<NotReady> {
+    NotReady::read(&status?["catalog"])
 }
 
 fn module_health(status: Option<&Value>) -> ModuleHealth {

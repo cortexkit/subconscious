@@ -470,7 +470,7 @@ impl DashboardUpdate {
 pub fn not_checked_from_cache(cache: &UpdateCache) -> DashboardUpdate {
     let now_unix_secs = unix_now_secs();
     let cache_age = match cache.load() {
-        CacheRead::Present(metadata) => Some(metadata.age_at(now_unix_secs)),
+        CacheRead::Present(metadata) => metadata.age_at(now_unix_secs),
         CacheRead::Absent | CacheRead::Malformed | CacheRead::Unreadable(_) => None,
     };
     DashboardUpdate::NotChecked { cache_age }
@@ -523,7 +523,7 @@ pub async fn dashboard_update_at<S: ReleaseSource>(
         Ok(Ok(metadata)) => {
             if cache.write(&metadata).is_err() {
                 DashboardUpdate::NotChecked {
-                    cache_age: cached.map(|metadata| metadata.age_at(now_unix_secs)),
+                    cache_age: cached.and_then(|metadata| metadata.age_at(now_unix_secs)),
                 }
             } else {
                 dashboard_state(&metadata, installed, now_unix_secs)
@@ -531,7 +531,7 @@ pub async fn dashboard_update_at<S: ReleaseSource>(
         }
         Ok(Err(ReleaseSourceError::IndexStale { .. })) => DashboardUpdate::IndexStale,
         _ => DashboardUpdate::NotChecked {
-            cache_age: cached.map(|metadata| metadata.age_at(now_unix_secs)),
+            cache_age: cached.and_then(|metadata| metadata.age_at(now_unix_secs)),
         },
     }
 }
@@ -795,7 +795,8 @@ fn dashboard_state(
             }
         })
         .collect::<Vec<_>>();
-    let cache_age = metadata.age_at(now_unix_secs);
+    // Only a check that is fresh or was just made gets here, so it has an age.
+    let cache_age = metadata.age_at(now_unix_secs).unwrap_or_default();
     if updates.is_empty() {
         DashboardUpdate::Current { cache_age }
     } else {
@@ -1252,6 +1253,41 @@ mod tests {
         );
         assert_eq!(cache.load(), CacheRead::Present(metadata(now, "0.13.0")));
         assert_eq!(source.calls(), upgrade_roster(Component::ALL).to_vec());
+    }
+
+    /// The clock was ahead during the last check and was corrected since.
+    #[tokio::test]
+    async fn a_check_from_the_future_is_made_again() {
+        let (_dir, cache) = cache("future");
+        let now = 10_000;
+        let ahead = metadata(now + 7 * 24 * 60 * 60, "0.12.0");
+        for (source, expected) in [
+            (StaticSource::successful("0.13.0"), None),
+            (
+                StaticSource::failing(ReleaseSourceError::Offline("offline".into())),
+                Some("updates: not checked (cache unavailable)"),
+            ),
+        ] {
+            cache.write(&ahead).unwrap();
+            let update = dashboard_update_at(
+                &cache,
+                &source,
+                &installed("0.12.0"),
+                now,
+                Duration::from_millis(100),
+            )
+            .await;
+            match expected {
+                Some(line) => assert_eq!(update.render(), line),
+                None => {
+                    assert!(
+                        matches!(update, DashboardUpdate::Available { .. }),
+                        "{update:?}"
+                    );
+                    assert_eq!(cache.load(), CacheRead::Present(metadata(now, "0.13.0")));
+                }
+            }
+        }
     }
 
     #[tokio::test]

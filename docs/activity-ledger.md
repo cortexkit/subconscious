@@ -101,8 +101,10 @@ module.
   request caused; the spawn feed and the terminal journal already hold them.
 - **Supervision never waits.** Lifecycle appends are queued without waiting for
   storage and are exempt from the rate limit. There is no requester to refuse when one
-  fails, so a failed or dropped lifecycle append is logged at warn with its kind and
-  counted in `activity_lifecycle_append_failures` in `server.describe`.
+  fails, so each failed or dropped lifecycle append is counted in
+  `activity_lifecycle_append_failures` in `server.describe`. The log names a dropped one
+  with its kind. While the ledger can't be written, it names only the first entry (see
+  "Failure handling").
 
 ## Any-device confirmation outcomes
 
@@ -188,7 +190,7 @@ every other module's entries out of that limit within minutes.
 | `activity_read_forbidden` | the reader's principal may not read |
 | `activity_too_large` | a size bound was exceeded |
 | `activity_malformed` | a wrong shape |
-| `activity_unavailable` | the sink can't open, a write failed, or the append queue is full |
+| `activity_unavailable` | an entry can't be written at the moment, the files can't be read, or the append queue is full |
 | `activity_cursor_incarnation_mismatch` | a subscribe cursor names another daemon incarnation |
 | `activity_cursor_too_old` | a subscribe cursor is older than the replay ring |
 | `activity_subscriber_lagged` | a subscriber fell behind and its feed was ended |
@@ -205,7 +207,9 @@ The last three are the activity feed's counterparts of `supervisor.spawn_subscri
   come back in `seq` order.
 - **Query pages.** The continuation `cursor` is the `seq` of the last entry returned,
   and the next page returns only entries with a lower `seq`. An append between pages
-  therefore never shifts or repeats a page.
+  therefore never shifts or repeats a page. If two incarnations gave out the same `seq`
+  (see "Storage"), a page never ends between those entries, and then holds a few more
+  than `limit`.
 - **`head`.** Every query reply carries `head`, a subscribe cursor
   `{daemon_incarnation, seq}` naming the current incarnation and the highest `seq` at
   the moment the scan pinned its files. The scan pins its files under the writer lock,
@@ -314,10 +318,13 @@ entry, the module counts as never started.
 
 A query reads the files newest first and stops when the page is full. It leaves out
 files that lie wholly at or above the cursor, and keeps no more than the page in
-memory. A filter with few matches still reads every file below the cursor. If the
+memory. The writer waits while a query opens its files, so it opens only those that can
+have a part in the reply. A filter with few matches still reads every file below the
+cursor. If the
 `seq` values don't rise throughout the history, a query reads and sorts all of it, so
 that the reply is still exact. That can happen after an older daemon version ran for a
 while: it can't read the last entries of a newer one and gives out their numbers again.
+The daemon logs a warning when it starts with such a history.
 
 ### Failure handling
 
@@ -327,9 +334,16 @@ The ledger never blocks or fails the daemon's routing, supervision or shutdown.
   scans run off the connection readers, and no lock is held across I/O on any
   connection's reader path.
 - `activity.record` refuses `activity_unavailable` when the sink can't open, a write
-  fails, or the queue is full. After a failed write the writer accepts no further
-  appends until the sink is reopened, so a partial line is never joined to the next
-  entry. Nothing panics.
+  fails, or the queue is full. Nothing panics.
+- After a failed write the next entry opens the file again. That ends a half line, so it
+  is never joined to the next entry. If the file still can't be written, for example on a
+  full disk, the writer tries again at most every five seconds, and refuses the entries in
+  between. The log names the first entry that is lost, and says how many there were once
+  an entry is written again.
+- When the file is opened again, the next `seq` is above every number in the files and
+  every number given out before, so `seq` never goes back.
+- Queries need only the files. They answer while no entry can be written, also when the
+  file couldn't be opened at the start of the daemon.
 - Shutdown never waits for the writer.
 
 ## Bus mirror
@@ -360,6 +374,13 @@ only delays the mirror.
   `head`, publishes them in ascending `seq` order, checkpoints `head`, then subscribes
   from `head`. Entries already pruned from the ledger are logged as lost to the mirror
   (`ckbus.activity.entries_lost`).
+- **Repeated numbers.** If a number up to the checkpoint's was given out twice, it doesn't
+  tell which of the entries were published. Recovery then publishes them all except the
+  checkpoint's own incarnation's, reads on until the repeats end, and logs
+  `ckbus.activity.numbers_repeated`. Some of them can be duplicates. It finds the running
+  daemon's entries wherever they are, and others if the repeats reach the page with the
+  checkpoint. A query reply
+  doesn't tell that later pages repeat numbers, so recovery can miss those.
 
 ## Reading from the desktop
 

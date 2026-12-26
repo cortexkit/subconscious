@@ -102,7 +102,7 @@ so over a second, client connection. Test:
 | `connection.describe` | Read the daemon's facts about the caller's own connection. | Unprivileged, never prompts, and cannot inspect another connection. Standalone request/reply bodies. |
 | `operator.review_watch`, `operator.review_answer` | Show and answer [operator reviews](#desktop-review-watch-and-answer) for local routes. | Both require a current `alfonso-desktop` mark on the connection. |
 | `permission.setup_watch`, `permission.setup_inventory`, `permission.setup_resolve` | Follow modules' requests for help with a macOS permission, list the programs that need one, and look up one installed program. | macOS only. Each requires a current `alfonso-desktop` mark on a local connection and never shows a prompt. See [which file a person drags](#which-file-a-person-drags). |
-| `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list. | An unknown id gives an empty list, not an error; [`catalog_complete`](#is-the-list-complete) says whether that means the module isn't set up here. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
+| `catalog.list` | List installed modules and their [catalog state](#catalog-state). Optional `module_id` narrows the list to one module. Optional `provides` narrows it to the modules whose manifest declares that capability under `provides`, running or not; `module_id` goes before it. A service before 0.25.46 ignores `provides` and sends the whole list, so a client still looks at each row. | An unknown id or capability gives an empty list, not an error; [`catalog_complete`](#is-the-list-complete) says whether that means the module isn't set up here. Configured modules remain listed when stopped or disabled. Children configured with `protocol: "none"` are not listed. |
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
@@ -116,7 +116,7 @@ so over a second, client connection. Test:
 | `supervisor.provenance` | Daemon-observed process facts beside module-declared build facts. | |
 | `supervisor.stderr_tail` | Retained stderr for one module, bounded by `max_lines` and `max_bytes`. | |
 | `supervisor.processes` | The current census for `module_id`, with process identities, executable names, roles, cumulative CPU and native memory. | Root first, then descending memory; capped at 256 with `truncated`. A stopped module returns an empty census with `state`; a running module without a census returns `resources_unavailable` with `retry_after_ms`. `memory_kind` labels the individual counters, not the aggregate container counter. |
-| `supervisor.logs` | Merge `module_id`'s log files and captured stderr. Optional `levels`, a case-insensitive `text` substring (up to 200 characters), `limit` (1–1000, default 200), and an opaque `before` cursor. | Oldest first within the page. Unleveled lines are included only without `levels`. Lines longer than 4 KiB have a `cut` marker. Pass the reply's `before` back with the same filters to read older lines. |
+| `supervisor.logs` | Merge `module_id`'s log files and captured stderr. Optional `levels`, a case-insensitive `text` substring (up to 200 characters), `limit` (1–1000, default 200), and an opaque `before` cursor. | Oldest first within the page. Unleveled lines are included only without `levels`. Lines longer than 4 KiB have a `cut` marker. Pass the reply's `before` back with the same filters to read older lines. The refusal `log_cursor_stale` means that the service can't tell anymore where that page ended, for example after an update: drop the loaded lines and ask again without `before`. Test: `supervisor_reads_live_logs_cursor_reveals_nothing_and_never_guesses` (`crates/subc-daemon/src/control/supervisor_reads_tests.rs`). |
 | `supervisor.logs_subscribe` | Follow the merged logs with the same filters and initial `limit`, but no paging cursor. | Channel-0 `STREAM_DATA` starts with `event: "snapshot"`, then sends `event: "line"` for each matching line. Skip unknown events. A connection can have 24 open log subscriptions; cancel by correlation ID. Restarts and rollover keep the stream open. Removal ends it with `module_removed`. |
 | `supervisor.terminals` | Retained process exits for one module. | Read off the supervisor command channel, so it answers even when supervision of that module has failed. |
 | `supervisor.spawn_snapshot` | The live supervised processes and the spawn-event cursor, read atomically. | |
@@ -125,7 +125,7 @@ so over a second, client connection. Test:
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
-| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module exactly as `supervisor.set_enabled` with `enabled: false` does, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
+| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
 | `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. A module that can't be changed or started doesn't stop the others: every other change is applied, and `rescan_failed` then names each module that failed and why. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
@@ -559,6 +559,14 @@ The `config.settings.projects/v1` capability
 adds workspace and project settings. These operations remain on channel 0 with
 their existing admission checks; a `project_id` selects settings, not caller authority.
 
+They are answered on a connection whose owner the service observed, which is any
+local connection of the same account. A module can also send `config.status`,
+`config.modules`, `config.schema`, `config.show` and `config.watch` on the channel
+that it inherited at its start, from the service of core 0.25.48 on. Older ones answer
+`owner_required` there; a module that has to work with them opens a connection of its
+own for these questions. Every other `config.*` operation of this kind stays refused on
+that channel.
+
 `daemon` is the built-in settings id for the live settings of the CortexKit
 service in `daemon.jsonc`.
 It is listed by `config.modules` and can be read and edited like other settings,
@@ -837,7 +845,10 @@ generated by the daemon's `config.schema` handler.
 sends `change` events when a row's settings metadata changes. A later `resync`
 replaces the whole state when the module set or stamp changes. Reopening always
 starts with another complete resync. Each connection can have at most four open
-`config.watch` subscriptions. A fifth is refused with `too_many_watches`.
+`config.watch` subscriptions. A fifth is refused with `too_many_watches`. The
+first `resync` can take some seconds, for example while a settings file has an
+error. The connection's other requests don't wait for it, and don't wait for a
+plan either. The plans of one connection are made one at a time.
 
 Set `projects: true` to include rows for registered projects with a stored tuple,
 a proposal, or a present settings layer. Rows are sorted by `(module_id, project_id)`,
@@ -1185,8 +1196,8 @@ the sentence of a code that it doesn't know.
 | `service_setting` | A member of `subc.jsonc` outside `modules` isn't the one that Setup writes. |
 | `setting_changed` | A setting has a value that is neither the built-in one, nor one that Setup writes, nor one of a safety level. |
 | `looser_than_balanced` | A setting has a value that only the safety level Open has, also when it's the built-in one. Without this, a program could set the value that asks nobody and then turn protection on. A computer that was set up at Open therefore needs the review. |
-| `settings_file_refused` | The module doesn't accept its settings file. |
-| `settings_not_declared` | There is a settings file of a module that hasn't run yet, and it isn't the one that Setup writes. |
+| `settings_file_refused` | A setting in the module's settings file isn't accepted, or the file can't be read. `message` names the file, and the setting if one is at fault. |
+| `settings_not_declared` | There is a settings file of a module that hasn't run yet, and it isn't the one that Setup writes. The file doesn't count if the module's process is proven to run its genuine program, is ready (its registration doesn't say `ready: false`, and it has answered a health check) and has declared no settings: then it has no effect in CortexKit. When the module declares settings later, the file waits for an approval. |
 | `process_not_checked` | The service hasn't confirmed that the running process, which said what settings the module has, runs the module's program file. After a start this takes a moment, so ask again after a few seconds. If it stays, restart the module. |
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 
@@ -1382,7 +1393,17 @@ review unless the entire change fits the Verify it's you prompt. A small plan mu
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use Verify it's you alone. Rollback, declaration changes and program changes are
+use Verify it's you alone. On Linux, the question can also hold up to ten changes of one module's
+settings file or of `subc.jsonc`, one on each line with the setting's path, the old
+and the new value, if the whole text stays under 1,500 characters. Each line follows
+the rules for a single change. If the prompt can't show the old and new values
+distinctly (for example, two spaces would look like one), the change needs the
+fuller review. In `subc.jsonc` only `port`, `drain_timeout_ms`,
+`route_bind_relay_timeout_ms`, `activity` and `log` count, and in a module's entry
+`enabled`, `health`, `log`, `restart` and its timeouts; every other change there needs
+the review. The list is never shortened: if one change can't be shown, nothing is
+asked, and the message of the refusal says what helps. On macOS and Windows, one
+question holds one change. Rollback, declaration changes and program changes are
 never small. An unstamp and a plan with `module_set` have questions of their own. So
 has a plan that changes only `proxy` in `daemon.jsonc`, address and exceptions
 together: "Use the proxy http://proxy.example:8080 for CortexKit's connections (not
@@ -1393,7 +1414,11 @@ plan. Unavailable review returns `approval_surface_unavailable`. If the phone
 approval service answers the consent request with an error whose code is
 `approval_surface_unavailable`, `config.apply` returns that code too: no
 generation is created and the plan stays pending. Other phone error codes,
-declined approval and unanswered cards return `approval_declined`. Changed plan
+declined approval and unanswered cards return `approval_declined`. Its
+`detail.reason` is `timeout` when the local question ends without an answer,
+`not_authenticated` after a wrong password on Linux, and `backoff` with
+`detail.retry_after_ms` if nobody was asked because of too many
+declines. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 
 The default `settings_changes: "prompt_loosening"` lets an attested desktop
@@ -1595,8 +1620,9 @@ every Fonso, so it tells the service with `config.edit_note`:
  "agent_id": "agent_…", "worker": false, "description": "Raise the output limit"}
 ```
 
+- `path` is the file's absolute path, spelled as in `view.settings_file_change.files`.
 - `before` and `after` are the SHA-256 of the file's bytes around the change, or
-  `null` where there was no file.
+  `null` where there was no file. Both must be there.
 - `by` is `tool` for a write, edit, move, delete or undo with a file tool, which is
   exact. It is `command` for a command: the file changed while it ran, and nobody
   knows more than that.
@@ -1607,20 +1633,35 @@ every Fonso, so it tells the service with `config.edit_note`:
 
 Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
 stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, such as the
-one in core 0.25.42, doesn't know it yet, and its plans name nobody. The reply is
+one in core 0.25.43, doesn't know it yet, and its plans name nobody. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
-doesn't watch and for a note that changes nothing. Notes may come late and in any
-order. The service keeps the last 64 for each file, in memory only.
+doesn't watch and for a note that changes nothing. It watches the files that can get
+[the card](#one-card-for-changed-settings-files) and `subc.jsonc`, and none while
+settings approval is off. Notes may come late and in any
+order. For a workspace's file, the service first asks for the list of workspaces, which can
+take ten seconds. The connection's other requests don't wait for that. If 16 such notes of
+a connection wait already, the next one gets `config_busy` and isn't kept.
+
+The service keeps the last 64 notes for each file, and at most about 1 MB for all files
+together, in memory only. The notes about a file go when its change is decided: it was
+approved, or the file was put back to what is approved after a "no" or with
+`config.revert`. They also go when the file is no longer watched, and all go when settings
+approval ends.
 
 **From notes to names.** For a changed file the service starts at the approved bytes
 and follows the notes from `before` to `after`. If they lead to what lies there now,
-everybody whose note is on such a way changed the file, and nobody else. If they
+it names everybody whose note is on such a way, and nobody else. If they
 don't, it follows them back from what lies there now as far as they go, names those,
-and says that somebody else changed it, too. So a missing note never puts another's
-change on a Fonso. After a restart of the service, no name is known.
+and says that somebody else changed it, too. After a restart of the service, no name is
+known.
 
-A plan for changed settings files then has two more optional members, in
-`config.plan_get` and on the phone card:
+So a name says who wrote these bytes with a tool or a command, as far as the service was
+told. It is no proof that nobody else had a part in it: a person who undoes a Fonso's
+change by hand and then makes the same one again leaves the same bytes, and the plan names
+the Fonso.
+
+A plan for changed settings files then has more optional members. `authors` and
+`field_authors` are in `config.plan`, in `config.plan_get` and on the phone card:
 
 ```json
 "authors": [
@@ -1629,18 +1670,36 @@ A plan for changed settings files then has two more optional members, in
 "field_authors": [{"authors": [0, 1]}, {"authors": [0], "others": true}, {"others": true}]
 ```
 
+A change of `subc.jsonc` isn't one of the plan's `fields`, so it has a row of its own,
+`service_file_authors`. It's in the plan only, because such a change never gets the
+phone card:
+
+```json
+"service_file_authors": {"authors": [0], "others": true}
+```
+
 - `field_authors` has one row for every change, in the plan's order. The numbers point
   into `authors`. A row names everybody who changed the change's file, because a file
   is all that a note is about.
-- `others: true` means a person, a program, or somebody unknown. A plan about which
-  nothing at all is known has neither member.
+- `service_file_authors` is there only when the plan changes `subc.jsonc` and an author
+  of that change is known.
+- Every author in `authors` is named by at least one row. The service leaves out an
+  author that no row names, and on the phone card those of `subc.jsonc` only.
+- `others: true` means that a person, a program, or somebody unknown changed the file, too.
+  Without it, the notes explain the whole change. A plan about which
+  nothing at all is known has none of the three members.
 - For an author with `by: "command"`, say that the file changed while a command of
   that Fonso ran, not that the Fonso changed it.
 - `description` is what the Fonso wrote. Show it as a quotation. It can say anything.
-- Neither member is part of the plan's digest or of what a person signs. Each is left
-  out of the phone card when it would take more than 16 KB.
+- None of them is part of the plan's digest or of what a person signs. The phone card
+  has neither `authors` nor `field_authors` when one of them would take more than
+  16 KB, because neither says anything without the other.
 - A name that comes after the phone card was filed shows in `config.plan_get`, but the
   card isn't filed again for a name alone.
+
+Samples are `edit-note.*.json`, `plan-authors.json`, `plan-service-file-authors.json`
+and `consent-request-authors.json` in
+[`vectors/config-settings-v1/`](../vectors/config-settings-v1/README.md).
 
 `status.pending_proposals` follows the files. It counts a change only while a file
 says something else than the approved one, so nothing waits once the file is put
@@ -1737,11 +1796,14 @@ too, which lets only a person's own changes apply without a question.
 the recovery unstamp included, before anything is shown to a person. An apply of a
 plan that turns settings approval on or off, or goes back to earlier settings, is
 refused in the same way. `config.stamp` itself is answered, because it only makes
-a plan. This holds with settings approval off, too.
+a plan. This holds with settings approval off, too. If the caller is an Alfonso that
+isn't a released one, such as a build that the person trusted with `ck app trust`,
+`detail.reason` is `app_not_released`, and the message says what helps. For any
+other caller there is no `detail`.
 Everything else works as for every other caller while approval is off.
 
-Samples are `apply-waiting.json` and `unstamp-person-only.json` in
-`vectors/config-settings-v1/`.
+Samples are `apply-waiting.json`, `unstamp-person-only.json` and
+`unstamp-app-not-released.json` in `vectors/config-settings-v1/`.
 
 #### Safety-level reads, answer state and plans
 
@@ -1819,8 +1881,11 @@ approved `daemon` layer can be replaced as a whole. An unrelated hand edit
 remains pending. If a touched file changes after planning, apply stops with
 `config_changed_since_review`.
 
-If any plan has refusals, apply none. Otherwise send `config.apply` with each
-plan's `digest` in order, stopping at the first failure. Discard unapplied
+A plan with refusals can't be applied. If it also has changed fields, or if
+every plan has refusals, apply none. Otherwise discard the plans with refusals,
+tell the person which modules keep their settings because of them, and send
+`config.apply` with the `digest` of each of the others in order, stopping at the
+first failure. Discard unapplied
 plans with `config.plan_discard {digest}`. Two callers planning the same edits
 from the same base share a pending digest; discarding it removes it for both.
 An unstamped partial apply leaves earlier files written, so re-read the level
@@ -2390,7 +2455,9 @@ the computer, and nothing was started. At each start the service asks the person
 systemd manager for the variables that lead to the screen, because its own can be
 older than the desktop. They count only when the display server behind them runs
 under this account, or as root for a session of this account. `app_ended_at_start`:
-the app ended with an error within a second after its start.
+the app ended with an error within a second after its start. When a package is
+missing (exit code 78 from Alfonso 0.2.1 on), the message says so and names the
+command that tells which one.
 
 The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any
@@ -2598,7 +2665,8 @@ The path names an `.app`, and `ck app untrust` takes a full cdhash on macOS.
 
 Each entry has `identifier` (`dev.cortexkit.alfonso`), `cdhash` (40 lowercase
 hex characters), `version`, `build_time` (string or null), and `added_ms`
-(Unix epoch milliseconds). The version comes from the signed
+(Unix epoch milliseconds, for display only: whether a connection came after the
+approval doesn't depend on the computer's clock). The version comes from the signed
 `CFBundleShortVersionString`. Set `CortexKitBuildTime` in the signed
 `Info.plist` to a UTC ISO 8601 string, e.g. `2026-11-29T12:00:00Z`; an absent
 or invalid value is shown as `unknown` and stored as null.
@@ -2844,9 +2912,12 @@ Only `confirmed` lets the app send the deletion request to the account server
 or sign the approval, fleet grant, or fleet setting, or carry out the requested
 screen-reader action. The daemon neither performs the action nor issues a token.
 Except for `approve_review` (below), presence refusals include daemon-origin errors:
-`operator_declined` with `detail.reason: "person"`, or
+`operator_declined` with `detail.reason: "person"`, `"not_authenticated"` after a
+wrong password on Linux, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
-the same caller. `operator_presence_unavailable` carries an open
+the same caller. Only `person` counts as a decline. Every operation that asks
+the person shares this count, and each of its `backoff` refusals has
+`detail.retry_after_ms`. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
 `provider_stuck`, `unsupported_platform`,
 [`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown
@@ -3051,9 +3122,21 @@ keep their code and `detail.state` and carry `expected_back: true`,
 `reason: "updating"` and `until_ms`, the window's end in Unix milliseconds, for
 example `{"code": "target_unavailable", "detail": {"state": "disabled",
 "expected_back": true, "reason": "updating", "until_ms": 1800000600000}}`.
-Clients keep retrying as for any other `expected_back: true`. Once the module is
-started the refusals stop; if the window ends first, the module stays stopped and
-its refusals report `expected_back: false` without `reason` or `until_ms`.
+Clients keep retrying as for any other `expected_back: true`.
+
+The stop itself looks like the first half of a restart. `module.draining`,
+`route.closing` and `route.closed` have the reason `restart`, `route.closed` has
+`terminal: false`, and a module that declares `accepting-drain/v1` gets its long
+limit to finish running work. Hosts that the module carries over a restart live
+on. An older service used the reason `disable` with `terminal: true` here, gave
+running work 30 seconds, and ended the hosts.
+
+Until the module has stopped, other operations on it wait, and so does a rescan that
+changes or removes it. Operations on other modules go on.
+
+Nothing but a request starts the module again. Once it is started the refusals
+stop; if the window ends first, the module stays stopped and its refusals report
+`expected_back: false` without `reason` or `until_ms`.
 Samples are in `vectors/stop-for-update-v1`.
 
 These details accompany supervised-but-unregistered `module_warming` and
@@ -3175,11 +3258,21 @@ stored approvals intact for `config.show`.
 `daemon.shutdown_intent` is a client-originated channel-0 request with
 `{"intent":"restart"}`. It uses the same client admission as `supervisor.restart`
 without asking you to verify it's you. Other or missing intents are refused with
-`invalid_params`. The reply contains `intent: "restart"` and a wall-clock
+`invalid_params`, except `end` on Windows (below). The reply contains `intent: "restart"` and a wall-clock
 `expires_at_ms` for display. The daemon itself measures the 120 seconds on a
 clock that keeps counting while the computer sleeps, and each accepted
 announcement replaces the previous one. It does not
 stop the daemon itself.
+
+On Windows, `{"intent":"end"}` asks the daemon to finish its work and end
+itself. Task Scheduler can only end a program at once, so `ck` sends this before
+it falls back to `schtasks /End`. The daemon answers with `intent: "end"` and,
+in `expires_at_ms`, the time when it has ended at the latest, 35 seconds later.
+Then it does what a SIGTERM makes it do on macOS and Linux (see
+[module-surface.md](module-surface.md#daemon-shutdown)) and exits with code 0. A
+restart announcement that still counts decides which reason its modules hear. A
+daemon on macOS or Linux, and an older one on Windows, refuses `end` with
+`invalid_params`.
 
 While an announcement counts, the daemon refuses an upgrade with
 `upgrade_busy` and `detail.reason: "shutdown"`. Repeated announcements do so
@@ -3722,13 +3815,14 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
-| `module.restart_self` | Request | Ask for one planned restart of the calling module, because what it declared at its start has changed (below). |
+| `module.restart_self` | Request | Ask for one planned restart of the calling module, for new settings or a newly granted OS permission (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
  | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
+ | `config.edit_note` | Request | Say who changed a settings file; Code Tools only ([Who changed a settings file](#who-changed-a-settings-file)). |
 | `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
@@ -3745,10 +3839,11 @@ add-on package, the module sends
 `{"op":"module.restart_self","reason":"declaration_changed"}` and gets
 `{"op":"module.restart_self","state":"scheduled"}` at once. The daemon takes the
 module from the connection, so the request names none. `reason` is an open
-string of at most 64 bytes; `declaration_changed` is the only defined value. The
-old process's terminal record (`ck module status`, `supervisor.terminals`) keeps
-it as the module's own words. How a module uses this, and when it shouldn't, is
-in [`module-surface.md`](module-surface.md#a-restart-the-module-asks-for).
+string of at most 64 bytes. Use `os_permission_granted` when a person granted an
+OS permission that only a new process can use. The old process's terminal
+record (`ck module status`, `supervisor.terminals`) keeps the latest request's
+reason. See the [module's duties](module-surface.md#a-restart-the-module-asks-for)
+when using the operation.
 
 The restart is the one that `supervisor.restart` does, with the same drain and
 the same `restart` reason on the routes, but it leaves the crash budget as it
@@ -3760,12 +3855,23 @@ over.
 The daemon waits with the restart while an update by `ck upgrade` or `ck setup`
 runs, a restart of the daemon is announced, a rescan, an approval or a person's
 command holds the supervisor, the module itself starts, drains or swaps, or an
-exclusive module isn't ready yet. It also waits until ten minutes have passed
-since the last restart or swap that this operation caused for the module.
-Several waiting requests become one, and any newer process of the module fulfils
-them, no matter who restarted it. A stop or disable forgets them. An in-place
-upgrade of the daemon restarts a module with a waiting request instead of
-carrying it over, and the ten minutes then start afresh.
+exclusive module isn't ready yet. A module can have up to three self-requested
+restarts or swaps for `os_permission_granted` in ten minutes. The separate
+limit for `declaration_changed` and other reason strings is one in ten minutes.
+A failed swap also counts. The ten minutes run from the end of each restart or
+swap.
+
+Several requests waiting when the daemon starts the restart become one. It
+counts once for each limit those requests use, even though the terminal record
+shows only the latest reason. If either limit is reached, the restart waits
+until both allow it; the reply is still `scheduled`. Any newer process fulfils
+older requests, no matter who restarted the module. A stop or disable forgets
+waiting requests. An in-place upgrade of the daemon restarts a module with a
+waiting request instead of carrying it over. The limits then start afresh.
+
+An older daemon that supports `module.restart_self` accepts
+`os_permission_granted` as free text and replies `scheduled` if it can accept
+the request. Its original limit of one restart in ten minutes covers all reasons.
 
 | Refusal | Cause |
 | --- | --- |
@@ -3796,7 +3902,9 @@ does not prove the connection belongs to the recorded process. Windows captures
 that proof on the local named pipe, which does not accept module registrations.
 On channel 0 of the supervised registration, send
 `{"op":"app.launch_suspended","image":"…","arguments":[],"working_directory":"…"}`
-with absolute image and working directory paths. The reply contains `launch_id`,
+with absolute image and working directory paths. `arguments` must be empty: the
+daemon refuses a launch with arguments with `app_arguments_not_allowed`. The
+reply contains `launch_id`,
 `pid`, `creation_time` (Windows FILETIME ticks), `process_handle`, and
 `thread_handle`. The two non-inheritable handles are valid only in the requesting
 module process; it owns and closes them. The process handle grants
@@ -3818,11 +3926,12 @@ mapped into that process.
 The folder check is narrow, not a guarantee. On Windows, modules run with the
 person's own account rights, so a compromised Browser and Computer Use could save
 a program in another folder, such as Downloads, and ask for it; such a module can
-already start programs in other ways. The protections are these: only Browser and
-Computer Use's verified registration can ask, its app policy offers only Start
-menu apps without arguments and excludes script hosts such as Command Prompt and
-PowerShell, the person approves each app before Fonsos use it, and the daemon
-logs every launch with its image, requester and outcome.
+already start programs in other ways. The daemon itself lets only Browser and
+Computer Use's verified registration ask, refuses arguments and the folders
+above, and logs every launch with its image, requester and outcome. The rest is
+up to the module: its app policy offers only Start menu apps and excludes script
+hosts such as Command Prompt and PowerShell, and the person approves each app
+before Fonsos use it.
 
 The daemon creates the app outside its root job and the module's job, atomically
 placing it in a fresh per-launch job with kill-on-close. Descendants stay in the
@@ -4021,12 +4130,13 @@ Summary-only refusals:
 
 | Code | Meaning |
 | --- | --- |
-| `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
+| `operator_declined` | Declined or withdrawn. `detail.reason`: `person`, `not_authenticated` (Linux: the question ended without the right password, and polkit didn't say that the person closed it; this isn't a "no" and starts no cooldown), `backoff`, `route_closed`, `module_closed`, `caller_cancelled`. A module `backoff` refusal also includes `detail.retry_after_ms`, the rounded-up milliseconds until its 30-second `(module, principal)` cooldown ends; older daemons may omit it. |
 | `operator_presence_unavailable` | The prompt could not be shown or completed, or the operation requires an app route. `detail.reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `operator_prompt_setup_required` (Linux: `ck setup operator-prompt` must run once), `root_user` (Linux: the daemon runs as root), `account_without_password` (the account has no password; [see below](#account-without-password)), `unsupported_platform`, `provider_error`, `app_only`. No reason confirms anything: a command must not replace the check with a question of its own. |
 | `operator_summary_invalid` | The summary breaks the daemon's summary rules. |
 | `operator_request_not_permitted` | The asking connection is not a nonce-proven module serving an open route with a verified opener. |
 
-If the "Verify it's you" prompt on this computer is declined within 1.2 seconds,
+If the "Verify it's you" prompt on this computer is declined, or ends with a wrong
+password, within 1.2 seconds,
 it is shown once more, because the key was probably meant for another window; the
 second answer counts. The time limit covers both prompts together.
 

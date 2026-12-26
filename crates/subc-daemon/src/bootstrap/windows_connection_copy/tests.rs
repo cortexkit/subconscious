@@ -1,5 +1,6 @@
 use super::*;
 use cortexkit_test_support::ScratchDir;
+use tokio::task::JoinHandle;
 
 fn config(root: &Path, runtime: Option<OsString>) -> BootstrapConfig {
     let source = connection_file_path_with_source(runtime, || {

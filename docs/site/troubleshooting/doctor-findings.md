@@ -24,7 +24,7 @@ Findings you are likely to see:
 | The CortexKit service isn't running. | Run `ck stack start`. |
 | The stack was stopped on purpose. | Someone ran `ck stack stop`. Run `ck stack start` when you want it back. |
 | The stack's background service isn't installed in the service manager, or is loaded but isn't running. | Run `ck stack start`. |
-| The CortexKit service is running but didn't answer. Check whether the system is waiting for your approval. | Look for an approval prompt, then run `ck daemon triage`. |
+| The CortexKit service is running but didn't answer in time. It may be busy, for example right after a start. Run ck doctor again in a minute. | Run `ck doctor` again. If the line stays, run `ck daemon triage`. |
 | CortexKit can't ask whether it's you (Linux). | Run the command shown: `ck setup operator-prompt`, or `sudo passwd <your account>` if your account has no password, and `ck setup operator-prompt` after it. See [Approvals](../how-it-works/approvals.md). |
 | Agent Foundational Toolkit can't fully keep limited commands within their limits, because bubblewrap is missing or its rule isn't switched on (Linux). | Run the command shown: `ck setup operator-prompt`. It needs the administrator password once. On a Linux system that Setup doesn't know, `ck doctor` shows no command; install the package `bubblewrap` with your system's own tools. See [Limits for commands](../getting-started/install-linux.md#limits-for-commands). |
 | No safety level is in force on this computer. | Choose one: `ck safety set balanced`, or `open`, `careful` or `locked`. |
@@ -38,8 +38,9 @@ Findings you are likely to see:
 | The proxy in CortexKit's settings can't be used. | The finding names the file and what is wrong. Correct it there or in Alfonso, in the settings of the CortexKit service. See [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit). |
 | Only this terminal uses a proxy, and CortexKit's parts go online without it. | Run `ck setup`. It saves the proxy for them. If the proxy needs a name and password, see [A proxy with a name and password](./inspected-connections.md#a-proxy-with-a-name-and-password). |
 | This computer's network settings leave the choice of a proxy to a script or to automatic detection, which CortexKit doesn't use, and it can't connect to the internet without a proxy. | Check that this computer is online. If your network has a proxy, set `HTTPS_PROXY` to its address. See [Networks with a proxy](./inspected-connections.md#networks-with-a-proxy). |
-| Changes to CortexKit's settings wait for your approval. | Look at them in Alfonso: Settings, Settings protection. See [Settings protection](../how-it-works/settings.md#settings-protection). |
+| Changes to CortexKit's settings wait for your approval. | Look at them in Alfonso: Settings, Settings protection. In a terminal, use `ck config plan` and `ck config apply`. See [Settings protection](../how-it-works/settings.md#settings-protection). |
 | Settings protection is off (a note, shown by `--verbose`). | The note names the reason and what turns it on. If you turned it off yourself, nothing is said. |
+| This computer doesn't use a setting in a project's settings file. | The line names the project, the setting and the reason, for example that this version doesn't know it. Everything else in the file counts. Correct the setting in the project's file, or update CortexKit. |
 | CortexKit needs macOS 15 or newer, and this Mac has an older one. | Update macOS in System Settings, General, Software Update. Until then CortexKit gets no updates, and parts of it can fail. `ck setup --uninstall` still works. |
 | This installation is missing a program, or a program was changed after it was installed. | Run the command shown: `ck setup`, or `ck setup` with the name of the part. |
 | CortexKit can't read its approved settings, so it starts no modules. | Approve the settings again in Alfonso, or turn settings protection off with `ck config protect off`. |
@@ -47,6 +48,7 @@ Findings you are likely to see:
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). The service tries it again later by itself, first after ten minutes. To start it at once, run `ck module start <id>`. |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
+| CortexKit couldn't tell whether its background service is running. | Follow the sentence. On a Linux server, this happens after `su` or `sudo -u`, or in a scheduled job, when that user isn't logged in. Log in as that user, or type `loginctl enable-linger` once as that user. |
 | An update left something unhealthy. | First look whether a login needs signing in again or the vault waits for its password: then the update is fine. Otherwise run `ck doctor --fix`. See [Updates](../how-it-works/updates.md). |
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |

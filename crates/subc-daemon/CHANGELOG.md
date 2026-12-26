@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.76.0
+
+- When a settings question ends without an answer, the service says so. The reply keeps `approval_declined` and adds `detail.reason: "timeout"`; it still doesn't count as a No.
+- The small settings question is used only when it can clearly show the old and new values. Changes that could look the same, such as a second space in a value, need the fuller review.
+- If the service can't write the shutdown marker to the terminal journal, it reports the write failure and continues shutting down.
+- When Alfonso can't start on Linux because a package is missing, `ck app open` says so and how to learn which one. It said to open Alfonso once more.
+- When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.
+- The reason why Settings protection needs a review names the setting and the file that CortexKit doesn't accept in a plain sentence: "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc."
+- A settings file of a module that takes no settings from CortexKit no longer keeps Settings protection from going on without a question, for example the file of a plugin whose module leaves it alone. That holds once the module runs from its genuine program, works and has declared no settings. If it declares settings later, for example after an update, its file waits for an approval.
+- On Linux, one "Verify it's you" can approve up to ten changed settings of one module or of `subc.jsonc`. The question lists each one with its old and new value. That also works in the terminal of a server without a phone. If a change can't be asked about, the refusal says what helps instead of "required trusted review surface is unavailable".
+- On Linux, a wrong password at "Verify it's you" no longer counts as a "No", of which three within ten minutes stop all questions for ten minutes. The refusal is `operator_declined` with the new `detail.reason` `not_authenticated`. A refusal because of too many declines has `retry_after_ms` for every operation now, also for `config.apply` and `app.open`.
+- CortexKit opens a Windows app for Browser and Computer Use only without arguments. It refuses a request with arguments with `app_arguments_not_allowed`. The log names the refusal, never the arguments.
+- The safety levels' fixed line says that adding a device or a computer and moving keys always ask you to verify it's you. It said "Approve in Alfonso", although `ck` can ask, too.
+- The message to an Alfonso that is too old names the oldest version that works, 0.2.1. It said 0.2.0.
+- On Windows, the service can be asked to finish its work and end itself (`daemon.shutdown_intent` with `intent: "end"`). Its modules then hear the same notice as on macOS and Linux, and running tool calls get up to 20 seconds. Before, Task Scheduler ended everything at once.
+- A module can ask for a restart after a person grants a permission that only a new process can use. These requests allow three restarts in ten minutes, separate from the limit for other reasons. One restart can serve both and counts toward both limits.
+- An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
+- After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
+- Reading the activity history holds up new entries for less time, because a query opens only the files that it needs instead of all of them.
+- A computer at rest has less to do. The service looks at the projects' settings every two seconds, and each time it copied the whole list of settings of every module. All looks share one copy now, and they wait less often for each other.
+- When a module has a setting that comes from your other computers, a change of its settings file on this computer is checked against the projects again. Settings didn't say that a project's value no longer fits.
+- With Settings protection on, a project's settings file without any setting no longer shows as waiting for an approval in Settings.
+- A module can ask on the channel that it registered on whether Settings protection is on, and read its settings' state there (`config.status`, `config.modules`, `config.schema`, `config.show`, `config.watch`). Before, it got `owner_required`, so a module couldn't tell whether a mistake in its settings file had to wait for an approval.
+- Older lines of a module's log load without a repeated line when the log file was rotated between two pages.
+- A page of a module's log no longer reads every old log file again. The service remembers from when to when the lines of each file are, and skips the files that can't have a line of the page.
+- When a program disconnects, or a module is stopped and its last calls are waited for, the service looks only at the routes of that program or module. It went through the routes of all of them, and everybody else waited meanwhile.
+- With many modules, `ck module list` shows the memory and the program of more of them. It read them one after the other within a tenth of a second for all, and now reads two at a time.
+- The look at every module's and command's memory and processor time takes less computing time on a computer with many processes.
+- No change in behaviour: `subc-transport` now says where the run directory lies, for the service and for its clients.
+- `catalog.list` takes `provides`, the name of a capability, and answers with the modules that declare it. On a Mac with 28 modules the whole list has 546 KB, and programs that only looked for one module loaded it every few seconds.
+- The marker for older lines of a module's log (`before`) no longer holds the beginning of the log file. Somebody who passed on a filtered page passed that text on, too. When the service can't tell anymore where a page ended, for example with a marker from before the update, it answers `log_cursor_stale`, and the reader starts at the newest lines again.
+- A page of a module's log always has its newest line. It could be missing when the line had no end yet and somebody was following the log.
+- A module that writes a lot at once needs less memory and time while somebody follows its log. The service looks at the lines one by one and keeps only those that match.
+- An app's tool calls go on while it opens Settings or while a plan of changes is made. They waited for at least two seconds while a settings file had an error, and for up to 30 seconds for a module that didn't answer.
+- After Settings protection went on, the service could try to take over the settings files of projects again and again without a pause, for up to five minutes, while its approved settings couldn't be read. It now waits five seconds after each try that failed.
+- With Settings protection on, all modules start sooner. Each start checked the signature of every release list on the computer; now each list is checked once for all of them. The files are still read at each start, so a change counts at once.
+- Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
+- Stopping or restarting a module with thousands of open routes takes less computing time.
+- With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
+- On Linux, the list of modules says more often whether each of them runs the program file on disk. The service compared two modules at a time for one list, and one of the two then often had no answer yet. An answer can still be missing when the time for the list is over or when another list is made at the same moment.
+- No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
+- `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started. Other modules can be started and stopped while it finishes its work, which can take ten minutes; only what concerns this module waits.
+- Following a module's log no longer keeps the memory of the longest line that ever came by, for as long as somebody follows.
+- Following a module's log shows the first lines after a restart also when the new log file begins like the old one and is already as long. On some file systems they were left out. When the log was rotated more than once between two looks, the files in between are shown, too, and an unfinished line is no longer joined with text of another file.
+- A page of a module's log neither repeats lines nor leaves some out when the log is rotated while the page is read. The service reads the page again, and when the log doesn't keep still, or somebody cut the log file short, an older page answers `log_cursor_stale`.
+- An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). When a change came about without such a message, `others` says so. The names are for display: what a person approves is as before. A name says who wrote these bytes, as far as the service was told, and isn't a proof: who undoes an agent's change by hand and makes the same one again gets the agent's name. Once a change is approved or put back, its names are forgotten. The service keeps the last 64 notes for each file and about 1 MB for all together in memory, and knows no name after a restart.
+- On macOS, a development build that you trusted with `ck app trust` while the computer's clock was ahead stays trusted after the clock is put right. It counted as untrusted until the clock reached that time again, and trusting it once more didn't help.
+- The activity history goes on by itself after an entry couldn't be written, for example because the disk was full for a moment. Before, nothing was recorded any more until the service was restarted, `ck activity` and the apps got an error even for the old entries, and an approval by a click in Alfonso asked for "Verify it's you" each time. The old entries now stay readable while nothing can be written.
+- When the exit of a module couldn't be written completely, `ck module terminals` and Doctor also missed the next exit. Now only the one is missing, and it's counted.
+- While one of these two files can't be written, the service's log names the first lost entry and later says how many there were, instead of one line for each.
+
 ## 0.75.7
 
 - With Settings protection on, settings files that hold exactly what was approved no longer count as a change when only their place on the disk is another one. On a Mac this happens after a restart, because macOS can give the same disk another number, and in every editor that saves by writing a new file. `config.plan` answers `nothing_to_approve` then. It made a plan that only Alfonso's review could approve, so Setup stopped although nothing had changed.
@@ -1615,6 +1666,7 @@ Fixes from a review of the router and forwarding code:
   shortening their per-spawn identity suffix.
 - Count automatic crash-budget replacements when they spawn, so backoff or a
   configuration publication cannot age a restart out of the window before it starts.
+
 ## 0.50.20
 
 - Refuse a rollback plan whose target was approved for a different build of a
@@ -2893,6 +2945,3 @@ Fixes from a review of the router and forwarding code:
 - `route-role-versions/v1` is advertised in HELLO_ACK and `server.describe`.
 - The route.open refusal counter gains the `invalid_request` key.
 
-## Unreleased
-
-- Bound running-image probes and share a short deadline across list diagnostics, returning unknown resource readings instead of delaying control replies.

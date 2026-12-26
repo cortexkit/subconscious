@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::{LocalAuthenticationFailure, Outcome, Publish, Withdraw};
+use crate::{LocalAuthenticationFailure, Outcome, Publish, Withdraw, NOT_AUTHENTICATED};
 
 /// A decline that comes back sooner than this after the system was asked for
 /// the prompt is not yet taken as the person's answer.
@@ -55,10 +55,15 @@ impl Withdraw for Handle {
     }
 }
 
+/// A Return meant for another window sends an empty password, which Linux tells
+/// apart from a closed question.
 fn is_decline(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Declined
+            | Outcome::ProviderErrorWithReason {
+                reason: NOT_AUTHENTICATED
+            }
             | Outcome::LocalAuthenticationError {
                 failure: LocalAuthenticationFailure::Declined,
                 ..

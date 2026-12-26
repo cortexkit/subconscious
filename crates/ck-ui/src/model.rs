@@ -839,8 +839,44 @@ pub struct Approvals {
 /// An entry in the command palette and the area it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteCommand {
+    /// What the person reads and searches. It never decides what runs: a
+    /// module may be called like a verb, and its id may have spaces.
     pub title: String,
     pub area: String,
+    pub action: PaletteAction,
+}
+
+/// What a palette command does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteAction {
+    Switch(Tab),
+    Keys,
+    LightOrDark,
+    Quit,
+    /// Opens Modules on this module and runs the command for it.
+    Module {
+        id: String,
+        command: ModuleCommand,
+    },
+    /// The app doesn't do this yet, so the palette just closes.
+    Unserved,
+}
+
+impl PaletteAction {
+    /// The module the action is for.
+    pub fn module(&self) -> Option<&str> {
+        match self {
+            PaletteAction::Module { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleCommand {
+    Act(ActionKind),
+    Logs,
+    Metrics,
 }
 
 /// One module's full log, for the log view.
@@ -1637,9 +1673,26 @@ mod fixture {
 
         let commands = arr(&v["commands"])
             .iter()
-            .map(|c| PaletteCommand {
-                title: s(&c[0]),
-                area: s(&c[1]),
+            .map(|c| {
+                let broca = |command| PaletteAction::Module {
+                    id: "broca".into(),
+                    command,
+                };
+                let title = s(&c[0]);
+                let action = match title.as_str() {
+                    "Restart broca" | "Restart broca without downtime (swap)" => {
+                        broca(ModuleCommand::Act(ActionKind::Restart))
+                    }
+                    "Stop broca" => broca(ModuleCommand::Act(ActionKind::Stop)),
+                    "Open broca logs" => broca(ModuleCommand::Logs),
+                    "Restart a module…" => PaletteAction::Switch(Tab::Modules),
+                    _ => PaletteAction::Unserved,
+                };
+                PaletteCommand {
+                    title,
+                    area: s(&c[1]),
+                    action,
+                }
             })
             .collect();
 

@@ -96,6 +96,9 @@ pub struct RuntimeOwner {
     projection_stale: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     projection_builds: std::sync::atomic::AtomicUsize,
+    /// How many declarations were copied to be published.
+    #[cfg(test)]
+    declaration_copies: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     owner_guards: std::sync::atomic::AtomicUsize,
     /// Which callers of [`Self::lock`] published, to name them in tests.
@@ -118,6 +121,8 @@ pub struct RuntimeOwner {
     #[cfg(test)]
     pub(crate) project_carry_test: Mutex<ProjectCarryTest>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
+    /// Who changed which settings file, as Code Tools told it.
+    edit_notes: Mutex<super::edit_notes::EditNotes>,
     /// What the log said last about the proxy that modules get.
     logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
     policy_root_ledger: Option<std::path::PathBuf>,
@@ -538,7 +543,9 @@ struct OwnerState {
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
     last_settings_decline: Option<(Digest, u64)>,
     expired_plans: VecDeque<Digest>,
-    declarations: HashMap<ConnectionId, (String, ConfigDeclareRequest)>,
+    // A declaration carries its module's whole schema, and the polls take one
+    // for each project they look at, so they share it.
+    declarations: HashMap<ConnectionId, (String, std::sync::Arc<ConfigDeclareRequest>)>,
     live_project_schemas:
         HashMap<ConnectionId, std::sync::Arc<super::project_layers::ProjectLayerSchema>>,
     active_declarations: BTreeMap<String, ConnectionId>,
@@ -685,13 +692,22 @@ fn declared<'a>(
         .declarations
         .get(&connection)
         .filter(|(id, _)| id == module)
-        .map(|(_, declaration)| declaration)
+        .map(|(_, declaration)| &**declaration)
         .ok_or_else(|| {
             GateError::new(
                 "declaration_order",
                 "config.declare must precede get or applied on this connection",
             )
         })
+}
+
+/// Whether two declarations say the same. Most often they are one, and then
+/// their schemas needn't be compared.
+fn same_declaration(
+    one: &std::sync::Arc<ConfigDeclareRequest>,
+    other: &std::sync::Arc<ConfigDeclareRequest>,
+) -> bool {
+    std::sync::Arc::ptr_eq(one, other) || one == other
 }
 
 /// The approved views of a module, before a delivery attempt is assigned.
@@ -1276,6 +1292,7 @@ mod runtime_capture;
 #[path = "runtime_fleet.rs"]
 mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
+pub(crate) use pending_settings::EditNoteAnswer;
 #[cfg(test)]
 pub(crate) use project_carry::ProjectCarryTest;
 pub(crate) use project_carry::{
@@ -1445,6 +1462,8 @@ impl RuntimeOwner {
             #[cfg(test)]
             projection_builds: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
+            declaration_copies: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             owner_guards: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             publishers: Mutex::new(Vec::new()),
@@ -1540,6 +1559,7 @@ impl RuntimeOwner {
             route_policy_authority: std::sync::OnceLock::new(),
             mark_publisher: std::sync::OnceLock::new(),
             refused_program_watch: Default::default(),
+            edit_notes: Mutex::default(),
             newest_list_ms: Default::default(),
             origin_rechecks: Default::default(),
             binding_retirements: Mutex::new(BTreeMap::new()),
@@ -1757,6 +1777,13 @@ impl RuntimeOwner {
                 "configuration is declared once per connection",
             ));
         }
+        // A replacement process most often declares what the running one does.
+        let known = state
+            .declarations
+            .values()
+            .find(|(id, known)| id == module && **known == declaration)
+            .map(|(_, known)| known.clone());
+        let declaration = known.unwrap_or_else(|| std::sync::Arc::new(declaration));
         state
             .declarations
             .insert(connection, (module.into(), declaration));
@@ -1771,7 +1798,7 @@ impl RuntimeOwner {
         drop(state);
         if active {
             // A fleet setting that waited for this module may apply now.
-            self.fleet_recheck_retrying(module);
+            self.fleet_recheck_retrying(module, &mut None);
         }
         self.notify_delivery_changed();
         Ok(())
@@ -2018,7 +2045,7 @@ impl RuntimeOwner {
         };
         for (module, connection) in &state.active_declarations {
             if let Some((_, declaration)) = state.declarations.get(connection) {
-                declarations.insert(module.clone(), declaration.clone());
+                declarations.insert(module.clone(), ConfigDeclareRequest::clone(declaration));
             }
         }
         declarations.insert(
@@ -2919,6 +2946,15 @@ impl RuntimeOwner {
             plan.view.field_texts.clone_from(&view.field_texts);
             view.tightening_only = plan.tightening_only(store);
             plan.view.tightening_only = view.tightening_only;
+            let (_, body) = store.loaded_admission_state();
+            plan.changed_files = plan.find_changed_files(body, &approved);
+            plan.changed_files
+                .name_authors(&self.edit_notes(), &mut view);
+            plan.view.authors.clone_from(&view.authors);
+            plan.view.field_authors.clone_from(&view.field_authors);
+            plan.view
+                .service_file_authors
+                .clone_from(&view.service_file_authors);
         }
         state.reviewed(&view.digest, Instant::now());
         state
@@ -3047,6 +3083,12 @@ impl RuntimeOwner {
         let OwnerState { gate, store, .. } = &mut *state;
         if let Some(request) = request {
             request.ensure_live()?;
+        }
+        if let Some(plan) = gate.plans.get_mut(digest) {
+            // A phone card is built from this view and never changes afterwards.
+            // A note can have arrived since the plan was made.
+            plan.changed_files
+                .name_authors(&self.edit_notes(), &mut plan.view);
         }
         let challenge = gate.begin_apply_approval(
             digest,
@@ -3284,6 +3326,7 @@ impl RuntimeOwner {
             .plans
             .get(&digest)
             .and_then(|plan| self.stamp_ledger_intent(loaded, plan));
+        let decided_files = state.gate.plans[&digest].changed_files.paths();
         let OwnerState {
             gate,
             store,
@@ -3350,6 +3393,10 @@ impl RuntimeOwner {
         );
         let committed_this_call = state.store.publication_sequence() != publication_before;
         if committed_this_call {
+            // The next change of these files is a new one. The same bytes can come
+            // back by hand, so the notes of now must not name anybody for them.
+            self.edit_notes()
+                .keep(|path| !decided_files.iter().any(|decided| decided == path));
             self.refresh_daemon_settings(&mut state);
             self.acknowledge_daemon_settings(&mut state);
             if let Some((card, card_attempt)) = state.pending_settings_card.take() {
@@ -3425,6 +3472,7 @@ impl RuntimeOwner {
                 state.take_over.clear();
                 state.reconciled_entries.clear();
                 state.unstamp_hints.extend(unstamp_hints);
+                self.edit_notes().clear();
             }
         } else if committed_this_call {
             state.authority_exit = None;

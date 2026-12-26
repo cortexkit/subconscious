@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 use crate::model::Devices;
 use crate::pairing::flow::Refusal;
 
+/// The code that stands for an answer that got lost: Callosum may have carried
+/// the command out or not.
+pub const NO_ANSWER: &str = "no_answer";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub fingerprint: String,
@@ -214,6 +218,10 @@ pub struct Flow {
     pub candidates: Vec<Candidate>,
     pub selected: Option<String>,
     pub error: Option<String>,
+    /// What the person reads after the answer to a confirmation or a forget
+    /// got lost. Unlike `error` it stays through the next reading, which
+    /// can't tell whether the command arrived.
+    pub unknown: Option<String>,
     pub list_failed: bool,
     pub detail: Option<String>,
     pub remembered: Option<(crate::model::Device, Details)>,
@@ -336,6 +344,7 @@ impl Flow {
                 KeyCode::Esc if !self.busy => {
                     self.forget = false;
                     self.error = None;
+                    self.unknown = None;
                 }
                 KeyCode::Char('x') if !self.busy => {
                     if let Some(fingerprint) = &self.detail {
@@ -358,6 +367,7 @@ impl Flow {
                     self.forget = true;
                     self.partial = false;
                     self.error = None;
+                    self.unknown = None;
                 }
                 KeyCode::Up | KeyCode::Down if self.share_pending.is_none() => {
                     let list = self.shares(devices);
@@ -429,6 +439,9 @@ impl Flow {
                         self.outbox.push(Command::ReadDevices);
                     }
                     Err(e) => {
+                        if e.code == NO_ANSWER {
+                            self.outbox.push(Command::ReadDevices);
+                        }
                         let until = self.now.saturating_add(
                             e.retry_after_ms.unwrap_or(30_000).min(i64::MAX as u64) as i64,
                         );
@@ -473,6 +486,13 @@ impl Flow {
                         ));
                         self.read_candidates();
                     }
+                    Err(e) if e.code == NO_ANSWER => {
+                        self.refreshed = Some(format!(
+                            "No answer, so pairing with {} may or may not have started. ⏎ tries again.",
+                            target.name
+                        ));
+                        self.read_candidates();
+                    }
                     Err(e) => self.error = Some(message(&e)),
                 }
             }
@@ -496,6 +516,7 @@ impl Flow {
                     session.retry_at = None;
                     self.error = None;
                     if session.state.terminal() {
+                        self.unknown = None;
                         session.confirming = false;
                         self.outbox.push(Command::Unwatch { window_id });
                         self.outbox.push(Command::ReadDevices);
@@ -528,6 +549,14 @@ impl Flow {
                         Err(e)
                             if e.code == "fed_pairing_not_pending"
                                 || e.code == "fed_operator_confirmation_refused" => {}
+                        // The window's watch goes on and shows what became of
+                        // the pairing, so only the answer itself is in doubt.
+                        Err(e) if e.code == NO_ANSWER => {
+                            self.unknown = Some(
+                                "No answer, so it isn't known if your choice arrived. Choose again, or wait for the result."
+                                    .into(),
+                            )
+                        }
                         Err(e) => self.error = Some(message(&e)),
                     }
                 }
@@ -559,10 +588,21 @@ impl Flow {
                 self.busy = false;
                 match result {
                     Ok(()) => self.forgotten(devices, false),
-                    Err(e) if self.partial && e.code == "fed_not_paired" => {
+                    // After an earlier try that may have worked, "not paired"
+                    // means that it did.
+                    Err(e)
+                        if (self.partial || self.unknown.is_some())
+                            && e.code == "fed_not_paired" =>
+                    {
                         self.forgotten(devices, true)
                     }
                     Err(e) if e.code == "fed_target_unavailable" => self.partial = true,
+                    Err(e) if e.code == NO_ANSWER => {
+                        self.unknown = Some(
+                            "No answer, so it isn't known if this worked · x tries again".into(),
+                        );
+                        self.outbox.push(Command::ReadDevices);
+                    }
                     Err(e) => self.error = Some(message(&e)),
                 }
             }
@@ -612,6 +652,7 @@ impl Flow {
             call.fingerprint == id && call.module == share.module && call.share == share.share
         })?;
         Some(match error.code.as_str() {
+            NO_ANSWER => "No answer · it isn't known if this changed".into(),
             "fed_operator_confirmation_refused" => "Confirmation declined · ⏎ try again".into(),
             "fed_operator_confirmation_backoff" => match error.retry_after_ms {
                 Some(_) => format!(
@@ -628,6 +669,7 @@ impl Flow {
         self.ticket += 1;
         self.busy = true;
         self.error = None;
+        self.unknown = None;
         self.refreshed = None;
         self.opening = Some(target.clone());
         self.outbox.push(Command::Open {
@@ -649,6 +691,7 @@ impl Flow {
                 self.outbox.push(Command::Unwatch { window_id });
                 self.session = None;
                 self.error = None;
+                self.unknown = None;
             }
             KeyCode::Char('y' | 'n')
                 if matches!(session.state, Watch::Code { .. })
@@ -656,6 +699,7 @@ impl Flow {
                     && !session.answered =>
             {
                 session.confirming = true;
+                self.unknown = None;
                 self.outbox.push(Command::Confirm {
                     window_id,
                     matches: key == KeyCode::Char('y'),
@@ -700,6 +744,7 @@ impl Flow {
         self.forget = false;
         self.detail = None;
         self.error = None;
+        self.unknown = None;
         self.outbox.push(Command::ReadDevices);
     }
 }

@@ -97,6 +97,7 @@ pub struct SetupBackend {
     question_prompt: Option<QuestionPrompt>,
     /// This run replaced a vault that was never used.
     vault_replaced: Arc<AtomicBool>,
+    vault_data_existed: Arc<AtomicBool>,
     /// The person starts from the beginning, so this run ends without a failure
     /// to talk about.
     fresh_start: Option<FreshStart>,
@@ -408,6 +409,7 @@ impl SetupBackend {
         let binary_home = data_dir.join("bin");
         let runtime_home = user_home()?;
         let runtime_paths = runtime::session_runtime_paths(platform, &binary_home, &runtime_home)?;
+        runtime::refuse_other_folders(&runtime_paths.definition)?;
         let manifest = data_dir.join("installer-manifest.json");
         let platform_label = PlatformObservation::current().to_string();
         let checking_installed = if let (Some(component), PlatformObservation::Supported(target)) =
@@ -594,6 +596,7 @@ impl SetupBackend {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -625,6 +628,11 @@ impl SetupBackend {
     /// caller can still read it while the plan is applied.
     pub fn vault_replaced(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.vault_replaced)
+    }
+
+    #[doc(hidden)]
+    pub fn vault_data_existed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.vault_data_existed)
     }
 
     /// The app this run placed, in a first install that the small Alfonso
@@ -1094,7 +1102,9 @@ impl SetupBackend {
     }
 
     fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
-        if !self.show_limit(component) {
+        if let Some(report) = &self.uninstall_report {
+            super::presentation::done(component, report.part_result(component));
+        } else if !self.show_limit(component) {
             super::presentation::done(
                 component,
                 super::presentation::done_phrase(component, operations),
@@ -1322,7 +1332,47 @@ impl SetupBackend {
                 println!("proposed configuration diff:\n{}", change.render_diff());
             }
         }
+        // A preview doesn't ask the service whether protection is on.
+        for change in self.entry_completions(plan, request) {
+            println!(
+                "proposed configuration diff, if Settings protection is off:\n{}",
+                change.render_diff()
+            );
+        }
         Ok(())
+    }
+
+    /// What [`Self::complete_module_entries`] would write after this plan, besides
+    /// the entries that the plan itself configures.
+    fn entry_completions(
+        &self,
+        plan: &SetupPlan,
+        request: &SetupRequest,
+    ) -> Vec<config::ConfigChange> {
+        if request.uninstall || request.choose || plan.checks_program_files() {
+            return Vec::new();
+        }
+        let changes = || -> Result<Vec<_>, String> {
+            let mut changes = Vec::new();
+            for (component, module, program) in self.incomplete_module_entries()? {
+                if plan
+                    .operations
+                    .contains(&SetupOperation::ConfigureComponent { component })
+                {
+                    continue;
+                }
+                changes.extend(config::plan_registration_channel(
+                    &self.paths.config_path,
+                    module,
+                    &program,
+                )?);
+            }
+            Ok(changes)
+        };
+        changes().unwrap_or_else(|error| {
+            super::presentation::log(&error);
+            Vec::new()
+        })
     }
 
     pub fn apply_plan(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
@@ -1467,9 +1517,30 @@ impl SetupBackend {
     /// protection doesn't go on by itself before every module has them.
     /// Returns whether anything was missing.
     fn complete_module_entries(&mut self) -> Result<bool, String> {
+        let incomplete = self.incomplete_module_entries()?;
+        // A line that is written while protection is on waits for the person's approval.
+        if incomplete.is_empty()
+            || self.module_control.as_ref().is_some_and(|control| {
+                control.protection() == Some(super::settings_protection::Protection::On)
+            })
+        {
+            return Ok(false);
+        }
+        for (_, module, program) in incomplete {
+            if let Some(change) =
+                config::plan_registration_channel(&self.paths.config_path, module, &program)?
+            {
+                config::apply_recorded(&change, &mut self.inventory)?;
+                println!("  {}", config::only_our_program(module));
+            }
+        }
+        Ok(true)
+    }
+
+    fn incomplete_module_entries(&self) -> Result<Vec<(Component, &'static str, PathBuf)>, String> {
         let mut incomplete = Vec::new();
         let Some((_, document)) = config::read_registration_config(&self.paths.config_path)? else {
-            return Ok(false);
+            return Ok(incomplete);
         };
         for component in Component::ALL {
             let Some((module, program)) = component
@@ -1482,26 +1553,10 @@ impl SetupBackend {
             if config::missing_registration_channel(&document, module, &program)
                 && components::is_installed(component, &self.paths.binary_home, &self.inventory)
             {
-                incomplete.push((module, program));
+                incomplete.push((component, module, program));
             }
         }
-        // A line that is written while protection is on waits for the person's approval.
-        if incomplete.is_empty()
-            || self.module_control.as_ref().is_some_and(|control| {
-                control.protection() == Some(super::settings_protection::Protection::On)
-            })
-        {
-            return Ok(false);
-        }
-        for (module, program) in incomplete {
-            if let Some(change) =
-                config::plan_registration_channel(&self.paths.config_path, module, &program)?
-            {
-                config::apply_recorded(&change, &mut self.inventory)?;
-                println!("  {}", config::only_our_program(module));
-            }
-        }
-        Ok(true)
+        Ok(incomplete)
     }
 
     fn finish_apply(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
@@ -1512,7 +1567,7 @@ impl SetupBackend {
                     self.platform,
                     &mut self.inventory,
                     &self.paths.config_path,
-                    &[self.paths.data_dir.join("stores")],
+                    &uninstall::kept_data(&self.paths.data_dir),
                 )?,
             };
             // What uninstall kept is the person's to delete or keep, so it
@@ -1976,8 +2031,10 @@ impl SetupBackend {
                 .failed_bootstrap_directory = Some(directory);
             return Err(error);
         }
-        self.created_vault_key = self.vault_replaced.load(Ordering::Relaxed)
-            || !existing.unwrap_or(directory.existed_before);
+        let data_existed = existing.unwrap_or(directory.existed_before);
+        self.vault_data_existed
+            .store(data_existed, Ordering::Relaxed);
+        self.created_vault_key = self.vault_replaced.load(Ordering::Relaxed) || !data_existed;
         println!("  initialized claustrum credentials");
         Ok(())
     }
@@ -2637,7 +2694,7 @@ impl SetupExecutor for SetupBackend {
                     &mut self.runner,
                     &mut self.inventory,
                     &self.paths.config_path,
-                    &[self.paths.data_dir.join("stores")],
+                    &uninstall::kept_data(&self.paths.data_dir),
                 )?;
                 self.uninstall_report = Some(report);
                 Ok(())
@@ -2770,7 +2827,7 @@ fn setup_authorization_preflight(
             })?;
             let runner = &mut SystemCommandRunner;
             let decision =
-                super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner);
+                super::protected::Decision::read(&paths.data_dir, platform, runtime_paths, runner)?;
             if decision.person_stopped() {
                 return Err(
                     "The CortexKit service will be started by the confirmed setup plan.".into(),
@@ -3927,8 +3984,39 @@ mod tests {
             expected["modules"]["aft"][line] = Value::Bool(true);
         }
 
+        // The preview shows the same change and writes nothing.
+        let request = SetupRequest::install(vec![]);
+        let mut plan = SetupPlan {
+            operations: Vec::new(),
+            outcomes: Vec::new(),
+            validation: Vec::new(),
+            permission_repair: false,
+        };
+        let preview = backend.entry_completions(&plan, &request);
+        let [change] = preview.as_slice() else {
+            panic!("one entry is incomplete: {preview:?}");
+        };
+        assert!(change.render_diff().contains("\"reserved\": true"));
+        assert_eq!(
+            fs::read_to_string(&backend.paths.config_path).unwrap(),
+            before
+        );
+        plan.operations = vec![SetupOperation::ConfigureComponent {
+            component: Component::Aft,
+        }];
+        assert!(
+            backend.entry_completions(&plan, &request).is_empty(),
+            "the plan's own diff has these lines"
+        );
+        plan.operations.clear();
+
         assert!(backend.complete_module_entries().unwrap());
         assert_eq!(read(&backend.paths.config_path), expected);
+        assert_eq!(
+            fs::read_to_string(&backend.paths.config_path).unwrap(),
+            change.after
+        );
+        assert!(backend.entry_completions(&plan, &request).is_empty());
         assert!(!backend.complete_module_entries().unwrap());
         assert_eq!(read(&backend.paths.config_path), expected);
     }
@@ -4107,6 +4195,7 @@ mod tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -4237,6 +4326,7 @@ mod adoption_tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -4324,6 +4414,7 @@ mod adoption_tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,

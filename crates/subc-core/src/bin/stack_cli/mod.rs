@@ -208,5 +208,8 @@ async fn status(
         .map_err(|error| CkError::Message(format!("stack command did not finish: {error}")))?
         .map_err(CkError::Usage)?;
     status.unfinished = left;
+    if !quick {
+        status.menu = None;
+    }
     output.completion(&status, 0, || status.human())
 }

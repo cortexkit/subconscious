@@ -91,6 +91,72 @@ fn bound(view: &ConfigPlanView) -> serde_json::Value {
     bound
 }
 
+/// Replace a settings file that was last changed `age` seconds ago. The poll
+/// reads a file that changed just now again for safety.
+fn write_aged(path: &Path, text: &str, age: u64) {
+    std::fs::write(path, text).unwrap();
+    let modified = std::time::SystemTime::now() - Duration::from_secs(age);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
+/// The fleet layer comes before the user's layer, so a look at the first one
+/// alone misses a change of the user's file.
+#[tokio::test]
+async fn fleet_value_does_not_hide_a_user_change_from_the_project_check() {
+    let rig =
+        CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), false, |declaration| {
+            declaration.schema["properties"]["other"] = json!({
+                "type": "integer", "description": "Other", "default": 1, "x-ck-fleet": true
+            });
+        });
+    let project = root(&rig.project_scratch, "project");
+    rig.set_projects(vec![member("P", None, &[&project])]);
+    write_aged(&write_layer(&project, 6), r#"{"limit":6}"#, 40);
+    let device = TestDevice::new(1);
+    let value = FleetValue::Set(json!(2));
+    let (setting, payload) = setting("a", "/other", &value, 1, None, &id('a'));
+    let response = rig
+        .owner
+        .fleet_deliver(
+            Some(MACHINE),
+            request(
+                vec![device.row(1, None)],
+                vec![device.sign(&setting, &payload)],
+            ),
+        )
+        .unwrap();
+    assert_eq!(response.results[0].state, FleetRecordState::Applied);
+
+    // The project may only raise the limit.
+    for (limit, age, problem) in [
+        (4, 30, json!(null)),
+        (7, 20, json!("bound_violated")),
+        (4, 10, json!(null)),
+    ] {
+        let user = Path::new(&rig.rig.declaration.user_file);
+        write_aged(user, &json!({"limit": limit}).to_string(), age);
+        rig.owner
+            .refresh_settings_projects_inner(true, false)
+            .await
+            .unwrap();
+        let rows = rig
+            .owner
+            .observe_settings_rows(BTreeSet::new(), true, true)
+            .unwrap()
+            .unwrap()
+            .response;
+        let rows = serde_json::to_value(rows).unwrap();
+        assert_eq!(rows["modules"][0]["module_id"], "a", "{rows}");
+        let found = &rows["modules"][0]["view_problems"][0]["code"];
+        assert_eq!(*found, problem, "the user's limit is {limit}: {rows}");
+    }
+}
+
 #[tokio::test]
 async fn fleet_project_edit_binds_the_record_and_goes_stale_on_a_stamped_install() {
     let rig = fleet_rig(true);

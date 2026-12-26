@@ -6,8 +6,7 @@
 //! restarts of a module one after the other.
 //!
 //! The task waits while
-//! - less than ten minutes have passed since the last restart that such a
-//!   request of this module caused,
+//! - any waiting reason has reached its limit for the last ten minutes,
 //! - `ck upgrade` or `ck setup` is changing this install, or a restart of the
 //!   service is announced,
 //! - an in-place upgrade, a rescan, an approval or a person's stop, restart or
@@ -187,15 +186,15 @@ impl ControlHandler {
     async fn watch_self_restart(&self, module_id: &str, slot: &Arc<Slot>) {
         let mut waits_for = "";
         let mut may_swap = true;
-        while let Some(request) = slot.next() {
+        while let Some(mut request) = slot.next() {
             match self
-                .self_restart_step(module_id, slot, &request, may_swap)
+                .self_restart_step(module_id, slot, &mut request, may_swap)
                 .await
             {
                 Step::Over { caused, how } => {
                     info!(
                         module_id,
-                        reason = request.reason.as_str(),
+                        reason = request.reason(),
                         how,
                         "the module's request for its restart is over"
                     );
@@ -206,7 +205,7 @@ impl ControlHandler {
                     if waits_for != why {
                         info!(
                             module_id,
-                            reason = request.reason.as_str(),
+                            reason = request.reason(),
                             why,
                             "the module's own restart waits"
                         );
@@ -223,23 +222,16 @@ impl ControlHandler {
         &self,
         module_id: &str,
         slot: &Arc<Slot>,
-        request: &Waiting,
+        request: &mut Waiting,
         may_swap: bool,
     ) -> Step {
-        if let Some(due) = slot.due().filter(|due| *due > Instant::now()) {
-            // Whatever happens until then shows at the end of the wait.
-            return Step::Wait {
-                at: due,
-                why: "the last one is less than ten minutes ago",
-            };
-        }
         if self.updates.run_in_progress().await {
             return wait("an update is running");
         }
         let Ok(operation) = self.supervisor.lifecycle_operation(Some(module_id)).await else {
             return wait("the service is being upgraded");
         };
-        if slot.current().as_ref() != Some(request) {
+        if slot.current().as_ref() != Some(&*request) {
             // Withdrawn or replaced while this waited for the lock.
             return wait("the request changed");
         }
@@ -251,10 +243,22 @@ impl ControlHandler {
             return over("the module left the configuration");
         };
         match module.self_restart_standing(request) {
-            Ok(Standing::Running) => {}
+            Ok(Standing::Running { spawned_at }) => {
+                if let Some(spawned_at) = spawned_at {
+                    // A request from this process must not wait on a request
+                    // that its start already fulfilled.
+                    request.drop_fulfilled_by(spawned_at);
+                }
+            }
             Ok(Standing::Replaced) => return over("the module has started anew since"),
             Ok(Standing::Busy) => return wait("the module is starting, stopping or not answering"),
             Ok(Standing::Down) | Err(_) => return over("the module is stopped"),
+        }
+        if let Some(due) = slot.due(request).filter(|due| *due > Instant::now()) {
+            return Step::Wait {
+                at: due,
+                why: "a waiting reason has reached its restart limit",
+            };
         }
         if self.supervisor.restart_announced() {
             return wait("a restart of the service is announced");
@@ -278,10 +282,10 @@ impl ControlHandler {
         let step = if swap {
             // A stop must be able to interrupt the swap, so don't hold the lock.
             drop(operation);
-            let result = module.swap_for_module(&request.reason).await;
+            let result = module.swap_for_module(request.reason()).await;
             after_swap(module_id, result.map(|_| ()))
         } else {
-            let result = module.restart_for_module(&request.reason).await;
+            let result = module.restart_for_module(request.reason()).await;
             let step = after_restart(module_id, result);
             drop(operation);
             step

@@ -10,8 +10,8 @@ use crate::setup::{
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-const SETTLE: Duration = Duration::from_millis(300);
-const BUDGET: Duration = Duration::from_millis(1500);
+pub(super) const SETTLE: Duration = Duration::from_millis(300);
+pub(super) const BUDGET: Duration = Duration::from_millis(1500);
 const LINE: &str = "Agent Foundational Toolkit is updated. It isn't running, as before the update.";
 
 fn fixture(aft: &str) -> switched_off_tests::Fixture {
@@ -100,12 +100,15 @@ fn a_module_that_stays_down_still_needs_the_verified_file() {
 
 /// The service's answers about one module, as a list of times and states.
 #[derive(Clone, Default)]
-struct Service(Arc<Mutex<Answers>>);
+pub(super) struct Service(Arc<Mutex<Answers>>);
 
 struct Answers {
     since: Instant,
     /// From this time on, the module is so. `None` is no answer.
     states: Vec<(Duration, Option<State>)>,
+    /// From this time on, the module's entry in the catalog has these members.
+    entries: Vec<(Duration, Value)>,
+    summary: Option<&'static str>,
 }
 
 impl Default for Answers {
@@ -113,14 +116,16 @@ impl Default for Answers {
         Self {
             since: Instant::now(),
             states: Vec::new(),
+            entries: Vec::new(),
+            summary: None,
         }
     }
 }
 
-type State = (&'static str, bool, &'static str);
-const HEALTHY: State = ("running", true, "ok");
-const DEGRADED: State = ("running", true, "degraded");
-const FAILED: State = ("failed", false, "unknown");
+pub(super) type State = (&'static str, bool, &'static str);
+pub(super) const HEALTHY: State = ("running", true, "ok");
+pub(super) const DEGRADED: State = ("running", true, "degraded");
+pub(super) const FAILED: State = ("failed", false, "unknown");
 /// Its process lives and hasn't registered.
 const STARTING: State = ("running", false, "unknown");
 
@@ -132,6 +137,29 @@ impl Service {
             .iter()
             .map(|(ms, state)| (Duration::from_millis(*ms), *state))
             .collect();
+    }
+
+    /// The members of the module's catalog entry from the next answer on.
+    pub(super) fn lists(&self, entries: &[(u64, Value)], summary: Option<&'static str>) {
+        let mut answers = self.0.lock().unwrap();
+        answers.summary = summary;
+        answers.entries = entries
+            .iter()
+            .map(|(ms, entry)| (Duration::from_millis(*ms), entry.clone()))
+            .collect();
+    }
+
+    fn entry(&self, module: &str) -> Value {
+        let answers = self.0.lock().unwrap();
+        let elapsed = answers.since.elapsed();
+        let now = answers
+            .entries
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= elapsed);
+        let mut entry = now.map_or_else(|| json!({}), |(_, entry)| entry.clone());
+        entry["module_id"] = json!(module);
+        entry
     }
 
     fn now(&self) -> Option<State> {
@@ -155,7 +183,12 @@ impl Service {
 
     fn status(&self, module: &str) -> Option<Value> {
         let row = self.row(module)?;
-        Some(json!({"module": row, "health": {"status": row["health"]}}))
+        let summary = self.0.lock().unwrap().summary;
+        Some(json!({
+            "module": row,
+            "health": {"status": row["health"], "summary": summary},
+            "catalog": self.entry(module),
+        }))
     }
 }
 
@@ -167,6 +200,12 @@ impl CommandRunner for Service {
                 let rows = ["aft", "claustrum", "ckbus", "nats-server"].map(|id| self.row(id));
                 rows[0].as_ref().map(|_| json!({"modules": rows}))
             }
+            // The other module isn't there any more. The service keeps what it offered.
+            ["--json", "catalog"] => Some(json!([
+                self.entry("aft"),
+                {"module_id": "entorhinal", "state": "stopped", "ready": false,
+                 "capabilities": {"provides": ["project-identity/v1"]}},
+            ])),
             ["--json", "module", "status", id] => self.status(id),
             ["--json", "provenance", id] => self.now().map(|(_, live, _)| {
                 let observed = if live {
@@ -186,21 +225,27 @@ impl CommandRunner for Service {
     }
 }
 
-struct Update {
+pub(super) struct Update {
     _root: cortexkit_test_support::ScratchDir,
-    backend: SystemUpgradeBackend,
-    target: UpgradeTarget,
-    service: Service,
+    pub(super) backend: SystemUpgradeBackend,
+    pub(super) target: UpgradeTarget,
+    pub(super) service: Service,
 }
 
 /// An update of one module that was in the states `before` while it began.
 fn begun(before: &[(u64, Option<State>)]) -> Update {
+    begun_with(before, |_| {})
+}
+
+/// The same, with more that the service says from the beginning.
+pub(super) fn begun_with(before: &[(u64, Option<State>)], also: impl FnOnce(&Service)) -> Update {
     let root = tests::fixture_dir("upgrade-still-down");
     let target = tests::upgrade_target("ck-aft");
     let mut backend = tests::managed_backend(root.path(), target, &root.join("ck-aft"));
     backend.health_before.settle = SETTLE;
     let service = Service::default();
     service.says(before);
+    also(&service);
     backend.runner = Box::new(service.clone());
     backend.note_health_before();
     Update {
@@ -214,7 +259,10 @@ fn begun(before: &[(u64, Option<State>)]) -> Update {
 impl Update {
     /// How the wait for the restart ends when the module then goes through
     /// `after`, and how long it took.
-    fn restarted(&mut self, after: &[(u64, Option<State>)]) -> (Result<String, String>, Duration) {
+    pub(super) fn restarted(
+        &mut self,
+        after: &[(u64, Option<State>)],
+    ) -> (Result<String, String>, Duration) {
         self.service.says(after);
         let started = Instant::now();
         let waited = self
@@ -223,8 +271,31 @@ impl Update {
         (waited, started.elapsed())
     }
 
-    fn is_down(&self) -> bool {
+    pub(super) fn is_down(&self) -> bool {
         self.backend.module_still_down(self.target).is_some()
+    }
+}
+
+/// `ck doctor` must not blame an update for what was so before it.
+#[test]
+fn the_updates_record_names_the_modules_that_did_not_run_before() {
+    use crate::window::{update::UpdateMetadata, upgrade_recording, Windows};
+
+    for (state, down) in [(FAILED, true), (DEGRADED, false)] {
+        let scratch = cortexkit_test_support::ScratchDir::new("upgrade-down-before");
+        let root = scratch.path().canonicalize().unwrap();
+        let set = Windows::at(&root, None).unwrap().lock_updates().unwrap();
+        let staging = set.stage("Update".into(), 1_700_000_000_000).unwrap();
+        let (_, recording) = upgrade_recording::record_during(staging.publish().unwrap(), || {
+            begun(&[(0, Some(state))])
+        });
+        let record = root.join("windows").join(recording.id());
+        let record = UpdateMetadata::read(&record).unwrap().unwrap();
+        assert_eq!(
+            record.down_before.unwrap().contains("aft"),
+            down,
+            "{state:?}"
+        );
     }
 }
 

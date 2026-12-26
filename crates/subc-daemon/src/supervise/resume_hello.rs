@@ -400,7 +400,6 @@ pub(crate) struct ResumeWitnesses {
     pub(crate) opted_in: bool,
     connection: ConnectionId,
     drain_daemon_shutdown: bool,
-    #[cfg(unix)]
     daemon_shutdown_ready: bool,
     resumed: bool,
 }
@@ -431,7 +430,6 @@ impl SupervisorHandle {
             .is_some()
     }
 
-    #[cfg(unix)]
     pub(super) fn daemon_shutdown_ready_spawn(
         &self,
         connection: ConnectionId,
@@ -532,7 +530,6 @@ pub(crate) struct HelloToken<'a> {
     pub(crate) declarations: Option<String>,
     pub(crate) opted_in: bool,
     drain_daemon_shutdown: bool,
-    #[cfg(unix)]
     daemon_shutdown_ready: bool,
 }
 
@@ -581,7 +578,6 @@ impl<'a> HelloToken<'a> {
             opted_in: has_capability(LIVE_UPGRADE_CAPABILITY),
             drain_daemon_shutdown: daemon_shutdown_ready
                 || has_capability(DRAIN_DAEMON_SHUTDOWN_CAPABILITY),
-            #[cfg(unix)]
             daemon_shutdown_ready,
         }))
     }
@@ -649,7 +645,6 @@ impl PersistedHelloToken<'_> {
                 opted_in: hello.opted_in,
                 connection: hello.connection,
                 drain_daemon_shutdown: hello.drain_daemon_shutdown,
-                #[cfg(unix)]
                 daemon_shutdown_ready: hello.daemon_shutdown_ready,
                 resumed,
             });

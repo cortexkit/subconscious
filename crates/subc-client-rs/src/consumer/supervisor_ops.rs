@@ -27,8 +27,8 @@ use subc_control::{
 use tokio::{sync::Semaphore, time::Instant};
 
 use super::{
-    is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority, RoutePermit,
-    SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
+    check_request_body, is_retryable_catalog_transport_error, AdmissionClass, CallError, Priority,
+    RoutePermit, SubcConsumer, Subscription, SubscriptionEnd, SubscriptionSend, TerminalFrame,
     DEFAULT_SUBSCRIPTION_EVENT_BUFFER, OPERATOR_RESPONSE_BUDGET,
 };
 
@@ -442,6 +442,7 @@ impl SubcConsumer {
                 ops::SUPERVISOR_LOGS_SUBSCRIBE
             ))
         })?;
+        check_request_body(&body)?;
         loop {
             self.shared.ensure_connected_for_call(deadline).await?;
             // Channel 0 has no route window. The daemon enforces its log watch

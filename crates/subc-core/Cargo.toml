@@ -108,7 +108,7 @@ subc-daemon = { path = "../subc-daemon", version = "0.75.4" }
 cortexkit-doctor = { version = "0.7.4", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.3" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.4" }
 cortexkit-tls = "0.1.1"
 cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
 base64 = "0.22"
@@ -136,7 +136,7 @@ subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.94" }
 subc-presence = { path = "../subc-presence", version = "0.2.13" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.15" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.16" }
 subc-transport = { path = "../subc-transport", version = "0.20.4" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }

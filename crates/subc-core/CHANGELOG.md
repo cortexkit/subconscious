@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.25.44
 
+- `ck stack status --quick --json` also has the modules as `ck module list --json` shows them (`menu`), so a program such as the CortexKit menu needs one command instead of two.
+- Setup works from a terminal that sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another folder. It passes them on to the CortexKit service, which looked in the usual folders until now, and `ck` finds this installation also where the variables aren't set. A service that is already installed keeps its folders.
+- The backup before an update takes the data that the service uses, also where the terminal's `XDG_DATA_HOME` names another folder. It found nothing there, and the update went on without a copy.
+- `ck setup --dry-run --verbose` shows the lines that setup would add to the entries of installed modules from an earlier version. Setup wrote them without naming them before.
 - The backup before an update looks for the data where the CortexKit service keeps it, also with the settings that Setup writes. It still looked in the folder that the terminal's `XDG_DATA_HOME` names, found nothing there, and the update went on without a copy.
 - `ck setup` stops before it changes anything when `XDG_CONFIG_HOME` or `XDG_DATA_HOME` names another folder than the installed service uses, and says which variable to remove. It wrote settings that the service never read, or moved the service to other settings.
 - The service keeps its data and settings folders when somebody has added spaces to its systemd unit. The next update dropped them, and the service started without its data.
@@ -14,13 +18,6 @@
 - An old version of a part never starts on data that a newer one may have changed: not in the full-screen `ck`, not with `CK_UPGRADE_ROLLBACK=accept`, and not after `ck upgrade` was cut off. If the update has a copy of the data, that goes back first. If it has none, the new version stays, `ck` doesn't ask about going back, and it says why.
 - `ck upgrade` no longer waits forever for a new program that hangs at its first start. After 30 seconds the part goes back to its old version.
 - With settings protection on, an update keeps one copy of its release list instead of two.
-
-## 0.25.44
-
-- `ck stack status --quick --json` also has the modules as `ck module list --json` shows them (`menu`), so a program such as the CortexKit menu needs one command instead of two.
-- Setup works from a terminal that sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to another folder. It passes them on to the CortexKit service, which looked in the usual folders until now, and `ck` finds this installation also where the variables aren't set. A service that is already installed keeps its folders.
-- The backup before an update takes the data that the service uses, also where the terminal's `XDG_DATA_HOME` names another folder. It found nothing there, and the update went on without a copy.
-- `ck setup --dry-run --verbose` shows the lines that setup would add to the entries of installed modules from an earlier version. Setup wrote them without naming them before.
 
 ## 0.25.43
 

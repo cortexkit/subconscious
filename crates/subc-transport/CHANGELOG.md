@@ -1,14 +1,11 @@
 # Changelog
 
-## Unreleased
-
-- `ServiceHomes` finds the folders in a systemd unit with spaces around the equals sign of `Environment`.
-- Add `ServiceHomes::read_definition`, which tells a folder that can't be read from one that isn't named, and `ServiceHomes::installed_definition`, the text of the installed definition.
-
 ## 0.20.4
 
 - `discover` and `discover_reachable` find a service that keeps its data in another folder: below `XDG_DATA_HOME`, and without that variable where the definition of the installed service says. `connection_file::run_dir` says for the service and for every reader where the file lies.
 - Add `ServiceHomes`: the data folder and the settings folder that the definition of the installed service names, for a program whose environment doesn't have them.
+- `ServiceHomes` finds the folders in a systemd unit with spaces around the equals sign of `Environment`.
+- Add `ServiceHomes::read_definition`, which tells a folder that can't be read from one that isn't named, and `ServiceHomes::installed_definition`, the text of the installed definition.
 
 ## 0.20.2
 

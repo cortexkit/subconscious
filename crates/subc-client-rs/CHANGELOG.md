@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- When a module takes a question back, it can go away instead of staying on the screen. Register the handler with the new `on_request_cancellable`, whose token is cancelled when the module takes its question back or the route ends. For handlers registered as before, only the late answer is dropped.
-- A module with large requests needs less memory: a request's body is kept a second time only if it is binary.
-- The documentation of `close_route` says when it closes more than one route: with a `ReverseRequestRegistry` that no call has carried.
-
 ## 0.52.33
 
 - Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
@@ -14,10 +8,11 @@
 - A module's question is answered by the handlers of the call it belongs to. Before, calls with different `ReverseRequestRegistry` values shared a route when their handlers had the same names, and the first call's handlers answered for all. Give one registry, or clones of it, to the calls that should share a route, and close the route when you are done with it: a new registry for each call opens a new route each time.
 - `operator_app_candidates` and the connections of the desktop app find a service that was installed with another data folder. They read it from the definition of the service, still not from the environment.
 - `resolve_provider` and `resolve_providers` ask the service only for the modules with that capability, not for the whole list of modules. Older services still send it.
-## 0.52.33
-
 - Add `ModuleHandle::config_edit_note` for Code Tools: it tells the service which agent changed a settings file. A service that doesn't list `config.edit_note` gives `ScopeCallError::NotSupported`, and nothing is sent.
 - Export `ConfigPlanAuthor`, `ConfigAuthorRow` and `ConfigAuthorBy`, the types of the new members of `ConfigPlanView` that say who changed a plan's settings files.
+- When a module takes a question back, it can go away instead of staying on the screen. Register the handler with the new `on_request_cancellable`, whose token is cancelled when the module takes its question back or the route ends. For handlers registered as before, only the late answer is dropped.
+- A module with large requests needs less memory: a request's body is kept a second time only if it is binary.
+- The documentation of `close_route` says when it closes more than one route: with a `ReverseRequestRegistry` that no call has carried.
 
 ## 0.52.32
 

@@ -1,15 +1,12 @@
 # Changelog
 
-## Unreleased
-
-- The cached tools lists of the local servers have a limit: 8 MB for each server and 32 MB together. The adapter asks the server again for a part of a list that doesn't fit. Before, a server that splits its list into very many pages could make the adapter use more and more memory.
-- Calls and answers with much content cost less memory and processor time.
-
 ## 0.12.2
 
 - With `cache_tools_list` off, the adapter no longer keeps the pages of a server's tools list. Before, a server that names new pages on each listing made it use more and more memory.
 - Large answers of a local server cost less processor time, and small answers behind them come sooner.
 - A call that is cancelled before the server got it frees its memory at once. Before, its request stayed in memory as long as the server read nothing.
+- The cached tools lists of the local servers have a limit: 8 MB for each server and 32 MB together. The adapter asks the server again for a part of a list that doesn't fit. Before, a server that splits its list into very many pages could make the adapter use more and more memory.
+- Calls and answers with much content cost less memory and processor time.
 
 ## 0.12.1
 

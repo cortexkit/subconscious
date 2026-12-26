@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- No change in behaviour: `live::LOG_KEEP` says how many lines the log view keeps, so a program doesn't have to hand over more.
-- A command to Connected Devices, for example confirming a pairing or turning on a switch for another computer, is sent only once. When its answer gets lost, the app says that the outcome isn't known and reads the state again. A restart or start whose answer gets lost is no longer called refused.
-- After the service restarted twice while the app was away, the Activity list could leave out an entry whose number another entry has too. When reading the list again failed halfway, it could leave out the entries it hadn't read yet. It now shows them.
-- A command from the palette acts on the module it names, also when another module is called like a verb, for example `Stop`, or when the name has spaces.
-- The app uses less of the processor while many events or log lines arrive.
-
 ## 0.9.57
 
 - The app uses less of the processor on Home, Modules and Activity. A new reading draws up only the parts of the app that show it, and the last exits of all modules arrive together instead of one module after the other.
@@ -15,6 +7,11 @@
 - Credit that remains in one unit and is limited in another, for example dollars and credits, shows both units. The limit was shown in the unit of the rest, so 20 credits read as $20.
 - A module that is slow to answer when the app starts no longer holds up the others.
 - After an older version of the service ran for a while, two entries of the Activity list can have the same number. The app could leave one of them out. It now shows both.
+- No change in behaviour: `live::LOG_KEEP` says how many lines the log view keeps, so a program doesn't have to hand over more.
+- A command to Connected Devices, for example confirming a pairing or turning on a switch for another computer, is sent only once. When its answer gets lost, the app says that the outcome isn't known and reads the state again. A restart or start whose answer gets lost is no longer called refused.
+- After the service restarted twice while the app was away, the Activity list could leave out an entry whose number another entry has too. When reading the list again failed halfway, it could leave out the entries it hadn't read yet. It now shows them.
+- A command from the palette acts on the module it names, also when another module is called like a verb, for example `Stop`, or when the name has spaces.
+- The app uses less of the processor while many events or log lines arrive.
 
 ## 0.9.56
 

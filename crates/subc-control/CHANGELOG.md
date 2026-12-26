@@ -1,12 +1,9 @@
 # Changelog
 
-## Unreleased
-
-- No change in behaviour: the documentation of `SupervisorStopForUpdateRequest` says that the module now stops as in a restart.
-
 ## 0.52.26
 
 - `CatalogListRequest`, the whole request of `catalog.list`, with the new optional `provides`: only the modules that declare this capability.
+- No change in behaviour: the documentation of `SupervisorStopForUpdateRequest` says that the module now stops as in a restart.
 
 ## 0.52.25
 

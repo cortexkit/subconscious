@@ -1,16 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- A tool call no longer hangs when its module closes the connection just as the call goes out. It ends with an error that says it was not sent, and a retry uses a new connection.
-- When a tool call ends, the questions that its module asked you for it leave the screen. Some stayed when several calls were cancelled at once, when the call ended without a cancel, or when a question arrived just after its call was cancelled.
-- The gateway also notices a dead connection to the service while it has something to send itself, and it no longer takes a busy service for a dead one.
-- An app that doesn't read its messages no longer holds up the tool calls of the other apps when a module asks it something.
-- When a module takes back a question that it asked during a task, the task goes on and the module can ask the next one. Before, the next question was refused until somebody answered the old one. An app that already shows the old question can't take it off the screen, but its answer no longer counts for the next one.
-- A module that takes long to start no longer keeps the tool calls to other modules from getting a connection.
-- Many small messages, such as the progress of a tool call, cost the gateway less processor time.
-- When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
-
 ## 0.2.60
 
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
@@ -22,6 +11,14 @@
 - The gateway notices when its connection to the service is dead although nothing closed it, for example after the computer slept, and connects again. Before, calls could go on failing until the gateway was restarted, while it reported itself as healthy.
 - An app with many modules gets its tools sooner, at its start and after a restart of the service: the gateway connects it to four modules at a time.
 - Searching for a tool takes less memory when many tools are installed, and connecting many sessions at once takes less work.
+- A tool call no longer hangs when its module closes the connection just as the call goes out. It ends with an error that says it was not sent, and a retry uses a new connection.
+- When a tool call ends, the questions that its module asked you for it leave the screen. Some stayed when several calls were cancelled at once, when the call ended without a cancel, or when a question arrived just after its call was cancelled.
+- The gateway also notices a dead connection to the service while it has something to send itself, and it no longer takes a busy service for a dead one.
+- An app that doesn't read its messages no longer holds up the tool calls of the other apps when a module asks it something.
+- When a module takes back a question that it asked during a task, the task goes on and the module can ask the next one. Before, the next question was refused until somebody answered the old one. An app that already shows the old question can't take it off the screen, but its answer no longer counts for the next one.
+- A module that takes long to start no longer keeps the tool calls to other modules from getting a connection.
+- Many small messages, such as the progress of a tool call, cost the gateway less processor time.
+- When a module restarts while many apps are connected, the gateway no longer copies the list of tools of every app for each connection that closes.
 
 ## 0.2.59
 

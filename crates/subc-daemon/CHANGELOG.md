@@ -1,20 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- The marker for older lines of a module's log (`before`) no longer holds the beginning of the log file. Somebody who passed on a filtered page passed that text on, too. When the service can't tell anymore where a page ended, for example with a marker from before the update, it answers `log_cursor_stale`, and the reader starts at the newest lines again.
-- A page of a module's log always has its newest line. It could be missing when the line had no end yet and somebody was following the log.
-- A module that writes a lot at once needs less memory and time while somebody follows its log. The service looks at the lines one by one and keeps only those that match.
-- An app's tool calls go on while it opens Settings or while a plan of changes is made. They waited for at least two seconds while a settings file had an error, and for up to 30 seconds for a module that didn't answer.
-- After Settings protection went on, the service could try to take over the settings files of projects again and again without a pause, for up to five minutes, while its approved settings couldn't be read. It now waits five seconds after each try that failed.
-- With Settings protection on, all modules start sooner. Each start checked the signature of every release list on the computer; now each list is checked once for all of them. The files are still read at each start, so a change counts at once.
-- Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
-- Stopping or restarting a module with thousands of open routes takes less computing time.
-- With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
-- On Linux, the list of modules says again for each of them whether it runs the program file on disk, which `ck upgrade` asks for after a restart. The service compared two modules at a time, and one of the two then often had no answer yet.
-- No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
-- `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started.
-
 ## 0.75.4
 
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
@@ -29,6 +14,19 @@
 - The look at every module's and command's memory and processor time takes less computing time on a computer with many processes.
 - No change in behaviour: `subc-transport` now says where the run directory lies, for the service and for its clients.
 - `catalog.list` takes `provides`, the name of a capability, and answers with the modules that declare it. On a Mac with 28 modules the whole list has 546 KB, and programs that only looked for one module loaded it every few seconds.
+- The marker for older lines of a module's log (`before`) no longer holds the beginning of the log file. Somebody who passed on a filtered page passed that text on, too. When the service can't tell anymore where a page ended, for example with a marker from before the update, it answers `log_cursor_stale`, and the reader starts at the newest lines again.
+- A page of a module's log always has its newest line. It could be missing when the line had no end yet and somebody was following the log.
+- A module that writes a lot at once needs less memory and time while somebody follows its log. The service looks at the lines one by one and keeps only those that match.
+- An app's tool calls go on while it opens Settings or while a plan of changes is made. They waited for at least two seconds while a settings file had an error, and for up to 30 seconds for a module that didn't answer.
+- After Settings protection went on, the service could try to take over the settings files of projects again and again without a pause, for up to five minutes, while its approved settings couldn't be read. It now waits five seconds after each try that failed.
+- With Settings protection on, all modules start sooner. Each start checked the signature of every release list on the computer; now each list is checked once for all of them. The files are still read at each start, so a change counts at once.
+- Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
+- Stopping or restarting a module with thousands of open routes takes less computing time.
+- With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
+- On Linux, the list of modules says again for each of them whether it runs the program file on disk, which `ck upgrade` asks for after a restart. The service compared two modules at a time, and one of the two then often had no answer yet.
+- No change in behaviour: the Cargo feature `loom` and the prototype that it checked are gone. Another way to pass on waiting requests is in use.
+- `supervisor.stop_for_update` (`ck module stop <id> --for-update`) now stops a module as a restart does: it may finish long work first, open connections are told that it comes back, and the hosts it keeps over a restart live on. It still stays down until it's started.
+- Bound running-image probes and share a short deadline across list diagnostics, returning unknown resource readings instead of delaying control replies.
 
 ## 0.75.3
 
@@ -2910,6 +2908,3 @@ Fixes from a review of the router and forwarding code:
 - `route-role-versions/v1` is advertised in HELLO_ACK and `server.describe`.
 - The route.open refusal counter gains the `invalid_request` key.
 
-## Unreleased
-
-- Bound running-image probes and share a short deadline across list diagnostics, returning unknown resource readings instead of delaying control replies.

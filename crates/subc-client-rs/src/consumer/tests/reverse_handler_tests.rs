@@ -1,4 +1,6 @@
 use super::*;
+use crate::consumer::reverse_requests::test_hook;
+use futures_util::FutureExt;
 
 fn answering(answer: &'static [u8]) -> ReverseRequestRegistry {
     let registry = ReverseRequestRegistry::new();
@@ -229,5 +231,39 @@ async fn the_end_of_a_route_ends_a_handler_that_is_still_answering() {
         receiver.try_recv().is_err(),
         "nothing is sent on an ended route"
     );
+    shared.close_sync("test complete");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_withdrawn_after_its_handler_finished_gets_the_cancellation() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let (_, handle) = open_answered_with(
+        &shared,
+        &consumer,
+        &mut receiver,
+        call_options(&answering(b"answer")),
+        41,
+        "the route is opened",
+    )
+    .await;
+    let question =
+        || reverse_request_frame(handle, 900, br#"{"method":"elicitation/create"}"#.to_vec());
+    let reader = Arc::clone(&shared);
+    let next_question = question();
+    test_hook::set(test_hook::Step::Answered, move || {
+        // The module takes the question back and at once asks another with its number.
+        for frame in [header_only(FrameType::Cancel, handle, 900), next_question] {
+            assert_eq!(dispatch_frame(&reader, 1, frame).now_or_never(), Some(true));
+        }
+    });
+    assert!(dispatch_frame(&shared, 1, question()).await);
+
+    let withdrawn = receiver.recv().await.unwrap().frame;
+    assert_eq!(withdrawn.header.ty, FrameType::Error);
+    let error: ErrorBody = serde_json::from_slice(&withdrawn.body).unwrap();
+    assert_eq!(error.code, "cancelled");
+    let answered = receiver.recv().await.unwrap().frame;
+    assert_eq!(answered.header.ty, FrameType::Response);
+    assert_eq!(answered.body, b"answer");
     shared.close_sync("test complete");
 }

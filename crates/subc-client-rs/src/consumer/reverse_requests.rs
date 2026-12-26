@@ -15,8 +15,9 @@ use crate::RouteHandle;
 pub(super) struct RouteQuestions {
     pub(super) registry: ReverseRequestRegistry,
     /// The questions that are being answered, by the module's own numbers. An
-    /// equal number of this consumer's requests names something else.
-    pub(super) open: HashMap<u64, CancellationToken>,
+    /// equal number of this consumer's requests names something else. Whoever
+    /// takes a question out decides how it ends: its answer or its withdrawal.
+    pub(super) open: HashMap<u64, Arc<CancellationToken>>,
 }
 
 impl RouteQuestions {
@@ -34,29 +35,44 @@ fn open_question(
     handle: RouteHandle,
     family: &str,
     corr: u64,
-) -> Option<(ReverseRequestHandler, CancellationToken)> {
+) -> Option<(ReverseRequestHandler, Arc<CancellationToken>)> {
     let mut routes = reverse_request_registries()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let questions = routes.get_mut(&handle.reverse_request_registry_id())?;
     let handler = questions.registry.handler(family)?;
-    let withdrawn = questions.open.entry(corr).or_default().clone();
+    let withdrawn = Arc::clone(questions.open.entry(corr).or_default());
     Some((handler, withdrawn))
 }
 
-fn close_question(handle: RouteHandle, corr: u64) -> Option<CancellationToken> {
-    reverse_request_registries()
+/// Take a question out to answer it. False if it was withdrawn or its route has
+/// ended. The number alone doesn't show that, because the module can use it again.
+fn claim_question(handle: RouteHandle, corr: u64, withdrawn: &Arc<CancellationToken>) -> bool {
+    let mut routes = reverse_request_registries()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&handle.reverse_request_registry_id())?
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(questions) = routes.get_mut(&handle.reverse_request_registry_id()) else {
+        return false;
+    };
+    let is_open = questions
         .open
-        .remove(&corr)
+        .get(&corr)
+        .is_some_and(|open| Arc::ptr_eq(open, withdrawn));
+    if is_open {
+        questions.open.remove(&corr);
+    }
+    is_open
 }
 
 /// The module no longer waits for its question. The task that runs the handler
 /// answers with an error.
 pub(super) fn withdraw_reverse_request(handle: RouteHandle, corr: u64) {
-    if let Some(withdrawn) = close_question(handle, corr) {
+    let withdrawn = reverse_request_registries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&handle.reverse_request_registry_id())
+        .and_then(|questions| questions.open.remove(&corr));
+    if let Some(withdrawn) = withdrawn {
         withdrawn.cancel();
     }
 }
@@ -82,7 +98,7 @@ pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handl
         let (frame_type, body) =
             if let (Some((handler, withdrawn)), Some(method)) = (question, method) {
                 let request_body = frame.body.clone();
-                let handler_withdrawn = withdrawn.clone();
+                let handler_withdrawn = withdrawn.as_ref().clone();
                 let answer = tokio::spawn(async move {
                     let context = ReverseRequestContext { corr, method };
                     handler(request_body, context, handler_withdrawn).await
@@ -93,7 +109,10 @@ pub(super) fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handl
                     () = withdrawn.cancelled() => None,
                     answer = answer => Some(answer),
                 };
-                close_question(handle, corr);
+                #[cfg(test)]
+                test_hook::run(test_hook::Step::Answered);
+                // The withdrawal can come between the handler's end and this line.
+                let answer = answer.filter(|_| claim_question(handle, corr, &withdrawn));
                 match answer {
                     Some(Ok(Ok(body))) => (FrameType::Response, body),
                     Some(Ok(Err(err))) => refusal(REVERSE_REQUEST_UNHANDLED, err.to_string()),
@@ -154,4 +173,32 @@ fn join_error_message(error: tokio::task::JoinError) -> String {
         return (*message).to_string();
     }
     "reverse-request handler panicked".to_string()
+}
+
+/// Lets a test do something at a step of the answer where another thread could.
+#[cfg(test)]
+pub(super) mod test_hook {
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::consumer) enum Step {
+        /// The handler's answer is there, but the question still counts as open.
+        Answered,
+    }
+
+    type Hook = (Step, Box<dyn FnOnce()>);
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::consumer) fn set(step: Step, action: impl FnOnce() + 'static) {
+        HOOK.with(|hook| assert!(hook.replace(Some((step, Box::new(action)))).is_none()));
+    }
+
+    pub(super) fn run(step: Step) {
+        let hook = HOOK.with(|hook| hook.borrow_mut().take_if(|(expected, _)| *expected == step));
+        if let Some((_, action)) = hook {
+            action();
+        }
+    }
 }

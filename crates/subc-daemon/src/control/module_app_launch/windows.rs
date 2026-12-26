@@ -43,6 +43,10 @@ const NOT_ADMITTED: LaunchError = (
     "app_launch_not_allowed",
     "app launch requires the Browser and Computer Use module's current verified registration",
 );
+const WITH_ARGUMENTS: LaunchError = (
+    "app_arguments_not_allowed",
+    "CortexKit opens apps only without arguments",
+);
 const UNKNOWN_LAUNCH: LaunchError = (
     "unknown_launch",
     "no pending app launch belongs to this registration",
@@ -200,6 +204,11 @@ impl PendingLaunches {
         caller: &RegistrationSpawn,
         still_registered: impl Fn() -> bool,
     ) -> Result<AppLaunchSuspendedReply, LaunchError> {
+        // The module never sends any by itself. With arguments, a harmless app such
+        // as a browser or an editor could be made to do something else.
+        if !request.arguments.is_empty() {
+            return Err(WITH_ARGUMENTS);
+        }
         // `check_floor` looks at all names, so an image may have several.
         let image = HeldImage::open_with_any_names(Path::new(&request.image)).map_err(|error| {
             warn!(%error, "could not open app launch image");
@@ -235,7 +244,7 @@ impl PendingLaunches {
         let deadline = Instant::now() + DEADLINE;
         let app = PendingApp::create(
             &image,
-            request.arguments.iter().map(OsStr::new),
+            std::iter::empty(),
             &environment,
             Path::new(&request.working_directory),
         )

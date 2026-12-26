@@ -3885,7 +3885,9 @@ does not prove the connection belongs to the recorded process. Windows captures
 that proof on the local named pipe, which does not accept module registrations.
 On channel 0 of the supervised registration, send
 `{"op":"app.launch_suspended","image":"…","arguments":[],"working_directory":"…"}`
-with absolute image and working directory paths. The reply contains `launch_id`,
+with absolute image and working directory paths. `arguments` must be empty: the
+daemon refuses a launch with arguments with `app_arguments_not_allowed`. The
+reply contains `launch_id`,
 `pid`, `creation_time` (Windows FILETIME ticks), `process_handle`, and
 `thread_handle`. The two non-inheritable handles are valid only in the requesting
 module process; it owns and closes them. The process handle grants
@@ -3907,11 +3909,12 @@ mapped into that process.
 The folder check is narrow, not a guarantee. On Windows, modules run with the
 person's own account rights, so a compromised Browser and Computer Use could save
 a program in another folder, such as Downloads, and ask for it; such a module can
-already start programs in other ways. The protections are these: only Browser and
-Computer Use's verified registration can ask, its app policy offers only Start
-menu apps without arguments and excludes script hosts such as Command Prompt and
-PowerShell, the person approves each app before Fonsos use it, and the daemon
-logs every launch with its image, requester and outcome.
+already start programs in other ways. The daemon itself lets only Browser and
+Computer Use's verified registration ask, refuses arguments and the folders
+above, and logs every launch with its image, requester and outcome. The rest is
+up to the module: its app policy offers only Start menu apps and excludes script
+hosts such as Command Prompt and PowerShell, and the person approves each app
+before Fonsos use it.
 
 The daemon creates the app outside its root job and the module's job, atomically
 placing it in a fresh per-launch job with kill-on-close. Descendants stay in the

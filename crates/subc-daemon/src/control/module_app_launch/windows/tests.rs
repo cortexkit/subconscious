@@ -304,7 +304,8 @@ fn refused_folders(root: &Path) -> Vec<(&'static str, PathBuf)> {
     folders
 }
 
-/// Request a launch of the program that sleeps, in the requester's name.
+/// Request a launch of a copy of this program, in the requester's name. It is
+/// created suspended and never runs.
 /// `before_start` runs between the first check of the folders and the start.
 fn launch(
     manager: &Arc<PendingLaunches>,
@@ -312,9 +313,19 @@ fn launch(
     program: &Path,
     before_start: impl Fn(),
 ) -> Result<AppLaunchSuspendedReply, LaunchError> {
+    launch_with(manager, caller, program, &[], before_start)
+}
+
+fn launch_with(
+    manager: &Arc<PendingLaunches>,
+    caller: &RegistrationSpawn,
+    program: &Path,
+    arguments: &[&str],
+    before_start: impl Fn(),
+) -> Result<AppLaunchSuspendedReply, LaunchError> {
     let request = AppLaunchSuspended {
         image: program.to_str().unwrap().to_owned(),
-        arguments: ["--ignored", "--exact", FIXTURE].map(Into::into).to_vec(),
+        arguments: arguments.iter().map(|&argument| argument.into()).collect(),
         working_directory: program.parent().unwrap().to_str().unwrap().to_owned(),
     };
     pending_app::test_support::within_parent_job(|| {
@@ -360,6 +371,23 @@ async fn module_app_launch_starts_a_program_only_if_all_its_names_are_allowed() 
             },
         )
         .unwrap();
+    module.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn module_app_launch_refuses_arguments_before_anything_starts() {
+    let root = ScratchDir::new("app-arguments");
+    let manager = Arc::new(PendingLaunches::open(root.join("pending"), Vec::new()).unwrap());
+    let handler = ControlHandler::default();
+    let (module, caller) = start_requester(&handler, &root).await;
+    let program = root.join("app.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    for arguments in [&["--load-extension=C:\\extension"][..], &[""]] {
+        let refused = launch_with(&manager, &caller, &program, arguments, || {
+            panic!("a launch with arguments went on")
+        });
+        assert_eq!(refused.unwrap_err(), WITH_ARGUMENTS);
+    }
     module.stop().await.unwrap();
 }
 

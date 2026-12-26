@@ -671,6 +671,7 @@ impl SubcConsumer {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
         let body = serde_json::to_vec(&ConfigControlRequest::Watch { modules, projects })
             .map_err(|err| CallError::not_sent(format!("failed to encode config.watch: {err}")))?;
+        check_request_body(&body)?;
         loop {
             self.shared.ensure_connected_for_call(deadline).await?;
             // Keep a permit alive until this watch ends, as route subscriptions do.

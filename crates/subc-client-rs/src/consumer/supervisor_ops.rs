@@ -442,6 +442,7 @@ impl SubcConsumer {
                 ops::SUPERVISOR_LOGS_SUBSCRIBE
             ))
         })?;
+        check_request_body(&body)?;
         loop {
             self.shared.ensure_connected_for_call(deadline).await?;
             // Channel 0 has no route window. The daemon enforces its log watch

@@ -937,3 +937,87 @@ async fn malformed_control_response_is_typed_but_not_proven_unforwarded() {
         false,
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_body_no_frame_can_carry_fails_at_once_without_opening_a_route() {
+    let (_shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let started = Instant::now();
+    let body = vec![0; MAX_FRAME_BODY_LEN as usize + 1];
+    let called = consumer
+        .call(
+            restart_target("plexus"),
+            restart_identity(),
+            body.clone(),
+            CallOptions::default(),
+        )
+        .await
+        .map(|_| ());
+    let subscribed = consumer
+        .subscribe(
+            restart_target("plexus"),
+            restart_identity(),
+            body,
+            SubscribeOptions::default(),
+        )
+        .await
+        .map(|_| ());
+    for err in [called.unwrap_err(), subscribed.unwrap_err()] {
+        assert_not_sent(&err, NotSentCause::BeforeQueue, true);
+        assert!(
+            err.to_string()
+                .contains("frame body 67108865 bytes exceeds max 67108864 bytes"),
+            "{err}"
+        );
+    }
+    assert_eq!(Instant::now(), started);
+    assert!(receiver.try_recv().is_err(), "no route may be opened");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_route_dropped_for_an_unsent_request_is_closed_once_nothing_waits_on_it() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let (_, old) = open_answered(&shared, &consumer, &mut receiver, None, 41, "first route").await;
+    let mut unsent = Box::pin(drain_call(&consumer, b"unsent"));
+    let mut sibling = Box::pin(drain_call(&consumer, b"sibling"));
+    assert_pending(unsent.as_mut()).await;
+    assert_pending(sibling.as_mut()).await;
+    let unsent_command = receiver.recv().await.unwrap();
+    let sibling_command = receiver.recv().await.unwrap();
+    assert!(shared.mark_pending_accepted(sibling_command.pending.unwrap()));
+    let entry = shared
+        .lock_inner()
+        .remove_pending(&unsent_command.pending.unwrap())
+        .unwrap();
+    entry.settle_call_error(CallError::not_sent("request was not written"));
+    assert_pending(unsent.as_mut()).await;
+
+    let open = receiver.recv().await.unwrap().frame;
+    assert_eq!(
+        (open.header.ty, open.header.channel),
+        (FrameType::Request, 0)
+    );
+    assert!(
+        receiver.try_recv().is_err(),
+        "the other call still waits on the old route"
+    );
+    reply_to_drain_call(&shared, sibling_command.frame).await;
+    let goodbye = receiver.try_recv().expect("the old route is closed").frame;
+    assert_eq!(
+        (
+            goodbye.header.ty,
+            goodbye.header.channel,
+            goodbye.header.epoch
+        ),
+        (FrameType::Goodbye, old.channel, old.epoch)
+    );
+    assert_eq!(sibling.await.unwrap(), b"sibling");
+
+    let answer = route_open_answer(open.header.corr, 42, None);
+    assert!(dispatch_frame(&shared, 1, answer).await);
+    assert_pending(unsent.as_mut()).await;
+    let resent = receiver.recv().await.unwrap().frame;
+    assert_eq!(resent.header.channel, 42);
+    reply_to_drain_call(&shared, resent).await;
+    assert_eq!(unsent.await.unwrap(), b"unsent");
+    assert!(receiver.try_recv().is_err(), "one GOODBYE is enough");
+}

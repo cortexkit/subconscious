@@ -32,7 +32,7 @@ pub use subc_protocol::scope::ScopeSelector;
 use subc_protocol::{
     error_codes, manifest::is_valid_capability_identifier, AdmissionClass, BindIdentity, ErrorBody,
     Flags, Frame, FrameBuildError, FrameType, Priority, RouteTarget, FLAG_SUBSCRIPTION,
-    SUBC_MODULE_ID_ENV,
+    MAX_FRAME_BODY_LEN, SUBC_MODULE_ID_ENV,
 };
 
 use crate::{
@@ -2417,6 +2417,7 @@ impl SubcConsumer {
         history: &mut CallAttemptHistory,
     ) -> Result<CallReply, CallError> {
         let (body, binary) = body;
+        check_request_body(&body)?;
         let call_deadline = Instant::now() + opts.timeout;
         // Preserve the single resend policy even for older daemons whose
         // unmarked refusals cannot prove that the module never saw the request.
@@ -2560,7 +2561,7 @@ impl SubcConsumer {
                         && Instant::now() < call_deadline
                         && !cancel.as_ref().is_some_and(|cancel| cancel.requested()) =>
                 {
-                    self.shared.invalidate_route(route_key, Some(route.handle));
+                    self.shared.close_unsent_route(route_key, route.handle);
                     self.shared.ensure_connected_for_call(call_deadline).await?;
                     continue;
                 }
@@ -2595,6 +2596,7 @@ impl SubcConsumer {
         body: Vec<u8>,
         opts: SubscribeOptions,
     ) -> Result<Subscription, CallError> {
+        check_request_body(&body)?;
         let open_deadline = Instant::now() + opts.route_open_timeout;
         let route_opts = CallOptions {
             scope: opts.scope.clone(),
@@ -2669,7 +2671,7 @@ impl SubcConsumer {
             {
                 Ok(subscription) => return Ok(subscription),
                 Err(err) if err.is_not_sent() && Instant::now() < open_deadline => {
-                    self.shared.invalidate_route(&route_key, Some(route.handle));
+                    self.shared.close_unsent_route(&route_key, route.handle);
                     self.shared.ensure_connected_for_call(open_deadline).await?;
                     continue;
                 }
@@ -5130,6 +5132,24 @@ impl Shared {
         self.invalidate_route_with_deadline(key, expected_handle, false);
     }
 
+    /// Drop a route whose request never left this client. Unlike a route the
+    /// daemon refused, which is gone there or closed by the module's drain, this
+    /// one stays open in the daemon and the module until its GOODBYE, which is
+    /// sent once nothing waits on the route.
+    fn close_unsent_route(&self, key: &RouteKey, handle: RouteHandle) {
+        {
+            let mut inner = self.lock_inner();
+            if inner
+                .routes
+                .get(key)
+                .is_some_and(|route| route.handle == handle)
+            {
+                inner.retirement_goodbyes.insert(handle);
+            }
+        }
+        self.invalidate_route(key, Some(handle));
+    }
+
     /// An accepted call's response deadline cannot prove non-delivery, so it
     /// must not trigger a resend. Retiring its route instead lets the next call
     /// recover even when the connection-wide Ping still succeeds. A module that
@@ -6959,6 +6979,21 @@ fn request_not_sent_after_route_open_failure(err: CallError) -> CallError {
         ),
         other => other,
     }
+}
+
+/// Refuse a body that no frame can carry before a route is opened for it: a
+/// managed call retries what was not sent, and no new route makes this one fit.
+fn check_request_body(body: &[u8]) -> Result<(), CallError> {
+    if body.len() <= MAX_FRAME_BODY_LEN as usize {
+        return Ok(());
+    }
+    let error = FrameBuildError::BodyExceedsMax {
+        body_len: body.len(),
+        max: MAX_FRAME_BODY_LEN,
+    };
+    Err(CallError::not_sent(format!(
+        "failed to build request frame: {error}"
+    )))
 }
 
 fn classify_failure(

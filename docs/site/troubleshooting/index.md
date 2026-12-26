@@ -122,6 +122,8 @@ Its Fonsos come over with `ck agents take <name>`.
 
 **The first minutes after sleep.** With more than one computer, messages between them can take up to six minutes to arrive after one of them wakes from sleep. The next version needs only a few seconds.
 
+**Typing hidden text in a terminal on Windows.** Backspace doesn't work while `ck auth` asks for something it doesn't show: a key, a password or your recovery words. `ck setup` asks for the recovery words the same way when you add a second computer. Paste the text instead of typing it. If you mistype, press Ctrl+C and run the command again. Alfonso isn't affected.
+
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. The Fonso hears that the command was cut off. If it doesn't run the command again by itself, ask it to.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.

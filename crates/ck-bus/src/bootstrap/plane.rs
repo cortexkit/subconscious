@@ -1274,8 +1274,6 @@ impl BoxPlane for NatsBox {
         account: &AccountNames,
         durable: &DurableConsumer,
     ) -> Result<(), PlaneError> {
-        use jetstream::consumer::DeliverPolicy;
-
         let mut config = durable_config(durable);
         let streams = account.streams();
         let room = durable.stream == streams.room;
@@ -1291,16 +1289,9 @@ impl BoxPlane for NatsBox {
                             durable.durable, durable.stream
                         ))
                     })?;
-                // ROOM may skip posts delivered before it existed. Rewound readers also
-                // have an immutable sequence start; keep it when changing mutable fields.
-                if room
-                    || matches!(
-                        existing.deliver_policy,
-                        DeliverPolicy::ByStartSequence { .. }
-                    )
-                {
-                    config.deliver_policy = existing.deliver_policy;
-                }
+                // The start policy is immutable. Keep it when updating a ROOM reader
+                // or reconciling a reader that may have been replaced during a rewind.
+                config.deliver_policy = existing.deliver_policy;
             }
         }
         // JetStream's create-or-update is idempotent for identical settings. Mutable

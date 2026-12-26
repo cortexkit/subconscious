@@ -98,6 +98,7 @@ enum Reason {
     /// The person gets a card for it; nothing went wrong.
     Waiting,
     Declined,
+    TimedOut,
     Unavailable,
     Failed,
     /// The service changes no setting for this caller, so another try ends alike.
@@ -199,6 +200,7 @@ impl Outcome {
     fn from_error(level: SafetyLevel, error: &CkError, changed: bool) -> Self {
         let reason = match error {
             error if refuses_this_caller(error) => Reason::Refused,
+            CkError::ApprovalTimedOut => Reason::TimedOut,
             CkError::Rejected {
                 code: Some(code), ..
             } if !changed => match code.as_str() {
@@ -246,7 +248,10 @@ impl Outcome {
     }
 
     fn answered(&self) -> bool {
-        !matches!(self.reason, Some(Reason::Failed | Reason::Refused))
+        !matches!(
+            self.reason,
+            Some(Reason::Failed | Reason::Refused | Reason::TimedOut)
+        )
     }
 
     /// Whether setup has to say that it isn't finished. A person who declines the
@@ -267,6 +272,7 @@ impl Outcome {
             Some(Reason::Declined) => {
                 format!("The safety level wasn't set, because the check was declined. {LATER}")
             }
+            Some(Reason::TimedOut) => format!("{} {LATER}", CkError::ApprovalTimedOut),
             Some(Reason::Unavailable | Reason::Failed) => {
                 format!("The safety level couldn't be set. {LATER}")
             }
@@ -309,6 +315,7 @@ impl Outcome {
                 return;
             }
             Some(Reason::Declined) => print(&format!("Safety level {name}: declined")),
+            Some(Reason::TimedOut) => print(&CkError::ApprovalTimedOut.to_string()),
             Some(Reason::Unavailable) => print(&format!("Safety level {name}: unavailable. This change needs the desktop app or a trusted phone.")),
             Some(Reason::Failed) => print(&format!("Safety level {name}: failed")),
             Some(Reason::Refused) => {
@@ -333,6 +340,7 @@ impl Reason {
         match self {
             Self::Waiting => "waiting",
             Self::Declined => "declined",
+            Self::TimedOut => "timeout",
             Self::Unavailable => "unavailable",
             Self::Failed | Self::Refused => "failed",
         }
@@ -587,7 +595,7 @@ pub(super) async fn after_setup(
     }
     AfterSetup {
         told: true,
-        well: !matches!(outcome.reason, Some(Reason::Failed)),
+        well: !matches!(outcome.reason, Some(Reason::Failed | Reason::TimedOut)),
     }
 }
 

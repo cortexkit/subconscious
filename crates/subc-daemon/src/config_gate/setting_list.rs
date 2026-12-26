@@ -14,7 +14,7 @@ use subc_config::{FieldChange, RecordedValue};
 use super::{InputKey, PendingPlan};
 use crate::{
     caller_identity::CallerIdentity,
-    privileged_prompt::{gate_list_question, gate_prompt_text, Question},
+    privileged_prompt::{gate_list_question, gate_prompt_text, setting_text_fits, Question},
 };
 
 /// Whether this computer's question can show a list.
@@ -130,11 +130,8 @@ impl PendingPlan {
                 if !is_a_setting(path) {
                     return None;
                 }
-                let shown = |value: Option<&Value>| match value {
-                    Some(value) => scalar(value),
-                    None => Some("not set".into()),
-                };
-                let change = format!("from {} to {}", shown(old)?, shown(new)?);
+                let (old, new) = shown_values(old, new)?;
+                let change = format!("from {old} to {new}");
                 lines.push(line(SERVICE_FILE, path, &change, caller)?);
                 Some(())
             },
@@ -204,12 +201,13 @@ fn line(owner: &str, path: &str, change: &str, caller: &CallerIdentity) -> Optio
 
 /// `from <old> (<source>) to <new> (<source>); <when it counts>`.
 pub(super) fn field_change(field: &FieldChange) -> Option<String> {
-    let recorded = |value: &RecordedValue| match value {
-        RecordedValue::Value { value } => scalar(value),
-        _ => None,
-    };
-    let old = recorded(&field.old)?;
-    let new = recorded(&field.new)?;
+    fn recorded(value: &RecordedValue) -> Option<&Value> {
+        match value {
+            RecordedValue::Value { value } => Some(value),
+            _ => None,
+        }
+    }
+    let (old, new) = shown_values(Some(recorded(&field.old)?), Some(recorded(&field.new)?))?;
     let effect = serde_json::to_value(field.apply).ok()?;
     let old_source = serde_json::to_value(field.old_source).ok()?;
     let new_source = serde_json::to_value(field.new_source).ok()?;
@@ -221,14 +219,46 @@ pub(super) fn field_change(field: &FieldChange) -> Option<String> {
     ))
 }
 
+fn shown_values(old: Option<&Value>, new: Option<&Value>) -> Option<(String, String)> {
+    if let (Some(old), Some(new)) = (old.and_then(Value::as_str), new.and_then(Value::as_str)) {
+        if old != new && could_look_the_same(old, new) {
+            return None;
+        }
+    }
+    let show = |value| match value {
+        Some(value) => scalar(value),
+        None => Some("not set".into()),
+    };
+    let (shown_old, shown_new) = (show(old)?, show(new)?);
+    (old == new || shown_old != shown_new).then_some((shown_old, shown_new))
+}
+
+fn could_look_the_same(old: &str, new: &str) -> bool {
+    let nfkc = icu_normalizer::ComposingNormalizer::new_nfkc();
+    // Fonts can give different scripts the same glyph. Require at least one
+    // unambiguous change when the two strings have the same number of characters.
+    nfkc.normalize(old) == nfkc.normalize(new)
+        || (old.chars().count() == new.chars().count()
+            && old
+                .chars()
+                .zip(new.chars())
+                .all(|(a, b)| a == b || !a.is_ascii() || !b.is_ascii()))
+}
+
 fn scalar(value: &Value) -> Option<String> {
     if !(value.is_boolean() || value.is_number() || value.is_string()) {
         return None;
     }
     // Inspect the original string too: JSON escaping would otherwise
     // hide a sanitizer substitution behind printable backslashes.
-    if let Some(text) = value.as_str() {
-        gate_prompt_text(text, &[], &CallerIdentity::default())?;
+    if value.as_str().is_some_and(|text| !setting_text_fits(text)) {
+        return None;
     }
-    serde_json::to_string(value).ok()
+    let shown = serde_json::to_string(value).ok()?;
+    // The question includes the JSON quotes and escapes, not the raw string.
+    #[cfg(target_os = "linux")]
+    if subc_presence::polkit::shown_text(&shown) != shown {
+        return None;
+    }
+    Some(shown)
 }

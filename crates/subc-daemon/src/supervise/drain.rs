@@ -205,11 +205,7 @@ impl Supervisor {
         // looks at the journal on the notice already finds it. A stalled
         // writer costs at most MARKER_BUDGET; the notice goes out regardless.
         if let Some(journal) = &self.terminal_journal {
-            if !journal.flush_within(MARKER_BUDGET).await {
-                warn!(
-                    "shutdown marker not written within its budget; announcing the shutdown anyway"
-                );
-            }
+            journal.flush_within(MARKER_BUDGET).await;
         }
         let shutdown_reason = self
             .supervisor_handle

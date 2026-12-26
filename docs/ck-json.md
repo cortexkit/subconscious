@@ -1042,7 +1042,7 @@ older `ck` without the stream.
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
-| `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a declined, unavailable or failed result does not. Show unknown kinds as text. |
+| `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a decline, timeout, unavailable result, or failure does not. On timeout, `text` says that nobody answered. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
 | `stopping` | A stop command was accepted. An `end` with exit 130 follows. |
 | `summary` | `settings_path` and `log_path`. Can have `settings_protection`: `{"state": "on"}`, or `{"state": "off", "reason": …}`. `reason` holds at most two sentences for the person. The member is absent when the run didn't end well, or when the service is too old to say. The [samples](../vectors/ck-setup-stream-v1/README.md) named `protection-*` show it; the service in most other samples can't say. |
@@ -1598,9 +1598,10 @@ settings that would need to change.
 `safety_level` is null if the requested level was not fully applied.
 `safety_level_changed` is null if the command could not determine whether
 settings changed. If the level isn't in force the object also includes
-`safety_level_reason`: `"declined"`, `"unavailable"` or `"failed"`, or `"waiting"`
-if the change waits for the person's approval. Only `"waiting"` ends with exit
-code 0.
+`safety_level_reason`: `"declined"`, `"timeout"` (nobody answered),
+`"unavailable"`, `"failed"`, or `"waiting"` if the change waits for the person's
+approval. Only `"waiting"` ends with exit code 0. Read an unfamiliar reason as
+"not set yet", not as a decline.
 
 `safety_level_left_out` is present if the level is in force except for modules
 whose settings file CortexKit doesn't accept: `[{module_id:string, file:string|null,

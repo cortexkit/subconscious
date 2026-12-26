@@ -568,12 +568,17 @@ impl Outcome {
         if let Some(retry_after_ms) = self.backoff_ms() {
             return Some((TOO_MANY_DECLINES, backoff_detail(retry_after_ms)));
         }
-        (self.reason.as_deref() == Some(NOT_AUTHENTICATED)).then(|| {
-            (
+        match self.reason.as_deref() {
+            Some(NOT_AUTHENTICATED) => Some((
                 "The password was wrong, or the question was closed.",
                 serde_json::json!({"reason": NOT_AUTHENTICATED}),
-            )
-        })
+            )),
+            Some("timeout") => Some((
+                "Nobody answered before the question ended.",
+                serde_json::json!({"reason": "timeout"}),
+            )),
+            _ => None,
+        }
     }
 
     pub(crate) fn unavailable(reason: impl Into<Cow<'static, str>>) -> Self {
@@ -723,7 +728,8 @@ impl crate::config_gate::PresenceDecision {
         match outcome.code {
             "confirmed" => Self::InteractiveApproval,
             error_codes::OPERATOR_DECLINED => Self::Declined,
-            // The question stood on the screen, so nothing is missing there.
+            // Keep the settings refusal code when an unanswered question ends.
+            // The caller uses the outcome to explain that nobody declined it.
             _ if outcome.reason.as_deref() == Some("timeout") => Self::Declined,
             _ => Self::Unavailable,
         }

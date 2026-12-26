@@ -190,8 +190,10 @@ async fn apply(
             });
         drop(asking);
         if let Err(error) = reply {
-            text::error(&error, print);
-            if matches!(error, CkError::Rejected { .. }) {
+            if !matches!(error, CkError::ApprovalTimedOut) {
+                text::error(&error, print);
+            }
+            if matches!(error, CkError::Rejected { .. } | CkError::ApprovalTimedOut) {
                 discard(client, &plans[index..]).await;
                 if index > 0 {
                     if let Ok((status, _)) = read(client).await {

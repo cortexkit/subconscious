@@ -299,8 +299,9 @@ Durable store: nine shapes and nothing else, under the store root below.
   and, once federation lands, federation-account users, plus the earlier box users
   still pending revocation. Written before each first connect so the next
   incarnation can revoke its box users.
-- `latest_issue.json`: the latest `iat` in any user JWT ck-bus has signed, written
-  before the signing. Revocations need it when the clock was set back.
+- `latest_issue.json`: the latest saved `iat` for a user JWT issued by ck-bus.
+  The bus tries to save it before signing, but keeps issuing credentials if the
+  write fails. Revocations need this time when the clock was set back.
 - `revocation_progress/{module_id}.g{generation}.e{epoch}.json`, one file per
   in-flight revocation. It carries that identity, `highest_completed_step` (inclusive
   domain 0..=3), the user public key, the `user_jwt_id`, and the kick target.
@@ -639,8 +640,12 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
      user's claims-update subject. The subject string comes from A9's golden. The
      directory resolver persists it. The server refuses a revoked key's JWT only if its
      `iat` isn't later than the revocation's time, so that time is the later of the clock
-     and the latest `iat` ck-bus has signed (`latest_issue.json`). A JWT that was signed
-     while the clock was ahead is revoked too after the clock was set back.
+     and the latest `iat` ck-bus knows. A JWT signed while the clock was ahead is
+     revoked too after the clock is set back, unless the bus couldn't save the
+     issue time, then stopped before a retry saved it. If the clock is set back
+     after that stop, the next bus knows only the last saved issue time, and the
+     revocation can miss the JWT. A bus that stays running remembers the time
+     and tries to save it again the next time it issues a credential.
   2. Delete the census key.
   3. Kick the client over `$SYS`.
 
@@ -655,6 +660,12 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
   `$SYS` disconnect event for the target in the run's capture. Replays are required to
   be no-ops: re-adding a present revocation leaves the claims equal, and a repeated kick
   of a gone client emits no new event. The arms assert this, and nothing assumes it.
+
+  When recovering from a storage failure, look for the
+  `ckbus.credentials.latest_issue_unwritten` warning in the bus log. It includes
+  the write error in `reason`. If the bus stopped before saving the time and the
+  clock was set back, do not rely on a revocation alone to reject a credential
+  issued while the clock was ahead; its expiry still applies.
 - JWT expiry is the foundation's second revocation half, with the lifetime R16 pins:
   every user JWT carries `exp` 15 minutes after issue, and about 10 minutes in its
   holder renews it through `ckbus.credential_renew`, a same-key re-sign at the same
@@ -1883,7 +1894,12 @@ The index summarizes normative requirements; where an index line and a section d
     next message that exists. `rewound_to_oldest` starts at the oldest retained
     sequence, which `from_seq` reports. Both recreate the reader with its bootstrap
     filters, ack policy and limits. Bootstrap finishes an interrupted rewind before
-    making any replacement reader with the ordinary start policy.
+    making any replacement reader with the ordinary start policy. If a reader
+    already exists in place of the old one, bootstrap keeps its cursor and clears
+    the intent. If it has a different start, the bus logs
+    `ckbus.bootstrap.reader_rewind_recovered` with both positions. `lost: true`
+    warns that the replacement starts too late (or has no known sequence start),
+    so it may skip some of the requested messages.
 
     `unknown_position` leaves the reader alone when `after_seq` exceeds the
     stream's last sequence (for example after the stream was recreated).

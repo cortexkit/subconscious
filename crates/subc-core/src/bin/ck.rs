@@ -59,6 +59,7 @@ mod module_list_cli;
 mod module_status;
 mod policy_root_cli;
 mod quota_cli;
+mod refusals;
 mod response_budget;
 mod routes_cli;
 mod safety_cli;
@@ -5012,13 +5013,6 @@ fn take_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<O
         .ok_or_else(|| CkError::Usage(format!("{flag} requires a value; run bare ck for usage")))
 }
 
-fn decode_error_body(body: &[u8]) -> String {
-    match serde_json::from_slice::<subc_protocol::ErrorBody>(body) {
-        Ok(error) => format!("{} — {}", error.code, subc_core::refusal_text(&error)),
-        Err(_) => String::from_utf8_lossy(body).into_owned(),
-    }
-}
-
 #[derive(Debug)]
 enum CkError {
     Usage(String),
@@ -5036,6 +5030,7 @@ enum CkError {
         message: String,
         code: Option<String>,
     },
+    ApprovalTimedOut,
     ModuleNotCommand {
         command: String,
         module_id: String,
@@ -5092,20 +5087,12 @@ impl CkError {
         }
     }
 
-    fn rejected_frame(body: &[u8]) -> Self {
-        Self::Rejected {
-            message: decode_error_body(body),
-            code: serde_json::from_slice::<subc_protocol::ErrorBody>(body)
-                .ok()
-                .map(|error| error.code),
-        }
-    }
-
     fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) | Self::NotSetUp { .. } | Self::Discovery { .. } => 2,
             Self::Connection { .. } => 3,
             Self::Rejected { .. }
+            | Self::ApprovalTimedOut
             | Self::Message(_)
             | Self::ResponseTimeout { .. }
             | Self::Json(_)
@@ -5144,6 +5131,7 @@ impl fmt::Display for CkError {
                 )
             }
             Self::Rejected { message, .. } => write!(f, "{message}"),
+            Self::ApprovalTimedOut => f.write_str("Nobody answered before the question ended."),
             Self::ModuleNotCommand { command, module_id } => write!(
                 f,
                 "'{command}' is a module, not a command. Try: ck module status {module_id}"
@@ -5621,10 +5609,10 @@ mod tests {
             let body = ErrorBody::new("existing_code", "existing message")
                 .with_detail(json!({"reason": "backoff"}));
             assert_eq!(
-                decode_error_body(&serde_json::to_vec(&body).unwrap()),
+                CkError::rejected_frame(&serde_json::to_vec(&body).unwrap()).to_string(),
                 "existing_code — existing message"
             );
-            assert_eq!(decode_error_body(b"not JSON"), "not JSON");
+            assert_eq!(CkError::rejected_frame(b"not JSON").to_string(), "not JSON");
         }
 
         async fn connected_pair() -> (CkClient, TcpStream) {

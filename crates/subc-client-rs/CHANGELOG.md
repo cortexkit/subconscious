@@ -2,6 +2,7 @@
 
 ## 0.52.33
 
+- `find_provider` reports ambiguity if two providers start between its catalog requests, rather than saying the service can't tell who offers the capability.
 - When CortexKit restarts, a call or a subscription that hasn't been sent waits up to a minute for the service to return, also if it already had its route when the connection was lost. Before, a request that already had its route gave up after about 3 seconds, and one that still had to open a route went on for up to 90. The call's own `timeout` can still end the wait sooner. It is 30 seconds by default, so set a longer one if you want the full minute. A `reconnect_backoff` that you choose keeps its own limit, and calls that may have been received are still not repeated.
 - When CortexKit doesn't answer in that time, the error says so in plain words, that the call wasn't sent, and what to do: try again once later, or have the computer checked with `ck doctor`.
 - Use `RESTART_SELF_OS_PERMISSION_GRANTED` to ask for a new process after a person grants an OS permission.

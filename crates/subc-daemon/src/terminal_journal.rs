@@ -16,7 +16,7 @@ use crate::terminal_ring::{TerminalHistorySnapshot, TerminalRecord};
 
 #[path = "supervise/journal_writer.rs"]
 mod journal_writer;
-use journal_writer::JournalWriter;
+use journal_writer::{FlushError, JournalWriter};
 
 const RETENTION: cortexkit_log::Retention = cortexkit_log::Retention {
     max_file_mb: 1,
@@ -94,16 +94,26 @@ impl TerminalJournal {
     }
 
     pub(crate) async fn flush_shutdown(&self) {
-        if !self.writer.flush(SHUTDOWN_FLUSH_BUDGET).await {
-            tracing::warn!("terminal journal did not flush within the shutdown budget");
-        }
+        self.flush_within(SHUTDOWN_FLUSH_BUDGET).await;
     }
 
-    /// Wait, at most `budget`, for everything queued so far (the shutdown
-    /// marker included) to reach the journal file. Returns false when the
-    /// writer did not catch up in time; the caller goes on regardless.
+    /// Wait at most `budget` for the writer to attempt everything queued so
+    /// far. Report whether it reached the checkpoint and wrote the shutdown
+    /// marker, if one was queued. Other writes are still best effort.
     pub(crate) async fn flush_within(&self, budget: std::time::Duration) -> bool {
-        self.writer.flush(budget).await
+        match self.writer.flush(budget).await {
+            Ok(()) => return true,
+            Err(FlushError::MarkerWriteFailed(error)) => {
+                tracing::warn!(%error, "terminal journal could not write the shutdown marker");
+            }
+            Err(FlushError::WriterStopped) => {
+                tracing::warn!("terminal journal writer stopped before the shutdown checkpoint");
+            }
+            Err(FlushError::TimedOut) => {
+                tracing::warn!("terminal journal did not flush within the shutdown budget");
+            }
+        }
+        false
     }
 
     pub(crate) fn append(&self, module_id: &str, record: &TerminalRecord) {
@@ -493,6 +503,43 @@ mod tests {
             marker_on_disk(),
             "a completed flush has the marker in the file"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_shutdown_marker_is_not_a_successful_checkpoint() {
+        use crate::line_file::full_disk;
+        let dir = ScratchDir::new("terminal-journal-lost-marker");
+        let path = dir.join("terminals.jsonl");
+        let journal = TerminalJournal::open(path.clone(), "daemon".into());
+        journal.flush_for_test();
+        full_disk::fill(&path);
+        journal.stamp_shutdown();
+        let checkpoint = journal.flush_within(SHUTDOWN_FLUSH_BUDGET).await;
+        full_disk::free(&path);
+        assert_eq!(
+            journal.writer.failures(),
+            1,
+            "the marker write was attempted"
+        );
+        assert!(
+            !checkpoint,
+            "a failed marker write is not a successful checkpoint"
+        );
+
+        journal.append("module", &record(3));
+        assert!(!journal.flush_within(SHUTDOWN_FLUSH_BUDGET).await);
+        assert_eq!(
+            journal.writer.failures(),
+            1,
+            "the later exit could be written"
+        );
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert!(contents
+            .lines()
+            .any(|line| serde_json::from_str::<JournalEntry>(line).is_ok()));
+        assert!(!contents
+            .lines()
+            .any(|line| serde_json::from_str::<DaemonMarker>(line).is_ok()));
     }
 
     #[test]

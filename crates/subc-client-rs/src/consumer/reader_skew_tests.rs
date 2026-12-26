@@ -839,6 +839,39 @@ async fn find_provider_asks_for_the_whole_list_before_it_says_nobody() {
     }
 }
 
+#[tokio::test]
+async fn find_provider_reports_ambiguity_when_two_start_between_looks() {
+    let (consumer, mut wire) = fixture();
+    let caller = Arc::clone(&consumer);
+    let call = tokio::spawn(async move { caller.find_provider("routing/v1").await });
+    let running = |id| {
+        json!({"module_id": id, "state": "running", "ready": true,
+            "roles": [], "control_ops": [], "capabilities": {"provides": ["routing/v1"]}})
+    };
+    for (generation, modules) in [(7, json!([])), (8, json!([running("z"), running("a")]))] {
+        let request = wire.recv().await.unwrap().frame;
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body.get("provides").is_some(), generation == 7, "{body}");
+        reply(
+            &consumer,
+            request.header.corr,
+            json!({"op": "catalog.list", "generation": generation, "modules": modules,
+                "catalog_complete": true, "subc_ops": []}),
+        )
+        .await;
+    }
+    match call.await.unwrap() {
+        Err(CallError::CapabilityAmbiguous {
+            capability,
+            claimants,
+        }) => {
+            assert_eq!(capability, "routing/v1");
+            assert_eq!(claimants, ["a", "z"]);
+        }
+        other => panic!("expected two running providers, got {other:?}"),
+    }
+}
+
 #[test]
 fn reader_skew_authority_changed_reopens_and_stale_epoch_is_retryable_not_never_forwarded() {
     let push = ControlPush {

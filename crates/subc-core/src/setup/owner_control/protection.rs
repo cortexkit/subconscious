@@ -404,6 +404,15 @@ impl Client {
 /// Why the approval didn't come, for the person.
 fn refusal(error: RpcError) -> String {
     let (code, detail) = match &error {
+        RpcError::Refusal(Some(error), _)
+            if error.code == "approval_declined"
+                && error
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["reason"] == "timeout") =>
+        {
+            return error.message.clone();
+        }
         RpcError::Refusal(Some(error), _) => (error.code.as_str(), error.detail.as_ref()),
         RpcError::Timeout(_) => return "Nobody answered the question in time.".into(),
         _ => ("", None),

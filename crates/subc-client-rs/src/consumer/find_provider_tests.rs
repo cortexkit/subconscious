@@ -35,7 +35,9 @@ fn a_restarting_provider_is_away_and_not_missing() {
             json!(true),
             json!([module("router", state, json!(true), Some(CAPABILITY))]),
         );
-        let CapabilityProvider::Away(away) = provider_when_none_is_listed(&list, CAPABILITY) else {
+        let CapabilityProvider::Away(away) =
+            provider_when_none_is_listed(&list, CAPABILITY).unwrap()
+        else {
             panic!("{state} counts as away");
         };
         assert_eq!(away[0].0, "router");
@@ -74,7 +76,7 @@ fn nobody_offers_it_only_when_the_service_can_say_so() {
     ] {
         let list = reply(complete, modules);
         assert_eq!(
-            provider_when_none_is_listed(&list, CAPABILITY),
+            provider_when_none_is_listed(&list, CAPABILITY).unwrap(),
             expected,
             "{list:?}"
         );

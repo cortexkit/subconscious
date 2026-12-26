@@ -2,6 +2,7 @@
 
 ## 0.25.48
 
+- `ck` says when nobody answered a settings question, rather than calling that a decline. `ck safety set --json` reports `safety_level_reason: "timeout"`, and Setup can ask for a safety level again next time.
 - CortexKit keeps the copies needed to undo an update while a part that may have worked before is no longer ready, even if it still reports healthy.
 - Reinstalling over a kept Credential Vault no longer offers to create a new recovery key when setup doesn't know whether this computer is paired with others.
 - `ck upgrade --check` reports an unfinished setup or update instead of planning over the files it left behind, including with `--json`.

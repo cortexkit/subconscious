@@ -195,6 +195,48 @@ async fn run_set(path: &Path) -> Outcome {
 }
 
 #[tokio::test]
+async fn safety_set_approval_timeout_is_unanswered() {
+    let plan = view("daemon", 1);
+    let root = ScratchDir::new("safety-unanswered");
+    let (path, task) = script(
+        &root,
+        vec![vec![
+            reply(read_request(), levels(vec![setting("daemon", 1)], None)),
+            reply(
+                plan_request(LOCKED),
+                plan_reply(std::slice::from_ref(&plan)),
+            ),
+            (
+                apply(&plan),
+                Some((
+                    FrameType::Error,
+                    json!({
+                        "code": "approval_declined",
+                        "message": "Nobody answered before the question ended.",
+                        "detail": {"reason": "timeout"},
+                    }),
+                )),
+            ),
+            discard(&plan),
+        ]],
+    );
+    let result = run_set(&path).await;
+    assert_eq!(result.json()["safety_level_reason"], "timeout");
+    assert!(!result.answered());
+    assert!(result.unfinished());
+    let lines = std::cell::RefCell::new(Vec::new());
+    result.finish(&|line| lines.borrow_mut().push(line.to_owned()));
+    assert_eq!(
+        lines.borrow()[0],
+        "Nobody answered before the question ended."
+    );
+    assert!(result
+        .app_sentence()
+        .starts_with("Nobody answered before the question ended."));
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn safety_set_wire_outcomes_keep_refusal_codes_distinct() {
     let initial = levels(vec![setting("daemon", 1)], None);
     for (code, reason) in [

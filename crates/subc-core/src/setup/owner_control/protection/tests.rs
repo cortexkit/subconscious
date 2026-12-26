@@ -402,6 +402,22 @@ fn a_no_is_told_in_words() {
 }
 
 #[test]
+fn an_unanswered_settings_question_keeps_the_services_sentence() {
+    let answer = apply(
+        FrameType::Error,
+        json!({
+            "code": "approval_declined",
+            "message": "Nobody answered before the question ended.",
+            "detail": {"reason": "timeout"},
+        }),
+    );
+    assert_eq!(
+        approve(vec![plan(json!({"aft": {}})), answer]),
+        Approval::Refused("Nobody answered before the question ended.".into())
+    );
+}
+
+#[test]
 fn a_refused_rescan_becomes_an_approval() {
     let list = || {
         (

@@ -2,6 +2,9 @@
 
 ## 0.76.0
 
+- When a settings question ends without an answer, the service says so. The reply keeps `approval_declined` and adds `detail.reason: "timeout"`; it still doesn't count as a No.
+- The small settings question is used only when it can clearly show the old and new values. Changes that could look the same, such as a second space in a value, need the fuller review.
+- If the service can't write the shutdown marker to the terminal journal, it reports the write failure and continues shutting down.
 - When Alfonso can't start on Linux because a package is missing, `ck app open` says so and how to learn which one. It said to open Alfonso once more.
 - When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.
 - The reason why Settings protection needs a review names the setting and the file that CortexKit doesn't accept in a plain sentence: "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc."

@@ -21,7 +21,13 @@ const STALL_BUDGET: Duration = Duration::from_secs(5);
 enum Job {
     Append(JournalEntry),
     Marker(DaemonMarker),
-    Flush(oneshot::Sender<()>),
+    Flush(oneshot::Sender<Result<(), String>>),
+}
+
+pub(super) enum FlushError {
+    MarkerWriteFailed(String),
+    WriterStopped,
+    TimedOut,
 }
 
 struct Progress {
@@ -70,17 +76,20 @@ impl JournalWriter {
                     LineFile::open("terminal journal", path, RETENTION, now_ms())
                 };
                 complete(&writer_progress);
+                // There is one marker per writer. Keep its failure for later
+                // checkpoints even if a subsequent exit can be written again.
+                let mut marker_error: Option<String> = None;
                 while let Some(job) = receive.blocking_recv() {
-                    let (what, line) = match job {
+                    let (what, line, is_marker) = match job {
                         Job::Append(entry) => {
                             let line = serde_json::to_vec(&entry);
-                            (entry.module_id, line)
+                            (entry.module_id, line, false)
                         }
                         Job::Marker(marker) => {
-                            ("daemon_shutdown".into(), serde_json::to_vec(&marker))
+                            ("daemon_shutdown".into(), serde_json::to_vec(&marker), true)
                         }
                         Job::Flush(ack) => {
-                            let _ = ack.send(());
+                            let _ = ack.send(marker_error.clone().map_or(Ok(()), Err));
                             continue;
                         }
                     };
@@ -90,6 +99,9 @@ impl JournalWriter {
                         file.write(&line)
                     });
                     if let Err(error) = result {
+                        if is_marker {
+                            marker_error = Some(error.to_string());
+                        }
                         writer_failures.count();
                         file.lose(&what, &error);
                     }
@@ -159,13 +171,20 @@ impl JournalWriter {
 
     /// Wait for one FIFO checkpoint, not for the thread to exit. Exits
     /// observed during teardown can still be queued after a checkpoint.
-    pub(super) async fn flush(&self, budget: Duration) -> bool {
+    pub(super) async fn flush(&self, budget: Duration) -> Result<(), FlushError> {
         let (ack, result) = oneshot::channel();
         tokio::time::timeout(budget, async {
-            self.send.send(Job::Flush(ack)).await.is_ok() && result.await.is_ok()
+            self.send
+                .send(Job::Flush(ack))
+                .await
+                .map_err(|_| FlushError::WriterStopped)?;
+            result
+                .await
+                .map_err(|_| FlushError::WriterStopped)?
+                .map_err(FlushError::MarkerWriteFailed)
         })
         .await
-        .unwrap_or(false)
+        .map_err(|_| FlushError::TimedOut)?
     }
 
     #[cfg(test)]

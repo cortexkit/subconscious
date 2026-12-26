@@ -200,6 +200,13 @@ mod tests {
             declined.starts_with("Nothing changed. It wasn't confirmed"),
             "{declined}"
         );
+        let timeout = CkError::rejected_frame(
+            br#"{"code":"approval_declined","message":"Nobody answered before the question ended.","detail":{"reason":"timeout"}}"#,
+        );
+        assert_eq!(
+            refusal(timeout, false, &Value::Null, None).to_string(),
+            "Nobody answered before the question ended."
+        );
         let too_many = CkError::Rejected {
             message: "too many recent declines · try again in 600 s".into(),
             code: Some("approval_declined".into()),

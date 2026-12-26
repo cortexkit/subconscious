@@ -79,7 +79,7 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 
 The card shows the old and the new values. Approve it, and the change counts. Decline it, and CortexKit puts the approved settings back into the files. As long as you don't answer, the change waits and the old settings stay in use.
 
-You can also approve in a terminal. `ck config plan` shows the change, and `ck config apply <digest>` asks whether it's you. On Linux, one question can list up to ten changed settings of one module, or of `subc.jsonc`; on macOS and Windows, it holds one. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with `ck config revert <digest>`. `ck config revert` doesn't change `subc.jsonc`; edit that file yourself.
+You can also approve in a terminal. `ck config plan` shows the change, and `ck config apply <digest>` asks whether it's you. On Linux, one question can list up to ten changed settings of one module, or of `subc.jsonc`; on macOS and Windows, it holds one. The small question leaves changes that could look the same, such as a second space in a value, for fuller review. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with `ck config revert <digest>`. `ck config revert` doesn't change `subc.jsonc`; edit that file yourself.
 
 To see whether settings protection is on and what waits:
 

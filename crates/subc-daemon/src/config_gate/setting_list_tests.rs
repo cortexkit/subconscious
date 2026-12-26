@@ -155,6 +155,66 @@ fn setting_list_is_whole_or_there_is_none() {
 }
 
 #[test]
+fn setting_list_refuses_values_that_can_look_the_same() {
+    let mut rig = stamped();
+    for (old, new) in [
+        ("A B", "A  B"),
+        ("A B", "A\tB"),
+        ("A B", "A\r\nB"),
+        ("A B", "A\u{00a0}B"),
+        ("A B", "A\u{2800}B"),
+        ("AB", "A\u{200b}B"),
+        ("AB", "A\u{202e}B"),
+        ("AB", "A\u{fe0f}B"),
+        ("caf\u{e9}", "cafe\u{301}"),
+        ("alpha", "\u{430}lpha"),
+    ] {
+        let view = rig.change_settings(
+            &[
+                ("/name".into(), json!(old), json!(new)),
+                ("/limit".into(), json!(1), json!(2)),
+            ],
+            |_| {},
+        );
+        assert_eq!(rig.listed(&view), None, "{old:?} versus {new:?}");
+        let changed_name = view
+            .plan
+            .changeset
+            .fields
+            .iter()
+            .find(|field| field.path == "/name")
+            .unwrap();
+        assert!(super::super::setting_list::field_change(changed_name).is_none());
+    }
+    let view = rig.change_settings(
+        &[("/name".into(), json!("Málaga"), json!("Zürich"))],
+        |_| {},
+    );
+    let question = rig.listed(&view).unwrap();
+    #[cfg(target_os = "linux")]
+    let question = subc_presence::polkit::shown_text(&question);
+    assert!(question.contains("\"Málaga\"") && question.contains("\"Zürich\""));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn setting_list_refuses_a_service_value_that_polkit_would_rewrite() {
+    let old = "A B";
+    let new = "A  B";
+    let shown = |value| subc_presence::polkit::shown_text(&json!(value).to_string());
+    assert_eq!(shown(old), shown(new));
+
+    let mut rig = Rig::new();
+    rig.edit(
+        InputKey::Daemon,
+        json!({"log": {"file": old}, "port": 4000}),
+    );
+    rig.stamp();
+    let view = rig.change_service_file(json!({"log": {"file": new}, "port": 4001}));
+    assert_eq!(rig.listed(&view), None);
+}
+
+#[test]
 fn setting_list_shows_plain_settings_of_the_service_file() {
     let entry = |extra: Value| {
         let mut entry = json!({"program": "/opt/a", "args": ["run"]});

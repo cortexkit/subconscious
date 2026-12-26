@@ -529,7 +529,10 @@ The command surface is:
   GitHub policies. After a successful install, interactive setup can ask the usual
   safety-level question if it has not already been answered and the settings do not
   already match a level. Choosing to keep the current settings does not undo the
-  install.
+  install. If nobody answers the approval question for a chosen safety level,
+  Setup leaves that step unfinished and can ask again on its next run. The same
+  answer from `ck safety set --json` is `safety_level_reason: "timeout"`. Readers
+  treat an unfamiliar reason as "not set yet", not as a decline.
 - `ck setup --with basal` selects CortexKit, Cingulate, Entorhinal and their
   dependencies. It installs `ck-basal` and `ck-basal-worker` in the same managed
   binary directory and writes a reserved `modules.basal` entry with a

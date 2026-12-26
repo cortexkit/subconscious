@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.104
+
+- The Message Bus starts even if a different reader took the place of one it was rewinding. It keeps the reader and logs whether its start can skip part of the requested history.
+
 ## 0.13.103
 
 - After a module's database is restored, the module can ask the Message Bus to send

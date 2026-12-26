@@ -174,7 +174,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.76.0", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.25.37", features = ["test-support"] }
+subc-core = { path = ".", version = "0.25.48", features = ["test-support"] }
 vt100 = "0.15"
 
 [target.'cfg(windows)'.dev-dependencies]

@@ -1396,7 +1396,9 @@ summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you alone. On Linux, the question can also hold up to ten changes of one module's
 settings file or of `subc.jsonc`, one on each line with the setting's path, the old
 and the new value, if the whole text stays under 1,500 characters. Each line follows
-the rules for a single change. In `subc.jsonc` only `port`, `drain_timeout_ms`,
+the rules for a single change. If the prompt can't show the old and new values
+distinctly (for example, two spaces would look like one), the change needs the
+fuller review. In `subc.jsonc` only `port`, `drain_timeout_ms`,
 `route_bind_relay_timeout_ms`, `activity` and `log` count, and in a module's entry
 `enabled`, `health`, `log`, `restart` and its timeouts; every other change there needs
 the review. The list is never shortened: if one change can't be shown, nothing is
@@ -1413,8 +1415,9 @@ approval service answers the consent request with an error whose code is
 `approval_surface_unavailable`, `config.apply` returns that code too: no
 generation is created and the plan stays pending. Other phone error codes,
 declined approval and unanswered cards return `approval_declined`. Its
-`detail.reason` is `not_authenticated` after a wrong password on Linux, and
-`backoff` with `detail.retry_after_ms` if nobody was asked because of too many
+`detail.reason` is `timeout` when the local question ends without an answer,
+`not_authenticated` after a wrong password on Linux, and `backoff` with
+`detail.retry_after_ms` if nobody was asked because of too many
 declines. Changed plan
 inputs return `plan_stale`, without supplying a new digest.
 

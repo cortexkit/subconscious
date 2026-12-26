@@ -77,16 +77,8 @@ impl SubcConsumer {
     pub async fn find_provider(&self, capability: &str) -> Result<CapabilityProvider, CallError> {
         validate_capability_for_resolution(capability)?;
         let offered = self.catalog_providing(capability).await?;
-        let mut running = capability_claimants(&offered.modules, capability);
-        match running.len() {
-            0 => {}
-            1 => return Ok(CapabilityProvider::Running(running.remove(0))),
-            _ => {
-                return Err(CallError::CapabilityAmbiguous {
-                    capability: capability.to_string(),
-                    claimants: running,
-                })
-            }
+        if let Some(provider) = running_provider(&offered.modules, capability)? {
+            return Ok(provider);
         }
         let away = offering_modules(&offered.modules, capability);
         if !away.is_empty() {
@@ -96,7 +88,7 @@ impl SubcConsumer {
         // yet, and it could be the one. Only the whole list shows it.
         let all: subc_control::CatalogListReply =
             self.catalog_reply(&CatalogListRequest::all()).await?;
-        Ok(provider_when_none_is_listed(&all, capability))
+        provider_when_none_is_listed(&all, capability)
     }
 
     async fn catalog_reply<T: serde::de::DeserializeOwned>(
@@ -259,30 +251,44 @@ fn offering_modules(modules: &[CatalogEntry], capability: &str) -> Vec<(String, 
     away
 }
 
-/// What it means that no module is known to offer `capability`. `all` is the
-/// whole catalog, read a moment after the narrowed one, so it can already show one.
+fn running_provider(
+    modules: &[CatalogEntry],
+    capability: &str,
+) -> Result<Option<CapabilityProvider>, CallError> {
+    let mut running = capability_claimants(modules, capability);
+    match running.len() {
+        0 => Ok(None),
+        1 => Ok(Some(CapabilityProvider::Running(running.remove(0)))),
+        _ => Err(CallError::CapabilityAmbiguous {
+            capability: capability.to_string(),
+            claimants: running,
+        }),
+    }
+}
+
+/// A provider can start after the narrowed lookup, so classify running
+/// providers again before deciding whether the capability is offered.
 fn provider_when_none_is_listed(
     all: &subc_control::CatalogListReply,
     capability: &str,
-) -> CapabilityProvider {
-    let mut running = capability_claimants(&all.modules, capability);
-    if running.len() == 1 {
-        return CapabilityProvider::Running(running.remove(0));
+) -> Result<CapabilityProvider, CallError> {
+    if let Some(provider) = running_provider(&all.modules, capability)? {
+        return Ok(provider);
     }
     let away = offering_modules(&all.modules, capability);
     if !away.is_empty() {
-        return CapabilityProvider::Away(away);
+        return Ok(CapabilityProvider::Away(away));
     }
     let undeclared = all.modules.iter().any(|module| {
         !module.is_running()
             && module.configured_enabled != Some(false)
             && module.capabilities.is_none()
     });
-    if running.is_empty() && all.catalog_complete == Some(true) && !undeclared {
+    Ok(if all.catalog_complete == Some(true) && !undeclared {
         CapabilityProvider::NotOffered
     } else {
         CapabilityProvider::Unknown
-    }
+    })
 }
 
 #[cfg(test)]

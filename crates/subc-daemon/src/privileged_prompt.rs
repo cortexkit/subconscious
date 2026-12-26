@@ -449,6 +449,34 @@ pub(crate) fn gate_list_question(
     })
 }
 
+/// A setting must survive the native prompt unchanged, including whitespace.
+/// macOS rewrites only the start and punctuation of the complete sentence;
+/// Windows takes the sentence verbatim. Polkit rewrites text within values too.
+pub(crate) fn setting_text_fits(text: &str) -> bool {
+    use icu_properties::{props::DefaultIgnorableCodePoint, CodePointSetData};
+
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    !text.contains("  ")
+        && !text.chars().any(|c| {
+            (c.is_whitespace() && c != ' ')
+                || forbidden(c)
+                || ignorable.contains(c)
+                || c == '\u{2800}'
+        })
+        && gate_prompt_text(text, &[], &CallerIdentity::default()).is_some()
+        && native_setting_text_fits(text)
+}
+
+#[cfg(target_os = "linux")]
+fn native_setting_text_fits(text: &str) -> bool {
+    subc_presence::polkit::shown_text(text) == text
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_setting_text_fits(_: &str) -> bool {
+    true
+}
+
 /// Gate descriptions must survive the legacy sanitizer and target limit intact.
 /// Only the OS-observed requester path may lose a suffix to fit the prompt.
 pub(crate) fn gate_prompt_text(

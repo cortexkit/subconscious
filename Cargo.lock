@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.103"
+version = "0.13.104"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -4272,6 +4272,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hmac",
  "icu_normalizer",
+ "icu_properties",
  "memchr",
  "p256",
  "regex",

@@ -158,29 +158,60 @@ impl Intent {
         plane: &dyn BoxPlane,
         reader: &DurableConsumer,
     ) -> Result<(), PlaneError> {
-        match plane
+        let replacement_start = match plane
             .consumer_state(&reader.stream, &reader.durable)
             .await?
         {
-            None => plane.create_durable_at(reader, self.from_seq).await?,
+            None => {
+                plane.create_durable_at(reader, self.from_seq).await?;
+                None
+            }
             Some(current) if current.created == self.replaces => {
                 plane
                     .delete_durable(&reader.stream, &reader.durable)
                     .await?;
                 plane.create_durable_at(reader, self.from_seq).await?;
+                None
             }
             // Creation may have succeeded before the reply or the intent cleanup. A
             // fresh reader can already have acknowledged messages; never reset it again.
             Some(current)
                 if current.deliver_policy == "by_start_sequence"
-                    && current.start_seq == Some(self.from_seq) => {}
-            Some(_) => return Err(store_error(path, "a different consumer already exists")),
-        }
+                    && current.start_seq == Some(self.from_seq) =>
+            {
+                None
+            }
+            Some(current) => {
+                // An older bus can have started an All reader after the deletion.
+                // Its policy includes all retained history, and its cursor may be live.
+                let start = match current.deliver_policy.as_str() {
+                    "all" => Some(1),
+                    "by_start_sequence" => current.start_seq,
+                    _ => None,
+                };
+                Some(start)
+            }
+        };
         fs::remove_file(path)
             .and_then(|()| {
                 cortexkit_lease::sync_dir(path.parent().expect("intent has a store root"))
             })
-            .map_err(|error| store_error(path, error))
+            .map_err(|error| store_error(path, error))?;
+        if let Some(start) = replacement_start {
+            let lost = start.is_none_or(|seq| seq > self.from_seq);
+            super::super::log_event(
+                "ckbus.bootstrap.reader_rewind_recovered",
+                json!({
+                    "level": if lost { "WARN" } else { "INFO" },
+                    "stream": reader.stream,
+                    "durable": reader.durable,
+                    "requested_from_seq": self.from_seq,
+                    "from_seq": start,
+                    "lost": lost,
+                }),
+            );
+        }
+        Ok(())
     }
 }
 

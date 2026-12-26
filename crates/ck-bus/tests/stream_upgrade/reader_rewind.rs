@@ -291,6 +291,58 @@ async fn bootstrap_does_not_repeat_a_rewind_whose_create_reply_was_lost() {
     assert_eq!(rig.plane.ack_one(READER).await, lost_two);
 }
 
+#[tokio::test]
+async fn bootstrap_clears_the_intent_without_resetting_a_different_replacement_reader() {
+    for replacement in ["all", "earlier", "later"] {
+        let Some(rig) = Rig::start().await else {
+            return;
+        };
+        let [first, requested, later] = rig.seqs;
+        let real = &*rig.ready.box_plane;
+        let plane = Interrupted {
+            real,
+            after_create: false,
+        };
+        let error = rig
+            .rewinds
+            .rewind(&plane, &rig.reader, first)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.message, "no create reply");
+        assert_eq!(rig.pending_intents(), 1);
+
+        let first_delivery = match replacement {
+            "all" => {
+                real.ensure_module_durable(&rig.plane.names, &rig.reader)
+                    .await
+                    .unwrap();
+                first
+            }
+            "earlier" => {
+                real.create_durable_at(&rig.reader, first).await.unwrap();
+                first
+            }
+            "later" => {
+                real.create_durable_at(&rig.reader, later).await.unwrap();
+                later
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(rig.plane.ack_one(READER).await, first_delivery);
+        let next = if replacement == "later" {
+            rig.plane.store_event("broca", "after_recovery").await
+        } else {
+            requested
+        };
+        let before = rig.read_cursor().await;
+        rig.plane.bootstrap().await;
+        assert_eq!(rig.pending_intents(), 0, "{replacement}");
+        assert_eq!(rig.read_cursor().await, before, "{replacement}");
+        assert_eq!(rig.plane.ack_one(READER).await, next, "{replacement}");
+    }
+}
+
 /// A lost create reply leaves the real deletion (and optionally the real creation)
 /// on the server. Bootstrap then reads the same store using a new box connection.
 struct Interrupted<'a> {

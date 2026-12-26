@@ -317,6 +317,80 @@ async fn config_person_caller_keeps_the_immediate_check() {
     fixture.stop().await;
 }
 
+#[tokio::test]
+async fn config_person_caller_timeout_is_unanswered_and_never_starts_backoff() {
+    use crate::operator_confirm::{
+        OperatorLimits, OperatorProvider, OperatorWithdraw, ProviderResult,
+    };
+    use std::sync::{Condvar, Mutex};
+
+    #[derive(Default)]
+    struct Pending(Mutex<bool>, Condvar);
+    impl OperatorWithdraw for Pending {
+        fn withdraw(&self, _: &str) {
+            *self.0.lock().unwrap() = true;
+            self.1.notify_one();
+        }
+    }
+    struct NoAnswer(mpsc::UnboundedSender<()>);
+    impl OperatorProvider for NoAnswer {
+        fn config_gate_ready(&self) -> bool {
+            true
+        }
+
+        fn prompt(
+            &self,
+            _: &str,
+            started: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+        ) -> ProviderResult {
+            let pending = Arc::<Pending>::default();
+            started(pending.clone());
+            let _ = self.0.send(());
+            drop(
+                pending
+                    .1
+                    .wait_while(pending.0.lock().unwrap(), |done| !*done)
+                    .unwrap(),
+            );
+            ProviderResult::Unavailable
+        }
+    }
+
+    let fixture = rig().await;
+    let (shown, mut prompts) = mpsc::unbounded_channel();
+    fixture.owner.set_os_prompt_policy_for_tests();
+    fixture.handler.forwarding.operator_confirms().configure(
+        Arc::new(NoAnswer(shown)),
+        OperatorLimits {
+            prompt_timeout: Duration::from_secs(1),
+            ..OperatorLimits::default()
+        },
+    );
+    let digest = plan_edit(&fixture, "b", 5).await;
+    // Three actual declines stop the fourth prompt. These four requests all
+    // reach the prompt and none is approved.
+    for _ in 0..4 {
+        let error = ask(
+            &fixture,
+            ConfigControlRequest::Apply {
+                digest: digest.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(prompts.try_recv(), Ok(()));
+        let request =
+            Frame::build(FrameType::Request, control_flags(), 0, 0, 990, Vec::new()).unwrap();
+        let frame = config_error_frame(&request, error).unwrap();
+        let reply: ErrorBody = serde_json::from_slice(&frame.body).unwrap();
+        assert_eq!(reply.code, "approval_declined");
+        assert_eq!(reply.message, "Nobody answered before the question ended.");
+        assert_eq!(reply.detail, Some(json!({"reason": "timeout"})));
+        assert_eq!(approved_limit(&fixture), 1);
+    }
+    fixture.stop().await;
+}
+
 /// A module `b` with this many settings, at the safety level Open.
 async fn open_rig(settings: usize) -> Fixture {
     let mut properties = json!({"limit":{"type":"integer","description":"Limit","default":1}});

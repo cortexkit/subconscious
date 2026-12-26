@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.75.4
+
+- On a Mac, Alfonso can set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages again. Since these programs are small apps with their own names, the service took them for unknown ones, and Alfonso said "Can't be set up".
+
 ## 0.75.3
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. The first plan for a project named every setting of the module, with no old value, and Alfonso refused it because the person had changed only one. It now names what the change really changes.

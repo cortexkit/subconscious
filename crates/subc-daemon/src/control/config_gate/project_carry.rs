@@ -188,13 +188,14 @@ impl ProjectCarry {
         let end = Instant::now() + limit;
         let mut progress = Progress::default();
         loop {
-            match self.round(switch, end, &mut progress).await {
+            let looked = match self.round(switch, end, &mut progress).await {
                 Ok(Round::Over) => break,
-                Ok(Round::Tried) => {}
+                Ok(Round::Tried) => true,
                 Err(error) => {
                     tracing::debug!(code = %error.code, detail = %error.detail, "the settings files of projects can't be taken over now");
+                    false
                 }
-            }
+            };
             // A file that has changed since waits for its own approval.
             let waits = progress.counted.is_none()
                 || progress
@@ -205,7 +206,13 @@ impl ProjectCarry {
             if !waits || again >= end {
                 break;
             }
-            self.wait(&progress, again).await;
+            if looked {
+                self.wait(&progress, again).await;
+            } else {
+                // What is known of the files is from an earlier look. A module
+                // that started since would end each wait at once.
+                tokio::time::sleep_until(again).await;
+            }
         }
         self.finish(&progress);
     }

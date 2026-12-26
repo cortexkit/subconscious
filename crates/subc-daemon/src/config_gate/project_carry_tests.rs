@@ -554,6 +554,42 @@ async fn config_project_carry_takes_the_files_of_a_module_that_starts_later() {
     assert_eq!(rig.waiting().await, waits(&[]));
 }
 
+/// The start of a module ends a wait early, but only one after a look that knew
+/// the files.
+#[tokio::test]
+async fn config_project_carry_waits_after_a_try_that_failed() {
+    let rig = SwitchRig::accepting(&["a"]);
+    rig.change(|test| {
+        test.pause = Some(Duration::from_secs(60));
+        test.limit = Some(Duration::from_secs(300));
+    });
+    let roots = rig.projects(&["P"]);
+    write_layer(&roots[0], 9);
+    write_module(&roots[0], "b", r#"{"limit":7}"#);
+    let switch = rig.approve("config.stamp").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rig.last_generation() == switch {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the files of the running module are taken at once");
+
+    let (failed, mut tries) = mpsc::unbounded_channel();
+    rig.change(|test| test.fails = Some(failed));
+    rig.run_module("b", |_| None);
+    tokio::time::timeout(Duration::from_secs(10), tries.recv())
+        .await
+        .expect("the job tries again when the module starts")
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        tries.try_recv().is_err(),
+        "a failed try must wait for the pause before the next one"
+    );
+}
+
 #[tokio::test]
 async fn config_project_carry_names_a_module_that_never_starts() {
     let mut rig = SwitchRig::accepting(&["a"]);

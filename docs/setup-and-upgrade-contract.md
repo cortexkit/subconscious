@@ -1164,14 +1164,15 @@ app's update. Only the full-screen `ck` asks first. The new version stays when i
 have changed data that the update has no copy of.
 
 Before anything changes, `ck upgrade` and `ck upgrade --undo` ask the service manager
-whether the service runs. Without an answer they stop and say what helps: that isn't a
-stop by the person. On Linux, `ck` sets `XDG_RUNTIME_DIR` to `/run/user/<uid>` for
+whether the service runs. Without an answer they stop and say what helps: a
+missing answer doesn't mean that the person stopped CortexKit. On Linux, `ck` sets `XDG_RUNTIME_DIR` to `/run/user/<uid>` for
 `systemctl` and `loginctl` if it is missing, `HOME` is the account's own, and the folder
 exists and belongs to the account. cron, `su - <user>` and `sudo -u <user>` need that.
 
 A download waits 30 seconds for a connection and 60 seconds for the next byte, and is
 tried again three times. It has no limit as a whole. When it stands still, the person
-reads that and that it's tried again; a run has it as a `notice`.
+reads "The download stands still. Trying again." An app's run writes that sentence as a
+`notice`.
 
 The command prints evidence for each completed stage.
 

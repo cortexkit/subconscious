@@ -891,7 +891,8 @@ pub fn execute_reported(
     execute_with(plan, backend, report, None)
 }
 
-/// The same with somebody who answers the question about going back.
+/// Run the plan and report each step. `ask` answers whether a part that doesn't
+/// work goes back to its old version; without it, the backend decides.
 pub(super) fn execute_with<'a>(
     plan: &UpgradePlan,
     backend: SystemUpgradeBackend,

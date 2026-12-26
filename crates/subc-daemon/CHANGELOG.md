@@ -11,6 +11,7 @@
 - A page of a module's log no longer reads every old log file again. The service remembers from when to when the lines of each file are, and skips the files that can't have a line of the page.
 - When a program disconnects, or a module is stopped and its last calls are waited for, the service looks only at the routes of that program or module. It went through the routes of all of them, and everybody else waited meanwhile.
 - With many modules, `ck module list` shows the memory and the program of more of them. It read them one after the other within a tenth of a second for all, and now reads two at a time.
+- The look at every module's and command's memory and processor time takes less computing time on a computer with many processes.
 
 ## 0.75.3
 

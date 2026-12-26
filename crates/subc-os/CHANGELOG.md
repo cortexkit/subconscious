@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ProcessTable` finds the processes of a tree without going through the whole table for each one. With many running commands, a look at their memory and processor time takes less computing time.
+
 ## 0.1.93
 
 - Add `later_writes_change_ctime()`: whether every later write to a file will show in its change time, so that a result computed from its contents can be kept. On Linux it is false while another program has the file open or mapped for writing, and on file systems that aren't known to show such writes.

@@ -1331,18 +1331,6 @@ impl Tracker {
                 continue;
             }
             let generation = launch.generation();
-            let tree = launch
-                .pid
-                .zip(launch.start)
-                .and_then(|(pid, start)| table.tree(pid, start, false))
-                .map(|usage| {
-                    let identities = usage
-                        .members
-                        .iter()
-                        .map(|member| (member.pid, member.start_time))
-                        .collect();
-                    (wire(usage, TreeSource::ProcessTree), identities)
-                });
             let counter_before = launch.target.counter_identity();
             let mut reading = if launch.target.has_container() {
                 launch.target.tree(&table)
@@ -1352,7 +1340,18 @@ impl Tracker {
             ) {
                 None
             } else {
-                tree
+                launch
+                    .pid
+                    .zip(launch.start)
+                    .and_then(|(pid, start)| table.tree(pid, start, false))
+                    .map(|usage| {
+                        let identities = usage
+                            .members
+                            .iter()
+                            .map(|member| (member.pid, member.start_time))
+                            .collect();
+                        (wire(usage, TreeSource::ProcessTree), identities)
+                    })
             };
             if let Some((reading, _)) = &mut reading {
                 reading.measured_at_ms = Some(table.observed_at_ms());

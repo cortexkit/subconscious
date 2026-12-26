@@ -75,6 +75,21 @@ pub struct ProcessTable {
     started_at_ticks: Option<u64>,
     started_at: Option<std::time::Instant>,
     focus: Option<std::sync::Arc<Focus>>,
+    /// Built from `members` at the first question about a tree.
+    kin: std::sync::OnceLock<std::sync::Arc<Kin>>,
+}
+
+/// Which members can join a tree through their parent or their session.
+#[derive(Debug, Default)]
+struct Kin {
+    children: BTreeMap<u32, Vec<u32>>,
+    sessions: BTreeMap<u32, Vec<u32>>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Members looked at to find trees.
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The birth-time cutoff captured at the start of a process-table walk.
@@ -189,6 +204,7 @@ impl ProcessTable {
             started_at_ticks: None,
             started_at: Some(std::time::Instant::now()),
             focus: None,
+            kin: Default::default(),
         }
     }
     /// Read all visible processes once. Unreadable identities are retained as
@@ -398,6 +414,7 @@ impl ProcessTable {
             started_at_ticks,
             started_at: Some(started_at),
             focus: focus.map(std::sync::Arc::new),
+            kin: Default::default(),
         })
     }
 
@@ -493,6 +510,7 @@ impl ProcessTable {
             observed_at_ms,
             started_at: Some(started_at),
             focus: None,
+            kin: Default::default(),
         })
     }
 
@@ -593,9 +611,9 @@ impl ProcessTable {
         include_session: bool,
     ) -> Option<BTreeSet<(u32, u64)>> {
         Some(
-            self.tree_members(pid, start_time, include_session)?
+            self.tree_pids(pid, start_time, include_session)?
                 .into_iter()
-                .map(|member| (member.pid, member.start_time))
+                .filter_map(|pid| Some((pid, self.members.get(&pid)?.start_time)))
                 .collect(),
         )
     }
@@ -606,6 +624,41 @@ impl ProcessTable {
         start_time: u64,
         include_session: bool,
     ) -> Option<Vec<ProcessMember>> {
+        Some(
+            self.tree_pids(pid, start_time, include_session)?
+                .into_iter()
+                .filter_map(|pid| self.members.get(&pid).cloned())
+                .collect(),
+        )
+    }
+
+    fn kin(&self) -> &Kin {
+        self.kin.get_or_init(|| {
+            let mut kin = Kin::default();
+            for member in self.members.values() {
+                #[cfg(test)]
+                VISITED.with(|visited| visited.set(visited.get() + 1));
+                // A reused parent PID must not acquire older processes.
+                if self
+                    .members
+                    .get(&member.parent_pid)
+                    .is_some_and(|parent| parent.start_time > member.start_time)
+                {
+                    continue;
+                }
+                kin.children
+                    .entry(member.parent_pid)
+                    .or_default()
+                    .push(member.pid);
+                if let Some(session) = member.session_id {
+                    kin.sessions.entry(session).or_default().push(member.pid);
+                }
+            }
+            std::sync::Arc::new(kin)
+        })
+    }
+
+    fn tree_pids(&self, pid: u32, start_time: u64, include_session: bool) -> Option<BTreeSet<u32>> {
         let root = self.members.get(&pid)?;
         if root.start_time != start_time {
             return None;
@@ -614,25 +667,17 @@ impl ProcessTable {
             .then_some(root.session_id)
             .flatten()
             .filter(|id| *id == pid);
-        let mut selected = BTreeSet::from([pid]);
-        loop {
-            let before = selected.len();
-            for member in self.members.values() {
-                if selected.contains(&member.parent_pid)
-                    || session.is_some_and(|id| member.session_id == Some(id))
-                {
-                    // A reused parent PID must not acquire older processes.
-                    if self
-                        .members
-                        .get(&member.parent_pid)
-                        .is_none_or(|parent| parent.start_time <= member.start_time)
-                    {
-                        selected.insert(member.pid);
-                    }
-                }
-            }
-            if selected.len() == before {
-                break;
+        let kin = self.kin();
+        let mut selected = BTreeSet::new();
+        let mut found = vec![pid];
+        if let Some(session) = session {
+            found.extend(kin.sessions.get(&session).into_iter().flatten());
+        }
+        while let Some(pid) = found.pop() {
+            #[cfg(test)]
+            VISITED.with(|visited| visited.set(visited.get() + 1));
+            if selected.insert(pid) {
+                found.extend(kin.children.get(&pid).into_iter().flatten());
             }
         }
         if self
@@ -648,11 +693,7 @@ impl ProcessTable {
         {
             return None;
         }
-        let members: Vec<_> = selected
-            .into_iter()
-            .filter_map(|pid| self.members.get(&pid).cloned())
-            .collect();
-        Some(members)
+        Some(selected)
     }
 
     /// Sum distinct members, returning at most eight groups by descending memory.
@@ -1271,6 +1312,7 @@ mod tests {
             started_at_ticks: None,
             started_at: None,
             focus: None,
+            kin: Default::default(),
         };
         assert!(table.tree(1, 11, true).is_none());
         let tree = table.tree(1, 10, false).unwrap();
@@ -1296,6 +1338,113 @@ mod tests {
         assert_eq!(groups.groups.len(), 8);
         assert_eq!(groups.groups[0].memory_bytes, 12);
         assert_eq!(groups.groups[7].memory_bytes, 5);
+    }
+
+    /// The definition of a tree: add members until a pass over all of them
+    /// finds no other one.
+    fn tree_by_passes(
+        table: &ProcessTable,
+        pid: u32,
+        include_session: bool,
+    ) -> Option<BTreeSet<(u32, u64)>> {
+        let root = &table.members[&pid];
+        let session = (include_session && root.session_id == Some(pid)).then_some(pid);
+        let mut selected = BTreeSet::from([pid]);
+        loop {
+            let before = selected.len();
+            for member in table.members.values() {
+                let related = selected.contains(&member.parent_pid)
+                    || session.is_some_and(|id| member.session_id == Some(id));
+                let parent = table.members.get(&member.parent_pid);
+                if related && parent.is_none_or(|parent| parent.start_time <= member.start_time) {
+                    selected.insert(member.pid);
+                }
+            }
+            if selected.len() == before {
+                break;
+            }
+        }
+        let uncertain = table.unreadable.iter().any(|(pid, (parent, unknown))| {
+            selected.contains(pid)
+                || parent.is_none_or(|parent| selected.contains(&parent))
+                || session.is_some_and(|session| unknown.is_none_or(|id| id == session))
+        });
+        (!uncertain).then(|| {
+            selected
+                .iter()
+                .map(|pid| (*pid, table.members[pid].start_time))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn trees_follow_their_definition_for_reused_ids_sessions_and_unreadable_members() {
+        // A fixed sequence without a pattern, so that a failure repeats.
+        let mut state = 1_u64;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % below
+        };
+        let (mut known, mut unknown) = (0, 0);
+        for _ in 0..300 {
+            let mut table = ProcessTable::default();
+            for pid in 1..=20 {
+                // Some parents don't exist, some are younger than their child,
+                // and some processes are their own ancestors.
+                let mut process = member(pid, next(24) as u32, next(5), pid, 1);
+                process.session_id = match next(4) {
+                    0 => None,
+                    1 => Some(pid),
+                    _ => Some(next(20) as u32 + 1),
+                };
+                table.members.insert(pid, process);
+            }
+            for pid in 0..next(3) as u32 {
+                let parent = (next(6) != 0).then(|| next(40) as u32);
+                let session = (next(6) != 0).then(|| next(40) as u32);
+                table.unreadable.insert(21 + pid, (parent, session));
+            }
+            for pid in 1..=20 {
+                for include_session in [false, true] {
+                    let start = table.members[&pid].start_time;
+                    let tree = table.tree_identities(pid, start, include_session);
+                    assert_eq!(
+                        tree,
+                        tree_by_passes(&table, pid, include_session),
+                        "process {pid}, session {include_session}: {table:?}"
+                    );
+                    *(if tree.is_some() {
+                        &mut known
+                    } else {
+                        &mut unknown
+                    }) += 1;
+                }
+            }
+        }
+        assert!(known > 100 && unknown > 100, "{known} known, {unknown} not");
+    }
+
+    #[test]
+    fn trees_of_one_table_look_at_each_member_once_and_then_at_their_own() {
+        const CHAIN: u32 = 500;
+        let mut table = ProcessTable::default();
+        // Each process has a smaller number than its parent, so a pass in the
+        // order of the numbers finds one member at a time.
+        for pid in 1..=CHAIN {
+            let parent = if pid == CHAIN { 0 } else { pid + 1 };
+            table.members.insert(pid, member(pid, parent, 1, 0, 1));
+        }
+        let visited = |root: u32| {
+            VISITED.with(|visited| visited.set(0));
+            let tree = table.tree_identities(root, 1, false).unwrap();
+            assert_eq!(tree.len(), root as usize);
+            VISITED.with(std::cell::Cell::get)
+        };
+        assert_eq!(visited(CHAIN), 2 * CHAIN as usize);
+        assert_eq!(visited(CHAIN), CHAIN as usize);
+        assert_eq!(visited(3), 3);
     }
 
     #[test]
@@ -1395,6 +1544,9 @@ mod tests {
         );
         assert!(table.tree(1, 10, false).is_none());
         table.members.remove(&2);
+        // A table doesn't change after its walk, so what was found about its
+        // trees is kept. This one plays another walk.
+        table.kin = Default::default();
         table.unreadable.insert(2, (Some(1), Some(1)));
         assert!(table.tree(1, 10, false).is_none());
         table.unreadable.insert(2, (Some(99), Some(99)));

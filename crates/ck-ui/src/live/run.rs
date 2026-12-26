@@ -1,7 +1,7 @@
 //! The tasks behind the live layer: the connection supervisor, one task per
 //! source, the request handler and the action monitor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -72,13 +72,12 @@ struct Shared {
     upgrade: Option<Arc<dyn crate::upgrade::UpgradeService>>,
 }
 
-/// One connection and the module routes opened on it. Routes are opened
-/// once and reused; a route the daemon closes is dropped here and opened
-/// again on the next call.
+/// One connection. Its consumer keeps the module routes opened on it and
+/// opens one again after the daemon closed it. Calls that wait for the same
+/// module share one attempt, and nobody waits for another module's.
 #[derive(Clone)]
 struct Conn {
     consumer: Arc<SubcConsumer>,
-    routes: Arc<tokio::sync::Mutex<HashMap<String, RouteHandle>>>,
 }
 
 impl Shared {
@@ -217,7 +216,6 @@ async fn supervise(shared: Arc<Shared>, file: Option<PathBuf>) {
                 });
                 let conn = Conn {
                     consumer: Arc::clone(&consumer),
-                    routes: Arc::default(),
                 };
                 *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn.clone());
                 shared.update(|s| {
@@ -815,9 +813,10 @@ fn route_gone(e: &CallError) -> bool {
 }
 
 /// One `{"method", "params"}` request to a module's management surface, on
-/// the route kept for that module. A route the daemon has closed is reopened
-/// once. Errors are one line: the module's refusal code, "not installed",
-/// "unreachable · retrying", or that the reply couldn't be read.
+/// the route the consumer keeps for that module. A route the daemon has
+/// closed is reopened once. Errors are one line: the module's refusal code,
+/// "not installed", "unreachable · retrying", or that the reply couldn't be
+/// read.
 async fn module_call(
     shared: &Shared,
     conn: &Conn,
@@ -863,30 +862,20 @@ async fn module_request(
     let body = serde_json::to_vec(&json!({ "method": method, "params": params }))
         .map_err(|_| ModuleFailure::Unreachable)?;
     for attempt in 0..2 {
-        let handle = {
-            let mut routes = conn.routes.lock().await;
-            match routes.get(module) {
-                Some(h) => *h,
-                None => {
-                    let h = conn
-                        .consumer
-                        .open_route(
-                            RouteTarget::ManagementSurface {
-                                module_id: module.to_string(),
-                            },
-                            BindIdentity::new("ck", "app"),
-                            call_options(),
-                        )
-                        .await
-                        .map_err(|error| {
-                            shared.raw(&format!("{module} {method}"), control_error(&error));
-                            ModuleFailure::Call(error)
-                        })?;
-                    routes.insert(module.to_string(), h);
-                    h
-                }
-            }
-        };
+        let handle = conn
+            .consumer
+            .open_route(
+                RouteTarget::ManagementSurface {
+                    module_id: module.to_string(),
+                },
+                BindIdentity::new("ck", "app"),
+                call_options(),
+            )
+            .await
+            .map_err(|error| {
+                shared.raw(&format!("{module} {method}"), control_error(&error));
+                ModuleFailure::Call(error)
+            })?;
         match conn
             .consumer
             .request(&handle, body.clone(), options.clone())
@@ -903,11 +892,8 @@ async fn module_request(
             }
             Err(e) => {
                 shared.raw(&format!("{module} {method}"), format!("error: {e}"));
-                if route_gone(&e) {
-                    conn.routes.lock().await.remove(module);
-                    if attempt == 0 {
-                        continue;
-                    }
+                if attempt == 0 && route_gone(&e) {
+                    continue;
                 }
                 return Err(ModuleFailure::Call(e));
             }
@@ -2012,6 +1998,10 @@ impl super::actions::ActionSource for AppAction {
 #[cfg(test)]
 #[path = "activity_session_tests.rs"]
 mod activity_session_tests;
+
+#[cfg(test)]
+#[path = "module_route_tests.rs"]
+mod module_route_tests;
 
 #[cfg(test)]
 #[path = "update_tests.rs"]

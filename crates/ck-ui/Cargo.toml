@@ -43,8 +43,9 @@ zeroize = "1"
 cortexkit-test-support = "0.1.3"
 # The crate itself with the fixture, so its tests and examples can use it.
 ck-ui = { path = ".", features = ["fixture"] }
-# test-util: the scheduler's tests run on tokio's paused clock.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+# test-util: the scheduler's tests run on tokio's paused clock. io-util and
+# net: a test answers module requests on a local socket.
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", default-features = false, features = ["process"] }

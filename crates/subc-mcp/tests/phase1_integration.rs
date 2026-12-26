@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-#[path = "phase1_integration/scope_identity.rs"]
-mod scope_identity;
-
+#[path = "phase1_integration/gateway_restart.rs"]
+mod gateway_restart;
 #[path = "phase1_integration/mcp_2026.rs"]
 mod mcp_2026;
-
+#[path = "phase1_integration/scope_identity.rs"]
+mod scope_identity;
 #[path = "phase1_integration/settings_fixture.rs"]
 mod settings_fixture;
 

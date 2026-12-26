@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod app_pipe;
 mod catalog_feed;
 mod connecting;
 mod connection_publish;
@@ -1207,7 +1208,7 @@ async fn run_gateway() -> ! {
     // finishes but runtime shutdown would block forever waiting for that stranded
     // stdin thread, so the process would not exit until the host closed stdin. A
     // host waiting for a response never closes stdin, so fail-closed would hang the
-    // host. stdout is already flushed in `pipe_stdio` before this point.
+    // host. stdout is already flushed in `app_pipe` before this point.
     process::exit(code);
 }
 
@@ -1223,7 +1224,7 @@ async fn run_from_env() -> Result<()> {
             ))?;
             LOGGER_INSTALLED.store(true, Ordering::Relaxed);
             tracing::info!(target: "shim", "shim starting");
-            run_shim(args).await
+            app_pipe::run_shim(args).await
         }
         CommandMode::Module(args) => {
             require_spawn_attestation()?;
@@ -1872,41 +1873,6 @@ fn parse_module_args(args: impl IntoIterator<Item = OsString>) -> Result<ModuleA
 fn take_value(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsString> {
     args.next()
         .ok_or_else(|| invalid_input(format!("missing value for {flag}.\n{USAGE}")))
-}
-
-async fn run_shim(args: ShimArgs) -> Result<()> {
-    let project_root = resolve_project_root()?;
-    let connection_file_path = args
-        .module_connection_file
-        .unwrap_or_else(default_module_connection_file_path);
-    let mut stream =
-        connect_authenticated(&connection_file_path, ConnectionService::Gateway).await?;
-
-    let hello = ShimHello {
-        schema: SHIM_SCHEMA_VERSION,
-        operation: ShimOperation::SettingsGet,
-        project_root,
-        harness: args.harness,
-        shim_session_id: generated_id("shim")?,
-        instance_token: instance_token_from_env(),
-    };
-    write_json_message(&mut stream, &hello, MAX_SHIM_CONTROL_MESSAGE_LEN).await?;
-
-    let ack: ShimHelloAck = read_json_message(&mut stream, MAX_SHIM_CONTROL_MESSAGE_LEN).await?;
-    if ack.schema != SHIM_SCHEMA_VERSION {
-        return Err(other_error(format!(
-            "module replied with unsupported ShimHelloAck schema {} (expected {SHIM_SCHEMA_VERSION})",
-            ack.schema
-        )));
-    }
-    if ack.settings_status == Some(ShimSettingsStatus::Unavailable) {
-        return Err(other_error(
-            ack.message
-                .unwrap_or_else(|| "MCP settings unavailable".into()),
-        ));
-    }
-
-    pipe_stdio(stream).await
 }
 
 async fn run_module(args: ModuleArgs) -> Result<()> {
@@ -5704,37 +5670,6 @@ fn is_terminal_frame_type(frame_type: FrameType) -> bool {
         frame_type,
         FrameType::Response | FrameType::Error | FrameType::StreamEnd | FrameType::Cancel
     )
-}
-
-async fn pipe_stdio(stream: TcpStream) -> Result<()> {
-    let (mut socket_read, mut socket_write) = stream.into_split();
-    let mut stdin = tokio_io::stdin();
-    let mut stdout = tokio_io::stdout();
-
-    let stdin_to_socket = async {
-        let copied = tokio_io::copy(&mut stdin, &mut socket_write).await?;
-        socket_write.shutdown().await?;
-        stdio::Result::Ok(copied)
-    };
-    let socket_to_stdout = async {
-        let copied = tokio_io::copy(&mut socket_read, &mut stdout).await?;
-        stdout.flush().await?;
-        stdio::Result::Ok(copied)
-    };
-    tokio::pin!(stdin_to_socket);
-    tokio::pin!(socket_to_stdout);
-
-    tokio::select! {
-        result = &mut socket_to_stdout => {
-            result?;
-        }
-        result = &mut stdin_to_socket => {
-            result?;
-            socket_to_stdout.await?;
-        }
-    }
-
-    Ok(())
 }
 
 fn resolve_project_root() -> Result<PathBuf> {

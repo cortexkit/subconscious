@@ -217,7 +217,7 @@ async fn mcp_model_visible_size_task_boundary() {
     harness.shutdown().await;
 }
 
-async fn start_2026(label: &str, module_env: &[(&str, &str)]) -> ReverseHarness {
+pub(super) async fn start_2026(label: &str, module_env: &[(&str, &str)]) -> ReverseHarness {
     let mut harness =
         ReverseHarness::start_inner(label, elicitation_capabilities(), module_env, false).await;
     let client = harness

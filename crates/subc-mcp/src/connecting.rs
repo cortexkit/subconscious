@@ -16,6 +16,9 @@ pub(super) struct DaemonLink {
 pub(super) enum ConnectionService {
     /// The gateway, for a shim that starts.
     Gateway,
+    /// The gateway, for a shim that was connected to it before. It tries again
+    /// by itself, so a failure tells nobody what to do.
+    GatewayAgain,
     /// The service, for the gateway. The service started the gateway, so when
     /// it is away, it restarts: nobody has stopped it.
     Daemon,
@@ -42,6 +45,7 @@ impl ConnectionService {
                 eprintln!("subc-mcp: {gateway_message}");
                 format!("{gateway_message} ")
             }
+            Self::GatewayAgain => String::new(),
             Self::Daemon => format!("{NO_ANSWER_MESSAGE} "),
         }
     }

@@ -184,7 +184,17 @@ exports as `CK_INSTANCE_TOKEN`), that token is the session verbatim; otherwise
 the session is a synthetic per-shim id. Every call on the connection goes out on
 these attach routes.
 
-**The problem it leaves.** Claude Code runs its lead agent and its subagents
+**When a connection ends.** The shim outlives its connection to the gateway. If
+the gateway goes away, the shim opens a new connection, which is a new session
+with a new shim id: it sends the host's own `initialize` and open
+`subscriptions/listen` requests again and tells the host that its lists changed.
+Requests that weren't sent wait for this, up to 60 seconds each. Calls that were
+sent end with an error that carries `send_outcome: "outcome_unknown"`. The module
+comment of `crates/subc-mcp/src/app_pipe.rs` lists what survives and what doesn't.
+If only the gateway's connection to the service ends, the session stays, and a
+call that wasn't sent waits up to 60 seconds in the gateway.
+
+**The problem one bind leaves.** Claude Code runs its lead agent and its subagents
 over one MCP connection, so they all reach a provider on the same attach route
 and the provider sees one session. A provider that acts on "the current
 conversation" (Magic Context's `ctx_reduce`) would apply a subagent's call to

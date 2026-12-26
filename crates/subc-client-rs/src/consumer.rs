@@ -7074,13 +7074,6 @@ async fn until_deadline<F: Future>(
     }
 }
 
-fn route_open_deadline_error() -> CallError {
-    CallError::not_sent_with_cause(
-        "call deadline elapsed waiting for route.open",
-        NotSentCause::RouteOpenAbandoned,
-    )
-}
-
 fn emit_callbacks(callbacks: Vec<Callback>, state: ConnectionState) {
     for callback in callbacks {
         if let Ok(callback) = callback.lock() {

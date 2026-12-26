@@ -75,7 +75,10 @@ impl Shared {
     /// The error of a call whose deadline passed before its route was open.
     pub(super) fn route_open_deadline_error(&self) -> CallError {
         if self.has_connection() {
-            return super::route_open_deadline_error();
+            return CallError::not_sent_with_cause(
+                "call deadline elapsed waiting for route.open",
+                NotSentCause::RouteOpenAbandoned,
+            );
         }
         CallError::not_sent_with_cause(
             format!("CortexKit isn't answering on this computer. {TRY_AGAIN_ONCE}"),

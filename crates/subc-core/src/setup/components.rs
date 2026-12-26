@@ -2364,7 +2364,6 @@ mod tests {
         assert!(windows_start_failure(0xC000_0135_u32 as i32).is_some());
     }
 
-    #[cfg(target_os = "macos")]
     /// An uninstall removes the programs and keeps the settings.
     #[test]
     fn a_pair_that_is_gone_can_be_installed_again() {
@@ -2385,6 +2384,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn macos_bundle_discovery_accepts_both_shapes_but_not_absence() {
         for bundled in [false, true] {

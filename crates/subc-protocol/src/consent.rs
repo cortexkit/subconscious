@@ -97,6 +97,38 @@ impl ConfigAuthorRow {
     }
 }
 
+/// The [`ConsentAnswer::id`] of the answer that approves the plan.
+pub const ANSWER_APPROVE: &str = "approve";
+/// The [`ConsentAnswer::id`] of the answer that declines it.
+pub const ANSWER_DECLINE: &str = "decline";
+
+/// One of a card's two answers in words. A surface goes by the id, never by the
+/// position. The words change nothing about what the answer means.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsentAnswer {
+    pub id: String,
+    /// 1 to 40 characters on one line, as plain text.
+    pub label: String,
+}
+impl ConsentAnswer {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
+/// What a surface shows instead of its usual words for the two answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AnswerWords<'a> {
+    pub approve: &'a str,
+    pub decline: &'a str,
+    pub note: &'a str,
+}
+
 /// Canonical plan view and exact approval binding, not a caller-composed summary.
 ///
 /// `field_directions` and `field_texts` say what the plan's changes mean. Each
@@ -136,6 +168,14 @@ pub struct ConsentRequest {
     /// stands; no CANCEL comes for it. Outside the plan and its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Digest>,
+    /// What the two answers do, in words, for a card about which the surface's
+    /// usual words would mislead. Read them with [`Self::answer_words`]. Outside
+    /// the plan and its digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<ConsentAnswer>,
+    /// One sentence to show with [`Self::answers`], of 1 to 240 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 impl ConsentRequest {
     /// Builds the request from the plan alone, so its digest, revision and
@@ -153,6 +193,8 @@ impl ConsentRequest {
             field_authors: Vec::new(),
             waits: false,
             replaces: None,
+            answers: Vec::new(),
+            note: None,
         })
     }
 
@@ -190,6 +232,29 @@ impl ConsentRequest {
     pub fn replacing(mut self, earlier: Digest) -> Self {
         self.replaces = Some(earlier);
         self
+    }
+
+    /// The words for the two answers and the sentence beside them. `None` means
+    /// that the surface uses its usual words: the service sent none, or something
+    /// else than exactly the two answers and one sentence that fit.
+    pub fn answer_words(&self) -> Option<AnswerWords<'_>> {
+        fn fits(text: &str, most: usize) -> bool {
+            (1..=most).contains(&text.chars().count())
+                && !text.trim().is_empty()
+                && !text.chars().any(subc_config::safety_line_forbidden)
+        }
+        let label = |id: &str| {
+            let answer = self.answers.iter().find(|answer| answer.id == id)?;
+            fits(&answer.label, 40).then_some(answer.label.as_str())
+        };
+        if self.answers.len() != 2 {
+            return None;
+        }
+        Some(AnswerWords {
+            approve: label(ANSWER_APPROVE)?,
+            decline: label(ANSWER_DECLINE)?,
+            note: self.note.as_deref().filter(|note| fits(note, 240))?,
+        })
     }
 
     /// Whether the binding fields describe the carried plan. A responder shows

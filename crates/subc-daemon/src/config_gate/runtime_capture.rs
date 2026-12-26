@@ -294,11 +294,12 @@ impl PreparedPlan {
             .ok_or_else(|| {
                 GateError::new("module_review_invalid", "project did not request a review")
             })?;
+        let (base, base_schema) = review.compared_with();
         let fields = checked_fields(
             &tuple.module,
             &review.schema,
-            review.base.as_ref(),
-            review.base_schema.as_ref(),
+            base,
+            base_schema,
             &review.approval.view,
             reply,
         )?;

@@ -16,6 +16,7 @@ mod result_size;
 mod session_scope;
 mod settings;
 mod tasks;
+mod tool_search;
 
 use catalog_feed::{CatalogFeed, CatalogSubscription, CatalogVersion, RetryPause};
 use connecting::{connect_authenticated, connect_to_daemon, ConnectionService, DaemonLink};
@@ -2970,10 +2971,6 @@ impl SessionState {
         }
     }
 
-    fn resolved_tools(&self) -> Vec<ExposedTool> {
-        self.read_inner().tools.clone()
-    }
-
     fn get_tool(&self, name: &str) -> Option<ExposedTool> {
         let inner = self.read_inner();
         match inner.surface_mode {
@@ -4800,34 +4797,7 @@ impl SubcMcpServer {
         arguments: Option<JsonObject>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         let args: ToolsSearchArgs = parse_tool_arguments(TOOLS_SEARCH_NAME, arguments)?;
-        let query = args.query.trim();
-        let mut matches = self
-            .state
-            .resolved_tools()
-            .into_iter()
-            .filter_map(|tool| {
-                lexical_search_rank(&tool, query).map(|rank| {
-                    (
-                        rank,
-                        tool.manifest.name.clone(),
-                        ToolsSearchMatch {
-                            name: tool.manifest.name.clone(),
-                            description: tool.description.clone(),
-                            input_schema: schema_value_to_object(&tool.manifest.schema),
-                            execution_mode: tool.manifest.execution_mode,
-                        },
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        matches.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-
-        let limit = args.limit.unwrap_or(matches.len());
-        let results = matches
-            .into_iter()
-            .take(limit)
-            .map(|(_, _, result)| result)
-            .collect::<Vec<_>>();
+        let results = self.state.search_tools(&args.query, args.limit);
         json_tool_result(serde_json::json!(results))
     }
 
@@ -5336,33 +5306,6 @@ fn parse_tool_arguments<T: DeserializeOwned>(
 
 fn unknown_tool_error(name: &str) -> ErrorData {
     ErrorData::invalid_params(format!("unknown tool '{name}'"), None)
-}
-
-fn lexical_search_rank(tool: &ExposedTool, query: &str) -> Option<usize> {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return Some(0);
-    }
-
-    let name = tool.manifest.name.to_ascii_lowercase();
-    let description = tool.description.to_ascii_lowercase();
-    if name == query {
-        Some(0)
-    } else if name.contains(&query) {
-        Some(1)
-    } else if description.contains(&query) {
-        Some(2)
-    } else {
-        let tokens = query
-            .split_whitespace()
-            .filter(|token| !token.is_empty())
-            .collect::<Vec<_>>();
-        (!tokens.is_empty()
-            && tokens
-                .iter()
-                .all(|token| name.contains(token) || description.contains(token)))
-        .then_some(3)
-    }
 }
 
 fn ack_only_tool_result() -> std::result::Result<CallToolResult, ErrorData> {

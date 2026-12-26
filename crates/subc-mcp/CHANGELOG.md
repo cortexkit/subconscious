@@ -7,6 +7,7 @@
 - When a module stops while it asks something, the question leaves the screen.
 - An answer that is too large to pass on now ends the question with an error. Before, the module went on waiting.
 - A long session can start any number of subagents. After 32 of them, the tools that belong to a conversation refused every new one until the app reconnected. Now the conversation that has been idle longest makes room.
+- Searching for a tool takes less memory when many tools are installed.
 
 ## 0.2.59
 

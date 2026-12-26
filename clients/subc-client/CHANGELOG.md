@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Setting the computer's clock no longer ends a healthy connection at the moment
+  a call runs into its time limit.
+
 ## 0.31.0
 
 - A module with 64 requests open still answers its health check. Until now

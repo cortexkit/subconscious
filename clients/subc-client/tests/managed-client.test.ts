@@ -2116,6 +2116,33 @@ describe("tool provider calls", () => {
     }
   });
 
+  test("a clock that is set back between Ping and Pong doesn't cost the connection", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const daemon = await startFakeDaemon({ stats, dataMode: "silent-hold" });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({
+      connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF,
+      timeoutArbitrationGraceMs: 10, livenessProbeWindowMs: 40,
+    });
+    const realNow = Date.now.bind(Date);
+    // The service has the Ping, so its Pong comes after the change.
+    const clock = spyOn(Date, "now").mockImplementation(() => realNow() - (stats.pings > 0 ? 3_600_000 : 0));
+    try {
+      expect(await rejectionOf(client.call("m", "mutate", {}, { timeoutMs: 60 }))).toMatchObject({
+        code: "deadline_exceeded_no_drop_observed",
+      });
+      await waitFor(() => stats.pings === 1, "the check of the connection");
+      // Outlast the 40 ms the check takes, so a wrong verdict would have closed the connection.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(clientClosedErr(client)).toBeNull();
+      expect(stats.closedConnections).toBe(0);
+    } finally {
+      clock.mockRestore();
+      client.close();
+    }
+  });
+
   test("an in-flight channel-0 request suspends conviction: silence is self-explained", async () => {
     // The daemon works on catalog.list inside its connection loop. A probe Ping
     // sent behind it sits unread — silence explained by OUR OWN control op, not by a dead
@@ -2591,14 +2618,19 @@ describe("a route.open without an answer", () => {
     const daemon = await startFakeDaemon({ stats, deafAtWatchOnConnection: 1 });
     writeConnectionFile(connFile, daemon.port);
     let ahead = 0;
+    let clockAhead = 0;
     const client = await SubcClient.connect({
-      connectionFile: connFile, identity: IDENTITY, ...FAST, now: () => Date.now() + ahead,
+      connectionFile: connFile, identity: IDENTITY, ...FAST, now: () => Date.now() + clockAhead,
     });
+    const realNow = performance.now.bind(performance);
+    const elapsed = spyOn(performance, "now").mockImplementation(() => realNow() + ahead);
     try {
       // One call while the service still answers, so that the calls below ask only for a route.
       await client.call("earlier", "echo", {});
       const watch = client.catalogWatch(() => {});
       watch.closed.catch(() => undefined);
+      // A clock that is set forward doesn't make the watch any older.
+      clockAhead = DEFAULT_REQUEST_TIMEOUT_MS;
       expect(await rejectionOf(client.call("m", "echo", { n: 1 }, { timeoutMs: 150 }))).toMatchObject({ code: "request_deadline" });
       // Outlast the 40 ms a check would take: the watch may still be answered.
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -2610,6 +2642,7 @@ describe("a route.open without an answer", () => {
       expect(await watch.ended).toEqual({ kind: "connection_lost" });
       expect(stats.connections).toBe(2);
     } finally {
+      elapsed.mockRestore();
       client.close();
     }
   });

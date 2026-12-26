@@ -629,7 +629,7 @@ interface Pending {
   subscription?: boolean;
   /** True once an interim frame has answered this request. */
   answered?: boolean;
-  /** When a subscription's request was sent; it has no timer of its own. */
+  /** When a subscription's request was sent, by `performance.now()`; it has no timer of its own. */
   sentAtMs?: number;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
   onSettle?: () => void;
@@ -1491,7 +1491,7 @@ export class SubcClient {
         onProgress: onEvent,
         timer: null,
         subscription: true,
-        sentAtMs: this.opts?.now?.() ?? Date.now(),
+        sentAtMs: performance.now(),
       };
       this.pending.set(key, subscriptionPending);
       writeBorrowed(this.sock, encoded, Date.now() + DEFAULT_REQUEST_TIMEOUT_MS).catch((err) => {
@@ -2315,8 +2315,9 @@ export class SubcClient {
     return exhausted;
   }
 
-  // Stamped by dispatch() on every inbound frame; read by the liveness probe.
-  private lastInboundAtMs = 0;
+  // Frames received so far; read by the liveness probe. A count and not a time,
+  // because the computer's clock can be set back between a Ping and its Pong.
+  private inboundFrames = 0;
   // Single-flight guard: overlapping deadline-no-drop settles share one probe.
   private livenessProbe: Promise<void> | null = null;
 
@@ -2364,7 +2365,7 @@ export class SubcClient {
    * the daemon still answers the Ping, so the connection stays.
    */
   private hasRequestHoldingDaemonLoop(): boolean {
-    const now = this.opts.now?.() ?? Date.now();
+    const now = performance.now();
     for (const pending of this.pending.values()) {
       if (pending.handle !== null) continue;
       if (pending.onLateResponse) continue; // set only for route.open
@@ -2386,7 +2387,7 @@ export class SubcClient {
     } catch {
       return; // allocator exhausted: the next reconnect resets it
     }
-    const t0 = Date.now();
+    const framesBefore = this.inboundFrames;
     const ping = buildFrame(
       FrameType.Ping,
       buildFlags(false, Priority.Interactive, false, AdmissionClass.Normal),
@@ -2399,10 +2400,10 @@ export class SubcClient {
       // A failed WRITE is not exonerating: swallow it and let the window
       // check run — a socket that cannot carry a Ping will not produce an
       // inbound frame either, and conviction is the right verdict.
-      await writeBorrowed(sock, encodeFrame(ping), t0 + this.opts.livenessProbeWindowMs).catch(() => {});
+      await writeBorrowed(sock, encodeFrame(ping), Date.now() + this.opts.livenessProbeWindowMs).catch(() => {});
       await this.opts.sleep(this.opts.livenessProbeWindowMs);
       if (this.sock !== sock || this.generation !== generation || this.closeStarted) return;
-      if (this.lastInboundAtMs >= t0) return; // link proven — keep the socket
+      if (this.inboundFrames !== framesBefore) return; // link proven — keep the socket
       this.fail(
         new SocketClosedError(
           `liveness probe convicted a half-open socket: no inbound frame for ${this.opts.livenessProbeWindowMs}ms after a channel-0 Ping (deadline-no-drop settles preceded this); closing so the next call reconnects`,
@@ -2630,17 +2631,17 @@ export class SubcClient {
 
   private dispatch(frame: Frame): void {
     // Every dispatched frame proves the socket delivers inbound bytes; the
-    // post-deadline liveness probe reads this stamp. Stamped after readLoop's
+    // post-deadline liveness probe reads this count. Counted after readLoop's
     // generation gate, so a stale socket's late frames never vouch for the
     // live one.
     //
     // PLACEMENT IS LOAD-BEARING: every inbound frame passes this one point
-    // before demux, which is the whole reason a single stamp works. A future
+    // before demux, which is the whole reason a single count works. A future
     // fast path or drain-and-dispatch refactor that routes frames around
-    // dispatch() makes the stamp skippable, and the liveness watermark
-    // quietly stops meaning "the link delivered bytes" -- the cheapest
+    // dispatch() makes the count skippable, and it quietly stops meaning
+    // "the link delivered bytes" -- the cheapest
     // correctness property here is also the easiest to lose in a refactor.
-    this.lastInboundAtMs = Date.now();
+    this.inboundFrames += 1;
     if (frame.header.channel === 0 && frame.header.ty === FrameType.Push) {
       // Daemon-originated control push (route.closing / route.closed / future
       // ops). Never matches a pending (corr is daemon-chosen), never an error

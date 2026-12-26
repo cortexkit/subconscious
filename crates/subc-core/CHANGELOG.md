@@ -4,6 +4,7 @@
 
 - The install line says what it downloads and shows the progress. A download on macOS and Linux that stands still for a minute starts again, no longer waits for ever.
 - `ck upgrade --backup` and an update from Alfonso wait up to 20 seconds for the service's first answer, no longer 2. On a slow or just started computer they said "The update couldn't start, so nothing was changed."
+- `ck app open` and `ck app open alfonso` open Alfonso. Until now only its id, `alfonso-desktop`, did.
 - `ck quota` names stored keys separately, counts them as keys, and leaves them out of account capacity totals.
 - In the full-screen `ck` app, press `w` in a module or service log to read long lines in full.
 - `ck safety set` and the safety page in Setup save values that already match because of defaults, too. They still work with services that can only plan value changes.

@@ -1,0 +1,1 @@
+{"module_id":"reader","status":"degraded","detail":"queue 3","summary":"Replies are slow.","consecutive_failures":0,"late_answer_count":0,"last_action":null,"last_action_ms":null,"last_probe_ms":1700000000000,"causes":[{"code":"queue_growing","group":"wait","module":"reader","values":{"queued":3}},{"code":"backup_delayed","group":"provider","module":"backup"}]}

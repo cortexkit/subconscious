@@ -105,25 +105,22 @@ export class RebuildCoordinator {
     const now = Date.now();
     await this.state.storage.transaction(async (storage) => {
       const active = await storage.get<ActiveRebuild>(ACTIVE_KEY);
+      // A request may bring the planned alarm forward, but never postpone it:
+      // the alarm can stand for an immediate rebuild or an active one's retry.
+      const scheduled = (await storage.getAlarm()) ?? Infinity;
       if (reason === "cron" && active && !this.running) {
         // A new day gets a fresh retry budget instead of remaining in backoff.
         await storage.put(ACTIVE_KEY, { ...active, attempts: 0 } satisfies ActiveRebuild);
-        await storage.setAlarm(now + DEBOUNCE_MS);
+        await storage.setAlarm(Math.min(scheduled, now + DEBOUNCE_MS));
         return;
       }
 
       const existing = await storage.get<PendingRebuild>(PENDING_KEY);
-      const keepImmediateAlarm =
-        !immediate &&
-        existing?.queued === true &&
-        existing.alarm_at_ms !== null &&
-        existing.alarm_at_ms <= now;
+      const planned = existing?.queued ? existing.alarm_at_ms ?? Infinity : Infinity;
       // An alarm scheduled for the current instant can fire before this storage
       // transaction commits. One second still skips the 30-second debounce,
       // while ensuring the queued request is durable before alarm delivery.
-      const alarmAt = keepImmediateAlarm
-        ? existing.alarm_at_ms!
-        : now + (immediate ? IMMEDIATE_ALARM_DELAY_MS : DEBOUNCE_MS);
+      const alarmAt = Math.min(planned, now + (immediate ? IMMEDIATE_ALARM_DELAY_MS : DEBOUNCE_MS));
       const reasons = existing?.queued ? [...existing.reasons, reason].slice(-100) : [reason];
       await storage.put(PENDING_KEY, {
         queued: true,
@@ -131,9 +128,7 @@ export class RebuildCoordinator {
         reasons,
         alarm_at_ms: alarmAt,
       } satisfies PendingRebuild);
-      const scheduled = active ? await storage.getAlarm() : null;
-      // A webhook during backoff must not postpone the active rebuild's retry.
-      await storage.setAlarm(scheduled === null ? alarmAt : Math.min(scheduled, alarmAt));
+      await storage.setAlarm(Math.min(scheduled, alarmAt));
     });
   }
 

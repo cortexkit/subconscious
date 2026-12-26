@@ -283,20 +283,56 @@ describe("RebuildCoordinator", () => {
     expect(outcome.alarm).toBeNull();
     expect(outcome.last).toMatchObject({ outcome: "failed", error: "test_failure" });
   });
-  it("keeps the retry's earlier time when a webhook arrives meanwhile", async () => {
-    const [retry, afterWebhook] = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+
+  it.each([
+    ["an immediate rebuild", "admin", true],
+    ["a waiting rebuild", "release:published", false],
+  ])("doesn't postpone %s when a webhook arrives meanwhile", async (_, reason, immediate) => {
+    await installProbe();
+    const [planned, afterWebhook] = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      await coordinator.request(reason, immediate);
+      const planned = await state.storage.getAlarm();
+      // Let the clock move on, so that a new 30-second wait would end later.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await coordinator.request("release:edited");
+      return [planned, await state.storage.getAlarm()];
+    });
+
+    expect(planned).not.toBeNull();
+    expect(afterWebhook).toBe(planned);
+    expect(await runDurableObjectAlarm(coordinatorStub())).toBe(true);
+    expect((await probe()).calls).toBe(1);
+    expect(await runDurableObjectAlarm(coordinatorStub())).toBe(false);
+  });
+
+  it("brings a waiting rebuild forward when an immediate one is asked for", async () => {
+    await installProbe();
+    const [waiting, immediate] = await runInDurableObject(coordinatorStub(), async (instance, state) => {
+      const coordinator = instance as unknown as TestableCoordinator;
+      await coordinator.request("release:published");
+      const waiting = await state.storage.getAlarm();
+      await coordinator.request("admin", true);
+      return [waiting, await state.storage.getAlarm()];
+    });
+
+    expect(immediate!).toBeLessThan(waiting! - 20_000);
+  });
+
+  it.each(["release", "cron"])("keeps the retry's earlier time when a %s request arrives meanwhile", async (reason) => {
+    const [retry, afterRequest] = await runInDurableObject(coordinatorStub(), async (instance, state) => {
       const coordinator = instance as unknown as TestableCoordinator;
       coordinator.rebuildExecutor = async () => ({ ok: false, error: "test_failure" });
       await coordinator.request("failure", true);
       await coordinator.alarm();
-      // Shorter than the debounce that the webhook would start.
+      // Shorter than the debounce that the request would start.
       const soon = Date.now() + 10_000;
       await state.storage.setAlarm(soon);
-      await coordinator.request("release");
+      await coordinator.request(reason);
       return [soon, await state.storage.getAlarm()];
     });
 
-    expect(afterWebhook).toBe(retry);
+    expect(afterRequest).toBe(retry);
   });
 
   it("grows the pause between failed attempts", async () => {

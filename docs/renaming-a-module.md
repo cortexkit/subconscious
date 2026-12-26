@@ -384,7 +384,7 @@ symlink later would re-resolve the old path via its missing-leaf fallback
 and mint a THIRD identity. The general class: deriving a durable key from
 a mutable, aliasable path — a folder rename is its loudest instance.
 
-## Data-layout convention (referenced by fleet-pulse's LAYOUT ANOMALY line)
+## Data-layout convention
 
 One rule: module data lives at `<data home>/cortexkit/<module_id>/`, using the
 [daemon's data-home rules](data-model.md). The resolution is owned by the
@@ -394,7 +394,7 @@ shared packages — Rust `cortexkit-store-types::module_store_path`
 private `*_DATA_DIR` env conventions; rigs relocate the whole tree via
 `XDG_DATA_HOME` in the module's env block.
 
-The two anomaly signatures fleet-pulse scans for, and what they mean:
+Two signs of a wrong layout, and what they mean:
 
 - `<module>/cortexkit/<module>/...` (doubled nesting) means an already-qualified module directory was passed where the resolver expected a data home. Use the shared `module_store_path` function described above to resolve the module directory once, then stop, move the nested contents up, and restart in one migration window.
 - 0-byte `store.db` beside real state (decoy): every tool that opens it reads

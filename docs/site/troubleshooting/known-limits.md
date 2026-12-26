@@ -145,6 +145,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
 
+**When your only sign-in for a provider has ended.** A Fonso on one of its models, on Model Runner, then gets no new messages. The notice speaks of `open_failed` and an API key, but what's missing is the sign-in. Sign in again under *Sign-ins & keys* in Alfonso, and send the message again if it isn't answered within half an hour.
+
 **A chat that waits for a sign-in can stay that way after you signed in again.** This happens only when a provider refuses your sign-in in the middle of a reply. The chat goes on saying "Waiting for you to sign in" and takes no new messages. Nothing is lost. If you have a second account or key for the same model, restarting CortexKit lets the chat go on with that one. Otherwise it goes on after an update.
 
 **A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.

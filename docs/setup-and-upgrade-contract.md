@@ -1008,9 +1008,17 @@ It has its own argument because `--check` changes nothing in the installation.
 Each run looks at the health of the modules that the update changed. The time
 between two looks counts for a module if both found it healthy, and at most ten
 minutes of it, so time asleep or switched off doesn't count. The copies go once
-every one of these modules has 24 hours. For a module that is off or doesn't get
-well, they go a week after the update, if the service was seen running for 24
-hours since then. `ck upgrade` and `ck doctor` look, too.
+every one of these modules has 24 hours. For a module that is off, or that didn't
+work before the update either, they go a week after the update, if the service was
+seen running for 24 hours since then. While a module that worked before isn't well,
+they stay for 30 days at most, because an undo may be what helps. `ck upgrade` and
+`ck doctor` look, too.
+
+A module that runs, is `degraded` and has a `summary` for the person counts as
+healthy here, as it does for `ck upgrade`. `update.json` notes the modules that
+didn't work before the update in `down_before`. Without that field, nobody knows how
+a module was. The copies then stay as for a module that worked, and `ck doctor`
+doesn't advise an undo because of it.
 
 The clean-up takes `installer.lock` without waiting. While a setup, an update or
 an undo has it, or while a transaction is unfinished, it does nothing. An update
@@ -1147,7 +1155,23 @@ under `windows/`, in `aside/back-<change>/<attempt>/`. SQLite first brings the l
 beside it. No old log ever lies beside a database that was put back. An undo moves a
 database that was missing when the backup was taken to
 `aside/new-<change>/<attempt>/`. These folders stay even if a rollback left nothing
-else of the update.
+else of the update. After a complete undo, `ck` deletes the copies in `saved/`, and
+its last sentence names `aside/` and whose data is there. An undo that isn't complete
+deletes nothing.
+
+A part whose new version doesn't work goes back by itself, in a terminal as in an
+app's update. Only the full-screen `ck` asks first. The new version stays when it may
+have changed data that the update has no copy of.
+
+Before anything changes, `ck upgrade` and `ck upgrade --undo` ask the service manager
+whether the service runs. Without an answer they stop and say what helps: that isn't a
+stop by the person. On Linux, `ck` sets `XDG_RUNTIME_DIR` to `/run/user/<uid>` for
+`systemctl` and `loginctl` if it is missing, `HOME` is the account's own, and the folder
+exists and belongs to the account. cron, `su - <user>` and `sudo -u <user>` need that.
+
+A download waits 30 seconds for a connection and 60 seconds for the next byte, and is
+tried again three times. It has no limit as a whole. When it stands still, the person
+reads that and that it's tried again; a run has it as a `notice`.
 
 The command prints evidence for each completed stage.
 

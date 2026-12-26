@@ -768,10 +768,8 @@ describe("SubcProvider serve loop", () => {
     }
   });
 
-  // onRouteGone is consumer code awaited inside the read loop. A throw from it
-  // must be reported and absorbed there: letting it escape rejects dispatch(),
-  // which the read loop treats as an unexpected drop and tears down every route
-  // on the connection.
+  // onRouteGone is consumer code. A throw from it must be reported and absorbed:
+  // it must not end the connection, which carries every other route too.
   test("a throwing onRouteGone is reported and the connection keeps serving other routes", async () => {
     const writes: Frame[] = [];
     const sock = fakeWritableSocket(writes);
@@ -2518,7 +2516,7 @@ function routeGoodbye(channel: number, epoch: number): Frame {
 async function withDrainPeer(
   onDraining: NonNullable<SubcProviderConnectOptions["onDraining"]>,
   run: (provider: SubcProvider, socket: Socket, reader: SocketReader) => Promise<void>,
-  options: Partial<Pick<SubcProviderConnectOptions, "handler" | "onBound">> = {},
+  options: Partial<Pick<SubcProviderConnectOptions, "handler" | "onBind" | "onBound" | "onRouteGone">> = {},
   capabilities: readonly string[] = [],
   ops: readonly string[] = [],
 ): Promise<void> {
@@ -2607,4 +2605,142 @@ test("accepting drain is reported per notice and sends a channel-0 readiness req
     await expectDrainPong(socket, reader);
     expect(accepting).toEqual([true, false]);
   }, {}, ["accepting-drain/v1"]);
+});
+
+describe("route callbacks run beside the frame reader", () => {
+  const names = ["onBind", "onBound", "onRouteGone"] as const;
+
+  /** Records every callback as `name channel.epoch` and holds the one that `hold` names. */
+  function recorder(hold?: string) {
+    const events: string[] = [];
+    const handles: RouteHandle[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const run = async (name: string, handle: RouteHandle): Promise<void> => {
+      const event = `${name} ${handle.channel}.${handle.epoch}`;
+      events.push(event);
+      handles.push(handle);
+      if (event === hold) await held;
+    };
+    return {
+      events, handles, release,
+      options: {
+        onBind: async ({ handle }: RouteBindRequest) => { await run("onBind", handle); return true; },
+        onBound: (handle: RouteHandle) => run("onBound", handle),
+        onRouteGone: (handle: RouteHandle) => run("onRouteGone", handle),
+      },
+    };
+  }
+
+  for (const waiting of names) {
+    test(`${waiting} can wait for an answer on its own connection`, async () => {
+      let provider: SubcProvider | undefined;
+      let answered = 0;
+      const ask = async (name: string): Promise<void> => {
+        if (name !== waiting) return;
+        await provider!.drainReady();
+        answered += 1;
+      };
+      await withDrainPeer(() => undefined, async (connected, socket, reader) => {
+        provider = connected;
+        const deadline = Date.now() + 2_000;
+        const expectBindAck = async (): Promise<void> => {
+          expect((await readFrame(reader, deadline)).header).toMatchObject({ ty: FrameType.Response, channel: 0, corr: 20n });
+        };
+        await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+        if (waiting !== "onBind") await expectBindAck();
+        if (waiting === "onRouteGone") await writeFrame(socket, routeGoodbye(8, 1), deadline);
+        const question = await readFrame(reader, deadline);
+        expect(parseJson(question.body)).toEqual({ op: "module.drain_ready" });
+        await expectDrainPong(socket, reader);
+        await writeFrame(socket, buildFrame(FrameType.Response, CONTROL_FLAGS, 0, 0, question.header.corr, question.body), deadline);
+        if (waiting === "onBind") await expectBindAck();
+        await waitForCondition(() => answered === 1, `${waiting} to get its answer`);
+      }, {
+        onBind: async () => { await ask("onBind"); return true; },
+        onBound: () => ask("onBound"),
+        onRouteGone: () => ask("onRouteGone"),
+      }, ["accepting-drain/v1"]);
+    });
+  }
+
+  test("one channel's callbacks keep their order, and another channel doesn't wait for them", async () => {
+    const { events, options, release } = recorder("onBound 8.1");
+    let handled = 0;
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      await waitForCondition(() => events.length === 2, "the first onBound to start");
+      await writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 8, 1, 21n, encodeJson({})), deadline);
+      await writeFrame(socket, bindRequest(9, 1, 22n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(22n);
+      await waitForCondition(() => events.length === 4, "both routes to be bound");
+      await writeFrame(socket, routeGoodbye(8, 1), deadline);
+      await writeFrame(socket, bindRequest(8, 2, 23n), deadline);
+      await expectDrainPong(socket, reader);
+      expect(events).toEqual(["onBind 8.1", "onBound 8.1", "onBind 9.1", "onBound 9.1"]);
+
+      release();
+      expect((await readFrame(reader, deadline)).header.corr).toBe(23n);
+      await waitForCondition(() => events.length === 7, "the channel's next route to be bound");
+      expect(events.slice(4)).toEqual(["onRouteGone 8.1", "onBind 8.2", "onBound 8.2"]);
+      // The first route ended before its onBound had finished, so its request never ran.
+      expect(handled).toBe(0);
+    }, { ...options, handler: (_handle, body) => { handled += 1; return body; } }).finally(release);
+  });
+
+  test("a route's requests wait until its onBound has finished", async () => {
+    const { options, release } = recorder("onBound 8.1");
+    let handled = 0;
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      await writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 8, 1, 21n, encodeJson({ n: 1 })), deadline);
+      await expectDrainPong(socket, reader);
+      expect(handled).toBe(0);
+      release();
+      const answer = await readFrame(reader, deadline);
+      expect(answer.header).toMatchObject({ ty: FrameType.Response, channel: 8, epoch: 1, corr: 21n });
+      expect(handled).toBe(1);
+    }, { ...options, handler: (_handle, body) => { handled += 1; return body; } }).finally(release);
+  });
+
+  test("a GOODBYE that arrives before onBind has decided closes the route after its bind, once", async () => {
+    const { events, handles, options, release } = recorder("onBind 8.1");
+    await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      await writeFrame(socket, routeGoodbye(8, 1), deadline);
+      await expectDrainPong(socket, reader);
+      expect(events).toEqual(["onBind 8.1"]);
+      release();
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      await waitForCondition(() => events.length === 3, "the route to end");
+      await expectDrainPong(socket, reader);
+      expect(events).toEqual(["onBind 8.1", "onBound 8.1", "onRouteGone 8.1"]);
+      expect(await rejectionOf(provider.push(handles[0]!, new Uint8Array(0)))).toMatchObject({ code: "stale_route_handle" });
+    }, options).finally(release);
+  });
+
+  test("closed waits for an onRouteGone that is still running", async () => {
+    let finished = false;
+    await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+      const deadline = Date.now() + 2_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      await writeAll(socket, Buffer.concat([
+        encodeFrame(routeGoodbye(8, 1)),
+        encodeFrame(buildFrame(FrameType.Goodbye, CONTROL_FLAGS, 0, 0, 0n, new Uint8Array(0))),
+      ]), deadline);
+      await provider.closed;
+      expect(finished).toBe(true);
+    }, {
+      onRouteGone: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        finished = true;
+      },
+    });
+  });
 });

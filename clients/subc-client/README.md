@@ -259,6 +259,20 @@ await provider.closed;
   entry. It keeps `malformed` (say that the declaration can't be read, and leave
   the module out) apart from `undeclared`.
 
+`onBind`, `onBound` and `onRouteGone` run beside the SDK's frame reader, so each
+of them can wait for a request on the same provider, such as a settings read:
+
+- For one route channel they run one after another: `onBind`, `onBound`, then
+  `onRouteGone`, and only then the `onBind` of the channel's next route. Different
+  channels don't wait for each other, so callbacks of different routes can
+  overlap at every `await`. At most 16 `onBind` calls run at a time.
+- A route's requests reach `handler` once its `onBound` has finished, so prepare
+  in `onBound` what they need. Start work that lasts as long as the route without
+  returning its promise.
+- When a route ends, its requests are aborted at once. `onRouteGone` follows when
+  the route's earlier callbacks have finished. At the end of the connection, the
+  SDK waits up to two seconds for `onRouteGone` calls that are still running.
+
 The provider runs at most 64 requests at a time; more wait for a free slot.
 `health` doesn't wait for one, so a busy module still answers its health check.
 Keep `health` quick: the daemon restarts a module that doesn't answer in time.

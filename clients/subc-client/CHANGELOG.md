@@ -4,6 +4,11 @@
 
 - A module with 64 requests open still answers its health check. Until now
   CortexKit could restart such a module in the middle of its work.
+- `onBind`, `onBound` and `onRouteGone` can wait for a request on their own
+  provider, such as a settings read, and a slow one no longer holds up other
+  routes, cancellations or health checks. They keep their order for each route
+  channel, but callbacks of different routes can now overlap. A route's requests
+  start once its `onBound` has finished, now also with `liveUpgrade`.
 
 ## 0.30.3
 

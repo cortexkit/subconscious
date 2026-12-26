@@ -821,12 +821,12 @@ impl ReverseRelay {
                 handle.channel, handle.epoch
             )));
         }
-        self.live_epochs
-            .lock()
-            .await
-            .insert(handle.channel, handle.epoch);
+        let mut live_epochs = self.live_epochs.lock().await;
+        let replaced = live_epochs.insert(handle.channel, handle.epoch);
         let mut routes = self.routes.lock().await;
-        routes.retain(|existing, _| existing.channel != handle.channel);
+        if let Some(epoch) = replaced {
+            routes.remove(&self.route_handle(handle.channel, epoch));
+        }
         routes.insert(handle, session);
         Ok(())
     }
@@ -7874,6 +7874,30 @@ mod tests {
             "a delayed E1 host answer must never be stamped as the live E2 route"
         );
         assert_eq!(relay.route_session(e2).await.unwrap().id(), "e2-session");
+    }
+
+    #[tokio::test]
+    async fn a_reused_channel_replaces_its_old_route_and_no_other() {
+        let (tx, _rx) = mpsc::channel(1);
+        let relay = ReverseRelay::new(tx, 27);
+        for (channel, epoch) in [(8, 1), (9, 1), (10, 3), (9, 2), (8, 1)] {
+            relay
+                .install_route(
+                    relay.route_handle(channel, epoch),
+                    Arc::new(RelaySession::new(format!("{channel}-{epoch}"))),
+                )
+                .await
+                .unwrap();
+        }
+        let mut open = relay
+            .routes
+            .lock()
+            .await
+            .keys()
+            .map(|handle| (handle.channel, handle.epoch))
+            .collect::<Vec<_>>();
+        open.sort_unstable();
+        assert_eq!(open, [(8, 1), (9, 2), (10, 3)]);
     }
 
     #[tokio::test]

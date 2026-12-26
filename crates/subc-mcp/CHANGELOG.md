@@ -10,7 +10,7 @@
 - A long session can start any number of subagents. After 32 of them, the tools that belong to a conversation refused every new one until the app reconnected. Now the conversation that has been idle longest makes room.
 - The gateway notices when its connection to the service is dead although nothing closed it, for example after the computer slept, and connects again. Before, calls could go on failing until the gateway was restarted, while it reported itself as healthy.
 - An app with many modules gets its tools sooner, at its start and after a restart of the service: the gateway connects it to four modules at a time.
-- Searching for a tool takes less memory when many tools are installed.
+- Searching for a tool takes less memory when many tools are installed, and connecting many sessions at once takes less work.
 
 ## 0.2.59
 

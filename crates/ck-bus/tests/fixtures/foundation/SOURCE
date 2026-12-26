@@ -1,7 +1,7 @@
 source_repository: cortexkit/prefrontal
 source_commit: b9e827c69d98fb0c1241925961ebb5184752a25a
 source_path: docs/specs/nats-message-plane-foundation.md
-source_sha256: bc306d7478134fb02b3ac5c5cc8271e52b34cbeffd95fb1a999ed5d6916ef657
+source_sha256: d11dcaa44b722f0261d85f58e2e41187c656f67c2e2020c244f962fa459f0707
 golden_repository: cortexkit/commons
 golden_commit: 30b83ace432a4e3700de7026d4e5cdc392bec3de
 golden_path: crates/cortexkit-bus-naming/tests/grants/permission_golden.txt
@@ -12,3 +12,4 @@ hub_golden_path: crates/cortexkit-bus-naming/test-vectors/federation/hub.json
 hub_golden_commit: 7706e6a2add1d0c7333a97b4bd63e7dbcfcce9f1
 hub_golden_crate_version: cortexkit-bus-naming 0.5.36
 hub_golden_sha256: 5ee39a192e9d386cd9157e93cd10321091513be4a716a9aac270f5ced8a3c08e
+source_note: ids in this copy are invented; the source has others

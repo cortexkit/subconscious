@@ -28,6 +28,8 @@ To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's nam
 
 **A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
 
+**"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit instead, or change it for today on the Budgets page.
+
 **A spending limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it ends a voice call only after the call's first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
 
 **Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.

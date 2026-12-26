@@ -143,11 +143,15 @@ verify_cli_resolution() {
     winner=$("$SHELL" -f -i -c '. "$1" >&2; whence -p ck' _ "$profile_path" 9>&-) || winner='<not found>'
   elif (( login_bash )); then
     # Ask as a new window of Terminal does, so that a file that bash doesn't read is
-    # noticed. What the person's own files print isn't the answer. Without
-    # TERM_PROGRAM, Terminal's own script leaves the history of this window alone.
+    # noticed. What the person's own files print isn't the answer, so that has a mark.
+    # It can't come on a descriptor of its own: the bash of macOS closes all but the
+    # first three when it starts as a login shell. Without TERM_PROGRAM, Terminal's
+    # own script leaves the history of this window alone.
     local shell=bash
     if [[ "${SHELL##*/}" == bash ]]; then shell="$SHELL"; fi
-    winner=$(TERM_PROGRAM='' "$shell" --login -i -c 'type -P ck >&3' 3>&1 >&2 </dev/null 9>&-) || winner='<not found>'
+    winner=$(TERM_PROGRAM='' "$shell" --login -i -c 'printf "\nfound-ck:%s\n" "$(type -P ck)"' </dev/null 9>&- |
+      sed -n 's/^found-ck://p' | tail -n 1) || winner=''
+    [[ -n "$winner" ]] || winner='<not found>'
   else
     winner=$(bash --noprofile --norc -i -c '. "$1" >&2; type -P ck' _ "$profile_path" 9>&-) || winner='<not found>'
   fi

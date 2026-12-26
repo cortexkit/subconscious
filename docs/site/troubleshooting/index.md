@@ -97,7 +97,7 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
-**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. In older chats a few of your own messages can be missing; the Fonso still knows them from its summaries. Chats from Pi and Oh My Pi can't be brought in yet.
+**Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
 **Removing a computer that you lost or sold.** Alfonso can't do this yet. Use a terminal on another computer of your account:
 

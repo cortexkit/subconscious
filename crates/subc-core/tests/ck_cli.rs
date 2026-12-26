@@ -2625,7 +2625,16 @@ const FIRST_ANSWER: &str = "first:";
 fn serve_signed_index_observed(
     index_delay: Duration,
     build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
+    observe: impl FnMut(&str) + Send + 'static,
+) -> SignedIndex {
+    serve_signed_index_switch(index_delay, build, observe, None)
+}
+
+fn serve_signed_index_switch(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
     mut observe: impl FnMut(&str) + Send + 'static,
+    newer_after: Option<&'static str>,
 ) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -2652,7 +2661,7 @@ fn serve_signed_index_observed(
     };
     let stopped = server.stopped.clone();
     std::thread::spawn(move || {
-        let mut served_index = false;
+        let mut newer = false;
         let mut assets = assets;
         for stream in listener.incoming() {
             if stopped.load(std::sync::atomic::Ordering::Acquire) {
@@ -2671,14 +2680,17 @@ fn serve_signed_index_observed(
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
             observe(path);
+            if newer_after == Some(path) {
+                newer = true;
+            }
             // What the first request for this file gets instead.
             let first = assets.remove(&format!("{FIRST_ANSWER}{path}"));
             let (response, signature_header) = if path == "/index.json" {
                 if !index_delay.is_zero() {
                     std::thread::sleep(index_delay);
                 }
-                let alternate = served_index.then_some(second.as_ref()).flatten();
-                served_index = true;
+                let alternate = newer.then_some(second.as_ref()).flatten();
+                newer |= newer_after.is_none();
                 let (body, signature) = alternate
                     .map_or((&served_body, &served_signature), |(body, signature)| {
                         (body, signature)

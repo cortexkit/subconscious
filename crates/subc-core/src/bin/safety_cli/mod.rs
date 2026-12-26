@@ -551,13 +551,54 @@ pub(super) struct AfterSetup {
     pub(super) told: bool,
     /// Nothing went wrong. A "no" is an answer, not a failure.
     pub(super) well: bool,
+    summary: Option<(Outcome, Vec<String>)>,
 }
 
 impl AfterSetup {
     const NOTHING_SAID: Self = Self {
         told: false,
         well: true,
+        summary: None,
     };
+
+    pub(super) async fn finish(
+        &mut self,
+        connection: Option<&Path>,
+        turned_on: bool,
+        session: &SetupSession,
+    ) {
+        let Some((outcome, mut nutshell)) = self.summary.take() else {
+            return;
+        };
+        use setup::presentation::{emit, log, SetupEvent};
+        if turned_on && outcome.reason.is_none() && !nutshell.is_empty() {
+            // The question may have been before protection went on. Never use
+            // that explanation if the daemon can't describe the protected level.
+            nutshell = async {
+                let mut client = connect(connection).await.ok()?;
+                let question = question_copy(&mut client).await.ok()?;
+                Some(text::nutshell_lines(&question.texts, outcome.level))
+            }
+            .await
+            .unwrap_or_default();
+        }
+        if session.stream().is_some() {
+            outcome.finish(&|line| log(line));
+            emit(outcome.app_note(nutshell));
+        } else {
+            let note = |line: &str| emit(SetupEvent::SummaryNote { line: line.into() });
+            if outcome.reason.is_none() && !nutshell.is_empty() {
+                note(&format!("{} in a nutshell", text::label(outcome.level)));
+                for line in nutshell {
+                    note(&format!("  {line}"));
+                }
+            }
+            outcome.finish(&note);
+            if outcome.unfinished() {
+                emit(SetupEvent::Unfinished);
+            }
+        }
+    }
 }
 
 pub(super) async fn after_setup(
@@ -570,7 +611,7 @@ pub(super) async fn after_setup(
     if request.dry_run || request.uninstall {
         return AfterSetup::NOTHING_SAID;
     }
-    use setup::presentation::{emit, log, SetupEvent};
+    use setup::presentation::log;
     // The app shows every notice in a box of its own, so the stream gets one closing
     // note in plain words. The raw settings go to the log.
     let stream = session.stream();
@@ -600,27 +641,16 @@ pub(super) async fn after_setup(
             }
         },
         &print,
-        &|texts, level| match stream {
-            Some(_) => *nutshell.borrow_mut() = text::nutshell_lines(texts, level),
-            None => text::nutshell(texts, level, &print),
-        },
+        &|texts, level| *nutshell.borrow_mut() = text::nutshell_lines(texts, level),
     )
     .await;
     let Some(outcome) = outcome else {
         return AfterSetup::NOTHING_SAID;
     };
-    if stream.is_some() {
-        outcome.finish(&|line| log(line));
-        emit(outcome.app_note(nutshell.into_inner()));
-    } else {
-        outcome.finish(&|line| emit(SetupEvent::SummaryNote { line: line.into() }));
-        if outcome.unfinished() {
-            emit(SetupEvent::Unfinished);
-        }
-    }
     AfterSetup {
         told: true,
         well: !matches!(outcome.reason, Some(Reason::Failed | Reason::TimedOut)),
+        summary: Some((outcome, nutshell.into_inner())),
     }
 }
 

@@ -5,17 +5,17 @@ use std::path::Path;
 
 use subc_core::setup::{
     presentation::{self, SetupEvent},
-    settings_protection::turn_on,
+    settings_protection::{turn_on, TurnOn},
 };
 
 /// `well` tells that no part of this run failed. After one that did, the next
-/// complete run turns it on.
-pub(super) fn finish(connection: Option<&Path>, well: bool) {
+/// complete run turns it on. Returns whether this run turned it on.
+pub(super) fn finish(connection: Option<&Path>, well: bool) -> bool {
     if !well {
         presentation::log(
             "Settings protection wasn't looked at, because a part of this run isn't finished.",
         );
-        return;
+        return false;
     }
     let outcome = turn_on(connection);
     presentation::log(outcome.for_log());
@@ -26,6 +26,7 @@ pub(super) fn finish(connection: Option<&Path>, well: bool) {
             line: outcome.line(),
         });
     }
+    outcome == TurnOn::TurnedOn
 }
 
 /// After `ck setup operator-prompt`: somebody can be asked now, and that may

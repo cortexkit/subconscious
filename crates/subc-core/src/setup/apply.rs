@@ -47,6 +47,7 @@ pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
 mod module_steps_tests;
 mod proxy_setting;
+mod release_recheck;
 mod repair;
 mod settings;
 pub(super) use broca::keep_named_key as keep_named_broca_key;

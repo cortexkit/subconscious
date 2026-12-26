@@ -23,7 +23,7 @@ struct Service {
 }
 
 /// `standard` is the service's judgement, with the reasons against it.
-fn service(standard: Result<(), &'static str>) -> Service {
+fn service(standard: Result<(), &'static str>, offer_safety: bool) -> Service {
     // A socket's path must be short, and a fixture's folder isn't.
     let folder = tempfile::Builder::new()
         .prefix("ckp")
@@ -79,8 +79,18 @@ fn service(standard: Result<(), &'static str>) -> Service {
                         while let Ok(Some(request)) = read_frame(&mut stream).await {
                             let body: Value = serde_json::from_slice(&request.body).unwrap();
                             let op = body["op"].as_str().unwrap_or_default().to_owned();
-                            let reply = answer(&op, standard);
-                            seen.lock().unwrap().push(op);
+                            let reply = {
+                                let mut seen = seen.lock().unwrap();
+                                let protected = seen.iter().any(|op| op == "config.apply");
+                                let reply = if offer_safety {
+                                    safety_answer(&op, protected)
+                                        .unwrap_or_else(|| answer(&op, standard))
+                                } else {
+                                    answer(&op, standard)
+                                };
+                                seen.push(op);
+                                reply
+                            };
                             let kind = if reply.get("code").is_some() {
                                 FrameType::Error
                             } else {
@@ -109,6 +119,24 @@ fn service(standard: Result<(), &'static str>) -> Service {
     }
 }
 
+const BEFORE: &str = "Without settings protection, any program of yours can change it, too.";
+const AFTER: &str = "A settings change that widens what an agent can do asks you first.";
+
+fn safety_answer(op: &str, protected: bool) -> Option<Value> {
+    Some(match op {
+        "server.describe" => json!({"op":op, "subc_ops":["config.safety_question"]}),
+        "config.safety_levels" => {
+            json!({"op":op, "stamped":false, "matches":null, "nearest":null, "differs":[], "entries":[]})
+        }
+        "config.plan_level_all" => json!({"op":op, "plans":[]}),
+        "config.safety_asked" => json!({"op":op, "asked":true}),
+        "config.safety_question" => json!({"op":op, "asked":false, "texts":{
+            "balanced":{"sentence":"Choose Balanced.", "nutshell":[if protected { AFTER } else { BEFORE }], "headline":[]}
+        }}),
+        _ => return None,
+    })
+}
+
 pub(super) fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
     match op {
         "config.status" => json!({"op": op, "status": {"state": "unstamped",
@@ -127,8 +155,22 @@ pub(super) fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
 /// A full setup of an installation that has everything already. Returns its
 /// summary and what it asked the service.
 fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, Vec<String>) {
+    let (lines, requests) = run_with_safety(name, prompt, standard, false);
+    let summary = lines
+        .into_iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap();
+    (summary, requests)
+}
+
+fn run_with_safety(
+    name: &str,
+    prompt: &str,
+    standard: Result<(), &'static str>,
+    offer_safety: bool,
+) -> (Vec<Value>, Vec<String>) {
     let fixture = installed(&format!("setup-stream-{name}"));
-    let service = service(standard);
+    let service = service(standard, offer_safety);
     let index = serve_signed_index(|base| setup_index(base, None));
     let mut command = stream_command(&fixture, &index, &["setup", "--stream"]);
     command
@@ -140,6 +182,7 @@ fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, 
         let event = run.next();
         match (event["type"].as_str().unwrap(), event["kind"].as_str()) {
             ("question", Some("confirm_plan")) => run.answer(&event, Some(0)),
+            ("question", Some("safety_level")) if offer_safety => run.answer(&event, Some(1)),
             ("question", _) => run.answer(&event, None),
             ("secret_needed", _) => {
                 run.send(json!({"type":"secret", "id":event["id"], "words":null}));
@@ -150,14 +193,39 @@ fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, 
         }
     }
     let compare = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    let lines = run.finish_recording(0, Some(name), compare);
-    let summary = lines
-        .iter()
-        .find(|line| line["type"] == "summary")
-        .unwrap()
-        .clone();
+    let lines = run.finish_recording(0, (!offer_safety).then_some(name), compare);
     let requests = service.requests.lock().unwrap().clone();
-    (summary, requests)
+    (lines, requests)
+}
+
+#[test]
+fn setup_stream_safety_summary_describes_protection_at_the_end() {
+    for (name, standard, state, expected, reads) in [
+        (
+            "safety-stays-off",
+            Err("A part is not standard."),
+            "off",
+            BEFORE,
+            1,
+        ),
+        ("safety-turns-on", Ok(()), "on", AFTER, 2),
+    ] {
+        let (lines, requests) = run_with_safety(name, "ready", standard, true);
+        let safety = lines
+            .iter()
+            .find(|row| row["kind"] == "safety_level" && row["type"] == "summary_note")
+            .unwrap();
+        let summary = lines.iter().find(|row| row["type"] == "summary").unwrap();
+        assert_eq!(safety["lines"], json!([expected]));
+        assert_eq!(summary["settings_protection"]["state"], state);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|op| *op == "config.safety_question")
+                .count(),
+            reads
+        );
+    }
 }
 
 #[test]

@@ -70,7 +70,8 @@ fn read_host(s: &mut State) {
 #[test]
 fn a_reading_changes_the_snapshot_as_building_all_of_it_would() {
     // One change of everything a source reads. Each shows somewhere.
-    let readings: [(Source, fn(&mut State)); 18] = [
+    type Reading = (Source, fn(&mut State));
+    let readings: [Reading; 18] = [
         (Source::Roster, |s| read_roster(s, &["broca", "motor"])),
         (Source::Health, |s| {
             let health = json!([{

@@ -4,16 +4,16 @@ import XCTest
 @testable import SubcFed
 
 final class FedHelloIdentityVectorTests: XCTestCase {
-    private static let publishedDigest = "ce4a780f534f063284365e3a03ba335bd8b568601d2f8f106c6b3b15c7c1c096"
+    private static let fixtureDigest = "03f18ade9fef8af0df9a2c221980a111f2107248eff1e4636fc4ebda4b76f28c"
     private static var vectorURL: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("fed-wire/hello-identity.jsonl")
     }
 
-    func testHelloIdentityVectorsAreThePublishedBytes() throws {
+    func testHelloIdentityVectorsMatchPinnedBytes() throws {
         let data = try Data(contentsOf: Self.vectorURL)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        XCTAssertEqual(digest, Self.publishedDigest)
+        XCTAssertEqual(digest, Self.fixtureDigest)
         XCTAssertEqual(String(decoding: data, as: UTF8.self).split(separator: "\n").count, 32)
     }
 
@@ -66,7 +66,7 @@ final class FedHelloIdentityVectorTests: XCTestCase {
                 XCTAssertTrue(gate.isComplete, name)
                 let session = try XCTUnwrap(gate.negotiation, name)
                 if header["machine_id"] != nil {
-                    XCTAssertEqual(session.peerMachineID, "853ecdb6e1681c3dc8c1c578d14c23a2", name)
+                    XCTAssertEqual(session.peerMachineID, "0123456789abcdef0123456789abcdef", name)
                 } else {
                     XCTAssertNil(session.peerMachineID, name)
                 }

@@ -29,7 +29,7 @@ async fn main() {
         .resolve(
             "approval",
             "subc.integration_probe_gate",
-            Subject::SessionToResolve("ses_12a4fa38dffe81Fz7Y2AsWb5Cg".into()),
+            Subject::SessionToResolve("ses_0000000000000000000000002b".into()),
             ProjectRef::Root("/tmp".to_string()),
         )
         .await;
@@ -50,7 +50,7 @@ async fn main() {
         .resolve(
             "approval",
             "subc.integration_probe_gate",
-            Subject::SessionToResolve("ses_12a4fa38dffe81Fz7Y2AsWb5Cg".into()),
+            Subject::SessionToResolve("ses_0000000000000000000000002b".into()),
             ProjectRef::Root("/tmp".to_string()),
         )
         .await;
@@ -62,7 +62,7 @@ async fn main() {
         .resolve(
             "approval",
             "subc.integration_probe_gate",
-            Subject::SessionToResolve("ses_12a4fa38dffe81Fz7Y2AsWb5Cg".into()),
+            Subject::SessionToResolve("ses_0000000000000000000000002b".into()),
             ProjectRef::Root("/tmp".to_string()),
         )
         .await;

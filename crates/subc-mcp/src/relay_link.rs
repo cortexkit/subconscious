@@ -338,7 +338,16 @@ pub(super) async fn await_terminal(
     wait: Duration,
     opening: Option<RouteOpening>,
 ) -> Result<SubcFrame> {
-    let deadline = time::Instant::now() + wait;
+    await_terminal_until(connection, frame, time::Instant::now() + wait, opening).await
+}
+
+pub(super) async fn await_terminal_until(
+    connection: &SubcConnection,
+    frame: SubcFrame,
+    deadline: time::Instant,
+    opening: Option<RouteOpening>,
+) -> Result<SubcFrame> {
+    let wait = deadline.saturating_duration_since(time::Instant::now());
     let key = (frame.header.channel, frame.header.epoch, frame.header.corr);
     let retain_late_route_open = opening.is_some();
     let (mut reply_rx, slow_request) = connection
@@ -499,7 +508,16 @@ mod tests {
 
     async fn open(subc: &SubcClient, session: &Arc<RelaySession>) -> Result<RouteHandle> {
         let identity = BindIdentity::new(DEFAULT_HARNESS.to_owned(), "session".to_owned());
-        open_provider_route(subc, "aft", &identity, None, Arc::clone(session), None).await
+        open_provider_route(
+            subc,
+            "aft",
+            &identity,
+            None,
+            Arc::clone(session),
+            None,
+            RouteOpenTiming::Control,
+        )
+        .await
     }
 
     async fn after_the_window() {

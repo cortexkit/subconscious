@@ -76,6 +76,14 @@ impl FakeService {
 
     /// Replaces the catalog with one tool per `(module, tool)`.
     fn change(&self, tools: &[(&str, &str)]) {
+        self.change_with_offline(tools, None);
+    }
+
+    fn change_with_offline(
+        &self,
+        tools: &[(&str, &str)],
+        offline: Option<(&str, subc_control::CatalogState)>,
+    ) {
         let mut state = self.state();
         state.generation += 1;
         let provides = state
@@ -108,6 +116,11 @@ impl FakeService {
                 entry
             })
             .collect();
+        if let Some((id, phase)) = offline {
+            let mut entry = CatalogEntry::new(id, vec![], vec![]);
+            entry.state = Some(phase);
+            state.modules.push(entry);
+        }
         let generation = state.generation;
         state
             .watchers
@@ -539,6 +552,40 @@ async fn settle() {
 /// The longest a host waited for a change when the catalog was polled.
 async fn former_poll_interval() {
     time::sleep(Duration::from_millis(500)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_up_as_the_first_inline_call_does_not_send_a_new_call() {
+    let service = FakeService::with_tools(&[("notes", "read")]);
+    let (subc, _connection) = connect(&service);
+    let session = HostSession::open_2026(&subc, "launch", false).await;
+    let mut call = CallToolRequestParams::new("notes_read");
+    call.request_state = Some("a-held-call-on-a-different-session".into());
+    assert!(session.client.peer().call_tool_once(call).await.is_err());
+    assert!(service.state().calls.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn zero_shim_time_admits_a_ready_call_but_does_not_wait_for_a_connection() {
+    let service = FakeService::with_tools(&[("aft", "read")]);
+    let (subc, connection) = connect(&service);
+    let session = HostSession::open(&subc, "{}").await;
+    let mut call = CallToolRequestParams::new("aft_read");
+    call.meta = Some(
+        JsonObject::from_iter([(crate::restart_wait::SHIM_WAIT_META_KEY.into(), 0.into())]).into(),
+    );
+    let peer = session.client.peer();
+    peer.call_tool_once(call.clone()).await.unwrap();
+    assert_eq!(service.state().calls.len(), 1);
+
+    drop(connection);
+    settle().await;
+    let result = time::timeout(Duration::from_millis(50), peer.call_tool_once(call)).await;
+    let Ok(Err(ServiceError::McpError(error))) = result else {
+        panic!("a zero budget must not wait to reconnect, got {result:?}");
+    };
+    assert_eq!(error.data.unwrap()["send_outcome"], "not_sent");
+    assert_eq!(service.state().calls.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

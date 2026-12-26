@@ -39,7 +39,7 @@
 //! asks for something, and then tries again.
 
 use super::*;
-use restart_wait::SERVICE_WAIT;
+use restart_wait::{SERVICE_WAIT, SHIM_WAIT_META_KEY};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use tokio::io::{AsyncBufReadExt, BufReader, ReadHalf};
@@ -121,7 +121,7 @@ where
     F: Future<Output = Result<S>>,
 {
     let mut app = Lines::new(app);
-    let (to_app, app_writer) = write_lines(app_out);
+    let (to_app, app_writer) = write_lines(app_out, |line| line);
     let mut session = Session::default();
     let mut link = Link::new(first);
     while pass(&mut session, &mut app, &to_app, &mut link).await? == Ended::Gateway {
@@ -161,8 +161,11 @@ async fn pass<R: AsyncRead + Unpin, S: AsyncRead + AsyncWrite + Send + 'static>(
     enum Got<'a> {
         FromGateway(mpsc::Permit<'a, Vec<u8>>, Option<Vec<u8>>),
         /// One of the first messages, which are ready to go out.
-        First(mpsc::Permit<'a, Vec<u8>>, Vec<u8>),
-        FromApp(mpsc::Permit<'a, Vec<u8>>, Option<Vec<u8>>),
+        First(mpsc::Permit<'a, GatewayLine>, Vec<u8>),
+        FromApp(
+            mpsc::Permit<'a, GatewayLine>,
+            Option<(Vec<u8>, time::Instant)>,
+        ),
         AppTakesNothing,
     }
     let Some(to_gateway) = link.to_gateway.take() else {
@@ -187,9 +190,10 @@ async fn pass<R: AsyncRead + Unpin, S: AsyncRead + AsyncWrite + Send + 'static>(
                     return Ok(Got::First(place, line));
                 }
                 if let Some(waiting) = session.waiting.pop_front() {
-                    return Ok(Got::FromApp(place, Some(waiting.line)));
+                    return Ok(Got::FromApp(place, Some((waiting.line, waiting.until))));
                 }
-                Ok::<_, stdio::Error>(Got::FromApp(place, app.next().await?))
+                let line = app.next().await?.map(|line| (line, time::Instant::now() + SERVICE_WAIT));
+                Ok::<_, stdio::Error>(Got::FromApp(place, line))
             } => got?,
         };
         match got {
@@ -204,9 +208,12 @@ async fn pass<R: AsyncRead + Unpin, S: AsyncRead + AsyncWrite + Send + 'static>(
                     let _ = to_app.send(line).await;
                 }
             }
-            Got::First(place, line) => place.send(line),
-            Got::FromApp(place, Some(line)) => {
-                if let Some(line) = session.pass_to_gateway(line) {
+            Got::First(place, line) => place.send(GatewayLine {
+                line,
+                tool_until: None,
+            }),
+            Got::FromApp(place, Some((line, until))) => {
+                if let Some(line) = session.pass_to_gateway(line, until) {
                     place.send(line);
                 }
             }
@@ -312,7 +319,12 @@ async fn greet<S: AsyncRead + AsyncWrite + Send + 'static>(
 ) -> Result<(Link<S>, Value)> {
     let mut link = Link::new(stream);
     if let Some(to_gateway) = &link.to_gateway {
-        let _ = to_gateway.send(line).await;
+        let _ = to_gateway
+            .send(GatewayLine {
+                line,
+                tool_until: None,
+            })
+            .await;
     }
     loop {
         let line = link.lines.next_whole().await.ok_or_else(|| {
@@ -364,13 +376,18 @@ impl<R: AsyncRead + Unpin> Lines<R> {
 
 /// Writes messages on a task of its own, so that writing in one direction never
 /// waits for the other. Closes `writer` when the sender is dropped.
-fn write_lines<W>(mut writer: W) -> (mpsc::Sender<Vec<u8>>, JoinHandle<()>)
+fn write_lines<W, L>(
+    mut writer: W,
+    encode: impl Fn(L) -> Vec<u8> + Send + 'static,
+) -> (mpsc::Sender<L>, JoinHandle<()>)
 where
     W: AsyncWrite + Send + Unpin + 'static,
+    L: Send + 'static,
 {
-    let (sender, mut lines) = mpsc::channel::<Vec<u8>>(LINES_AHEAD);
+    let (sender, mut lines) = mpsc::channel(LINES_AHEAD);
     let task = tokio::spawn(async move {
         while let Some(line) = lines.recv().await {
+            let line = encode(line);
             if writer.write_all(&line).await.is_err() || writer.flush().await.is_err() {
                 return;
             }
@@ -380,10 +397,41 @@ where
     (sender, task)
 }
 
+struct GatewayLine {
+    line: Vec<u8>,
+    tool_until: Option<time::Instant>,
+}
+
+impl GatewayLine {
+    /// Stamp the tool call as it leaves the writer queue so time spent in the
+    /// queue, as well as time spent reconnecting, counts against the minute.
+    fn encode(self) -> Vec<u8> {
+        let Some(until) = self.tool_until else {
+            return self.line;
+        };
+        let Ok(mut message) = serde_json::from_slice::<Value>(&self.line) else {
+            return self.line;
+        };
+        let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) else {
+            return self.line;
+        };
+        let meta = params.entry("_meta").or_insert(Value::Null);
+        if meta.is_null() {
+            *meta = json!({});
+        }
+        let Some(meta) = meta.as_object_mut() else {
+            return self.line;
+        };
+        let left = until.saturating_duration_since(time::Instant::now());
+        meta.insert(SHIM_WAIT_META_KEY.into(), json!(left.as_millis() as u64));
+        line_of(&message)
+    }
+}
+
 /// One connection to the gateway.
 struct Link<S> {
     lines: Lines<ReadHalf<S>>,
-    to_gateway: Option<mpsc::Sender<Vec<u8>>>,
+    to_gateway: Option<mpsc::Sender<GatewayLine>>,
     /// What goes out before anything from the app.
     first: VecDeque<Vec<u8>>,
     writer: JoinHandle<()>,
@@ -392,7 +440,7 @@ struct Link<S> {
 impl<S: AsyncRead + AsyncWrite + Send + 'static> Link<S> {
     fn new(stream: S) -> Self {
         let (read_half, write_half) = tokio_io::split(stream);
-        let (to_gateway, writer) = write_lines(write_half);
+        let (to_gateway, writer) = write_lines(write_half, GatewayLine::encode);
         Self {
             lines: Lines::new(read_half),
             to_gateway: Some(to_gateway),
@@ -502,10 +550,15 @@ struct Session {
 
 impl Session {
     /// What of a message from the app goes to the gateway.
-    fn pass_to_gateway(&mut self, line: Vec<u8>) -> Option<Vec<u8>> {
+    fn pass_to_gateway(&mut self, line: Vec<u8>, until: time::Instant) -> Option<GatewayLine> {
         let Ok(message) = serde_json::from_slice::<Message>(&line) else {
-            return Some(line);
+            return Some(GatewayLine {
+                line,
+                tool_until: None,
+            });
         };
+        let tool_until = (message.method.as_deref() == Some("tools/call") && message.id.is_some())
+            .then_some(until);
         match (message.method.as_deref(), message.id) {
             (Some(method), Some(id)) => {
                 let kind = Kind::of(method);
@@ -537,15 +590,16 @@ impl Session {
             // A gateway ends a session that begins with a notification, and
             // without `initialize` this can be the first message.
             (Some(_), None) => (self.ended == 0 || self.initialize.is_some()).then_some(line),
-            (None, Some(id)) => {
-                let Some(at) = self.questions.iter().position(|(shown, _)| *shown == id) else {
-                    return (self.ended == 0).then_some(line);
-                };
-                let (_, asked) = self.questions.swap_remove(at);
-                self.with_id(line, "/id", asked)
-            }
+            (None, Some(id)) => match self.questions.iter().position(|(shown, _)| *shown == id) {
+                Some(at) => {
+                    let (_, asked) = self.questions.swap_remove(at);
+                    self.with_id(line, "/id", asked)
+                }
+                None => (self.ended == 0).then_some(line),
+            },
             (None, None) => Some(line),
         }
+        .map(|line| GatewayLine { line, tool_until })
     }
 
     /// What a message from the gateway becomes for the app.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.61
+
+- A tool call has one minute to get past a restart, starting when the app's shim reads the request. Time spent waiting for the gateway and retrying an attempt that did not reach its module now comes out of the same minute. If time runs out, the caller hears that CortexKit hasn't answered and that the tool call was not sent. Calls already sent are not timed out or repeated by this limit.
+- Opening a tool's route for a new conversation uses the remaining time for the call. A module that responds within the service's 12-second bind allowance is no longer cut off by a separate 10-second gateway limit.
+- A tool the app already knew no longer becomes “unknown” simply because its module is restarting. The call waits for that module within the same minute and is never sent to another provider. A removed, stopped or disabled module is not treated as restarting.
+
 ## 0.2.60
 
 - An app stays connected when CortexKit or its gateway restarts. Before, the app lost all of CortexKit's tools until you connected it again. Now the program that the app starts opens a new connection by itself, and the app reads its tools again. A call that was running gets an error that says that CortexKit restarted and that the call may have run; it isn't repeated. Questions and tasks that were open end. The helper that the app starts does this, so an app that is open while this version is installed still has to reconnect once by itself; after that it no longer has to.

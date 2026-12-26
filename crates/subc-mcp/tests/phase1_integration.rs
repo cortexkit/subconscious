@@ -2785,30 +2785,24 @@ async fn mcp_module_outage_drain_waits_for_refusal_before_release() {
     harness.shutdown().await;
 }
 
-/// A daemon still refusing work when the budget expires returns the shared
-/// outage block; no attempt reached the draining provider.
+/// A daemon still refusing work when the budget expires returns the same
+/// timeout as a restart of the service; no attempt reached the provider.
 #[tokio::test]
-async fn mcp_module_outage_past_the_budget_returns_the_shared_block() {
+async fn mcp_module_outage_past_the_budget_reports_cortexkit_not_answering() {
     let harness = draining_outage_harness("mcp-outage-budget", "1500").await;
     let release = hold_provider_drain(&harness).await;
     let started = Instant::now();
     let call = spawn_draining_tool_call(&harness);
-    let result = timeout(READ_TIMEOUT, call).await.unwrap().unwrap().unwrap();
+    let result = timeout(READ_TIMEOUT, call).await.unwrap().unwrap();
     assert!(started.elapsed() >= Duration::from_millis(1500));
-    assert_eq!(
-        serde_json::to_value(&result).unwrap(),
-        json!({
-            "content": [{
-                "type": "text",
-                "text": "The module that provides this tool is unavailable.\n\
-                         module: provider\n\
-                         code: module_reloading\n\
-                         nothing was sent\n\
-                         retry: the module was restarting or starting up; the call can be retried in a minute",
-            }],
-            "isError": true,
-        })
+    let Err(ServiceError::McpError(error)) = result else {
+        panic!("expected a pre-send timeout, got {result:?}");
+    };
+    assert!(
+        error.message.contains("CortexKit hasn't answered"),
+        "{error:?}"
     );
+    assert_eq!(error.data.unwrap()["send_outcome"], "not_sent");
     assert_no_stub_event_within(&harness.events_path, Duration::ZERO, |event| {
         event["kind"] == "tool_call"
     })

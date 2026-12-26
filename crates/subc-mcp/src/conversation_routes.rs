@@ -57,8 +57,9 @@ impl ConversationRouter {
         self: &Arc<Self>,
         binding: &ForwardBinding,
         tool_use_id: ToolUseIdMeta<'_>,
+        until: time::Instant,
     ) -> std::result::Result<RouteUse, ConversationRouteRefusal> {
-        let handle = self.route_for_call(binding, tool_use_id).await?;
+        let handle = self.route_for_call(binding, tool_use_id, until).await?;
         Ok(RouteUse {
             router: Arc::clone(self),
             handle,
@@ -72,6 +73,7 @@ impl ConversationRouter {
         module_id: &str,
         session: String,
         scope: Option<ScopeSelector>,
+        until: time::Instant,
     ) -> std::result::Result<RouteHandle, ConversationRouteRefusal> {
         // A new epoch or selector must never reuse a route bound to an old one.
         let scope_key = serde_json::to_string(&scope)
@@ -95,6 +97,7 @@ impl ConversationRouter {
             self.relay_session.consumer_capabilities(),
             Arc::clone(&self.relay_session),
             scope,
+            RouteOpenTiming::Conversation { until },
         )
         .await
         .map_err(|error| {
@@ -108,6 +111,15 @@ impl ConversationRouter {
                 None => ConversationRouteRefusal::RouteOpenFailed(error.to_string()),
             }
         })?;
+
+        // A reply may arrive just as the deadline expires. If it opened a
+        // route, close it rather than caching it.
+        if time::Instant::now() >= until {
+            self.close_route(route).await;
+            return Err(ConversationRouteRefusal::RouteOpenFailed(
+                "the time to open a route has expired".to_owned(),
+            ));
+        }
 
         let closed = {
             let mut routes = self.lock_routes();
@@ -269,7 +281,14 @@ mod tests {
         let resolver =
             SubcPromptRouteClient::new(subc.clone(), identity.clone(), Arc::clone(&session));
         let router = ConversationRouter::new(subc, identity, session, None, Arc::new(resolver));
-        let route = || router.route_for_session("mc", "conversation".to_owned(), None);
+        let route = || {
+            router.route_for_session(
+                "mc",
+                "conversation".to_owned(),
+                None,
+                time::Instant::now() + restart_wait::SERVICE_WAIT,
+            )
+        };
 
         let closed = route().await.unwrap();
         time::sleep(Duration::from_millis(1)).await;
@@ -277,5 +296,74 @@ mod tests {
         assert_eq!((closed.channel, next.channel), (10, 11));
         assert_eq!(route().await.unwrap(), next);
         service.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn conversation_open_uses_the_calls_remaining_time_and_closes_a_late_route() {
+        let (subc, mut service) = test_support::connect();
+        let daemon = tokio::spawn(async move {
+            for (channel, delay) in [(10, 11), (11, 6)] {
+                let open = read_frame(&mut service).await.unwrap().unwrap();
+                assert_eq!(open.header.ty, FrameType::Request);
+                time::sleep(Duration::from_secs(delay)).await;
+                let opened = ClientControlResponse::RouteOpen {
+                    request_window: None,
+                    watch_window: None,
+                    route_channel: channel,
+                    route_epoch: 1,
+                };
+                let reply = build_frame(
+                    FrameType::Response,
+                    control_flags(),
+                    0,
+                    0,
+                    open.header.corr,
+                    serde_json::to_vec(&opened).unwrap(),
+                )
+                .unwrap();
+                write_frame(&mut service, &reply).await.unwrap();
+            }
+            loop {
+                let frame = read_frame(&mut service).await.unwrap().unwrap();
+                if frame.header.ty != FrameType::Ping {
+                    assert_eq!(
+                        (frame.header.ty, frame.header.channel),
+                        (FrameType::Goodbye, 11)
+                    );
+                    return service;
+                }
+            }
+        });
+        let identity = BindIdentity::new(DEFAULT_HARNESS.to_owned(), "launch".to_owned());
+        let session = Arc::new(RelaySession::new("host".to_owned()));
+        let resolver =
+            SubcPromptRouteClient::new(subc.clone(), identity.clone(), Arc::clone(&session));
+        let router =
+            ConversationRouter::new(subc.clone(), identity, session, None, Arc::new(resolver));
+
+        let until = time::Instant::now() + Duration::from_secs(14);
+        let route = router
+            .route_for_session("notes", "lead".to_owned(), None, until)
+            .await
+            .expect("a bind that answers in eleven seconds fits the call budget");
+        assert_eq!(route.channel, 10);
+
+        let until = time::Instant::now() + Duration::from_secs(5);
+        let later = router
+            .route_for_session("notes", "agent".to_owned(), None, until)
+            .await;
+        assert!(
+            matches!(later, Err(ConversationRouteRefusal::RouteOpenFailed(_))),
+            "{later:?}"
+        );
+        let _stream = time::timeout(Duration::from_secs(2), daemon)
+            .await
+            .expect("late route is closed")
+            .unwrap();
+        assert!(subc
+            .relay()
+            .route_session(subc.route_handle(11, 1))
+            .await
+            .is_none());
     }
 }

@@ -188,11 +188,27 @@ these attach routes.
 the gateway goes away, the shim opens a new connection, which is a new session
 with a new shim id: it sends the host's own `initialize` and open
 `subscriptions/listen` requests again and tells the host that its lists changed.
-Requests that weren't sent wait for this, up to 60 seconds each. Calls that were
-sent end with an error that carries `send_outcome: "outcome_unknown"`. The module
-comment of `crates/subc-mcp/src/app_pipe.rs` lists what survives and what doesn't.
-If only the gateway's connection to the service ends, the session stays, and a
-call that wasn't sent waits up to 60 seconds in the gateway.
+If only the gateway's connection to the service ends, the session stays. A tool
+call has a single 60-second allowance from when the shim reads it (or the
+gateway receives it if there is no shim) until it enters the gateway's writer
+queue for the service. Reconnecting, finding its tool and retrying a refusal
+that proves the module did not receive the call all use that same allowance.
+The shim passes the remaining time when it writes the request to the gateway.
+A gateway that gets no usable allowance, for example from an older shim, uses
+its own minute. With none left, a call can still go out if it can be admitted
+immediately, without waiting. Otherwise CortexKit says it hasn't answered and
+the call wasn't sent. An admitted call has no new answer timeout and is not
+replayed if delivery is uncertain. If its connection ends, its error carries
+`send_outcome: "outcome_unknown"`. The module comment of
+`crates/subc-mcp/src/app_pipe.rs` lists what survives and what doesn't.
+
+**When just a module restarts.** Its closed route is not callable, but the
+session remembers the names it supplied. A call to one of them can wait for
+the original module and tool to return within the same allowance. It never uses
+the old route or a different provider that happens to claim the name. A removed,
+stopped or disabled module is not treated as restarting, and a module that
+returns without a tool no longer owns that name. A name the session never knew
+does not wait merely because another module restarts.
 
 **The problem one bind leaves.** Claude Code runs its lead agent and its subagents
 over one MCP connection, so they all reach a provider on the same attach route
@@ -221,6 +237,10 @@ from the daemon catalog) gets one bind per calling conversation instead. For a
      session), opens it on first use, and reuses it for later calls. This
      includes the lead agent's own calls: its resolved session differs from the
      instance token the attach route is bound to.
+     Opening the route uses the time left in the call's allowance, not a
+     separate 10-second limit. The service normally gives the module 12 seconds
+     to bind. If the call runs out of time first, it wasn't sent; a route that
+     opens too late is closed.
    - An answer with neither `session` nor `unresolved` is an older gateway's,
      which ignores `tool_use_id` and answers the instance-token form
      (`{session_id, last_traffic_ms}` or `{session_id: null}`). The call goes

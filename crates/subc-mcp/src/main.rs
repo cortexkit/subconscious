@@ -18,6 +18,7 @@ mod provider_routes;
 mod relay_link;
 mod restart_wait;
 mod result_size;
+mod session_bindings;
 mod session_scope;
 mod settings;
 mod tasks;
@@ -34,12 +35,14 @@ use meta_tools::{
     TOOLS_SEARCH_NAME,
 };
 use open_questions::{Question, CALL_ENDED};
+#[cfg(test)]
+use provider_routes::PROVIDER_OPEN_WAIT;
 use provider_routes::{
-    closed_routes, open_provider_routes, provider_open_slots, LateOpens, ProviderSlot,
-    RouteOpening, PROVIDER_OPEN_WAIT,
+    closed_routes, open_provider_routes, provider_open_slots, LateOpens, ProviderSlot, RouteOpening,
 };
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
 use restart_wait::{unsent_attempt, CallContext, RelayNotSent, NO_ANSWER_MESSAGE};
+use session_bindings::ProviderTool;
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -177,18 +180,11 @@ const CONVERSATION_RESOLVE_TIMEOUT: Duration = Duration::from_secs(8);
 /// call that would need one more takes the place of the route that has been
 /// idle longest, and is refused with a tool error when all are in use.
 const MAX_CONVERSATION_ROUTES: usize = 32;
-/// Longest a tool call waits, in total, for its provider module to come back
-/// after a refusal that proves the call never reached it and that the daemon
-/// marks retryable (a module restarting or starting up). A call that then
-/// succeeds returns its normal result, so a short restart never reaches the
-/// host; one still refused after this returns the shared outage block.
-const DEFAULT_OUTAGE_WAIT: Duration = Duration::from_secs(90);
 /// First pause between attempts while waiting out an outage; it doubles up to
 /// `OUTAGE_RETRY_DELAY_MAX`.
 const OUTAGE_RETRY_DELAY_INITIAL: Duration = Duration::from_millis(250);
 const OUTAGE_RETRY_DELAY_MAX: Duration = Duration::from_secs(5);
-/// Overrides `DEFAULT_OUTAGE_WAIT` in debug builds. The integration tests
-/// set it so a module that stays down is reported in seconds, not 90 s.
+/// Shortens the tool-call budget in debug builds so tests can run faster.
 const OUTAGE_WAIT_MS_ENV: &str = "SUBC_MCP_OUTAGE_WAIT_MS";
 /// The outage block's `message`: one plain sentence for the model.
 const OUTAGE_MESSAGE: &str = "The module that provides this tool is unavailable.";
@@ -1302,6 +1298,9 @@ struct SessionInner {
     routes: HashMap<String, RouteHandle>,
     tools: Vec<ExposedTool>,
     bindings: HashMap<String, ToolBinding>,
+    /// Previous owners of names without a live binding to them. These carry
+    /// no route and are deliberately absent from the advertised tool surface.
+    displaced: HashMap<String, ProviderTool>,
 }
 
 /// Ack-only calls must not write to the provider route because their effect is
@@ -2093,6 +2092,7 @@ async fn attach_session(
             routes: HashMap::new(),
             tools: Vec::new(),
             bindings: HashMap::new(),
+            displaced: HashMap::new(),
             surface_mode: config.effective.surface_mode,
         };
         return Ok(AttachedSession {
@@ -2211,6 +2211,7 @@ async fn open_provider_route(
     consumer_capabilities: Option<Vec<String>>,
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
+    timing: RouteOpenTiming,
 ) -> Result<RouteHandle> {
     open_scoped_route(
         subc,
@@ -2222,7 +2223,7 @@ async fn open_provider_route(
         consumer_capabilities,
         route_session,
         scope,
-        None,
+        timing,
     )
     .await
 }
@@ -2277,9 +2278,15 @@ async fn open_route(
         consumer_capabilities,
         route_session,
         None,
-        None,
+        RouteOpenTiming::Control,
     )
     .await
+}
+
+enum RouteOpenTiming {
+    Control,
+    Attach(ProviderSlot),
+    Conversation { until: time::Instant },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2291,7 +2298,7 @@ async fn open_scoped_route(
     consumer_capabilities: Option<Vec<String>>,
     route_session: Arc<RelaySession>,
     scope: Option<ScopeSelector>,
-    slot: Option<ProviderSlot>,
+    timing: RouteOpenTiming,
 ) -> Result<RouteHandle> {
     let corr = subc.next_corr()?;
     let frame = |link: DaemonLink| {
@@ -2308,13 +2315,8 @@ async fn open_scoped_route(
         let body = serde_json::to_vec(&request)?;
         build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)
     };
-    let wait = if slot.is_some() {
-        PROVIDER_OPEN_WAIT
-    } else {
-        SUBC_RESPONSE_TIMEOUT
-    };
     let (response, connection_token) = subc
-        .request_route_open(frame, wait, route_session, slot)
+        .request_route_open(frame, route_session, timing)
         .await?;
 
     match response.header.ty {
@@ -2582,6 +2584,7 @@ fn session_inner_from_desired(
         routes,
         tools,
         bindings,
+        displaced: HashMap::new(),
     })
 }
 
@@ -2660,22 +2663,6 @@ impl SessionState {
         }
     }
 
-    fn direct_binding(&self, name: &str) -> Option<ToolBinding> {
-        let inner = self.read_inner();
-        match inner.surface_mode {
-            SurfaceMode::Full => inner.bindings.get(name).cloned(),
-            SurfaceMode::Search => inner
-                .tools
-                .iter()
-                .find(|tool| tool.upfront && tool.manifest.name == name)
-                .and_then(|_| inner.bindings.get(name).cloned()),
-        }
-    }
-
-    fn private_binding(&self, name: &str) -> Option<ToolBinding> {
-        self.read_inner().bindings.get(name).cloned()
-    }
-
     fn surface_mode(&self) -> SurfaceMode {
         self.read_inner().surface_mode
     }
@@ -2698,52 +2685,6 @@ impl SessionState {
 
     fn route_snapshot(&self) -> HashMap<String, RouteHandle> {
         self.read_inner().routes.clone()
-    }
-
-    /// Takes a closed route and its tools out of the session. Returns whether
-    /// the advertised tools have changed.
-    fn remove_route(&self, handle: RouteHandle) -> bool {
-        // Every session hears of every closed route, and most are another's.
-        if !self.route_handles().contains(&handle) {
-            return false;
-        }
-        let mut inner = self.write_inner();
-        let SessionInner {
-            routes,
-            tools,
-            bindings,
-            ..
-        } = &mut *inner;
-        routes.retain(|_, route| *route != handle);
-        // Ack-only bindings survive route death: they never touch the route, so
-        // the tool stays serviceable while the provider reconnects.
-        bindings.retain(|_, binding| match binding {
-            ToolBinding::Forward(forward) => forward.route != handle,
-            ToolBinding::AckOnly { .. } => true,
-        });
-        let advertised = tools.len();
-        tools.retain(|tool| bindings.contains_key(&tool.manifest.name));
-        tools.len() != advertised
-    }
-
-    fn replace_inner(&self, mut next: SessionInner) -> bool {
-        let mut inner = self.write_inner();
-        let changed = inner.surface_mode != next.surface_mode || inner.tools != next.tools;
-
-        // Clients can call an item from a stale advertised tools/list before they
-        // process tools/list_changed. Keep removed AckOnly bindings as hidden
-        // tombstones only in `bindings`, never `tools`, so that window gets the
-        // inert acknowledgment without retaining a provider route. Forward bindings
-        // are never retained because they own provider route state that must disappear
-        // with the policy.
-        for (name, binding) in &inner.bindings {
-            if matches!(binding, ToolBinding::AckOnly { .. }) && !next.bindings.contains_key(name) {
-                next.bindings.insert(name.clone(), binding.clone());
-            }
-        }
-
-        *inner = next;
-        changed
     }
 }
 
@@ -2873,7 +2814,9 @@ async fn reconcile_session_reporting_refusals(
             return Err(error);
         }
     };
-    let mut changed = state.replace_inner(inner);
+    let mut changed = state.replace_inner_keeping(inner, |name, owner| {
+        owner.permitted(name, config) && catalog.may_restore_tool(owner)
+    });
     relay_session.late_opens.hand_over(&late_routes);
     // A module can close its route while the others are opening. That event finds
     // nothing to remove if it comes before the route is part of the session.
@@ -3774,6 +3717,7 @@ impl ConversationRouter {
         &self,
         binding: &ForwardBinding,
         tool_use_id: ToolUseIdMeta<'_>,
+        until: time::Instant,
     ) -> std::result::Result<RouteHandle, ConversationRouteRefusal> {
         if !binding.conversation_binding {
             return Ok(binding.route);
@@ -3792,7 +3736,7 @@ impl ConversationRouter {
         );
         match self.resolve(instance_token, tool_use_id).await? {
             ConversationResolution::Session(session, scope) => {
-                self.route_for_session(&binding.module_id, session, scope)
+                self.route_for_session(&binding.module_id, session, scope, until)
                     .await
             }
             ConversationResolution::GatewayNotPerCall => {
@@ -4073,14 +4017,14 @@ impl ServerHandler for SubcMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, ErrorData> {
-        let context = self.begin_call(context).await?;
         let tool_name = request.name.to_string();
-        let outcome = if self.relay_session.is_inline_host() && request.request_state.is_some() {
+        let outcome = if request.request_state.is_some() && context.peer.peer_info().is_none() {
             self.resume_held_call(request, &context).await
         } else {
+            let call = self.begin_call(context.clone()).await?;
             match self.state.surface_mode() {
-                SurfaceMode::Full => self.call_tool_over_route(request, context.clone()).await,
-                SurfaceMode::Search => self.call_search_mode_tool(request, context.clone()).await,
+                SurfaceMode::Full => self.call_tool_over_route(request, call).await,
+                SurfaceMode::Search => self.call_search_mode_tool(request, call).await,
             }
         };
         let mut outcome = outcome?;
@@ -4479,7 +4423,7 @@ impl SubcMcpServer {
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let args: ToolsInvokeArgs = parse_tool_arguments(TOOLS_INVOKE_NAME, arguments)?;
         let lookup = BindingLookup::Private(args.name.clone());
-        let Some(binding) = self.find_binding(&lookup, &context).await? else {
+        let Some(binding) = self.find_binding(&lookup, &context, None).await? else {
             return Err(unknown_tool_error(&args.name));
         };
         self.dispatch_bound_tool(lookup, binding, args.arguments, context)
@@ -4492,7 +4436,7 @@ impl SubcMcpServer {
         context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         let lookup = BindingLookup::Direct(request.name.to_string());
-        let Some(binding) = self.find_binding(&lookup, &context).await? else {
+        let Some(binding) = self.find_binding(&lookup, &context, None).await? else {
             return Err(unknown_tool_error(&request.name));
         };
         self.dispatch_bound_tool(
@@ -4526,9 +4470,9 @@ impl SubcMcpServer {
     /// Sends the call to its provider. A call-time route.open refusal or a
     /// trusted daemon-labelled refusal proves the current attempt never reached
     /// the provider. If retryable, it is sent again with backoff until it gets
-    /// through or `outage_wait.budget` is spent; the host can cancel the wait. A refusal
-    /// that is terminal, or still standing when the budget is spent, comes
-    /// back as a tool result carrying the shared outage block. Every other
+    /// through or the original deadline passes; the host can cancel the wait.
+    /// A terminal refusal comes back as a tool result carrying the shared
+    /// outage block. Every other
     /// failure, including any where the call may have run, is returned
     /// immediately and never retried. An outage result therefore has non-delivery
     /// proof for every attempt, not just the last one.
@@ -4537,7 +4481,7 @@ impl SubcMcpServer {
         lookup: BindingLookup,
         binding: ForwardBinding,
         mut arguments: JsonObject,
-        mut context: CallContext,
+        context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         if mutation_replay_protected_tool(&binding.bare_tool_name) {
             arguments.insert(
@@ -4548,7 +4492,8 @@ impl SubcMcpServer {
                 )),
             );
         }
-        let module_id = binding.module_id.clone();
+        let owner = ProviderTool::of(&binding);
+        let module_id = &owner.module_id;
         let mut refusal = match self
             .send_call(&lookup, &binding, &arguments, &context, false)
             .await?
@@ -4568,17 +4513,19 @@ impl SubcMcpServer {
                 ))
             }
         };
-        context.until = time::Instant::now() + self.outage_wait.budget;
         let mut delay = self.outage_wait.initial_delay;
         loop {
             let Some(pause) = outage_pause(&refusal, time::Instant::now(), context.until, delay)
             else {
+                if subc_protocol::error_codes::is_retryable_route_open_refusal(&refusal) {
+                    return Err(CallContext::expired_error());
+                }
                 tracing::info!(
                     "tool call to '{module_id}' not sent: the module is unavailable ({})",
                     refusal.code
                 );
                 return Ok(ToolCallOutcome::Done(outage_tool_result(
-                    &module_id, &refusal,
+                    module_id, &refusal,
                 )));
             };
             if delay == self.outage_wait.initial_delay {
@@ -4587,15 +4534,24 @@ impl SubcMcpServer {
                     refusal.code
                 );
             }
-            tokio::select! {
-                _ = context.ct.cancelled() => return Err(tool_call_cancelled_error()),
-                _ = time::sleep(pause) => {}
-            }
+            context.wait_for(time::sleep(pause)).await?;
             delay = delay.saturating_mul(2).min(self.outage_wait.max_delay);
-            let Some(binding) = self
-                .binding_for_retry(&lookup, &module_id, &context.peer, &mut refusal)
-                .await
-            else {
+            let (server, lookup_copy, owner, peer) = (
+                self.clone(),
+                lookup.clone(),
+                owner.clone(),
+                context.peer.clone(),
+            );
+            let (binding, updated_refusal) = context
+                .wait_for_task(async move {
+                    let binding = server
+                        .binding_for_retry(&lookup_copy, &owner, &peer, &mut refusal)
+                        .await;
+                    (binding, refusal)
+                })
+                .await?;
+            refusal = updated_refusal;
+            let Some(binding) = binding else {
                 continue;
             };
             match self
@@ -4624,11 +4580,12 @@ impl SubcMcpServer {
     async fn binding_for_retry(
         &self,
         lookup: &BindingLookup,
-        module_id: &str,
+        owner: &ProviderTool,
         peer: &Peer<RoleServer>,
         refusal: &mut OutageRefusal,
     ) -> Option<ForwardBinding> {
-        if let Some(binding) = self.forward_binding(lookup) {
+        let module_id = &owner.module_id;
+        if let Some(binding) = self.forward_binding(lookup, owner) {
             return Some(binding);
         }
         let reopened = {
@@ -4650,7 +4607,7 @@ impl SubcMcpServer {
                 return None;
             }
         }
-        if let Some(binding) = self.forward_binding(lookup) {
+        if let Some(binding) = self.forward_binding(lookup, owner) {
             return Some(binding);
         }
         // The catalog does not list the module: one that crashed or is
@@ -4664,14 +4621,14 @@ impl SubcMcpServer {
         None
     }
 
-    fn forward_binding(&self, lookup: &BindingLookup) -> Option<ForwardBinding> {
-        let binding = match lookup {
-            BindingLookup::Direct(name) => self.state.direct_binding(name),
-            BindingLookup::Private(name) => self.state.private_binding(name),
-        };
-        match binding {
-            Some(ToolBinding::Forward(forward)) => Some(forward),
-            Some(ToolBinding::AckOnly { .. }) | None => None,
+    fn forward_binding(
+        &self,
+        lookup: &BindingLookup,
+        owner: &ProviderTool,
+    ) -> Option<ForwardBinding> {
+        match self.state.bindings_for_call(lookup).0 {
+            Some(ToolBinding::Forward(forward)) if owner.matches(&forward) => Some(forward),
+            _ => None,
         }
     }
 
@@ -4686,6 +4643,7 @@ impl SubcMcpServer {
             self.relay_session.consumer_capabilities(),
             Arc::clone(&self.relay_session),
             None,
+            RouteOpenTiming::Control,
         )
         .await
         {
@@ -4716,7 +4674,7 @@ impl SubcMcpServer {
         context: &CallContext,
         retrying: bool,
     ) -> std::result::Result<std::result::Result<CallAttempt, RelayNotSent>, ErrorData> {
-        let route_use = match self.route_for_attempt(binding, context, retrying).await? {
+        let route_use = match self.route_for_attempt(binding, context).await? {
             Ok(route_use) => route_use,
             Err(ConversationRouteRefusal::RouteOpenRefused(refusal)) => {
                 return Ok(Ok(CallAttempt::NothingSent(refusal)))
@@ -4750,7 +4708,7 @@ impl SubcMcpServer {
         // Keep the proof policy of the connection that carried this attempt,
         // even if the relay reconnects while the call is held or becomes a task.
         let daemon_origin_trusted = connection.link.origin_trusted;
-        let frames = match context.send(&self.subc, route, frame, retrying).await {
+        let frames = match context.send(&self.subc, route, frame).await? {
             Ok(frames) => frames,
             Err(error)
                 if retrying && matches!(error.downcast_ref(), Some(RelayNotSent::RouteClosed)) =>
@@ -5102,6 +5060,14 @@ enum BindingLookup {
     Private(String),
 }
 
+impl BindingLookup {
+    fn name(&self) -> &str {
+        match self {
+            Self::Direct(name) | Self::Private(name) => name,
+        }
+    }
+}
+
 /// How one attempt at a tool call ended, apart from the errors returned as
 /// they always were.
 #[derive(Debug)]
@@ -5217,14 +5183,14 @@ impl OutageWait {
     fn from_env() -> Self {
         let budget = match debug_tuning_env(OUTAGE_WAIT_MS_ENV) {
             Some(raw) => match raw.parse::<u64>() {
-                Ok(0) => DEFAULT_OUTAGE_WAIT,
-                Ok(ms) => Duration::from_millis(ms),
+                Ok(0) => restart_wait::SERVICE_WAIT,
+                Ok(ms) => Duration::from_millis(ms).min(restart_wait::SERVICE_WAIT),
                 Err(error) => {
                     tracing::warn!("ignoring invalid {OUTAGE_WAIT_MS_ENV}={raw:?}: {error}");
-                    DEFAULT_OUTAGE_WAIT
+                    restart_wait::SERVICE_WAIT
                 }
             },
-            None => DEFAULT_OUTAGE_WAIT,
+            None => restart_wait::SERVICE_WAIT,
         };
         Self::with_budget(budget)
     }
@@ -5232,8 +5198,8 @@ impl OutageWait {
 
 /// How long to pause before trying a refused call again, or `None` to stop
 /// and report the refusal: it is terminal, or the wait has reached
-/// `deadline`. The last pause is cut short so one final attempt is made at
-/// the deadline.
+/// `deadline`. The last pause is cut short by the deadline; it does not
+/// schedule a new attempt after it.
 fn outage_pause(
     refusal: &OutageRefusal,
     now: time::Instant,
@@ -6765,6 +6731,7 @@ mod tests {
                 })
                 .collect(),
             bindings,
+            displaced: HashMap::new(),
         }
     }
 
@@ -6821,9 +6788,17 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             });
             let route_session = Arc::new(RelaySession::new("shim-session".to_owned()));
-            let error = open_provider_route(&subc, "plexus", &identity, None, route_session, None)
-                .await
-                .expect_err("an error frame must not produce a route");
+            let error = open_provider_route(
+                &subc,
+                "plexus",
+                &identity,
+                None,
+                route_session,
+                None,
+                RouteOpenTiming::Control,
+            )
+            .await
+            .expect_err("an error frame must not produce a route");
             server.abort();
             error
         }
@@ -7081,9 +7056,17 @@ mod tests {
         });
 
         let route_session = Arc::new(RelaySession::new("shim-session".to_owned()));
-        let route = open_provider_route(&subc, "aft", &identity, declared, route_session, None)
-            .await
-            .unwrap();
+        let route = open_provider_route(
+            &subc,
+            "aft",
+            &identity,
+            declared,
+            route_session,
+            None,
+            RouteOpenTiming::Control,
+        )
+        .await
+        .unwrap();
         assert_eq!((route.channel, route.epoch), (7, 11));
         assert!(
             subc.relay().route_session(route).await.is_some(),
@@ -7406,6 +7389,7 @@ mod tests {
                 routes: HashMap::new(),
                 tools: Vec::new(),
                 bindings: HashMap::new(),
+                displaced: HashMap::new(),
             },
         });
         for tool in search.exposed_tools() {
@@ -8275,6 +8259,10 @@ mod tests {
         BindIdentity::new("mcp:claude-code".to_owned(), TEST_INSTANCE_TOKEN.to_owned())
     }
 
+    fn conversation_deadline() -> time::Instant {
+        time::Instant::now() + restart_wait::SERVICE_WAIT
+    }
+
     async fn conversation_router_with(
         resolver: Arc<dyn PromptRouteClient>,
         instance_token: Option<&str>,
@@ -8430,15 +8418,27 @@ mod tests {
         let (router, daemon) = conversation_router_with(resolver, Some(TEST_INSTANCE_TOKEN)).await;
         let binding = forward_binding(&router, true);
         let first = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-1"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-1"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let second = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let reused = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("tool-3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("tool-3"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         assert_ne!(first, second);
@@ -8466,15 +8466,27 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let subagent = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let head = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_head"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_head"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let subagent_again = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub_2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub_2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
 
@@ -8515,7 +8527,11 @@ mod tests {
         // call opens a fresh one.
         router.forget_route(subagent);
         let reopened = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_sub_3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_sub_3"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         assert_ne!(reopened, subagent);
@@ -8545,7 +8561,11 @@ mod tests {
         for _ in 0..8 {
             refusals.push(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present("toolu_x"))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present("toolu_x"),
+                        conversation_deadline(),
+                    )
                     .await
                     .expect_err("an unresolvable call must not get a route"),
             );
@@ -8573,7 +8593,7 @@ mod tests {
         // without asking the gateway.
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Malformed)
+                .route_for_call(&binding, ToolUseIdMeta::Malformed, conversation_deadline())
                 .await,
             Err(ConversationRouteRefusal::MalformedToolUseId)
         );
@@ -8602,7 +8622,11 @@ mod tests {
         for id in ["toolu_1", "toolu_2", "toolu_3"] {
             assert_eq!(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present(id))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present(id),
+                        conversation_deadline()
+                    )
                     .await,
                 Ok(binding.route)
             );
@@ -8647,7 +8671,11 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let refusal = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_slow"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_slow"),
+                conversation_deadline(),
+            )
             .await
             .expect_err("a gateway that never answers must not yield a route");
         assert_eq!(refusal, ConversationRouteRefusal::GatewayUnreachable);
@@ -8697,13 +8725,15 @@ mod tests {
             ToolUseIdMeta::Absent,
         ] {
             assert_eq!(
-                router.route_for_call(&not_opted_in, tool_use_id).await,
+                router
+                    .route_for_call(&not_opted_in, tool_use_id, conversation_deadline())
+                    .await,
                 Ok(not_opted_in.route)
             );
         }
         assert_eq!(
             router
-                .route_for_call(&opted_in, ToolUseIdMeta::Absent)
+                .route_for_call(&opted_in, ToolUseIdMeta::Absent, conversation_deadline())
                 .await,
             Ok(opted_in.route)
         );
@@ -8712,7 +8742,11 @@ mod tests {
         let tokenless_binding = forward_binding(&tokenless, true);
         assert_eq!(
             tokenless
-                .route_for_call(&tokenless_binding, ToolUseIdMeta::Present("toolu_2"))
+                .route_for_call(
+                    &tokenless_binding,
+                    ToolUseIdMeta::Present("toolu_2"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(tokenless_binding.route)
         );
@@ -8721,7 +8755,11 @@ mod tests {
         let invalid_binding = forward_binding(&invalid_token, true);
         assert_eq!(
             invalid_token
-                .route_for_call(&invalid_binding, ToolUseIdMeta::Present("toolu_3"))
+                .route_for_call(
+                    &invalid_binding,
+                    ToolUseIdMeta::Present("toolu_3"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(invalid_binding.route)
         );
@@ -8747,15 +8785,27 @@ mod tests {
         let binding = forward_binding(&router, true);
 
         let head = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_1"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_1"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_2"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_2"),
+                conversation_deadline(),
+            )
             .await
             .unwrap();
         let refusal = router
-            .route_for_call(&binding, ToolUseIdMeta::Present("toolu_3"))
+            .route_for_call(
+                &binding,
+                ToolUseIdMeta::Present("toolu_3"),
+                conversation_deadline(),
+            )
             .await
             .expect_err("a third conversation exceeds the cap of two");
         assert_eq!(refusal, ConversationRouteRefusal::RouteLimit(2));
@@ -8763,7 +8813,11 @@ mod tests {
         assert!(text.contains("maximum of 2"), "{text}");
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_4"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_4"),
+                    conversation_deadline()
+                )
                 .await,
             Ok(head)
         );
@@ -8788,7 +8842,11 @@ mod tests {
             // The clock moves on between two calls.
             time::sleep(Duration::from_millis(2)).await;
             router
-                .use_route_for_call(&binding, ToolUseIdMeta::Present("toolu"))
+                .use_route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu"),
+                    conversation_deadline(),
+                )
                 .await
         };
 
@@ -8845,7 +8903,11 @@ mod tests {
         for id in ["toolu_1", "toolu_2"] {
             opened.push(
                 router
-                    .route_for_call(&binding, ToolUseIdMeta::Present(id))
+                    .route_for_call(
+                        &binding,
+                        ToolUseIdMeta::Present(id),
+                        conversation_deadline(),
+                    )
                     .await
                     .unwrap(),
             );
@@ -8869,7 +8931,11 @@ mod tests {
 
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_3"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_3"),
+                    conversation_deadline()
+                )
                 .await,
             Err(ConversationRouteRefusal::Closed)
         );
@@ -8988,7 +9054,7 @@ mod tests {
             outage_pause(
                 &refusal,
                 now,
-                now + DEFAULT_OUTAGE_WAIT,
+                now + restart_wait::SERVICE_WAIT,
                 OUTAGE_RETRY_DELAY_INITIAL
             ),
             None
@@ -9000,14 +9066,6 @@ mod tests {
              code: target_unavailable\n\
              detail: {\"expected_back\":false,\"state\":\"disabled\"}\n\
              nothing was sent"
-        );
-    }
-
-    #[test]
-    fn outage_wait_defaults_to_ninety_seconds() {
-        assert_eq!(
-            OutageWait::with_budget(DEFAULT_OUTAGE_WAIT).budget,
-            Duration::from_secs(90)
         );
     }
 
@@ -9045,7 +9103,7 @@ mod tests {
                 let expected = if cfg!(debug_assertions) {
                     (Duration::from_millis(25), Duration::from_millis(50))
                 } else {
-                    (Duration::from_secs(600), Duration::from_secs(90))
+                    (Duration::from_secs(600), Duration::from_secs(60))
                 };
                 assert_eq!(
                     (reverse_relay_ttl_from_env(), OutageWait::from_env().budget),
@@ -9158,7 +9216,11 @@ mod tests {
         let binding = forward_binding(&router, true);
         assert_eq!(
             router
-                .route_for_call(&binding, ToolUseIdMeta::Present("toolu_1"))
+                .route_for_call(
+                    &binding,
+                    ToolUseIdMeta::Present("toolu_1"),
+                    conversation_deadline()
+                )
                 .await,
             Err(ConversationRouteRefusal::RouteOpenRefused(
                 OutageRefusal::new("module_warming", "not ready")

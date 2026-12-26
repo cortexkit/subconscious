@@ -152,7 +152,7 @@ impl ProviderOpen {
             self.consumer_capabilities,
             self.session,
             self.scope,
-            Some(slot),
+            RouteOpenTiming::Attach(slot),
         )
         .await
     }
@@ -226,24 +226,40 @@ impl SubcClient {
     /// only on that connection.
     /// `frame` makes the request for the connection that carries it, because
     /// how the gateway proves who it is depends on the connection. With a
-    /// `slot`, the request goes out on the slot's connection.
+    /// an attach slot, the request goes out on the slot's connection.
     pub(super) async fn request_route_open(
         &self,
         frame: impl FnOnce(DaemonLink) -> Result<SubcFrame>,
-        wait: Duration,
         session: Arc<RelaySession>,
-        slot: Option<ProviderSlot>,
+        timing: RouteOpenTiming,
     ) -> Result<(SubcFrame, u64)> {
-        let (connection, permit) = match slot {
-            Some(slot) => (slot.connection, Some(Arc::new(slot.permit))),
-            None => (self.live_connection().await?, None),
+        let (connection, permit, deadline) = match timing {
+            RouteOpenTiming::Attach(slot) => (
+                slot.connection,
+                Some(Arc::new(slot.permit)),
+                time::Instant::now() + PROVIDER_OPEN_WAIT,
+            ),
+            RouteOpenTiming::Control => (
+                self.live_connection().await?,
+                None,
+                time::Instant::now() + SUBC_RESPONSE_TIMEOUT,
+            ),
+            RouteOpenTiming::Conversation { until } => (
+                time::timeout_at(until, self.open_connection()).await?,
+                None,
+                until,
+            ),
         };
+        if time::Instant::now() >= deadline {
+            return Err(other_error("the time to open a route has expired"));
+        }
         let frame = frame(connection.link)?;
         let opening = RouteOpening {
             session,
             _permit: permit,
         };
-        let response = await_terminal(&connection, frame, wait, Some(opening)).await?;
+        let response =
+            relay_link::await_terminal_until(&connection, frame, deadline, Some(opening)).await?;
         Ok((response, connection.connection_token))
     }
 }

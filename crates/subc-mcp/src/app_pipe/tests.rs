@@ -175,19 +175,50 @@ async fn a_sent_call_ends_with_the_connection_and_is_never_sent_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_during_the_restart_goes_out_after_the_new_greeting() {
+async fn a_call_during_the_restart_goes_out_with_only_its_remaining_time() {
     let (mut rig, first) = Rig::start_initialized().await;
     rig.lose(first).await;
     rig.app.send(request(1, "tools/call")).await;
     time::sleep(Duration::from_secs(50)).await;
     let mut second = rig.restart_gateway();
     rig.greet_again(&mut second).await;
-    assert_eq!(second.next().await, request(1, "tools/call"));
+    let forwarded = second.next().await;
+    let remaining = forwarded["params"]["_meta"][SHIM_WAIT_META_KEY]
+        .as_u64()
+        .unwrap();
+    assert!(
+        (9_000..=10_000).contains(&remaining),
+        "remaining: {remaining} ms"
+    );
+    assert_tool_call(forwarded, 1);
     second.send(answer(1)).await;
     assert_eq!(rig.app.next().await, answer(1));
     // And so do the ones after it.
     rig.app.send(request(2, "tools/call")).await;
-    assert_eq!(second.next().await, request(2, "tools/call"));
+    let forwarded = second.next().await;
+    let remaining = forwarded["params"]["_meta"][SHIM_WAIT_META_KEY]
+        .as_u64()
+        .unwrap();
+    assert!(
+        (59_000..=60_000).contains(&remaining),
+        "remaining: {remaining} ms"
+    );
+    assert_tool_call(forwarded, 2);
+}
+
+fn assert_tool_call(mut forwarded: Value, id: u64) {
+    let mut meta = forwarded["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("_meta")
+        .unwrap();
+    assert!(meta
+        .as_object_mut()
+        .unwrap()
+        .remove(SHIM_WAIT_META_KEY)
+        .is_some());
+    assert_eq!(meta, json!({}));
+    assert_eq!(forwarded, request(id, "tools/call"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -217,7 +248,7 @@ async fn a_call_waits_a_minute_and_the_next_one_tries_again() {
     let mut second = rig.restart_gateway();
     rig.app.send(request(3, "tools/call")).await;
     rig.greet_again(&mut second).await;
-    assert_eq!(second.next().await, request(3, "tools/call"));
+    assert_tool_call(second.next().await, 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -332,7 +363,7 @@ async fn a_connection_without_an_answer_costs_no_call() {
     }
     let mut last = rig.restart_gateway();
     rig.greet_again(&mut last).await;
-    assert_eq!(last.next().await, request(1, "tools/call"));
+    assert_tool_call(last.next().await, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -380,17 +411,41 @@ async fn an_app_that_leaves_during_a_restart_ends_the_program() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn on_the_first_connection_no_byte_changes() {
+async fn unrelated_messages_are_forwarded_byte_for_byte_on_the_first_connection() {
     let (mut rig, mut first) = Rig::start();
     for line in [
-        "{ \"id\":7, \"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"z\":1.0,\"a\":2} }\r\n",
+        "{ \"id\":7, \"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"params\":{\"z\":1.0,\"a\":2} }\r\n",
         "not JSON\n",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":99}}\n",
     ] {
         rig.app.send_line(line.as_bytes()).await;
         assert_eq!(first.next_line().await, line.as_bytes());
-        let back = line.replace("tools/call", "elicitation/create");
+        let back = line.replace("tools/list", "elicitation/create");
         first.send_line(back.as_bytes()).await;
         assert_eq!(rig.app.next_line().await, back.as_bytes());
+    }
+}
+
+#[test]
+fn tool_wait_metadata_preserves_existing_request_metadata() {
+    for meta in [
+        Value::Null,
+        json!({"progressToken": 7, "claudecode/toolUseId": "test"}),
+    ] {
+        let mut original = request(1, "tools/call");
+        original["params"]["_meta"] = meta.clone();
+        let line = GatewayLine {
+            line: line_of(&original),
+            tool_until: Some(time::Instant::now()),
+        }
+        .encode();
+        let mut forwarded: Value = serde_json::from_slice(&line).unwrap();
+        let forwarded_meta = forwarded["params"]["_meta"].as_object_mut().unwrap();
+        assert_eq!(forwarded_meta.remove(SHIM_WAIT_META_KEY), Some(json!(0)));
+        if meta.is_null() {
+            assert!(forwarded_meta.is_empty());
+            forwarded["params"]["_meta"] = Value::Null;
+        }
+        assert_eq!(forwarded, original);
     }
 }

@@ -152,6 +152,114 @@ async fn a_call_waits_for_a_tool_whose_module_is_still_starting() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+async fn close_provider_route(service: &FakeService, subc: &SubcClient) -> RouteHandle {
+    let handle = subc.route_handle(service.state().next_channel, 1);
+    subc.relay().drop_route(handle).await;
+    subc.events
+        .send(SubcEvent::RouteGoodbye { handle })
+        .unwrap();
+    handle
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_known_tool_waits_for_its_restarting_owner_even_if_another_module_claims_the_name() {
+    use subc_control::CatalogState;
+
+    let service = FakeService::with_tools(&[("notes", "read")]);
+    service.state().complete = Some(true);
+    let (subc, _connection) = connect(&service);
+    let session =
+        HostSession::open(&subc, r#"{"providers":{"other":{"namespace":"notes"}}}"#).await;
+    assert_eq!(session.tools().await, ["notes_read"]);
+    time::sleep(HOUR).await;
+
+    let old = close_provider_route(&service, &subc).await;
+    service.change_with_offline(&[], Some(("notes", CatalogState::Restarting)));
+    former_poll_interval().await;
+    assert!(session.tools().await.is_empty());
+
+    let waiting = call(&session, "notes_read");
+    settle().await;
+    assert!(
+        !waiting.is_finished(),
+        "the closed route belongs to a restarting module"
+    );
+    let unknown = error_of(call(&session, "notes_never_listed").await.unwrap());
+    assert_eq!(unknown.message, "unknown tool 'notes_never_listed'");
+
+    service.change_with_offline(
+        &[("other", "read")],
+        Some(("notes", CatalogState::Restarting)),
+    );
+    former_poll_interval().await;
+    settle().await;
+    assert_eq!(session.tools().await, ["notes_read"]);
+    let colliding_channel = service.state().next_channel;
+    assert_ne!(colliding_channel, old.channel);
+
+    let after_collision = call(&session, "notes_read");
+    former_poll_interval().await;
+    assert!(!waiting.is_finished());
+    assert!(!after_collision.is_finished());
+    assert!(
+        service.state().calls.is_empty(),
+        "the other module must not get either call"
+    );
+
+    service.change(&[("notes", "read"), ("other", "read")]);
+    waiting.await.unwrap().expect("the original owner is back");
+    after_collision
+        .await
+        .unwrap()
+        .expect("the original owner is back");
+    call(&session, "notes_read")
+        .await
+        .unwrap()
+        .expect("a new call also goes to the restored owner");
+    let state = service.state();
+    assert_eq!(state.calls.len(), 3);
+    assert!(state
+        .calls
+        .iter()
+        .all(|(channel, _)| *channel == state.next_channel));
+    assert_ne!(state.next_channel, colliding_channel);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remembered_tool_stops_waiting_for_a_retired_owner() {
+    use subc_control::CatalogState;
+
+    for offline in [
+        Some(CatalogState::Disabled),
+        Some(CatalogState::Stopped),
+        None,
+        Some(CatalogState::Running),
+    ] {
+        let service = FakeService::with_tools(&[("notes", "read")]);
+        service.state().complete = Some(true);
+        let (subc, _connection) = connect(&service);
+        let session = HostSession::open(&subc, "{}").await;
+        time::sleep(HOUR).await;
+        close_provider_route(&service, &subc).await;
+        service.change_with_offline(&[], Some(("notes", CatalogState::Restarting)));
+        former_poll_interval().await;
+        let waiting = call(&session, "notes_read");
+        settle().await;
+        assert!(!waiting.is_finished());
+
+        // A running module that no longer lists the old tool also retires the name.
+        service.change_with_offline(&[], offline.map(|state| ("notes", state)));
+        former_poll_interval().await;
+        assert_eq!(
+            error_of(waiting.await.unwrap()).message,
+            "unknown tool 'notes_read'"
+        );
+        let fresh = error_of(call(&session, "notes_read").await.unwrap());
+        assert_eq!(fresh.message, "unknown tool 'notes_read'");
+        assert!(service.state().calls.is_empty());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_connection_and_the_tool_share_one_minute() {
     let service = FakeService::with_tools(&[("notes", "read")]);

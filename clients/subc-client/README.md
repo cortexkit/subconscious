@@ -259,6 +259,10 @@ await provider.closed;
   entry. It keeps `malformed` (say that the declaration can't be read, and leave
   the module out) apart from `undeclared`.
 
+The provider runs at most 64 requests at a time; more wait for a free slot.
+`health` doesn't wait for one, so a busy module still answers its health check.
+Keep `health` quick: the daemon restarts a module that doesn't answer in time.
+
 Declare a capability only when the module does what it promises. Some of them
 make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and
 `scope.project_id`, and `call-modes/v1` adds `scope.expires_at_ms`.

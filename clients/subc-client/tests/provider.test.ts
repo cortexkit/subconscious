@@ -326,62 +326,25 @@ describe("SubcProvider serve loop", () => {
     );
   });
 
-  test("health.check waits behind saturated provider request capacity", async () => {
-    const writes: Frame[] = [];
-    const sock = fakeWritableSocket(writes);
-    const gate = createPermitGate(2);
+  test("health.check is answered while every request slot is taken", async () => {
     let entered = 0;
-    let releaseHandler!: () => void;
-    const blocked = new Promise<Uint8Array>(() => undefined);
-    const provider = Object.create(SubcProvider.prototype) as {
-      sock: unknown;
-      generation: number;
-      closeStarted: boolean;
-      closedErr: Error | null;
-      inflight: Map<string, AbortController>;
-      requestGate: { acquire(): Promise<() => void> };
-      opts: { handler: () => Promise<Uint8Array>; health: () => { status: "ok" } };
-      handleDataRequest(frame: Frame, handle: RouteHandle, sock: unknown, generation: number): Promise<void>;
-      handleControlRequest(frame: Frame, sock: unknown, generation: number): Promise<void>;
-    };
-    provider.sock = sock;
-    provider.generation = 1;
-    provider.closeStarted = false;
-    provider.closedErr = null;
-    provider.inflight = new Map();
-    provider.requestGate = gate;
-    provider.opts = {
-      handler: async () => {
-        entered += 1;
-        releaseHandler = () => undefined;
-        return await blocked;
-      },
-      health: () => ({ status: "ok" }),
-    };
-
-    const handle = createRouteHandle(7, 1, newConnectionToken());
-    void provider.handleDataRequest(
-      buildFrameWithVersion(PROTOCOL_VERSION, FrameType.Request, buildFlags(false, Priority.Interactive, false), 7, 1, 1n, encodeJson({ n: 1 })),
-      handle,
-      sock,
-      1,
-    );
-    void provider.handleDataRequest(
-      buildFrameWithVersion(PROTOCOL_VERSION, FrameType.Request, buildFlags(false, Priority.Interactive, false), 7, 1, 2n, encodeJson({ n: 2 })),
-      handle,
-      sock,
-      1,
-    );
-    await waitForCondition(() => entered === 2, "saturated handler gate");
-
-    await provider.handleControlRequest(
-      buildFrameWithVersion(PROTOCOL_VERSION, FrameType.Request, CONTROL_FLAGS, 0, 0, 89n, encodeJson({ op: "health.check" })),
-      sock,
-      1,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(writes).toEqual([]);
-    releaseHandler();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await withDrainPeer(() => undefined, async (_provider, socket, reader) => {
+      const deadline = Date.now() + 1_000;
+      await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+      expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+      // One more than there are slots, so the last one is waiting for a slot.
+      for (let n = 0n; n < 65n; n++) {
+        await writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 8, 1, 100n + n, encodeJson({})), deadline);
+      }
+      await waitForCondition(() => entered === 64, "all request slots to be taken");
+      await writeFrame(socket, buildFrame(FrameType.Request, CONTROL_FLAGS, 0, 0, 89n, encodeJson({ op: "health.check" })), Date.now() + 1_000);
+      const answer = await readFrame(reader, Date.now() + 1_000);
+      expect(answer.header).toMatchObject({ ty: FrameType.Response, channel: 0, corr: 89n });
+      expect(parseJson(answer.body)).toEqual({ op: "health.check", status: "ok" });
+      expect(entered).toBe(64);
+    }, { handler: async (_handle, body) => { entered += 1; await held; return body; } }).finally(release);
   });
 
   test("does not invoke a capacity-queued handler after its request is cancelled", async () => {
@@ -2538,6 +2501,18 @@ async function expectDrainPong(socket: Socket, reader: SocketReader): Promise<vo
   const pong = await readFrame(reader, deadline);
   expect(pong.header.ty).toBe(FrameType.Pong);
   expect(pong.header.corr).toBe(77n);
+}
+
+function bindRequest(channel: number, epoch: number, corr: bigint): Frame {
+  return buildFrame(FrameType.Request, CONTROL_FLAGS, 0, 0, corr, encodeJson({
+    op: "route.bind", route_channel: channel, epoch,
+    target: { kind: "management_surface", module_id: "drain-provider" },
+    identity: { project_root: "/tmp", harness: "test", session: "test" },
+  }));
+}
+
+function routeGoodbye(channel: number, epoch: number): Frame {
+  return buildFrame(FrameType.Goodbye, CONTROL_FLAGS, channel, epoch, 0n, new Uint8Array(0));
 }
 
 async function withDrainPeer(

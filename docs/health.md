@@ -48,13 +48,11 @@ Until a module serves health on the insulated lane with dispatch-stamped signals
 - **L2 request-path responsive** — a typed `health.check` control request that
   flows through the module's REAL data dispatch machinery. Catches the
   alive-but-wedged class: a module accepting connections whose handler path is
-  stuck. IMPLEMENTATION REQUIREMENT (not current behavior): today both SDKs
-  handle module-control requests INLINE in the frame loop while data requests
-  are spawned per-request — an inline health answer would be dishonest (a
-  wedged handler pool would still answer). The SDKs MUST route `health.check`
-  through the same per-request spawn path as data-plane requests, and the
-  non-vacuity test (§10: wedged data handler ⇒ health.check also unanswerable)
-  gates the claim.
+  stuck. Both SDKs start each `health.check` beside the frame loop, as they
+  start a data request, but it takes none of the data requests' slots. Full
+  slots only mean that the module is busy, and a busy module must not be
+  restarted in the middle of its work. A module whose handlers are stuck says
+  so in its own report (L3).
 - **L3 domain health** — module-defined: stuck runs, failing model loads,
   locked-out credentials. Modules self-report via the same op's reply; subc
   carries the report as a typed shape and never interprets domain detail.
@@ -229,9 +227,8 @@ non-positive cadence ⇒ config parse error, fail-loud at boot).
 
 ## 10. Tests (gate)
 
-- SDK (both Rust and TS): default health.check answered through the per-
-  request spawn path (non-vacuity: a handler whose data-path is deliberately
-  wedged — e.g. all handler permits held — must fail health.check too).
+- SDK (both Rust and TS): `health.check` is answered while every handler slot
+  is taken.
 - Prober: wedged-module (stub with stuck handler) detected in N×cadence,
   drain-restart fired within drain_timeout bounds, recovery observed;
   NON-ADVERTISING module is never sent the op and reports health unknown

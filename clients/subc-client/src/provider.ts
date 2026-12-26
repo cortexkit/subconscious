@@ -1794,9 +1794,9 @@ export class SubcProvider {
     const key = `control:${generation}:${corr}`;
     const controller = new AbortController();
     this.inflight.set(key, controller);
-    const releasePermit = await (this.requestGate ?? new AsyncPermitPool(DEFAULT_PROVIDER_HANDLER_CAPACITY)).acquire();
+    // No slot is taken: the daemon restarts a module that doesn't answer in time,
+    // and full slots only mean that the module is busy.
     try {
-      if (controller.signal.aborted) return;
       const report = await this.opts.health();
       if (controller.signal.aborted) return;
       await this.sendOn(
@@ -1829,7 +1829,6 @@ export class SubcProvider {
         generation,
       );
     } finally {
-      releasePermit();
       if (this.inflight.get(key) === controller) this.inflight.delete(key);
     }
   }

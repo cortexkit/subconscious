@@ -1620,14 +1620,23 @@ order. For a workspace's file, the service first asks for the list of workspaces
 take ten seconds. The connection's other requests don't wait for that. If 16 such notes of
 a connection wait already, the next one gets `config_busy` and isn't kept.
 
-The service keeps the last 64 notes for each file, in memory only.
+The service keeps the last 64 notes for each file, and at most about 1 MB for all files
+together, in memory only. The notes about a file go when its change is decided: it was
+approved, or the file was put back to what is approved after a "no" or with
+`config.revert`. They also go when the file is no longer watched, and all go when settings
+approval ends.
 
 **From notes to names.** For a changed file the service starts at the approved bytes
 and follows the notes from `before` to `after`. If they lead to what lies there now,
-everybody whose note is on such a way changed the file, and nobody else. If they
+it names everybody whose note is on such a way, and nobody else. If they
 don't, it follows them back from what lies there now as far as they go, names those,
-and says that somebody else changed it, too. So a missing note never puts another's
-change on a Fonso. After a restart of the service, no name is known.
+and says that somebody else changed it, too. After a restart of the service, no name is
+known.
+
+So a name says who wrote these bytes with a tool or a command, as far as the service was
+told. It is no proof that nobody else had a part in it: a person who undoes a Fonso's
+change by hand and then makes the same one again leaves the same bytes, and the plan names
+the Fonso.
 
 A plan for changed settings files then has more optional members. `authors` and
 `field_authors` are in `config.plan`, in `config.plan_get` and on the phone card:
@@ -1654,7 +1663,8 @@ phone card:
   of that change is known.
 - Every author in `authors` is named by at least one row. The service leaves out an
   author that no row names, and on the phone card those of `subc.jsonc` only.
-- `others: true` means a person, a program, or somebody unknown. A plan about which
+- `others: true` means that a person, a program, or somebody unknown changed the file, too.
+  Without it, the notes explain the whole change. A plan about which
   nothing at all is known has none of the three members.
 - For an author with `by: "command"`, say that the file changed while a command of
   that Fonso ran, not that the Fonso changed it.

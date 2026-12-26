@@ -243,6 +243,10 @@ impl Named {
 }
 
 impl ChangedFiles {
+    pub(super) fn paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|file| file.path.clone()).collect()
+    }
+
     /// Put the names that are known now beside the plan. The rows of the plan's
     /// fields come first in the list of authors, so that a card that can't show
     /// `subc.jsonc` has all of its authors at the start.

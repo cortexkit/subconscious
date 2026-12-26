@@ -234,6 +234,43 @@ async fn edit_note_between_the_plan_and_the_card_names_the_author_on_it() {
     fixture.stop().await;
 }
 
+/// The person makes by hand what the agent made before the "no".
+#[tokio::test]
+async fn edit_note_of_a_declined_change_names_nobody_for_the_next_one() {
+    let mut fixture = Fixture::new().await;
+    let notes = Notes::new(&fixture);
+    let code_tools = notes.connect(35, "aft", Some(NONCE));
+    notes.send(code_tools, notes.note()).await;
+    plan(&mut fixture).await;
+    let changed = std::fs::read(&notes.path).unwrap();
+    let apply = file(&fixture);
+    let (correlation, card) = fixture.request().await;
+    assert_eq!(card.authors.len(), 1);
+    let body = ConsentResponse::new(&card, ConsentDecision::Declined);
+    let frame = Frame::build(
+        FrameType::Response,
+        control_flags(),
+        0,
+        0,
+        correlation,
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .unwrap();
+    fixture
+        .handler
+        .handle_module_relay_response(PHONE, frame)
+        .unwrap();
+    let declined = apply.await.unwrap().unwrap_err();
+    assert_eq!(declined.code, "settings_card_declined");
+    assert_ne!(std::fs::read(&notes.path).unwrap(), changed);
+
+    std::fs::write(&notes.path, &changed).unwrap();
+    plan(&mut fixture).await;
+    assert_eq!(fixture.plan.plan.changeset.fields.len(), 1);
+    assert_eq!(fixture.plan.authors, []);
+    fixture.stop().await;
+}
+
 #[tokio::test]
 async fn edit_note_before_the_card_names_the_author_on_it() {
     let mut fixture = Fixture::new().await;

@@ -59,17 +59,20 @@ impl Computer {
         std::fs::write(&computer.user, br#"{"lines":100}"#).unwrap();
         std::fs::write(&computer.workspace, br#"{"wait":10}"#).unwrap();
         let first = finish(&computer.rig.owner, computer.rig.prepare().await.unwrap());
-        let generation = computer.rig.apply(&first).await.unwrap();
-        computer.rig.ack("A", generation);
+        computer.approve(&first).await;
         computer
-            .rig
+    }
+
+    async fn approve(&self, view: &ConfigPlanView) {
+        let generation = self.rig.apply(view).await.unwrap();
+        self.rig.ack("A", generation);
+        self.rig
             .owner
             .lock()
             .unwrap()
             .store
             .record_delivery(&tuple(None), generation, true)
             .unwrap();
-        computer
     }
 
     async fn record(&self, note: ConfigEditNote) -> bool {
@@ -80,6 +83,18 @@ impl Computer {
                 owner.record_workspace_edit_note(asked).await
             }
         }
+    }
+
+    /// Write the user file as an agent does, and tell the service.
+    async fn agent_writes(&self, before: &[u8], after: &[u8]) {
+        std::fs::write(&self.user, after).unwrap();
+        assert!(self.record(note(&self.user, before, after, FIRST)).await);
+    }
+
+    /// Look at the watched files as the service does every two seconds.
+    async fn look(&self) {
+        let look = self.rig.owner.pending_settings_fingerprints().await;
+        look.unwrap().expect("protection is on");
     }
 
     /// The plan of all changed files, as `config.plan` makes it.
@@ -310,4 +325,91 @@ async fn edit_notes_are_kept_only_for_files_that_are_watched() {
         ),
         "nothing waits for an approval while protection is off"
     );
+}
+
+const HUNDRED: &[u8] = br#"{"lines":100}"#;
+const TWO_HUNDRED: &[u8] = br#"{"lines":200}"#;
+
+/// Each time, a person makes by hand what the agent made before the decision.
+#[tokio::test]
+async fn edit_notes_of_a_decided_change_name_nobody_for_the_next_one() {
+    let computer = Computer::new().await;
+    computer.agent_writes(HUNDRED, TWO_HUNDRED).await;
+    let changed = computer.plan().await;
+    assert_eq!(changed.authors.len(), 1);
+    computer.approve(&changed).await;
+    std::fs::write(&computer.user, HUNDRED).unwrap();
+    computer.approve(&computer.plan().await).await;
+    std::fs::write(&computer.user, TWO_HUNDRED).unwrap();
+    let by_hand = computer.plan().await;
+    assert_eq!(by_hand.plan.changeset.fields.len(), 1);
+    assert_eq!(by_hand.authors, []);
+
+    computer.approve(&by_hand).await;
+    let (ten, twenty) = (br#"{"wait":10}"#, br#"{"wait":20}"#);
+    std::fs::write(&computer.workspace, twenty).unwrap();
+    let workspace = note(&computer.workspace, ten, twenty, SECOND);
+    assert!(computer.record(workspace).await);
+    let changed = computer.plan().await;
+    assert_eq!(changed.authors.len(), 1);
+    let owner = &computer.rig.owner;
+    owner.revert_capture_plan(changed.digest).await.unwrap();
+    assert_eq!(std::fs::read(&computer.workspace).unwrap(), ten);
+    std::fs::write(&computer.workspace, twenty).unwrap();
+    let by_hand = computer.plan().await;
+    assert_eq!(by_hand.plan.changeset.fields.len(), 1);
+    assert_eq!(by_hand.authors, []);
+}
+
+#[tokio::test]
+async fn edit_notes_go_when_their_file_is_no_longer_watched_or_protection_ends() {
+    let computer = Computer::new().await;
+    computer.agent_writes(HUNDRED, TWO_HUNDRED).await;
+    std::fs::write(&computer.workspace, br#"{"wait":20}"#).unwrap();
+    let workspace = note(
+        &computer.workspace,
+        br#"{"wait":10}"#,
+        br#"{"wait":20}"#,
+        SECOND,
+    );
+    assert!(computer.record(workspace).await);
+    let names = |view: ConfigPlanView| -> Vec<_> {
+        view.authors
+            .into_iter()
+            .map(|author| author.agent_id.unwrap())
+            .collect()
+    };
+
+    // While nobody can say which workspaces there are, no note goes.
+    let listed = computer.rig.registry.reply.lock().unwrap().take();
+    computer.look().await;
+    *computer.rig.registry.reply.lock().unwrap() = listed.clone();
+    computer.look().await;
+    assert_eq!(names(computer.plan().await), [FIRST, SECOND]);
+
+    let mut gone = listed.clone();
+    gone.as_mut().unwrap().workspaces.clear();
+    *computer.rig.registry.reply.lock().unwrap() = gone;
+    computer.look().await;
+    *computer.rig.registry.reply.lock().unwrap() = listed;
+    assert_eq!(names(computer.plan().await), [FIRST]);
+
+    let owner = &computer.rig.owner;
+    let off = owner.prepare(PlanKind::Unstamp).unwrap();
+    let off = owner.finish_plan(off, daemon_review).unwrap();
+    assert!(!owner.edit_notes().is_empty());
+    computer.rig.apply(&off).await.unwrap();
+    assert!(owner.edit_notes().is_empty());
+}
+
+#[tokio::test]
+async fn edit_notes_of_all_files_together_have_a_limit() {
+    let computer = Computer::new().await;
+    computer.agent_writes(HUNDRED, TWO_HUNDRED).await;
+    let large = "x".repeat(600 * 1024);
+    let step = |path: &Path| note(path, b"before", b"after", &large);
+    assert!(computer.record(step(&computer.own)).await);
+    assert_eq!(computer.plan().await.authors.len(), 1);
+    assert!(computer.record(step(&computer.service)).await);
+    assert_eq!(computer.plan().await.authors, [], "the oldest note goes");
 }

@@ -3322,6 +3322,7 @@ impl RuntimeOwner {
             .plans
             .get(&digest)
             .and_then(|plan| self.stamp_ledger_intent(loaded, plan));
+        let decided_files = state.gate.plans[&digest].changed_files.paths();
         let OwnerState {
             gate,
             store,
@@ -3388,6 +3389,10 @@ impl RuntimeOwner {
         );
         let committed_this_call = state.store.publication_sequence() != publication_before;
         if committed_this_call {
+            // The next change of these files is a new one. The same bytes can come
+            // back by hand, so the notes of now must not name anybody for them.
+            self.edit_notes()
+                .keep(|path| !decided_files.iter().any(|decided| decided == path));
             self.refresh_daemon_settings(&mut state);
             self.acknowledge_daemon_settings(&mut state);
             if let Some((card, card_attempt)) = state.pending_settings_card.take() {
@@ -3463,6 +3468,7 @@ impl RuntimeOwner {
                 state.take_over.clear();
                 state.reconciled_entries.clear();
                 state.unstamp_hints.extend(unstamp_hints);
+                self.edit_notes().clear();
             }
         } else if committed_this_call {
             state.authority_exit = None;

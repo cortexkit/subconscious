@@ -360,6 +360,7 @@ impl RuntimeOwner {
                 RestoreResults::failed_with_progress(paths(), &superseded, &restored, error)
             })?;
         let mut results = RestoreResults::default();
+        let put_back_before = restored.clone();
         for path in restored {
             results.record(&path, Ok(()));
         }
@@ -501,6 +502,12 @@ impl RuntimeOwner {
         }
         self.notify_delivery_changed();
         let completed = std::mem::take(&mut results.completed);
+        // These files are as approved again, and whoever changed them has nothing
+        // to do with their next change. A file that an earlier try put back can
+        // have been changed again since.
+        self.edit_notes().keep(|path| {
+            put_back_before.iter().any(|before| before == path) || !completed.contains(path)
+        });
         let failed = std::mem::take(&mut results.failed);
         let kept = self
             .on_blocking(move |owner| {
@@ -1049,6 +1056,26 @@ impl RuntimeOwner {
         watched
     }
 
+    /// Forget the notes about files that aren't watched any more, for example
+    /// because their workspace is gone. The arguments must name all that are.
+    fn forget_edit_notes_of_others(
+        &self,
+        users: &BTreeMap<PathBuf, String>,
+        workspaces: &BTreeMap<PathBuf, BTreeMap<PathBuf, String>>,
+    ) {
+        let mut notes = self.edit_notes();
+        if notes.is_empty() {
+            return;
+        }
+        let own = super::super::daemon_settings::path(&self.capturer);
+        notes.keep(|path| {
+            users.contains_key(path)
+                || path == own
+                || path == self.capturer.daemon_path
+                || workspaces.values().any(|files| files.contains_key(path))
+        });
+    }
+
     pub(in crate::config_gate) fn edit_notes(
         &self,
     ) -> std::sync::MutexGuard<'_, crate::config_gate::edit_notes::EditNotes> {
@@ -1074,15 +1101,18 @@ impl RuntimeOwner {
             })
             .await?
         else {
+            // One can have arrived while protection went off.
+            self.edit_notes().clear();
             return Ok(None);
         };
-        let user_declared = declared.clone();
+        let users = std::sync::Arc::new(users);
+        let (user_files, user_declared) = (users.clone(), declared.clone());
         let mut files = self
             .on_blocking(move |owner| {
-                let mut files = fingerprint_paths(users.keys().cloned());
-                for (path, module) in users {
-                    if let Some(declared) = user_declared.get(&module) {
-                        files.declare(path, declared.clone());
+                let mut files = fingerprint_paths(user_files.keys().cloned());
+                for (path, module) in user_files.iter() {
+                    if let Some(declared) = user_declared.get(module) {
+                        files.declare(path.clone(), declared.clone());
                     }
                 }
                 let path = super::super::daemon_settings::path(&owner.capturer);
@@ -1095,6 +1125,7 @@ impl RuntimeOwner {
             .await?;
         match self.watched_workspace_files(&modules).await {
             Ok(workspaces) => {
+                self.forget_edit_notes_of_others(&users, &workspaces);
                 let mut work = BTreeMap::new();
                 for (root, paths) in workspaces {
                     for (path, module) in &paths {

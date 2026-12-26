@@ -84,10 +84,13 @@ async fn stamped_delivery_fallback_uses_confirmed_membership_and_never_acknowled
 
 /// The owner can be busy when the answer arrives. A module that answered in time
 /// must not lose a project's settings because of that.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_projects_answer_counts_by_when_it_arrived() {
     let rig = CaptureRig::new();
     two_projects(&rig).await;
+    // Not earlier: a stopped clock jumps ahead while the runtime waits for the
+    // thread that reads the projects' folders, past the limit for that.
+    tokio::time::pause();
     rig.owner
         .delivery_promoted(INCUMBENT, "a", tokio::time::Instant::now())
         .unwrap()

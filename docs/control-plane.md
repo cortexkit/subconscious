@@ -70,7 +70,7 @@ only the words, never which question is asked or where. The audit and the logs
 hold these details either way.
 
 For a part whose captured program carries CortexKit's first-party mark, the
-question can say `Change "Foreground wait window" of Code Tools from 15000 to
+question can say `Change "Foreground wait window" of Agent Foundational Toolkit from 15000 to
 20000. It counts at once.` For another program, or when the title does not fit,
 the question uses the setting's path. It names the sources only if the value
 stays the same and its source changes.

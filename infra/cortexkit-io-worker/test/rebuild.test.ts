@@ -1622,6 +1622,58 @@ describe("rebuild", () => {
     ]);
   });
 
+  it("copies how a module is brought back from a backup, with members that it doesn't know", async () => {
+    const restore = {
+      how: "command", how_joined: "running", after: ["entorhinal"], replaces: "entries", copies: true,
+      aside: ["agent-data", "a/b.json"], entries: { "example/local-history": "this_computer" },
+      secrets: ["example-service.", "oauth-"], keep_settings: ["/port", "/a~1b/c"], later: { any: [1] },
+    };
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifest: { restore } },
+      { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: ["ck-linux-x64.zip"], manifest: { restore: 0 } },
+      { repository: "cortexkit/synapse", tag: "v1.0.0", zips: ["ck-synapse-linux-x64.zip"], manifest: { restore: { how: "nothing" } } },
+      { repository: "cortexkit/insula", tag: "v1.0.0", zips: ["ck-insula-linux-x64.zip"], manifest: { restore: null } },
+    ]);
+    expect(doc.components.aft.restore).toEqual(restore);
+    expect(doc.components.synapse.restore).toEqual({ how: "nothing" });
+    for (const component of ["core", "insula"]) {
+      expect(Object.hasOwn(doc.components[component], "restore")).toBe(false);
+    }
+    expect(refusals).toEqual([]);
+  });
+
+  it.each([
+    ["no mode", {}],
+    ["unknown mode", { how: "script" }],
+    ["unknown joined mode", { how: "copy", how_joined: "later" }],
+    ["unknown replaces", { how: "copy", replaces: "all" }],
+    ["itself in after", { how: "copy", after: ["aft"] }],
+    ["a path in after", { how: "copy", after: ["../aft"] }],
+    ["too many in after", { how: "copy", after: Array.from({ length: 33 }, (_, i) => `m${i}`) }],
+    ["the same twice", { how: "copy", after: ["a", "a"] }],
+    ["aside without entries", { how: "copy", aside: ["agent-data"] }],
+    ["aside outside the folder", { how: "copy", replaces: "entries", aside: ["../other"] }],
+    ["absolute aside", { how: "copy", replaces: "entries", aside: ["/etc"] }],
+    ["a prefix with an open end", { how: "command", secrets: ["slack"] }],
+    ["a prefix of nothing", { how: "command", secrets: ["."] }],
+    ["a long prefix", { how: "command", secrets: ["a".repeat(128) + "."] }],
+    ["a prefix with a line break", { how: "command", secrets: ["slack.\n"] }],
+    ["a pointer without a slash", { how: "copy", keep_settings: ["port"] }],
+    ["a pointer with a bad escape", { how: "copy", keep_settings: ["/a~2"] }],
+    ["an unknown place", { how: "copy", entries: { history: "every_computer" } }],
+    ["too large", { how: "copy", note: "x".repeat(33_000) }],
+    ["not an object", ["copy"]],
+  ])("leaves out a malformed restore declaration (%s) and keeps the release", async (_, restore) => {
+    const { doc, refusals } = await rebuildFixtures([
+      { repository: "cortexkit/aft", tag: "v1.0.0", zips: ["ck-aft-linux-x64.zip"], manifest: { restore } },
+    ]);
+    expect(doc.components.aft.version).toBe("1.0.0");
+    expect(Object.hasOwn(doc.components.aft, "restore")).toBe(false);
+    expect(refusals).toEqual([
+      expect.objectContaining({ component: "aft", asset: "release-manifest.json", reason: "restore_malformed" }),
+    ]);
+  });
+
   it.each([
     ["number", '{"ck-aft":{"reports":42}}'],
     ["object", '{"ck-aft":{"reports":{}}}'],

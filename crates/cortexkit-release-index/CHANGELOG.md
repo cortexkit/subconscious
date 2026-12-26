@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5
+
+- `IndexComponent::restore`: how a release is brought back from a backup, as the release declares it.
+
 ## 0.3.4
 
 - Add `kept::read_unverified_generation`, which reads a kept list and its signature without checking them, for a program that has checked the same bytes before.

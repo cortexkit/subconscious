@@ -88,7 +88,10 @@ public struct SessionEvent {
     public let subIndex: UInt32
     public let type: String
     public let text: String?
+    /// The run that a `run_started` or `run_finished` event names.
     public let runId: String?
+    /// On `run_started`: the queued prompt that the run answers.
+    let submissionId: String?
     public let errorClass: String?
     public let errorStatus: Int?
     public let finishReason: String?
@@ -551,7 +554,8 @@ public final class SubcClient {
     }
 
     /// Drive one broca session turn end-to-end using dedicated command and
-    /// subscribe handles.
+    /// subscribe handles. Returns at the end of the run that answers `prompt`;
+    /// `onEvent` also gets the events of other runs after `fromCursor`.
     public func runSessionTurn(
         moduleId: String,
         projectRoot: String,
@@ -614,7 +618,7 @@ public final class SubcClient {
         } else {
             fromValue = "start"
         }
-        let subscribeBody = try JSONSerialization.data(withJSONObject: [
+        var subscribeBody = try JSONSerialization.data(withJSONObject: [
             "method": "session.subscribe",
             "params": ["from": fromValue],
         ])
@@ -659,6 +663,22 @@ public final class SubcClient {
         var subscribeRetry = BusyRetry(deadline: busyNow() + 30)
         var sendRetry = BusyRetry(deadline: busyNow() + 30)
 
+        // The session's history can hold ends of other runs, and the events of
+        // this turn's run can arrive before the reply that names it.
+        var turn: SessionSendReply?
+        var startedRun: String?
+        var runBySubmission: [String: String] = [:]
+        var endedRuns: Set<String> = []
+        // What the caller has already when the history is read a second time.
+        var alreadyReported: SubscribeCursor?
+        func turnEnded() -> Bool {
+            switch turn {
+            case .run(let id, _)?: endedRuns.contains(id)
+            case .queued(let submission)?: runBySubmission[submission].map { endedRuns.contains($0) } ?? false
+            case nil: false
+            }
+        }
+
         var lastCursor: SubscribeCursor? = fromCursor
         while true {
             let frame = try nextIngressFrame()
@@ -691,16 +711,51 @@ public final class SubcClient {
                     }
                     throw remoteError(prefix: "session.send rejected", body: frame.body)
                 }
-                if frame.header.ty == .response || frame.header.ty == .streamEnd { inFlight.remove(sendKey) }
+                guard frame.header.ty == .response || frame.header.ty == .streamEnd else { continue }
+                inFlight.remove(sendKey)
+                let reply = try SessionSendReply(body: frame.body)
+                turn = reply
+                if turnEnded() { return lastCursor }
+                if case .run(_, finished: true) = reply, fromCursor != nil {
+                    // A resent prompt's run can have ended before the cursor, and
+                    // the stream doesn't say when it has caught up. Read the
+                    // history from its start, where the end is certain to come.
+                    alreadyReported = lastCursor
+                    inFlight.remove(subscribeKey)
+                    try cancel(route: subscribeRoute, corr: subscribeCorr, admissionClass: admissionClass)
+                    subscribeBody = try JSONSerialization.data(withJSONObject: [
+                        "method": "session.subscribe",
+                        "params": ["from": "start"],
+                    ])
+                    subscribeCorr = try allocateCorr()
+                    subscribeCorrForCleanup = subscribeCorr
+                    subscribeKey = InFlightKey(channel: subscribeRoute.channel, epoch: subscribeRoute.epoch, corr: subscribeCorr)
+                    subscribeKeyForCleanup = subscribeKey
+                    inFlight.insert(subscribeKey)
+                    try beginRouteRequest(route: subscribeRoute, corr: subscribeCorr, body: subscribeBody, admissionClass: admissionClass, subscription: true)
+                }
                 continue
             }
             guard key == subscribeKey else { continue }
             switch frame.header.ty {
             case .streamData:
                 if let event = try decodeStreamEvent(frame.body) {
-                    if event.isControl { lastCursor = (event.walSeq, event.subIndex) }
-                    onEvent(event)
-                    if event.type == "run_finished" { return lastCursor }
+                    let isRepeated = event.isControl && alreadyReported.map {
+                        (event.walSeq, event.subIndex) <= ($0.walSeq, $0.subIndex)
+                    } ?? false
+                    if !isRepeated {
+                        if event.isControl { lastCursor = (event.walSeq, event.subIndex) }
+                        onEvent(event)
+                    }
+                    if event.type == "run_started", let run = event.runId {
+                        startedRun = run
+                        if let submission = event.submissionId { runBySubmission[submission] = run }
+                    }
+                    // Older histories have ends without a run id.
+                    if event.type == "run_finished", let run = event.runId ?? startedRun {
+                        endedRuns.insert(run)
+                        if turnEnded() { return lastCursor }
+                    }
                 }
             case .streamEnd:
                 subscriptionEnded = true
@@ -1049,6 +1104,25 @@ public final class SubcClient {
     }
 }
 
+/// Which run answers a prompt, as `session.send` replies: the run itself, or
+/// the queued prompt that a later `run_started` names.
+private enum SessionSendReply {
+    case run(String, finished: Bool)
+    case queued(submission: String)
+
+    init(body: Data) throws {
+        let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let reply = object?["result"] as? [String: Any]
+        if let run = reply?["run_id"] as? String {
+            self = .run(run, finished: reply?["state"] as? String == "finished")
+        } else if let submission = reply?["submission_id"] as? String {
+            self = .queued(submission: submission)
+        } else {
+            throw SubcError(message: "session.send reply named neither a run nor a queued prompt")
+        }
+    }
+}
+
 // Decode a subscribe StreamData body into a renderable SessionEvent. Two shapes:
 //   control: { kind:"control", cursor:{wal_seq, sub_index}, unit:{type,...} }  (durable)
 //   display: { kind:"display", event:{type:"text_delta", delta, ...} }         (live, lossy)
@@ -1082,7 +1156,8 @@ func decodeStreamEvent(_ body: Data) throws -> SessionEvent? {
     guard let unit = v["unit"] as? [String: Any], let type = unit["type"] as? String else {
         throw SubcError(message: "control event missing unit.type")
     }
-    let runId: String? = type == "run_started" ? (unit["run_id"] as? String) : nil
+    let runId: String? = ["run_started", "run_finished"].contains(type) ? (unit["run_id"] as? String) : nil
+    let submissionId: String? = type == "run_started" ? (unit["submission_id"] as? String) : nil
 
     // A terminal typed error: { type: "error", error: { class, message, status?, ... } }.
     // The wire carries this on the control lane; surfacing it is the client's job (an
@@ -1100,7 +1175,7 @@ func decodeStreamEvent(_ body: Data) throws -> SessionEvent? {
     let finishReason = type == "run_finished" ? (unit["reason"] as? String) : nil
     return SessionEvent(
         walSeq: walSeq, subIndex: subIndex, type: type, text: text,
-        runId: runId, errorClass: errorClass, errorStatus: errorStatus,
+        runId: runId, submissionId: submissionId, errorClass: errorClass, errorStatus: errorStatus,
         finishReason: finishReason, isControl: true)
 }
 
@@ -1114,7 +1189,7 @@ private func decodeDisplayEvent(_ v: [String: Any]) -> SessionEvent? {
     let text = type == "text_delta" ? (event["delta"] as? String) : nil
     return SessionEvent(
         walSeq: 0, subIndex: 0, type: type, text: text,
-        runId: nil, errorClass: nil, errorStatus: nil, finishReason: nil, isControl: false)
+        runId: nil, submissionId: nil, errorClass: nil, errorStatus: nil, finishReason: nil, isControl: false)
 }
 
 private func extractText(type: String, unit: [String: Any]) -> String? {

@@ -12,6 +12,8 @@
 - When a message from another computer is dropped because it came before, the log says so with
   that computer's ID and the count (`repeats_dropped`), at most once a minute for each
   computer. Before, nothing showed it but a number in the metrics.
+- On Windows, the message bus protects its threads from other programs of the same account,
+  as the CortexKit service does.
 - A message from another computer that expired before this one could read it stopped the
   clean-up of this computer's inbox on the hub for good. Now the clean-up goes on once the
   message is gone.

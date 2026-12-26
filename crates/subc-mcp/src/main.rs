@@ -6,6 +6,7 @@ mod connecting;
 mod connection_publish;
 mod conversation_routes;
 mod doctor;
+mod gateway_process;
 mod held_call;
 mod managed_settings;
 mod manifest;
@@ -1166,50 +1167,12 @@ fn service_error_to_reverse_error(error: ServiceError) -> ErrorData {
 }
 
 fn main() -> process::ExitCode {
+    subc_os::protect_current_thread().expect("protect main thread");
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("doctor")) {
         return doctor::run();
     }
     subc_os::keep_new_files_private();
-    run_gateway()
-}
-
-#[tokio::main]
-async fn run_gateway() -> ! {
-    if manifest::print_offline_probe() {
-        process::exit(0);
-    }
-
-    let code = match run_from_env().await {
-        Ok(()) => 0,
-        Err(error) => {
-            if LOGGER_INSTALLED.load(Ordering::Relaxed) {
-                tracing::error!("subc-mcp: {error}");
-            } else {
-                // Argument and attestation refusals precede logger initialization.
-                eprintln!("subc-mcp: {error}");
-            }
-            let mut source = error.source();
-            while let Some(err) = source {
-                if LOGGER_INSTALLED.load(Ordering::Relaxed) {
-                    tracing::error!("caused by: {err}");
-                } else {
-                    // Startup refusals still need a channel before logging exists.
-                    eprintln!("  caused by: {err}");
-                }
-                source = err.source();
-            }
-            1
-        }
-    };
-    // Terminate via an explicit exit instead of returning into the tokio runtime's
-    // drop. The shim pipes the host's stdin through `tokio::io::stdin()`, which is
-    // backed by an UNCANCELLABLE blocking-read thread parked on fd 0; when the
-    // socket side closes first (e.g. the module rejects the attach), the async body
-    // finishes but runtime shutdown would block forever waiting for that stranded
-    // stdin thread, so the process would not exit until the host closed stdin. A
-    // host waiting for a response never closes stdin, so fail-closed would hang the
-    // host. stdout is already flushed in `app_pipe` before this point.
-    process::exit(code);
+    gateway_process::run()
 }
 
 async fn run_from_env() -> Result<()> {

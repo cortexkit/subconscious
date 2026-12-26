@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `FedCatalogModule.provides` and `FedAppliedCatalog.provides(moduleID:)` tell what a computer's module says it can do, for example `secret-delete-elsewhere/v1`, so an app can hide a button that an older module can't serve. Empty when the computer doesn't send it.
 - A relay or account connection that opens only after its time is over is closed at once. Before, each failed try on a slow mobile network could leave an open socket behind. The library also frees the `URLSession` that it makes for each of these connections; a session that the app passes in stays valid.
 - `FedRendezvousClient` keeps one connection to the account service however often `connect()` and `refresh()` are called. Before, two network changes within seconds could leave it waiting forever, or without a working connection. Overlapping `connect()` calls share one try, and a `refresh()` starts over for all of them. `disconnect()` also ends a connection that is just being made, and a try that fails closes its socket and sets the state to `failed`. A `connect()` while connected now closes the old connection before it opens the new one.
 - `FedRendezvousClient` no longer stops working for good when `disconnect()` or `refresh()` is called right after `connect()` or `refresh()`. In rare cases both calls waited for each other, and the app couldn't connect to the account service again until it was restarted.

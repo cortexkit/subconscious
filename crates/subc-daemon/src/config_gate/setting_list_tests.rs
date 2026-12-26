@@ -1,4 +1,5 @@
 use super::*;
+use crate::config_gate::proposals::covered_by_a_card;
 use crate::config_gate::runtime::daemon_review;
 
 type Change = (String, Value, Value);
@@ -387,5 +388,42 @@ fn setting_list_is_asked_here_on_linux_and_the_refusal_says_what_helps() {
     assert!(
         refused.detail.ends_with("or change subc.jsonc back."),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn who_checked_the_settings_after_an_update_keeps_no_question_away() {
+    let without_phone = ApprovalFacts {
+        phone: None,
+        ..facts(false)
+    };
+    // Each update leaves such a row in the next plan, one for every module with a newer program.
+    let updated = |changeset: &mut Changeset| {
+        changeset.policy_changes.extend(["a", "b"].map(|module| {
+            json!({"module_id": module, "path": "reviewed_program", "old": "one", "new": "two"})
+        }));
+    };
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(1), updated);
+    assert_eq!(rig.approve(&view, &without_phone).unwrap(), 2);
+
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(3), updated);
+    assert_eq!(rig.listed(&view).unwrap().lines().count(), 5);
+    assert!(covered_by_a_card(&rig.gate.plans[&view.digest]).is_some());
+
+    // Any other row is for a person to look at.
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(1), |changeset| {
+        updated(changeset);
+        changeset
+            .policy_changes
+            .push(json!({"module_id": "a", "path": "declaration", "old": "one", "new": "two"}));
+    });
+    assert_eq!(rig.listed(&view), None);
+    assert!(covered_by_a_card(&rig.gate.plans[&view.digest]).is_none());
+    assert_eq!(
+        rig.approve(&view, &without_phone).unwrap_err().code,
+        "approval_surface_unavailable"
     );
 }

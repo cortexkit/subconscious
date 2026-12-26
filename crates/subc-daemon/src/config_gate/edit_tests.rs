@@ -231,14 +231,19 @@ fn config_edit_refusals_are_keyed_and_block_the_whole_plan() {
 /// Settings for a time of quiet, which has a start and an end or isn't set at all.
 fn quiet_rig() -> Rig {
     let mut rig = rig();
+    let time = |title: &str| {
+        json!({
+            "type": "string", "title": title, "description": title, "x-ck-required": false,
+            "x-ck-apply": "live", "x-ck-layers": ["user"]
+        })
+    };
     rig.declaration.schema["properties"]["quiet"] = json!({
         "type": "object",
+        "description": "Quiet hours",
+        "required": ["start", "end"],
+        "x-ck-required": false,
         "unevaluatedProperties": false,
-        "properties": {
-            "start": {"type": "string", "description": "Start time", "x-ck-required": true},
-            "end": {"type": "string", "description": "End time", "x-ck-required": true},
-            "reason": {"type": "string", "description": "Reason", "default": "sleep"}
-        }
+        "properties": {"start": time("Start time"), "end": time("End time")}
     });
     rig
 }
@@ -283,11 +288,7 @@ fn config_edit_names_the_wrong_edit_among_several_of_one_file() {
     let edits = prepared.edits.as_ref().unwrap();
     let refused: Vec<_> = edits.refusals.iter().map(|row| row.path.as_str()).collect();
     assert_eq!(refused, ["/quiet/end"]);
-    assert!(
-        edits.refusals[0].message.contains("Start time"),
-        "{edits:?}",
-        edits = edits.refusals
-    );
+    assert_eq!(edits.refusals[0].code, "value_invalid");
     let written: serde_json::Value = serde_json::from_slice(&edits.files[0].bytes).unwrap();
     assert_eq!(written, json!({"limit":3}));
 }

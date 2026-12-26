@@ -1,5 +1,5 @@
 use super::*;
-use subc_control::{CatalogListRequest, CatalogWatchRequest, CatalogWatchResponse};
+use subc_control::{CatalogListRequest, CatalogState, CatalogWatchRequest, CatalogWatchResponse};
 
 impl SubcConsumer {
     /// Target authority captured on this live route's open reply. An older

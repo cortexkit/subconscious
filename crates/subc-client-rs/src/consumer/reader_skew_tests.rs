@@ -813,7 +813,10 @@ async fn find_provider_asks_for_the_whole_list_before_it_says_nobody() {
     for (replies, expected) in [
         (
             vec![list(json!([router]))],
-            CapabilityProvider::Away(vec![("router".into(), CatalogState::Restarting)]),
+            CapabilityProvider::Away(vec![(
+                "router".into(),
+                subc_control::CatalogState::Restarting,
+            )]),
         ),
         (
             vec![list(json!([])), list(json!([]))],

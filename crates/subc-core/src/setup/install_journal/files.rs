@@ -310,6 +310,21 @@ pub(super) fn retain_previous(journal: &Journal, index: usize) -> Result<(), Str
     retain_previous_file(&step.target, file).map_err(String::from)
 }
 
+/// Lay the new file of a step ready beside its target, so that recovery can
+/// place it without the download.
+pub(super) fn stage_next(journal: &Journal, index: usize, candidate: &Path) -> Result<(), String> {
+    let step = journal.step(index);
+    let file = step.action.file().expect("placement prepared a file step");
+    let staged = file
+        .staged
+        .as_ref()
+        .ok_or_else(|| refusal(&step.target, "no new file to lay ready").to_string())?;
+    remove_partial(staged)?;
+    copy(candidate, staged)?;
+    verify_digest(staged, &file.after)?;
+    sync_parent(staged)
+}
+
 pub(in crate::setup) fn bootstrap(
     journal: &mut Journal,
     target: &Path,

@@ -1,4 +1,4 @@
-use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior};
+use super::{daemon_build, module_build, Build, Control, Intent, Live, Prior, StopAnswer};
 use crate::setup::protected::Lifecycle;
 use crate::setup::{runtime, start_failure, systemd_unit};
 use serde_json::Value;
@@ -380,12 +380,12 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
         })
     }
 
-    fn stop_for_update(&mut self, module: &str) -> Result<(), String> {
+    fn stop_for_update(&mut self, module: &str) -> Result<StopAnswer, String> {
         match &self.module_control {
             Some(control) => control
                 .stop_for_update(module)
                 .map_err(|error| error.failed(&format!("module stop {module}"))),
-            None => self.stop(Some(module)),
+            None => self.stop(Some(module)).map(|()| StopAnswer::Stopped),
         }
     }
 

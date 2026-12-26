@@ -547,6 +547,19 @@ impl Inventory {
         }
     }
 
+    /// The same with the ownership record as `change` makes it, for files that
+    /// aren't in their place yet. This inventory itself stays as it is.
+    pub(super) fn keep_new_version_as(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (document, changed) = (self.document.clone(), self.changed);
+        let kept = change(self).and_then(|()| self.keep_new_version());
+        self.document = document;
+        self.changed = changed;
+        kept
+    }
+
     /// With `keep_new` recovery never puts the previous files back.
     pub(super) fn leave_transaction_unconfirmed(&mut self, keep_new: bool) -> Result<(), String> {
         self.record_upgrade_inventory()?;

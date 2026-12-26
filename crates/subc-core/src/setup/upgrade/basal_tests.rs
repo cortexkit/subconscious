@@ -182,7 +182,7 @@ impl Runner {
 impl CommandRunner for Runner {
     fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
         let mut state = self.process.lock().unwrap();
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let args = switched_off_tests::without_connection(args);
         let stdout = match args.as_slice() {
             ["--json", "module", "list"] => {
                 serde_json::json!({"modules": [{"module_id": "basal", "enabled": state.enabled}]})
@@ -213,6 +213,14 @@ impl CommandRunner for Runner {
                     state.remaining_stop_polls = (!self.never_stop).then_some(1);
                     state.calls.push("stop");
                     if let Some(candidate) = self.fail_placement.take() {
+                        // Also the copy that lies ready beside the program.
+                        let bytes = fs::read(&candidate).unwrap();
+                        for stage in fs::read_dir(&self.bin).unwrap() {
+                            let ready = stage.unwrap().path().join("next");
+                            if fs::read(&ready).is_ok_and(|found| found == bytes) {
+                                fs::remove_file(ready).unwrap();
+                            }
+                        }
                         fs::remove_file(candidate).unwrap();
                     }
                 }
@@ -299,6 +307,9 @@ impl Fixture {
                 PreparedUpgradeAsset::test_candidate(candidate, target),
             );
         }
+        // This release leaves the data as it is.
+        let same = crate::setup::upgrade_backup::DataChange::Same;
+        backend.rollback.data_changes.insert("basal".into(), same);
         let runner = Runner {
             bin,
             process: Arc::new(Mutex::new(Process {

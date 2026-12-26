@@ -1,6 +1,8 @@
 use super::super::{bootstrap::FileRecovery, files, Outcome, Recovery};
 use super::*;
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 fn live(identity: &str, build: &Build) -> Live {
     Live {
@@ -715,4 +717,74 @@ fn waiting_for_a_module_that_finishes_its_work_puts_one_notice_in_the_stream() {
         notices[0]["text"],
         "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes."
     );
+}
+
+/// Whether the update has to start a module again is on record before the module
+/// can have stopped, and is taken back when somebody else has stopped it.
+#[test]
+fn a_stop_for_an_update_is_claimed_before_it_and_only_kept_if_it_is_the_updates() {
+    struct Service {
+        enabled: bool,
+        answer: StopAnswer,
+        asked: Rc<Cell<bool>>,
+    }
+    impl Control for Service {
+        fn live(&mut self, _: Option<&str>) -> Result<Option<Live>, String> {
+            Ok(None)
+        }
+        fn stop(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!("an update never stops a module for good")
+        }
+        fn stop_for_update(&mut self, _: &str) -> Result<StopAnswer, String> {
+            self.enabled = false;
+            self.asked.set(true);
+            Ok(self.answer)
+        }
+        fn start(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn restart(&mut self, _: Option<&str>) -> Result<(), String> {
+            unreachable!()
+        }
+        fn intent(&mut self, _: Option<&str>) -> Result<Option<Intent>, String> {
+            Ok(Some(Intent::Module {
+                enabled: self.enabled,
+            }))
+        }
+    }
+    for (enabled, answer, by_update) in [
+        (true, StopAnswer::Stopped, true),
+        (true, StopAnswer::WasOff, false),
+        // The service took longer than the request. Such a module comes back.
+        (true, StopAnswer::Unknown, true),
+        // It still finishes its work, but the person had switched it off.
+        (false, StopAnswer::Stopped, false),
+    ] {
+        let asked = Rc::new(Cell::new(false));
+        let mut service = Service {
+            enabled,
+            answer,
+            asked: asked.clone(),
+        };
+        let mut claims = Vec::new();
+        let result = stop_for_update(
+            &mut service,
+            "aft",
+            std::time::Duration::from_secs(60),
+            |claim| {
+                claims.push((claim, asked.get()));
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(by_update));
+        let mut expected = Vec::new();
+        if enabled {
+            expected.push((true, false));
+        }
+        if !by_update {
+            expected.push((false, enabled));
+        }
+        assert_eq!(claims, expected, "{enabled} {answer:?}");
+        assert_eq!(asked.get(), enabled);
+    }
 }

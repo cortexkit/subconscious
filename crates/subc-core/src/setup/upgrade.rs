@@ -1355,9 +1355,14 @@ struct RollbackRule {
     final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
+    /// Modules for which the open transaction says already what recovery does
+    /// with their data.
+    decided: BTreeSet<&'static str>,
     /// The new version stays although it doesn't work, because the old one
     /// can't use the data any more.
     data_keeps_new: bool,
+    #[cfg(test)]
+    holds_lock: bool,
 }
 
 #[derive(Default)]
@@ -1664,21 +1669,23 @@ impl SystemUpgradeBackend {
         }
     }
 
-    /// Write down what brings the old version of a module back, before the new
-    /// one runs for the first time: a command that finds the update cut off can't
-    /// tell any more what became of the data.
-    fn note_way_back(&mut self, target: UpgradeTarget) -> Result<(), String> {
+    /// Everything that belongs to the new version is in its place now. If that
+    /// version stays whatever happens, also after a cut-off, keep all of it.
+    fn note_complete_placement(&mut self, target: UpgradeTarget) -> Result<(), String> {
         use super::upgrade_backup::DataChange;
-        let Some(module) = target.component.module_id() else {
-            return Ok(());
-        };
-        match self.data_change(module) {
-            DataChange::Same => Ok(()),
-            DataChange::InBackup => crate::window::upgrade_recording::record(|recording| {
-                recording.put_data_back(module)
-            }),
-            DataChange::Unknown => self.inventory.keep_new_version(),
+        match target.component.module_id() {
+            Some(module) if self.data_change(module) == DataChange::Unknown => {
+                self.inventory.keep_new_version()
+            }
+            _ => Ok(()),
         }
+    }
+
+    fn a_new_version_must_stay(&mut self) -> bool {
+        self.note_unasked_starts();
+        self.updated_data()
+            .iter()
+            .any(|(_, change)| *change == super::upgrade_backup::DataChange::Unknown)
     }
 
     fn data_change(&self, module: &str) -> super::upgrade_backup::DataChange {
@@ -2233,12 +2240,17 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     fn abort_before_activation(&mut self) -> Result<bool, String> {
         // A grouped replacement has its own locked transaction and must
         // restore the entire pair rather than prompt after replacing only one binary.
-        if !self.grouped_placement
-            && !super::install_lock::InstallHold::is_held(self.inventory.manifest())
-        {
+        let held = super::install_lock::InstallHold::is_held(self.inventory.manifest());
+        // A process has only one such hold, and tests run beside each other.
+        #[cfg(test)]
+        let held = held || self.rollback.holds_lock;
+        if !self.grouped_placement && !held {
             return Ok(false);
         }
         if self.inventory.transaction_is_open() {
+            if self.a_new_version_must_stay() {
+                return Ok(false);
+            }
             self.close_upgrade_journal(false)?;
         }
         Ok(true)
@@ -2247,7 +2259,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         // The old version still runs, so this needs no approval.
         let undo = (self.rollback.unattended || self.in_place.not_confirmed())
             && self.rollback.started.is_empty()
-            && self.inventory.transaction_is_open();
+            && self.inventory.transaction_is_open()
+            && !self.a_new_version_must_stay();
         undo.then(|| {
             self.close_upgrade_journal(false)?;
             Ok("restored the previous installation; the new version was never started".into())
@@ -2257,7 +2270,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         use super::upgrade_backup::DataChange;
         // Recovery, at the start of the next upgrade, tries the new version once
         // more. If that still doesn't work, the old one may come back only
-        // together with its data, which was noted before the first start.
+        // together with its data, which was noted before the first placement.
         let keep_new = self
             .updated_data()
             .iter()
@@ -2619,14 +2632,25 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
+        if self.module_left_stopped(target) {
+            return Ok("module was switched off by the person; left stopped".into());
+        }
         if self.journal_activations.contains_key(target.label()) {
-            self.note_way_back(target)?;
+            self.note_complete_placement(target)?;
             self.rollback.started.insert(target.label());
         }
         let result = self
             .start_after_placement(target)
             .or_else(|error| self.start_failed_as_before(target, error));
         self.forget_refused_start(target);
+        if let (Ok(_), Some(module), Some(transaction)) =
+            (&result, target.module_id(), self.inventory.transaction())
+        {
+            if transaction.journal().stopped_by_update(module) {
+                // From now on it is the person who switches it off.
+                transaction.journal().note_update_stop(module, false)?;
+            }
+        }
         result
     }
 
@@ -2705,22 +2729,20 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module_id = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        let mut stopped = false;
-        crate::window::upgrade_recording::record(|recording| {
-            stopped = recording.has_stopped(module_id);
-            Ok(())
-        })?;
+        let stopped = self
+            .inventory
+            .transaction()
+            .is_some_and(|transaction| transaction.journal().stopped_by_update(module_id));
         if stopped {
             // It ended before its last copy and its new program.
             self.start_module(target)?;
-            crate::window::upgrade_recording::record(|recording| recording.note_start(module_id))?;
             return Ok("start acknowledged".into());
         }
         if self.module_left_stopped(target) || self.module_is_off(module_id) {
             self.left_stopped.insert(module_id.into());
             return Ok("module left stopped; no restart requested".into());
         }
-        self.note_way_back(target)?;
+        self.note_complete_placement(target)?;
         self.rollback.started.insert(target.label());
         let result = if let Some(control) = &self.module_control {
             // No drain limit: the module's own decides how long its running
@@ -3072,6 +3094,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             // service meanwhile, so the next command finds out what happened.
             return Some("the service may still be taking over its new version".into());
         }
+        self.note_unasked_starts();
         let (module, _) = self
             .updated_data()
             .into_iter()

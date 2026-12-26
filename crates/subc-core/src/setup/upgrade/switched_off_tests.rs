@@ -11,6 +11,18 @@ use serde_json::{json, Map};
 pub(super) const OLD: &[u8] = b"#!/bin/sh\necho 'fixture 0.1.0'\n";
 const NEW: &[u8] = b"#!/bin/sh\necho 'fixture 0.2.0'\n";
 
+/// With this file in the root, the service itself is off.
+pub(super) const SERVICE_OFF: &str = "service-off";
+
+/// The arguments of `ck` without the service that they name.
+pub(super) fn without_connection(args: &[String]) -> Vec<&str> {
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["--subc", _, rest @ ..] => rest.to_vec(),
+        _ => args,
+    }
+}
+
 struct Runner(PathBuf);
 
 /// The service of a [`Fixture`] in `root`.
@@ -20,7 +32,7 @@ pub(super) fn service(root: &Path) -> Box<dyn CommandRunner> {
 
 impl CommandRunner for Runner {
     fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let args = without_connection(args);
         let row = |id: &str| {
             let state = fs::read_to_string(self.0.join(id)).unwrap();
             let state = state.trim();
@@ -70,8 +82,16 @@ impl CommandRunner for Runner {
                 .unwrap();
                 String::new()
             }
+            ["--user", "is-active", ..] if self.0.join(SERVICE_OFF).exists() => {
+                return Ok(CommandResult {
+                    stdout: "inactive".into(),
+                    ..Default::default()
+                })
+            }
             ["--user", "is-active", ..] => "active".into(),
             ["--user", "is-enabled", ..] => "enabled".into(),
+            ["--user", "show", ..] => String::new(),
+            ["print", ..] if self.0.join(SERVICE_OFF).exists() => "state = exited".into(),
             ["print", ..] => "state = running".into(),
             ["print-disabled", ..] => "{}".into(),
             _ => panic!("unexpected command {args:?}"),
@@ -143,6 +163,11 @@ impl Fixture {
         backend.set_supervised_modules(BTreeSet::from(["aft".into(), "magic-context".into()]));
         fs::write(root.join("aft"), aft_state).unwrap();
         fs::write(root.join("magic-context"), "running").unwrap();
+        // These releases leave the data as it is.
+        for module in ["aft", "magic-context"] {
+            let same = crate::setup::upgrade_backup::DataChange::Same;
+            backend.rollback.data_changes.insert(module.into(), same);
+        }
         backend.runner = Box::new(Runner(root.path().to_owned()));
         write_executable(
             &backend.executable,

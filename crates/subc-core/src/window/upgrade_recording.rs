@@ -651,7 +651,6 @@ impl Recording {
         if self.metadata.unbacked && committed && changed {
             self.metadata.unbacked_committed = true;
         }
-        self.metadata.stopped.clear();
         for item in &mut self.metadata.changes {
             if item.transaction.as_deref() == Some(transaction) {
                 // Its old version is back but can't use the data. The person
@@ -773,51 +772,36 @@ impl Recording {
         self.save()
     }
 
-    /// Write down that this update stops `module`, before it does.
-    pub(crate) fn note_stop(&mut self, module: &str) -> Result<(), String> {
-        self.metadata.stopped.insert(module.into());
+    /// The step of the install transaction that changed `target` was put back
+    /// while the rest of the transaction stays.
+    pub(crate) fn forget_step(&mut self, transaction: &str, target: &Path) -> Result<(), String> {
+        let resolved = paths::placement(&self.root, target).ok();
+        let is_target = |path: &Path| path == target || resolved.as_deref() == Some(path);
+        for item in &mut self.metadata.changes {
+            if item.transaction.as_deref() != Some(transaction) {
+                continue;
+            }
+            let path = match &item.action {
+                ChangeAction::Journal { index } => index
+                    .checked_sub(1)
+                    .and_then(|at| self.locked.snapshot().steps.get(at))
+                    .map(|entry| entry.step.target.as_path()),
+                ChangeAction::AbsentFile { path, .. } | ChangeAction::Symlink { path, .. } => {
+                    Some(path.as_path())
+                }
+                _ => None,
+            };
+            if path.is_some_and(is_target) {
+                item.state = ChangeState::Undone;
+                item.transaction = None;
+            }
+        }
         self.save()
     }
 
-    pub(crate) fn note_start(&mut self, module: &str) -> Result<(), String> {
-        if self.metadata.stopped.remove(module) {
-            self.save()?;
-        }
-        Ok(())
-    }
-
-    /// Whether `module` is down only because of this update.
-    pub(crate) fn has_stopped(&self, module: &str) -> bool {
-        self.metadata.stopped.contains(module)
-    }
-
-    /// From now on, undoing the open install transaction also puts the databases
-    /// of `module` back. A command that finishes an interrupted undo does it too.
-    pub(crate) fn put_data_back(&mut self, module: &str) -> Result<(), String> {
-        self.metadata.put_data_back.insert(module.into());
-        self.save()
-    }
-
-    pub(crate) fn puts_data_back(&self, module: &str) -> bool {
-        self.metadata.put_data_back.contains(module)
-    }
-
-    /// The new version of `module` didn't start after all, so its databases stay
-    /// as they are.
-    pub(crate) fn leave_data(&mut self, module: &str) -> Result<(), String> {
-        if self.metadata.put_data_back.remove(module) {
-            self.save()?;
-        }
-        Ok(())
-    }
-
-    /// Put the databases of `module` back if [`put_data_back`](Self::put_data_back)
-    /// asked for it. The module must be stopped, and its old program must not
-    /// have started yet.
+    /// Put the databases of `module` back. The module must be stopped, and its old
+    /// program must not have started yet. What an earlier try has put back stays.
     pub(crate) fn restore_data(&mut self, module: &str) -> Result<(), String> {
-        if !self.metadata.put_data_back.contains(module) {
-            return Ok(());
-        }
         for at in (0..self.metadata.changes.len()).rev() {
             let change = &self.metadata.changes[at];
             if !is_store_of(&change.action, module) || change.state != ChangeState::Done {
@@ -834,8 +818,7 @@ impl Recording {
             self.metadata.changes[at].state = ChangeState::Undone;
             self.save()?;
         }
-        self.metadata.put_data_back.remove(module);
-        self.save()
+        Ok(())
     }
 
     pub(crate) fn has_armed_store(&self, module: &str) -> Result<bool, String> {

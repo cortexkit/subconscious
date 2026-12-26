@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 pub(in crate::setup) struct Placement(Vec<usize>);
 
 impl Placement {
+    pub(in crate::setup) fn steps(&self) -> Vec<usize> {
+        self.0.clone()
+    }
+
     pub(in crate::setup) fn apply(
         &self,
         journal: &mut Journal,

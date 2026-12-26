@@ -15,9 +15,66 @@ use subc_transport::{
 
 /// Tests keep scratch and socket names short: a macOS Unix socket path must be
 /// shorter than 104 bytes, and CI scratch roots already use most of that.
+pub(in crate::setup) use super::ModuleControl;
+
 pub(in crate::setup) fn script(
     connection: &Path,
     socket: &Path,
+    handler: impl FnOnce(tokio::net::UnixStream) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
+        + Send
+        + 'static,
+) -> thread::JoinHandle<()> {
+    script_within(connection, socket, Duration::from_secs(5), handler)
+}
+
+/// A service that can stop modules for their updates and needs no approval.
+/// `change` answers whatever changes a module.
+pub(in crate::setup) fn update_service(
+    connection: &Path,
+    socket: &Path,
+    mut change: impl FnMut(&Value) -> Value + Send + 'static,
+) -> thread::JoinHandle<()> {
+    script_within(
+        connection,
+        socket,
+        Duration::from_secs(120),
+        |mut stream| {
+            Box::pin(async move {
+                while let Some(request) = read_frame(&mut stream).await.unwrap() {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let reply = match body["op"].as_str().unwrap() {
+                        "supervisor.authorize_module_control" => serde_json::to_value(
+                            SupervisorAuthorizeModuleControlReply::not_required(),
+                        )
+                        .unwrap(),
+                        "server.describe" => json!({
+                            "op": "server.describe",
+                            "subc_ops": ["supervisor.stop_for_update"],
+                        }),
+                        "supervisor.list" => json!({"op": "supervisor.list", "modules": []}),
+                        _ => change(&body),
+                    };
+                    let response = Frame::build_with_version(
+                        request.header.ver,
+                        FrameType::Response,
+                        request.header.flags,
+                        0,
+                        0,
+                        request.header.corr,
+                        serde_json::to_vec(&reply).unwrap(),
+                    )
+                    .unwrap();
+                    write_frame(&mut stream, &response).await.unwrap();
+                }
+            })
+        },
+    )
+}
+
+fn script_within(
+    connection: &Path,
+    socket: &Path,
+    limit: Duration,
     handler: impl FnOnce(tokio::net::UnixStream) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
         + Send
         + 'static,
@@ -51,7 +108,7 @@ pub(in crate::setup) fn script(
             .unwrap()
             .block_on(async {
                 let listener = tokio::net::UnixListener::from_std(listener).unwrap();
-                let (mut stream, _) = time::timeout(Duration::from_secs(5), listener.accept())
+                let (mut stream, _) = time::timeout(limit, listener.accept())
                     .await
                     .unwrap()
                     .unwrap();
@@ -64,9 +121,7 @@ pub(in crate::setup) fn script(
                 )
                 .await
                 .unwrap();
-                time::timeout(Duration::from_secs(5), handler(stream))
-                    .await
-                    .unwrap();
+                time::timeout(limit, handler(stream)).await.unwrap();
             });
     })
 }
@@ -215,7 +270,14 @@ fn defaults_keep_the_existing_module_control_sequence_on_one_socket() {
 /// A service from before `supervisor.stop_for_update` gets an ordinary stop.
 #[test]
 fn a_stop_for_an_update_falls_back_only_where_the_service_does_not_offer_it() {
-    for offered in [true, false] {
+    let answers = [
+        (json!({"applied": true}), StopAnswer::Stopped),
+        (json!({"applied": false}), StopAnswer::WasOff),
+    ];
+    for (offered, (answer, meaning)) in [true, false]
+        .into_iter()
+        .flat_map(|offered| answers.clone().map(|it| (offered, it)))
+    {
         let root = ScratchDir::new("oc-stop-for-update");
         let conn = root.join("connection.json");
         let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
@@ -239,13 +301,7 @@ fn a_stop_for_an_update_falls_back_only_where_the_service_does_not_offer_it() {
                     list(&mut stream).await;
                     json!({"op":"supervisor.set_enabled","module_id":"first","enabled":false})
                 };
-                exchange(
-                    &mut stream,
-                    stop,
-                    FrameType::Response,
-                    json!({"applied":true}),
-                )
-                .await;
+                exchange(&mut stream, stop, FrameType::Response, answer).await;
                 if !offered {
                     list(&mut stream).await;
                 }
@@ -254,7 +310,9 @@ fn a_stop_for_an_update_falls_back_only_where_the_service_does_not_offer_it() {
         });
         let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
         preflight(&control, &root).unwrap();
-        assert!(control.stop_for_update("first").is_ok());
+        assert!(control
+            .stop_for_update("first")
+            .is_ok_and(|answer| answer == meaning));
         drop(control);
         worker.join().unwrap();
     }

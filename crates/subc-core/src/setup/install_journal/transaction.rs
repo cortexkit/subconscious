@@ -101,11 +101,16 @@ impl Transaction {
             &files::Content::File(candidate),
         )?;
         files::retain_previous(&self.journal, index)?;
+        files::stage_next(&self.journal, index, candidate)?;
         Ok(index)
     }
 
     pub fn apply_replacement(&mut self, index: usize, candidate: &Path) -> Result<(), String> {
+        #[cfg(feature = "test-support")]
+        super::crash_hook("file-write-ahead");
         files::act(&self.journal, index, files::Content::File(candidate))?;
+        #[cfg(feature = "test-support")]
+        super::crash_hook("file-act");
         self.journal.done(index)
     }
 
@@ -177,9 +182,11 @@ impl Transaction {
         self.journal.commit(recovery)
     }
 
-    /// Decide that the previous files don't come back, before the new program
-    /// runs for the first time. Until this command commits or undoes the
-    /// transaction itself, recovery keeps the new files with `inventory`.
+    /// Decide that the previous files don't come back, before the new program can
+    /// run for the first time. Until this command commits or undoes the
+    /// transaction itself, recovery keeps the files of the steps so far with
+    /// `inventory`. Every such step must be able to finish from what the journal
+    /// has laid ready.
     pub fn keep_new(&mut self, inventory: String) -> Result<(), String> {
         self.journal.append(super::Record::KeepNew {
             manifest: Some(super::NextManifest {
@@ -199,8 +206,7 @@ impl Transaction {
         keep_new: bool,
     ) -> Result<(), String> {
         if keep_new {
-            self.journal
-                .append(super::Record::KeepNew { manifest: None })?;
+            self.keep_new(inventory.serialized())?;
         }
         let data = inventory.serialized();
         files::prepare(
@@ -414,6 +420,56 @@ mod tests {
                 assert_eq!(fs::read_to_string(&target).unwrap(), "old");
             }
             assert!(!Journal::exists(&manifest).unwrap());
+        }
+    }
+
+    /// An older `ck` wrote the decision first and then, in a second step, the
+    /// ownership record. It could be cut off between them.
+    #[test]
+    fn a_decision_for_the_new_version_that_cannot_be_finished_changes_nothing() {
+        let scratch = cortexkit_test_support::ScratchDir::new("journal-keep-new-alone");
+        let root = fs::canonicalize(scratch.path()).unwrap();
+        let manifest = root.join("manifest");
+        let target = root.join("binary");
+        fs::write(&target, "old").unwrap();
+        let mut transaction = Transaction::begin(&manifest).unwrap();
+        activation::prepare_with_before(
+            transaction.journal(),
+            &target,
+            Some("aft"),
+            activation::Prior::module(None, true),
+            Some(Build::Image {
+                sha256: "ab".repeat(32),
+            }),
+        )
+        .unwrap();
+        transaction.write(&target, b"new", 0o700).unwrap();
+        transaction
+            .journal
+            .append(super::super::Record::KeepNew { manifest: None })
+            .unwrap();
+        drop(transaction);
+        let path = Journal::path(&manifest);
+        let journal = fs::read(&path).unwrap();
+        // Trying again ends in the same way and changes nothing either.
+        for _ in 0..2 {
+            let mut backend = BrokenModule::default();
+            let error = Journal::open(&manifest)
+                .unwrap()
+                .unwrap()
+                .recover(&mut backend)
+                .unwrap_err();
+            for part in [
+                "Agent Foundational Toolkit",
+                "`ck upgrade` again",
+                "help@cortexkit.io",
+            ] {
+                assert!(error.contains(part), "{error}");
+            }
+            assert_eq!((backend.started, backend.undone), (0, 0));
+            assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+            assert_eq!(fs::read(&path).unwrap(), journal);
+            assert!(!manifest.exists());
         }
     }
 }

@@ -23,6 +23,8 @@ use tokio::{io::AsyncBufReadExt, time};
 
 pub mod protection;
 
+use super::install_journal::activation::StopAnswer;
+
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -489,13 +491,14 @@ impl ModuleControl {
 
     /// Stop `module` because its program is about to be replaced. The service
     /// answers when the module has ended, which can take longer than this waits,
-    /// so the caller has to look whether it runs.
-    pub(super) fn stop_for_update(&self, module: &str) -> Result<(), StepError> {
+    /// so the caller has to look whether it runs. Only the answer says who has
+    /// stopped it: the person can have done it just before.
+    pub(super) fn stop_for_update(&self, module: &str) -> Result<StopAnswer, StepError> {
         let mut session = self.session.lock().expect("module control state");
         self.block(session.stop_for_update(module, self.rerun))
             .or_else(|error| {
                 if error.exit == TIMED_OUT {
-                    Ok(())
+                    Ok(StopAnswer::Unknown)
                 } else {
                     Err(error)
                 }
@@ -752,7 +755,16 @@ impl Session {
             .map_err(RpcError::text)
     }
 
-    async fn stop_for_update(&mut self, module: &str, rerun: &str) -> Result<(), StepError> {
+    async fn stop_for_update(
+        &mut self,
+        module: &str,
+        rerun: &str,
+    ) -> Result<StopAnswer, StepError> {
+        let read = |answer: Value| match answer["applied"].as_bool() {
+            Some(true) => StopAnswer::Stopped,
+            Some(false) => StopAnswer::WasOff,
+            None => StopAnswer::Unknown,
+        };
         self.ensure_current(rerun).await?;
         let client = self.client.as_mut().expect("connected");
         let service = client
@@ -770,7 +782,7 @@ impl Session {
             return self
                 .step(request, "stop", Some(module), rerun)
                 .await
-                .map(|_| ());
+                .map(read);
         }
         // The longest time that the service grants. Until then, whoever asks for
         // the module hears that it comes back.
@@ -782,7 +794,8 @@ impl Session {
             )
             .await;
         match answer {
-            Ok(_) | Err(RpcError::Timeout(_)) => Ok(()),
+            Ok(answer) => Ok(read(answer)),
+            Err(RpcError::Timeout(_)) => Ok(StopAnswer::Unknown),
             Err(error) => Err(error.into()),
         }
     }

@@ -445,6 +445,41 @@ fn a_failed_update_in_a_terminal_puts_the_old_version_back_by_itself() {
     );
 }
 
+/// The person reads about permissions only when the database that holds them went
+/// back, and only once: in a terminal right away, in an app with the result.
+#[test]
+fn an_update_that_goes_back_says_what_happens_to_permissions() {
+    const SAID: &str = "The data of Agent Foundational Toolkit is again as it was before the update. Permissions you removed on this computer since then count again. Look at Permissions afterwards.";
+    for (keeps, capability, in_app, said) in [
+        (Keeps::Backup, "grant-revoke/v1", false, true),
+        (Keeps::Backup, "grant-revoke/v1", true, true),
+        (Keeps::Backup, "doctor/v1", false, false),
+        (Keeps::NoBackup, "grant-revoke/v1", false, false),
+        (Keeps::NoBackup, "grant-revoke/v1", true, false),
+    ] {
+        let mut result = None;
+        let ((), notices) = crate::setup::messages::keep(|| {
+            World::new().update(keeps, |plan, mut backend| {
+                let root = backend.inventory.manifest().parent().unwrap();
+                crate::window::permissions::write_manifests(root, &[("aft", &[capability])]);
+                if in_app {
+                    backend.set_unattended();
+                }
+                execute_upgrade(plan, &mut backend).unwrap_err();
+                result = backend.permissions_for_run();
+            });
+        });
+        let case = format!("{keeps:?} {capability} {in_app}: {notices:?} {result:?}");
+        let told = notices.iter().filter(|line| *line == SAID).count();
+        assert_eq!(told, usize::from(said && !in_app), "{case}");
+        assert_eq!(
+            result.as_deref(),
+            (said && in_app).then_some(SAID),
+            "{case}"
+        );
+    }
+}
+
 /// The backup knew nothing of the database that is there now. That doesn't say
 /// who made it, so the way back keeps it, also when it ends the whole update.
 #[test]

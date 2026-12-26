@@ -599,9 +599,34 @@ impl SystemUpgradeBackend {
                     "{name} was started again while its data was being put back, so it keeps its new version."
                 ));
             }
+            let goes_back = !ready.is_empty();
             record(|recording| recording.exchange_data(module, ready))?;
+            if goes_back {
+                self.rollback.data_back.insert(module);
+            }
         }
         Ok(started_since)
+    }
+
+    /// What going back did to permissions. Only modules whose data really went
+    /// back count: the others still know what the person has removed.
+    pub(super) fn permissions_back(&self) -> Option<String> {
+        use crate::window::permissions;
+        let modules = &self.rollback.data_back;
+        let root = self.inventory.manifest().parent()?;
+        let said = permissions::sentences(modules.iter().copied(), &permissions::holders(root));
+        if said.is_empty() {
+            return None;
+        }
+        let names: Vec<_> = modules
+            .iter()
+            .map(|module| Component::module_display_name(module).unwrap_or(module))
+            .collect();
+        Some(format!(
+            "The data of {} is again as it was before the update. {}",
+            names.join(" and "),
+            said.join(" ")
+        ))
     }
 
     /// The steps that place the program of `main`.

@@ -1412,6 +1412,10 @@ that it doesn't run, and to run the check of CortexKit to see why. The part coun
 as updated: the next run goes on with the others, and a repaired release replaces
 it.
 
+When the databases of a part that keeps permissions went back, the `sentence` of
+the error also says that permissions removed since then count again. For Approvals
+it adds that answered questions may be asked again.
+
 | `error` code | Meaning |
 |---|---|
 | `plan_stale` | The plan isn't the current one any more, and nothing was changed. Show the new review. With `recovered` (`finished` or `put_back`), the run first dealt with an update that was cut off, and that worked: the part at which it stopped is finished or has its old version again. |

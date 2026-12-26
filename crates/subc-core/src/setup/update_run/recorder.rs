@@ -166,6 +166,8 @@ pub struct Recorder {
     pub(super) not_running: Vec<StillDown>,
     /// A sentence for each updated module that waits for another part.
     cannot_be_used: Vec<String>,
+    /// What going back did to permissions.
+    pub(super) permissions: Option<String>,
 }
 
 impl Recorder {
@@ -212,6 +214,7 @@ impl Recorder {
             left_out: Vec::new(),
             not_running: Vec::new(),
             cannot_be_used: Vec::new(),
+            permissions: None,
         }
     }
 
@@ -361,6 +364,7 @@ impl Recorder {
             Ok(report) => self.succeeded(app.as_ref(), report.app_failure()),
             Err(failure) => {
                 let what = failure_of(failure, backend);
+                self.permissions = backend.permissions_for_run();
                 self.failed(failure.target.label(), what, &failure.to_string())
             }
         };
@@ -559,13 +563,17 @@ impl Recorder {
                 .map(|(_, row)| row)
         };
         let done = names(rows(true));
+        let permissions = self
+            .permissions
+            .as_ref()
+            .map_or_else(String::new, |said| format!("{said} "));
         let mut sentence = match stopped_at {
             StoppedAt::Broken(part) => {
                 format!("The new version of {} doesn't work. ", self.rows[part].name)
             }
             StoppedAt::PutBack(part) if done.is_none() => {
                 let sentence = format!(
-                    "The new version of {} didn't work here, so every part has its old version again. Try again later.",
+                    "The new version of {} didn't work here, so every part has its old version again. {permissions}Try again later.",
                     self.rows[part].name
                 );
                 self.run.error("update_failed", &sentence, true, detail);
@@ -577,6 +585,7 @@ impl Recorder {
             ),
             StoppedAt::Other => String::new(),
         };
+        sentence += &permissions;
         if let Some((names, one)) = &done {
             sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
         }

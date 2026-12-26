@@ -1365,6 +1365,8 @@ struct RollbackRule {
     /// The new version stays although it doesn't work, because the old one
     /// can't use the data any more.
     data_keeps_new: bool,
+    /// Modules whose data from before the update is back.
+    data_back: BTreeSet<&'static str>,
     #[cfg(test)]
     holds_lock: bool,
 }
@@ -1644,6 +1646,12 @@ impl SystemUpgradeBackend {
     #[doc(hidden)]
     pub fn kept_new_because_of_data(&self) -> bool {
         self.rollback.data_keeps_new
+    }
+
+    /// What an unattended run says about permissions after it went back. For a
+    /// person at a terminal, the way back has said it already.
+    pub(super) fn permissions_for_run(&self) -> Option<String> {
+        self.permissions_back().filter(|_| self.rollback.unattended)
     }
 
     /// The next update finds out how the hand-over of the service ended.
@@ -3142,7 +3150,13 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn rollback(&mut self, _target: UpgradeTarget) -> Result<String, String> {
-        self.close_upgrade_journal(false)?;
+        let closed = self.close_upgrade_journal(false);
+        if !self.rollback.unattended {
+            if let Some(said) = self.permissions_back() {
+                super::messages::notice(said);
+            }
+        }
+        closed?;
         Ok("restored the previous installation from the install journal".into())
     }
 }

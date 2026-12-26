@@ -8,8 +8,9 @@
 - A slow disk no longer holds up all messages between your computers while one of them is
   written down.
 - After an older version of the service ran for a while, some entries of the activity history
-  could be missing on the bus, because they have the same numbers as others. They are now sent,
-  and a few entries can come twice.
+  could be missing on the bus, because they have the same numbers as others. The recent ones are
+  now sent, and a few entries can come twice. Ones far back in the history can still be missing
+  there; `ck activity` shows them.
 
 ## 0.13.101
 

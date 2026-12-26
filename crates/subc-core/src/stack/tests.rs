@@ -1122,6 +1122,36 @@ fn stop_checks_daemon_fallback_final_manager_and_pid_reuse() {
     }
 }
 
+/// On a slow Mac, launchd named the service for a moment after its process had ended,
+/// and an undo took that for a service that didn't stop.
+#[test]
+fn a_stop_waits_until_the_manager_has_forgotten_the_ended_service() {
+    for (always, expected) in [(Seen::Idle, 0), (Seen::Live(Some(42)), 1)] {
+        let fixture = Fixture::new(Macos);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        runner.jobs = VecDeque::from([Seen::Live(Some(42)); 4]);
+        runner.default_job = always;
+        let mut host = FakeHost {
+            list: Some(list(Vec::new())),
+            processes: BTreeMap::from([(42, ProcessReading::Gone)]),
+            daemon_reads: VecDeque::from([ProcessReading::Alive(100); 2]),
+            ..FakeHost::default()
+        };
+        let result = fixture.lock("ck stack stop").stop_inner(
+            Budget::new(&clock, Duration::from_secs(60)),
+            StopIntent::Stop,
+            Update,
+            &mut host,
+            &mut runner,
+        );
+        assert_eq!(result.exit, expected, "{result:?}");
+        assert!(!result.daemon_past_bound);
+        assert!(clock.elapsed() <= Duration::from_secs(11), "{result:?}");
+        assert_eq!(result.relaunched_pid, (expected == 1).then_some(42));
+    }
+}
+
 #[test]
 fn revert_restart_intent_is_announced_before_the_manager_stop() {
     for platform in PLATFORMS {

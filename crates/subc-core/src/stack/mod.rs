@@ -60,6 +60,8 @@ const RESTART_COMMAND: &str = "ck stack restart";
 const POLL: Duration = Duration::from_millis(100);
 const DAEMON_STOP_BOUND: Duration = Duration::from_secs(60);
 const DAEMON_REQUEST_BOUND: Duration = Duration::from_secs(2);
+/// How long the manager may still name a process that has ended.
+const MANAGER_SETTLE_BOUND: Duration = Duration::from_secs(10);
 pub(crate) const STOPPED_MARKER: &str = "stack-stopped";
 
 /// Resolve from the same install and session paths as setup. Operations with
@@ -746,6 +748,7 @@ impl LockedStack<'_> {
         }
 
         let daemon_budget = budget.slice(DAEMON_STOP_BOUND);
+        let stopped_pid = daemon.as_ref().map(|(daemon, _)| daemon.pid);
         if let Some((daemon, bound)) = daemon {
             loop {
                 let gone = match (bound, host.daemon_process(daemon.pid)) {
@@ -819,7 +822,19 @@ impl LockedStack<'_> {
                 break;
             }
         }
-        match manager::observe(platform, &mut manager) {
+        // launchd can name the service for a moment after its process has ended.
+        // Another process means that something started it again.
+        let settling = budget.slice(MANAGER_SETTLE_BOUND);
+        let job = loop {
+            let job = manager::observe(platform, &mut manager);
+            let ended = !result.daemon_past_bound
+                && stopped_pid.is_some()
+                && matches!(&job, Ok(job) if job.live() && job.pid == stopped_pid);
+            if !ended || !settling.tick() {
+                break job;
+            }
+        };
+        match job {
             Ok(job) if job.live() => {
                 result.exit = 1;
                 result.relaunched_pid = job.pid;

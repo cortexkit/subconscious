@@ -579,27 +579,28 @@ pub fn apply(change: &ConfigChange) -> Result<(), String> {
     file_modes::write_atomic(&change.path, change.after.as_bytes(), 0o600, 0o600)
 }
 
+/// Write `change`, unless somebody else has changed the file since it was read.
 pub(super) fn apply_recorded(
     change: &ConfigChange,
     inventory: &mut super::inventory::Inventory,
 ) -> Result<(), String> {
-    if let Some(transaction) = inventory.transaction() {
-        let current = match fs::read_to_string(&change.path) {
-            Ok(current) => current,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(format!(
-                    "could not reread {}: {error}",
-                    change.path.display()
-                ))
-            }
-        };
-        if current != change.before {
+    let current = match fs::read_to_string(&change.path) {
+        Ok(current) => current,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
             return Err(format!(
-                "refusal: configuration {} changed while planning",
+                "could not reread {}: {error}",
                 change.path.display()
-            ));
+            ))
         }
+    };
+    if current != change.before {
+        return Err(format!(
+            "refusal: configuration {} changed while planning",
+            change.path.display()
+        ));
+    }
+    if let Some(transaction) = inventory.transaction() {
         return transaction.write(&change.path, change.after.as_bytes(), 0o600);
     }
     apply(change)
@@ -1325,6 +1326,35 @@ mod tests {
             assert_eq!(fs::read_to_string(&config).unwrap(), change.after);
             inventory.undo_transaction(&mut FileRecovery).unwrap();
             assert_eq!(fs::read_to_string(&config).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_change_that_somebody_saves_meanwhile_is_never_overwritten() {
+        for transaction in [false, true] {
+            let root = fixture_path(&format!("saved-meanwhile-{transaction}"));
+            fs::create_dir_all(&root).unwrap();
+            let config = root.join("subc.jsonc");
+            fs::write(&config, "{\"version\": 1}\n").unwrap();
+            let change = plan_component_with_key(&config, Component::Aft, &root, None)
+                .unwrap()
+                .expect("a module without an entry needs one");
+            let theirs = "{\"version\": 1, \"note\": \"theirs\"}\n";
+            fs::write(&config, theirs).unwrap();
+
+            let mut inventory = Inventory::load_locked(
+                root.join("manifest.json"),
+                "test",
+                "test",
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+            if transaction {
+                inventory.start_transaction().unwrap();
+            }
+            let error = apply_recorded(&change, &mut inventory).unwrap_err();
+            assert!(error.starts_with("refusal: configuration"), "{error}");
+            assert_eq!(fs::read_to_string(&config).unwrap(), theirs);
         }
     }
 

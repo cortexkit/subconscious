@@ -339,9 +339,7 @@ pub(in crate::config_gate::runtime) struct ProjectObservations {
     cached: Mutex<Option<ProjectObservationsSnapshot>>,
     users: Mutex<[Option<CachedUsers>; 3]>,
     schemas: Mutex<BTreeMap<Digest, Arc<ProjectLayerSchema>>>,
-    /// The approved project files, and the store's base revision and newest
-    /// generation that they belong to.
-    approved: Mutex<Option<((u64, u64), Arc<ApprovedProjectFiles>)>>,
+    approved: Mutex<Option<KnownApprovedFiles>>,
     watches: Arc<AtomicUsize>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -463,6 +461,13 @@ struct ProjectFiles {
     /// What of the project's file isn't used.
     left_out: Vec<ConfigSettingNote>,
     user_basis: Option<Digest>,
+}
+
+/// The approved project files of a store at this base revision and newest
+/// generation.
+struct KnownApprovedFiles {
+    version: (u64, u64),
+    files: Arc<ApprovedProjectFiles>,
 }
 
 /// The approved files of projects and workspaces by module and path.
@@ -1077,8 +1082,8 @@ impl RuntimeOwner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let version = (body.base_revision, body.last_generation);
-        if let Some((_, files)) = cached.as_ref().filter(|(known, _)| *known == version) {
-            return files.clone();
+        if let Some(known) = cached.as_ref().filter(|known| known.version == version) {
+            return known.files.clone();
         }
         let modules: BTreeSet<_> = body
             .versions
@@ -1099,7 +1104,10 @@ impl RuntimeOwner {
                 })
                 .collect::<ApprovedProjectFiles>(),
         );
-        *cached = Some((version, files.clone()));
+        *cached = Some(KnownApprovedFiles {
+            version,
+            files: files.clone(),
+        });
         files
     }
 

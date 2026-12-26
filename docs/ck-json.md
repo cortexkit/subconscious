@@ -719,7 +719,7 @@ uses the following fields (`?` here denotes an optional key):
 | `permissions.not_checked_on_windows` | `{}` (in the `disk` layer) |
 | `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress` | `window_id:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
 | `window.unreadable` | `window_id:string` (`"windows"` for a top-level scan failure), `error:string` |
-| `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number` |
+| `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number`: since the update, this module doesn't run or reports a failure, and as far as the update's record says, that wasn't so before. A module that is only degraded, or well again, adds nothing |
 | `window.closed_low_space` | `window_id:string`, `title:string`, `closed_ms:number` |
 | `window.low_space_blocked` | `window_id:string`, `title:string`, `free_bytes:number` |
 | `window.sweep_failed` | `error:string` |

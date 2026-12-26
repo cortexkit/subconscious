@@ -117,8 +117,21 @@ impl Fixture {
 }
 
 fn roster(entries: &[(&str, Health)]) -> Option<Roster> {
+    let found = |health| Found {
+        health,
+        failing: health == Health::Unhealthy,
+    };
     let rows = entries.iter();
-    Some(rows.map(|(name, at)| ((*name).into(), *at)).collect())
+    Some(
+        rows.map(|(name, at)| ((*name).into(), found(*at)))
+            .collect(),
+    )
+}
+
+fn degraded(module: &str) -> Option<Roster> {
+    let mut roster = roster(&[(module, Health::Unhealthy)]);
+    roster.as_mut()?.get_mut(module)?.failing = false;
+    roster
 }
 
 /// The service doesn't answer.
@@ -251,6 +264,31 @@ fn an_unwell_module_only_adds_nothing_and_a_look_that_somebody_asked_for_notes_i
     f.assert_kept(&a, "healthy", end + LOOK);
 }
 
+/// `ck doctor` advises to undo an update only for a module that fails now.
+#[test]
+fn a_record_says_whether_a_module_fails_or_only_has_a_complaint() {
+    let f = Fixture::new();
+    let a = f.add(1, Some(START), &["a"]);
+    let failing = |roster| {
+        f.run(START + HOUR, || None, || roster);
+        f.meta(&a).health["a"].failing
+    };
+    assert!(!failing(degraded("a")));
+    let record = fs::read_to_string(f.directory(&a).join("update.json")).unwrap();
+    for field in ["failing", "down_before"] {
+        assert!(!record.contains(field), "an empty field is left out");
+    }
+    assert!(failing(roster(&[("a", Health::Unhealthy)])));
+    assert!(
+        failing(roster(&[("a", Health::Unknown)])),
+        "somebody stopped it"
+    );
+    assert!(failing(offline()));
+    assert!(!failing(degraded("a")));
+    assert!(failing(roster(&[("a", Health::Unhealthy)])));
+    assert!(!failing(roster(&[("a", Health::Healthy)])));
+}
+
 #[test]
 fn after_a_week_the_copies_of_a_module_that_is_off_go_if_the_service_ran_for_a_day() {
     let f = Fixture::new();
@@ -317,12 +355,8 @@ fn unfinished_updates_and_updates_that_are_being_undone_keep_their_copies() {
     for (f, id) in [(&f, &running), (&undone, &id)] {
         f.change(id, |meta| {
             meta.seen_running_ms = WEEK_MS;
-            let sample = Observation {
-                status: Health::Healthy,
-                sampled_ms: START,
-                first_unhealthy_ms: None,
-                healthy_ms: WEEK_MS,
-            };
+            let mut sample = Observation::first(Health::Healthy, START);
+            sample.healthy_ms = WEEK_MS;
             meta.health.insert("a".into(), sample);
         });
         f.watch(START + WEEK_MS, START + WEEK_MS + HOUR, || {
@@ -542,25 +576,27 @@ fn low_space_cannot_skip_an_ineligible_oldest_update() {
 
 #[test]
 fn module_health_classification_requires_a_serving_healthy_module() {
+    use Health::{Healthy, Unhealthy, Unknown};
     use SupervisorHealthStatus as Status;
-    for (enabled, live, state, status, want) in [
-        (true, true, "running", Status::Ok, Health::Healthy),
-        (true, true, "running", Status::Unknown, Health::Unknown),
-        (true, false, "running", Status::Ok, Health::Unknown),
-        (true, true, "running", Status::Degraded, Health::Unhealthy),
-        (true, true, "running", Status::Failing, Health::Unhealthy),
+    for (enabled, live, state, status, health, failing) in [
+        (true, true, "running", Status::Ok, Healthy, false),
+        (true, true, "running", Status::Unknown, Unknown, false),
+        (true, false, "running", Status::Ok, Unknown, false),
+        (true, true, "running", Status::Degraded, Unhealthy, false),
+        (true, true, "running", Status::Failing, Unhealthy, true),
         (
             true,
             false,
             "unresponsive",
             Status::Unresponsive,
-            Health::Unhealthy,
+            Unhealthy,
+            true,
         ),
-        (true, false, "failed", Status::Unknown, Health::Unhealthy),
-        (true, false, "starting", Status::Unknown, Health::Unknown),
-        (false, false, "disabled", Status::Failing, Health::Unknown),
+        (true, false, "failed", Status::Unknown, Unhealthy, true),
+        (true, false, "starting", Status::Unknown, Unknown, false),
+        (false, false, "disabled", Status::Failing, Unknown, false),
     ] {
         let row = SupervisorEntry::new("a", state, enabled, live, status);
-        assert_eq!(module_health(&row), want, "{row:?}");
+        assert_eq!(module_health(&row), Found { health, failing }, "{row:?}");
     }
 }

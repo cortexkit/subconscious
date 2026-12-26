@@ -444,6 +444,7 @@ fn backed_rollback_can_close_the_installer_after_the_old_module_fails_to_start()
     let directory = root.join("windows").join(snapshot.id);
     let metadata = metadata.unwrap();
     assert!(metadata.health["worker"].first_unhealthy_ms.is_some());
+    assert!(metadata.health["worker"].failing);
     assert_eq!(store_version(&directory.join("saved/1/snapshot")), 1);
     assert!(UpdateMetadata::read(&directory).unwrap().is_some());
     drop(set);

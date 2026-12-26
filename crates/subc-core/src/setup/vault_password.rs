@@ -129,7 +129,10 @@ pub fn what_helps(ask: &QuestionPrompt, plan: impl Fn() -> Result<FreshStart, St
                 return Helps::EnterAgain;
             }
         };
-        match ask(before_a_fresh_start(fresh_start.moves_to())) {
+        match ask(before_a_fresh_start(
+            fresh_start.moves_to(),
+            fresh_start.account_moves_to(),
+        )) {
             Some(BEGIN) => return Helps::FreshStart(fresh_start),
             Some(_) => {}
             None => return Helps::EnterAgain,
@@ -137,15 +140,22 @@ pub fn what_helps(ask: &QuestionPrompt, plan: impl Fn() -> Result<FreshStart, St
     }
 }
 
-/// The page that says what stays behind.
+/// The page that says what stays behind. `account` is where the folder with the
+/// sign-in to the CortexKit account goes, if there is one.
 #[doc(hidden)]
-pub fn before_a_fresh_start(moves_to: &Path) -> Question {
+pub fn before_a_fresh_start(moves_to: &Path, account: Option<&Path>) -> Question {
+    let account = account.map_or_else(String::new, |to| {
+        format!(
+            " and the one with your account's sign-in to {}",
+            to.display()
+        )
+    });
     Question::paragraphs(
         "Start from the beginning?",
         &[
             "All sign-ins, saved keys, chats and memories of CortexKit on this computer stay behind in the old folder and can't be opened without the password.",
             &format!(
-                "Nothing is deleted: the folder moves to {}",
+                "Nothing is deleted: the folder moves to {}{account}",
                 moves_to.display()
             ),
             "Setup then starts from the beginning. After that, connect this computer with your phone and your other computers again.",
@@ -403,7 +413,8 @@ mod tests {
 
     #[test]
     fn the_second_page_says_what_stays_behind_in_four_sentences() {
-        let page = before_a_fresh_start(Path::new("/srv/cortexkit.before-20261225-182233"));
+        let folder = Path::new("/srv/cortexkit.before-20261225-182233");
+        let page = before_a_fresh_start(folder, None);
         let text = page.body.join(" ");
         assert!(
             text.contains("the folder moves to /srv/cortexkit.before-20261225-182233 "),
@@ -421,6 +432,14 @@ mod tests {
         }
         assert_eq!(text.matches(". ").count() + 2, 4, "{text}");
         assert_eq!(page.choices, ["Go back", "Start from the beginning"]);
+
+        let account = Path::new("/home/ada/state/account.before-20261225-182233");
+        let text = before_a_fresh_start(folder, Some(account)).body.join(" ");
+        assert!(
+            text.contains(" moves to /srv/cortexkit.before-20261225-182233 and the one with your account's sign-in to /home/ada/state/account.before-20261225-182233 "),
+            "{text}"
+        );
+        assert_eq!(text.matches(". ").count() + 2, 4, "{text}");
     }
 
     #[test]

@@ -83,7 +83,19 @@ impl Desk {
     }
 
     fn plan(&self) -> FreshStart {
-        FreshStart::with_stamp(self.data(), &self.settings(), STAMP).unwrap()
+        FreshStart::with_stamp(self.data(), &self.settings(), STAMP)
+            .unwrap()
+            .with_account(self.account(), STAMP)
+    }
+
+    /// The folder of `ck account`. Only some tests have one.
+    fn account(&self) -> PathBuf {
+        self.root.path().join("state/cortexkit/account")
+    }
+
+    fn sign_in(&self) {
+        fs::create_dir_all(self.account()).unwrap();
+        fs::write(self.account().join("state.json"), "a key of the old vault").unwrap();
     }
 
     /// Every file and folder, with what it holds.
@@ -208,6 +220,63 @@ fn a_folder_that_has_the_name_already_stays_as_it_is() {
         );
         assert_eq!(desk.files(), before);
     }
+}
+
+/// `ck account` names a key that stays behind with the old vault, and then its
+/// sign-in stops.
+#[test]
+fn the_accounts_sign_in_moves_aside_with_the_vault() {
+    let mut desk = Desk::new("fresh-start-account");
+    assert_eq!(desk.plan().account_moves_to(), None);
+    desk.sign_in();
+    let (from, plan) = (desk.account(), desk.plan());
+    let to = plan.account_moves_to().unwrap().to_owned();
+    assert_eq!(to, from.with_file_name("account.before-20261225-182233"));
+    let before = desk.files();
+    let sentence = desk.run(|_| {
+        assert!(!from.exists());
+        let kept = fs::read_to_string(to.join("state.json")).unwrap();
+        assert_eq!(kept, "a key of the old vault");
+        io::Error::other("no setup in this test")
+    });
+    assert_eq!(
+        sentence,
+        format!("Setup couldn't start again. {RUNS_AGAIN}")
+    );
+    assert_eq!(desk.files(), before, "it goes back with the data folder");
+}
+
+#[test]
+fn an_account_folder_that_can_not_move_stops_the_fresh_start() {
+    let mut desk = Desk::new("fresh-start-account-taken");
+    desk.sign_in();
+    let to = desk.plan().account_moves_to().unwrap().to_owned();
+    fs::create_dir(&to).unwrap();
+    let before = desk.files();
+    assert_eq!(
+        desk.run(never),
+        format!(
+            "There is already something at {}. {RUNS_AGAIN}",
+            to.display()
+        )
+    );
+    assert_eq!(desk.files(), before);
+    assert_eq!(desk.calls, ["stop", "look", "start"]);
+
+    // It can't go back, for example because another program made a new one.
+    fs::remove_dir(&to).unwrap();
+    let from = desk.account();
+    let sentence = desk.run(|_| {
+        fs::create_dir(&from).unwrap();
+        io::Error::other("no setup in this test")
+    });
+    assert_eq!(
+        sentence,
+        format!(
+            "Setup couldn't start again. The folder with your account's sign-in is in {}. CortexKit runs again.",
+            to.display()
+        )
+    );
 }
 
 #[test]

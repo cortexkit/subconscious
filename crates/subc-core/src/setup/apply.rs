@@ -1563,7 +1563,7 @@ impl SetupBackend {
                     self.platform,
                     &mut self.inventory,
                     &self.paths.config_path,
-                    &[self.paths.data_dir.join("stores")],
+                    &uninstall::kept_data(&self.paths.data_dir),
                 )?,
             };
             // What uninstall kept is the person's to delete or keep, so it
@@ -2688,7 +2688,7 @@ impl SetupExecutor for SetupBackend {
                     &mut self.runner,
                     &mut self.inventory,
                     &self.paths.config_path,
-                    &[self.paths.data_dir.join("stores")],
+                    &uninstall::kept_data(&self.paths.data_dir),
                 )?;
                 self.uninstall_report = Some(report);
                 Ok(())

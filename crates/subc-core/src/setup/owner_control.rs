@@ -337,6 +337,13 @@ impl ModuleControl {
             .clone()
     }
 
+    /// Whether the next step could ask the person, for example because their
+    /// approval has run out. `true` also when that isn't certain.
+    pub(super) fn next_step_may_ask(&self) -> bool {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.may_ask())
+    }
+
     pub(super) fn stopped(&self) -> bool {
         self.session
             .lock()
@@ -698,6 +705,25 @@ impl Session {
             }
         }
         self.renew_if_expired(rerun).await
+    }
+
+    async fn may_ask(&mut self) -> bool {
+        let (Some(client), Some(path)) = (&mut self.client, &self.path) else {
+            return true;
+        };
+        // Over a new connection the service would ask again.
+        if self.stopped.is_some() || !client.current(path).await {
+            return true;
+        }
+        match self.grant {
+            Grant::Unchecked => true,
+            Grant::NotRequired => false,
+            Grant::Approved { received, lifetime } => {
+                // A step reads the list of modules before it looks at the approval.
+                let step = 2 * CONTROL_RESPONSE_TIMEOUT;
+                (self.now)().saturating_duration_since(received) + step >= lifetime
+            }
+        }
     }
 
     async fn renew_if_expired(&mut self, rerun: &str) -> Result<(), StepError> {

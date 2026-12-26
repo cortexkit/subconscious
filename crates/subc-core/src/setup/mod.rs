@@ -102,6 +102,8 @@ mod test_downloads;
 mod test_exec;
 pub mod text;
 mod uninstall;
+#[doc(hidden)]
+pub use uninstall::BEFORE_REMOVAL;
 mod update_cache;
 mod update_check;
 mod update_first;

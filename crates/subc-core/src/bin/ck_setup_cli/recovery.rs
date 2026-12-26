@@ -17,6 +17,8 @@ use subc_core::setup::{
 
 use presentation::{SetupEvent, SetupSession};
 
+use super::super::vault_lock;
+
 const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
 const WAITING: &str = "Checking whether your other computer keeps a recovery key.";
@@ -197,7 +199,22 @@ fn vault_takes_a_key(
     while last.as_deref() != Some("ok") && wait() {
         last = health();
     }
-    matches!(last.as_deref(), Some("ok" | "degraded"))
+    works(last.as_deref())
+}
+
+/// Whether a vault with this health does its work. A vault can say "degraded"
+/// for good, for example because one login needs signing in again.
+fn works(health: Option<&str>) -> bool {
+    matches!(health, Some("ok" | "degraded"))
+}
+
+/// The health in the vault's own report, or `None` while the vault is locked. A
+/// locked vault says "degraded", too, but can't do anything yet.
+fn open_vault_health(report: &Value) -> Option<String> {
+    if vault_lock::state_in(report) == Some(vault_lock::Vault::Locked) {
+        return None;
+    }
+    Some(report.get("status")?.as_str()?.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,7 +308,11 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
         later.to_owned()
     };
     let mut text = vec![
-        "The vault is locked with a key kept on this computer. If this computer is lost, broken or replaced, your recovery key is the only way to open your vault again, for example from a CortexKit backup on a new computer.",
+        if password {
+            "The vault is locked with a key kept on this computer. If that key is lost or you forget your password, your recovery key is the only way to open your vault again."
+        } else {
+            "The vault is locked with a key kept on this computer. If that key is lost, your recovery key is the only way to open your vault again."
+        },
         "Next you'll see 24 words. Together they are your recovery key. Write them on paper and keep the paper somewhere safe. Anyone who has these words can open your vault, and nobody, CortexKit included, can show them again or reset them for you.",
         &later,
     ];
@@ -346,6 +367,9 @@ enum Exit {
 
 trait Runner {
     fn set_running(&mut self, running: bool) -> Result<(), String>;
+    /// Whether the person could be asked something before the vault starts, so
+    /// that the question would land between the recovery words.
+    fn start_may_ask(&mut self) -> bool;
     fn wait_healthy(&mut self) -> Result<(), String>;
     fn clear_words(&mut self) -> io::Result<()>;
     fn command(&mut self, args: &[&OsStr]) -> io::Result<Exit>;
@@ -356,23 +380,35 @@ trait Runner {
 
 struct Restart<'a, R: Runner> {
     runner: &'a mut R,
-    armed: bool,
+    /// How the start ended, once there was one.
+    started: Option<Result<(), String>>,
+    finished: bool,
 }
 
 impl<R: Runner> Restart<'_, R> {
-    fn start(&mut self) -> Result<(), String> {
-        self.armed = false;
-        self.runner
-            .set_running(true)
-            .map_err(|error| format!("Could not start the Credential Vault again: {error}. Run \"ck module start claustrum\" to try again."))?;
+    /// Start the vault, but only once. Says nothing on the terminal.
+    fn start(&mut self) {
+        if self.started.is_none() {
+            let started = self.runner.set_running(true).map_err(|error| {
+                format!("Could not start the Credential Vault again: {error}. Run \"ck module start claustrum\" to try again.")
+            });
+            self.started = Some(started);
+        }
+    }
+
+    /// Start the vault unless that was done already, and wait until it works.
+    fn finish(&mut self) -> Result<(), String> {
+        self.finished = true;
+        self.start();
+        self.started.take().unwrap_or(Ok(()))?;
         self.runner.wait_healthy()
     }
 }
 
 impl<R: Runner> Drop for Restart<'_, R> {
     fn drop(&mut self) {
-        if self.armed {
-            if let Err(error) = self.start() {
+        if !self.finished {
+            if let Err(error) = self.finish() {
                 self.runner.notice(&error);
             }
         }
@@ -389,18 +425,20 @@ fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
     // A lost stop reply does not tell us whether the vault is still running.
     let mut restart = Restart {
         runner,
-        armed: true,
+        started: None,
+        finished: false,
     };
-    let runner = &mut *restart.runner;
-    let (summary, interrupted) = match runner.set_running(false) {
-        Ok(()) if runner.interrupted() => (Summary::NotSetUp, true),
-        Ok(()) => run_action(runner, action),
+    let (summary, interrupted) = match restart.runner.set_running(false) {
+        Ok(()) if restart.runner.interrupted() => (Summary::NotSetUp, true),
+        Ok(()) => run_action(&mut restart, action),
         Err(error) => {
-            runner.notice(&format!("Could not stop the Credential Vault: {error}"));
+            restart
+                .runner
+                .notice(&format!("Could not stop the Credential Vault: {error}"));
             (Summary::NotSetUp, false)
         }
     };
-    let restart_error = restart.start().err();
+    let restart_error = restart.finish().err();
     Attempt {
         summary,
         interrupted: interrupted || restart.runner.interrupted(),
@@ -408,7 +446,8 @@ fn execute(runner: &mut impl Runner, action: Action<'_>) -> Attempt {
     }
 }
 
-fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
+fn run_action<R: Runner>(restart: &mut Restart<'_, R>, action: Action<'_>) -> (Summary, bool) {
+    let runner = &mut *restart.runner;
     let key_cmd = OsStr::new("recovery-key");
     match action {
         Action::Create => {
@@ -423,9 +462,15 @@ fn run_action(runner: &mut impl Runner, action: Action<'_>) -> (Summary, bool) {
                 Exit::Interrupted => return (Summary::NotSetUp, true),
                 Exit::Refused(_) => return (Summary::NotSetUp, false),
             }
+            // The words are on the screen, and the vault isn't needed stopped any
+            // more. A person can close the window now, which ends this program at
+            // once. A start that failed is told after the words are gone.
+            if !runner.start_may_ask() {
+                restart.start();
+            }
             (
                 Summary::Created,
-                report(runner, Runner::acknowledge) == Exit::Interrupted,
+                report(restart.runner, Runner::acknowledge) == Exit::Interrupted,
             )
         }
         Action::Import(id, file) => {
@@ -662,16 +707,11 @@ impl<'a> Offer<'a> {
         bounded(Duration::from_secs(5), read_devices(self.connection)).flatten()
     }
 
-    fn healthy(&self, timeout: Duration) -> bool {
-        self.health(timeout).as_deref() == Some("ok")
-    }
-
-    /// The vault's own word for its health: `ck health` reports a problem with its
-    /// exit code, too.
+    /// The health of the open vault. `ck health` reports a problem with its exit
+    /// code, too.
     fn health(&self, timeout: Duration) -> Option<String> {
         let output = self.output(&["--json", "health", "claustrum"], timeout)?;
-        let report: Value = serde_json::from_slice(&output.stdout).ok()?;
-        Some(report.get("status")?.as_str()?.to_owned())
+        open_vault_health(&serde_json::from_slice(&output.stdout).ok()?)
     }
 
     fn read(&self, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
@@ -912,10 +952,16 @@ impl<'a> Offer<'a> {
             .set_vault_recovery_running(running)
     }
 
+    fn start_may_ask(&self) -> bool {
+        self.control
+            .as_ref()
+            .is_none_or(ModuleControl::vault_start_may_ask)
+    }
+
     fn wait_healthy(&self) -> Result<(), String> {
         let deadline = std::time::Instant::now() + HEALTH_TIMEOUT;
         while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-            if self.healthy(remaining) {
+            if works(self.health(remaining).as_deref()) {
                 return Ok(());
             }
             std::thread::sleep(
@@ -1056,6 +1102,10 @@ impl Runner for StreamRunner<'_, '_> {
         self.offer.set_running(running)
     }
 
+    fn start_may_ask(&mut self) -> bool {
+        self.offer.start_may_ask()
+    }
+
     fn wait_healthy(&mut self) -> Result<(), String> {
         self.offer.wait_healthy()
     }
@@ -1155,6 +1205,10 @@ impl Runner for TerminalRunner<'_, '_> {
         self.offer.set_running(running)
     }
 
+    fn start_may_ask(&mut self) -> bool {
+        self.offer.start_may_ask()
+    }
+
     fn wait_healthy(&mut self) -> Result<(), String> {
         self.offer.wait_healthy()
     }
@@ -1240,6 +1294,11 @@ fn wait_for_enter(mut interrupted: impl FnMut() -> bool) -> io::Result<Exit> {
     }
     terminal::enable_raw_mode()?;
     let _raw = Raw;
+    // The vault starts before this question. An Enter pressed meanwhile must not
+    // take away words that can't be shown again.
+    while event::poll(Duration::ZERO)? {
+        event::read()?;
+    }
     loop {
         if interrupted() {
             return Ok(Exit::Interrupted);

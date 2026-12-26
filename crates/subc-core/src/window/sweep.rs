@@ -63,7 +63,15 @@ pub(crate) struct LowSpaceBlocked {
     pub(crate) free_bytes: u64,
 }
 
-type Roster = BTreeMap<String, Health>;
+type Roster = BTreeMap<String, Found>;
+
+/// How one look found a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Found {
+    health: Health,
+    /// It doesn't run or reports a failure. A module that is only degraded works.
+    failing: bool,
+}
 
 /// What one look at the running service found.
 struct Seen {
@@ -71,7 +79,7 @@ struct Seen {
     /// `None` when the service didn't answer.
     roster: Option<Roster>,
     /// The service looks by itself. Nobody asked, so this look leaves no note for
-    /// `ck doctor`, which offers to undo an update that ever had an unwell module.
+    /// `ck doctor`, which can offer to undo an update with such a note.
     unasked: bool,
 }
 
@@ -265,17 +273,19 @@ impl Pending {
             _ => 0,
         };
         for module in &meta.modules {
-            let status = seen
+            let found = seen
                 .roster
                 .as_ref()
-                .and_then(|roster| roster.get(module).copied())
-                .unwrap_or(Health::Unknown);
-            let sample = meta.health.entry(module.clone()).or_insert(Observation {
-                status: Health::Unknown,
-                sampled_ms: now,
-                first_unhealthy_ms: None,
-                healthy_ms: 0,
-            });
+                .and_then(|roster| roster.get(module).copied());
+            let status = found.map_or(Health::Unknown, |found| found.health);
+            let sample = meta
+                .health
+                .entry(module.clone())
+                .or_insert(Observation::first(Health::Unknown, now));
+            // A module that somebody stopped because it failed is still a failed one.
+            if let Some(found) = found.filter(|found| found.health != Health::Unknown) {
+                sample.failing = found.failing;
+            }
             if status == Health::Unhealthy && !seen.unasked {
                 sample.first_unhealthy_ms.get_or_insert(now);
             }
@@ -502,7 +512,11 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
                 })
                 .collect();
             // The daemon isn't a child in the roster. A successful list is its health sample.
-            roster.insert(DAEMON.into(), Health::Healthy);
+            let healthy = Found {
+                health: Health::Healthy,
+                failing: false,
+            };
+            roster.insert(DAEMON.into(), healthy);
             Some(roster)
         })
         .await
@@ -511,21 +525,18 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
     })
 }
 
-fn module_health(row: &SupervisorEntry) -> Health {
-    if !row.enabled {
-        return Health::Unknown;
-    }
-    match (row.state.as_str(), row.health) {
+fn module_health(row: &SupervisorEntry) -> Found {
+    let (health, failing) = match (row.state.as_str(), row.health) {
+        _ if !row.enabled => (Health::Unknown, false),
         ("failed" | "unresponsive", _)
-        | (
-            "running",
-            SupervisorHealthStatus::Degraded
-            | SupervisorHealthStatus::Failing
-            | SupervisorHealthStatus::Unresponsive,
-        ) => Health::Unhealthy,
-        ("running", SupervisorHealthStatus::Ok) if row.live => Health::Healthy,
-        _ => Health::Unknown,
-    }
+        | ("running", SupervisorHealthStatus::Failing | SupervisorHealthStatus::Unresponsive) => {
+            (Health::Unhealthy, true)
+        }
+        ("running", SupervisorHealthStatus::Degraded) => (Health::Unhealthy, false),
+        ("running", SupervisorHealthStatus::Ok) if row.live => (Health::Healthy, false),
+        _ => (Health::Unknown, false),
+    };
+    Found { health, failing }
 }
 
 #[cfg(test)]

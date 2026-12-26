@@ -228,6 +228,25 @@ impl Update {
     }
 }
 
+/// `ck doctor` must not blame an update for what was so before it.
+#[test]
+fn the_updates_record_names_the_modules_that_did_not_run_before() {
+    use crate::window::{update::UpdateMetadata, upgrade_recording, Windows};
+
+    for (state, down) in [(FAILED, true), (DEGRADED, false)] {
+        let scratch = cortexkit_test_support::ScratchDir::new("upgrade-down-before");
+        let root = scratch.path().canonicalize().unwrap();
+        let set = Windows::at(&root, None).unwrap().lock_updates().unwrap();
+        let staging = set.stage("Update".into(), 1_700_000_000_000).unwrap();
+        let (_, recording) = upgrade_recording::record_during(staging.publish().unwrap(), || {
+            begun(&[(0, Some(state))])
+        });
+        let record = root.join("windows").join(recording.id());
+        let record = UpdateMetadata::read(&record).unwrap().unwrap();
+        assert_eq!(record.down_before.contains("aft"), down, "{state:?}");
+    }
+}
+
 #[test]
 fn only_a_module_that_did_not_run_before_may_stay_down() {
     let after = [(0, Some(FAILED))];

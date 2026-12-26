@@ -123,7 +123,7 @@ pub(super) fn above_health(modules: &[Value]) -> Option<String> {
 }
 
 /// The state in a health report, or `None` if the vault hasn't reported yet.
-fn state_in(report: &Value) -> Option<Vault> {
+pub(super) fn state_in(report: &Value) -> Option<Vault> {
     if report["metrics"]["locked"] == "password_needed" {
         Some(Vault::Locked)
     } else {

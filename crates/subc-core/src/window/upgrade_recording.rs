@@ -881,17 +881,22 @@ impl Recording {
         Ok(false)
     }
 
+    /// Notes which modules didn't run before the update.
+    pub(crate) fn down_before(&mut self, modules: BTreeSet<String>) -> Result<(), String> {
+        self.metadata.down_before = modules;
+        self.save()
+    }
+
     pub(crate) fn latch_failed_reactivation(&mut self, module: &str) -> Result<(), String> {
+        use super::update::{Health, Observation};
+
         let now = id::now_ms();
-        self.metadata.health.insert(
-            module.into(),
-            super::update::Observation {
-                status: super::update::Health::Unhealthy,
-                sampled_ms: now,
-                healthy_ms: 0,
-                first_unhealthy_ms: Some(now),
-            },
-        );
+        let mut sample = Observation::first(Health::Unhealthy, now);
+        sample.first_unhealthy_ms = Some(now);
+        sample.failing = true;
+        self.metadata.health.insert(module.into(), sample);
+        // The update has changed its data, which is worse than what it had before.
+        self.metadata.down_before.remove(module);
         self.save()
     }
 

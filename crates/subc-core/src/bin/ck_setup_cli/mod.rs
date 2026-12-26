@@ -203,10 +203,7 @@ async fn setup_command_inner(
         if let Some(fresh_start) = fresh_start.take() {
             drop(_lender);
             let terminal = session.release_terminal().map_err(CkError::Message)?;
-            println!(
-                "CortexKit stops now, and its old folder moves to {}. This can take a minute.",
-                fresh_start.moves_to().display()
-            );
+            println!("{}", moving_aside(&fresh_start));
             let sentence = {
                 // The log gets the reason if it doesn't work.
                 let _events = session.event_scope();
@@ -238,6 +235,22 @@ async fn setup_command_inner(
     };
     session.finish(error.as_deref());
     result
+}
+
+/// What the person reads while the old folders move aside.
+fn moving_aside(fresh_start: &FreshStart) -> String {
+    let account = fresh_start
+        .account_moves_to()
+        .map_or_else(String::new, |to| {
+            format!(
+                " The folder with your account's sign-in moves to {}.",
+                to.display()
+            )
+        });
+    format!(
+        "CortexKit stops now, and its old folder moves to {}.{account} This can take a minute.",
+        fresh_start.moves_to().display()
+    )
 }
 
 /// Move the old data folder aside and become `ck setup` with the arguments of
@@ -577,6 +590,9 @@ async fn run_setup(
         update.settle_others(&parts);
     } else {
         backend.show_plan(started);
+    }
+    if request.uninstall {
+        session.important(setup::BEFORE_REMOVAL);
     }
     log_setup_outcomes(&plan);
     if stream.is_some() {

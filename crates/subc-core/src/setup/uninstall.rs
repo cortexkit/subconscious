@@ -8,7 +8,7 @@ use super::{
     apply::extension,
     callosum,
     components::digest_file,
-    install_journal,
+    config, install_journal,
     inventory::Inventory,
     model::Component,
     runtime::{self, CommandRunner, RuntimePaths, RuntimePlatform},
@@ -130,8 +130,32 @@ pub struct UninstallReport {
     pub retained: Vec<String>,
 }
 
-/// Remove only paths named by the ownership inventory. Configuration and stores
-/// are deliberately retention-only categories, even when setup created them.
+/// What the person should know before CortexKit goes. The vault stays, but nothing
+/// here can use it any more.
+#[doc(hidden)]
+pub const BEFORE_REMOVAL: &str = "Sign in to your services on another computer first if you still need them there, and remove this computer from your account with `ck account devices remove`.";
+
+/// The data that an uninstall leaves on this computer, each with its name for the
+/// person. All of it is in the data folder.
+pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let vault = [
+        ("Credential Vault", config::claustrum_data_dir(data_dir)),
+        (
+            "key of the Credential Vault",
+            config::claustrum_key_dir(data_dir),
+        ),
+    ];
+    std::iter::once((
+        "all data, with your chats and memories",
+        data_dir.to_owned(),
+    ))
+    .chain(vault)
+    .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
+    .collect()
+}
+
+/// Remove only paths named by the ownership inventory. Configuration and `kept`
+/// data are deliberately retention-only categories, even when setup created them.
 pub fn uninstall<R: CommandRunner>(
     platform: RuntimePlatform,
     runtime_paths: &RuntimePaths,
@@ -139,7 +163,7 @@ pub fn uninstall<R: CommandRunner>(
     runner: &mut R,
     inventory: &mut Inventory,
     config_path: &Path,
-    store_paths: &[PathBuf],
+    kept: &[(&str, PathBuf)],
 ) -> Result<UninstallReport, String> {
     use super::{components::OWNED_BINARY_KINDS, menu_lifecycle};
 
@@ -181,7 +205,7 @@ pub fn uninstall<R: CommandRunner>(
     for menu in &menus {
         menu_lifecycle::forget(menu)?;
     }
-    let mut report = uninstall_user_data(platform, inventory, config_path, store_paths)?;
+    let mut report = uninstall_user_data(platform, inventory, config_path, kept)?;
     if inventory.owns_path("runtime-registration", &runtime_paths.definition) {
         if let Some(transaction) = inventory.transaction() {
             let mut service = super::install_journal::registration::Service {
@@ -353,14 +377,14 @@ pub(super) fn uninstall_user_data(
     platform: RuntimePlatform,
     inventory: &mut Inventory,
     config_path: &Path,
-    store_paths: &[PathBuf],
+    kept: &[(&str, PathBuf)],
 ) -> Result<UninstallReport, String> {
     let mut report = UninstallReport::default();
     report
         .retained
         .push(format!("configuration: {}", config_path.display()));
-    for store in store_paths {
-        report.retained.push(format!("store: {}", store.display()));
+    for (name, path) in kept {
+        report.retained.push(format!("{name}: {}", path.display()));
     }
     for path in callosum::owned_profiles(inventory) {
         remove_owned_path(
@@ -930,7 +954,7 @@ mod tests {
             &mut SuccessfulRunner,
             &mut inventory,
             &config,
-            std::slice::from_ref(&store),
+            &[("store", store.clone())],
         )
         .expect("uninstall");
         assert!(!managed.exists());
@@ -942,6 +966,34 @@ mod tests {
             .iter()
             .any(|line| line.contains("configuration")));
         assert!(report.retained.iter().any(|line| line.contains("store")));
+    }
+
+    /// An uninstall named a folder in which nothing of the vault is.
+    #[test]
+    fn uninstall_names_the_folders_in_which_the_vault_and_its_key_stay() {
+        let data = fixture_dir("uninstall-kept-data");
+        let vault = data.join("claustrum");
+        let key = data.join("claustrum-key");
+        let kept = || {
+            let mut inventory = mac_inventory(&data.join("installer-manifest.json"));
+            let config = data.join("subc.jsonc");
+            let kept = kept_data(&data);
+            let report =
+                uninstall_user_data(RuntimePlatform::Linux, &mut inventory, &config, &kept);
+            report.unwrap().retained[1..].to_vec()
+        };
+        let all = format!("all data, with your chats and memories: {}", data.display());
+        assert!(kept().starts_with(std::slice::from_ref(&all)));
+        assert!(!kept().iter().any(|line| line.contains("claustrum")));
+        fs::create_dir(&vault).unwrap();
+        fs::create_dir(&key).unwrap();
+        let lines = [
+            all,
+            format!("Credential Vault: {}", vault.display()),
+            format!("key of the Credential Vault: {}", key.display()),
+        ];
+        assert!(kept().starts_with(&lines), "{:?}", kept());
+        assert!(!kept().iter().any(|line| line.contains("stores")));
     }
 
     #[test]

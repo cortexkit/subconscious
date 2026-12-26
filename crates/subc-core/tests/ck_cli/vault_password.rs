@@ -488,6 +488,9 @@ esac
     for (name, content) in [("chosen", PASSWORD), ("never-used", "false")] {
         fs::write(folder.join(name), content).unwrap();
     }
+    let account = state.join("cortexkit/account");
+    fs::create_dir_all(&account).unwrap();
+    fs::write(account.join("state.json"), "a key of the old vault").unwrap();
     let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
     let mut command = fixture.command(&index, &["setup"]);
     command
@@ -517,6 +520,12 @@ esac
     assert_eq!(asides.len(), 1, "{asides:?}\n{shown}");
     let aside = asides.remove(0);
     assert!(shown.contains(aside.to_str().unwrap()), "{shown}");
+    let stamp = aside.extension().unwrap().to_str().unwrap();
+    let account_aside = account.with_file_name(format!("account.{stamp}"));
+    assert!(!account.exists());
+    assert!(account_aside.join("state.json").exists());
+    let account_aside = account_aside.to_str().unwrap();
+    assert_eq!(shown.matches(account_aside).count(), 2, "{shown}");
     let chosen = |folder: &Path| fs::read_to_string(folder.join("chosen")).unwrap();
     assert_eq!(chosen(&aside.join("claustrum")), PASSWORD);
     assert_eq!(chosen(&folder), "a new staple horse\n");
@@ -877,6 +886,21 @@ fn uninstall_keeps_the_vaults_data_and_its_key_together() {
         .unwrap();
     assert_exit(&output, 0);
     assert!(!program.exists());
+    let shown = text(&output.stdout);
+    let at = |line: &str| {
+        shown
+            .find(line)
+            .unwrap_or_else(|| panic!("{line} is missing in:\n{shown}"))
+    };
+    let advice = at("Sign in to your services on another computer first if you still need them there, and remove this computer from your account with `ck account devices remove`.");
+    assert!(advice < at("retained after uninstall:"), "{shown}");
+    for (name, folder) in [
+        ("Credential Vault", "claustrum"),
+        ("key of the Credential Vault", "claustrum-key"),
+    ] {
+        at(&format!("  {name}: {}\n", data.join(folder).display()));
+    }
+    assert!(!shown.contains(data.join("stores").to_str().unwrap()));
     for path in &kept {
         assert_eq!(fs::read_to_string(path).unwrap(), "kept");
     }

@@ -219,6 +219,23 @@ fn a_vault_that_is_still_starting_gets_its_recovery_key_all_the_same() {
     assert_eq!(ask(&[None]), (false, WAITS + 1));
 }
 
+/// One login that needs signing in again leaves the vault "degraded" for good.
+#[test]
+fn an_open_vault_with_a_problem_is_back_and_a_locked_one_is_not() {
+    let back = |report: serde_json::Value| works(open_vault_health(&report).as_deref());
+    assert!(back(json!({"status": "ok", "metrics": {}})));
+    assert!(back(
+        json!({"status": "degraded", "summary": "Sign in again.", "metrics": {"expired": 1}})
+    ));
+    assert!(!back(
+        json!({"status": "degraded", "metrics": {"locked": "password_needed"}})
+    ));
+    for status in ["failing", "unresponsive", "unknown"] {
+        assert!(!back(json!({"status": status})), "{status}");
+    }
+    assert!(!back(json!({"error": "not running"})));
+}
+
 fn nobody_has_a_key() -> Status {
     Status {
         fleet_recovery_key_known: true,
@@ -254,6 +271,7 @@ struct Fake {
     health: Option<Result<(), String>>,
     interrupted: bool,
     panic_in_command: bool,
+    start_may_ask: bool,
 }
 
 impl Runner for Fake {
@@ -265,6 +283,10 @@ impl Runner for Fake {
             self.stop.take()
         }
         .unwrap_or(Ok(()))
+    }
+
+    fn start_may_ask(&mut self) -> bool {
+        self.start_may_ask
     }
 
     fn wait_healthy(&mut self) -> Result<(), String> {
@@ -326,7 +348,7 @@ fn answer_first_computer(input: &str, runner: &mut Fake) -> (Option<Attempt>, Ve
 }
 
 #[test]
-fn show_clears_the_screen_before_create_then_acknowledges_and_restarts_without_export() {
+fn show_clears_the_screen_before_create_then_restarts_and_acknowledges_without_export() {
     let mut runner = Fake {
         exits: [Ok(Exit::Success)].into(),
         ..Fake::default()
@@ -338,8 +360,8 @@ fn show_clears_the_screen_before_create_then_acknowledges_and_restarts_without_e
             Call::SetRunning(false),
             Call::ClearWords,
             command(&["recovery-key", "create"]),
-            Call::Acknowledge,
             Call::SetRunning(true),
+            Call::Acknowledge,
             Call::Health,
         ]
     );
@@ -393,9 +415,16 @@ fn first_computer_frames_match_golden() {
     });
     what_helps(&ask, || unreachable!("nobody chose it"));
     let forgotten = asked.recv().unwrap();
-    let fresh_start = before_a_fresh_start(Path::new(
-        "/home/ada/.local/share/cortexkit.before-20261225-182233",
-    ));
+    let fresh_start = before_a_fresh_start(
+        Path::new("/home/ada/.local/share/cortexkit.before-20261225-182233"),
+        None,
+    );
+    let with_account = before_a_fresh_start(
+        Path::new("/home/ada/.local/share/cortexkit.before-20261225-182233"),
+        Some(Path::new(
+            "/home/ada/.local/state/cortexkit/account.before-20261225-182233",
+        )),
+    );
 
     for (name, question, sizes) in [
         ("vault-intro", vault_intro(), &[(100, 30), (160, 40)][..]),
@@ -411,6 +440,7 @@ fn first_computer_frames_match_golden() {
         ),
         ("vault-forgotten", forgotten, &[(80, 24)]),
         ("fresh-start", fresh_start, &[(80, 24), (100, 30)]),
+        ("fresh-start-account", with_account, &[(80, 24)]),
     ] {
         assert!(!paragraph_question_fits(&question, 40, 16));
         let view = SetupView {
@@ -576,13 +606,71 @@ fn restart_runs_after_refusal_failure_and_interruption() {
             Call::SetRunning(false),
             Call::ClearWords,
             command(&["recovery-key", "create"]),
-            Call::Acknowledge,
             Call::SetRunning(true),
+            Call::Acknowledge,
             Call::Health
         ]
     );
     assert_eq!(result.summary, Summary::Created);
     assert!(result.interrupted);
+}
+
+/// Whoever closes the window at the words ends this program at once.
+#[test]
+fn the_vault_starts_before_the_confirmation_and_says_nothing_between_the_words() {
+    let failed = "Could not start the Credential Vault again: refused. Run \"ck module start claustrum\" to try again.";
+    let run = |start_may_ask, start| {
+        let mut runner = Fake {
+            exits: [Ok(Exit::Success)].into(),
+            start,
+            start_may_ask,
+            ..Fake::default()
+        };
+        let result = execute(&mut runner, Action::Create);
+        assert_eq!(result.summary, Summary::Created);
+        (runner.calls.split_off(3), result.restart_error)
+    };
+    assert_eq!(
+        run(false, None),
+        (
+            vec![Call::SetRunning(true), Call::Acknowledge, Call::Health],
+            None
+        )
+    );
+    // Nothing is said and nothing is tried again before the words are gone.
+    assert_eq!(
+        run(false, Some(Err("refused".into()))),
+        (
+            vec![Call::SetRunning(true), Call::Acknowledge],
+            Some(failed.into())
+        )
+    );
+    // A question to the person would land between the words.
+    assert_eq!(
+        run(true, None),
+        (
+            vec![Call::Acknowledge, Call::SetRunning(true), Call::Health],
+            None
+        )
+    );
+}
+
+/// A backup doesn't open the vault on another computer.
+#[test]
+fn the_page_promises_only_what_the_recovery_key_does_today() {
+    for (password, reasons) in [
+        (false, "If that key is lost, your"),
+        (
+            true,
+            "If that key is lost or you forget your password, your",
+        ),
+    ] {
+        let page = recovery_question(false, password).body.join(" ");
+        assert!(page.contains(reasons), "{page}");
+        for promise in ["backup", "new computer", "replaced"] {
+            assert!(!page.contains(promise), "{promise}: {page}");
+        }
+    }
 }
 
 #[test]

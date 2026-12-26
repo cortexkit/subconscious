@@ -403,6 +403,38 @@ fn module_control_grant_expiry_is_measured_from_reply_receipt() {
     worker.join().unwrap();
 }
 
+/// A caller with something on the terminal that must stay whole asks before a step
+/// whether a question could come.
+#[test]
+fn a_step_may_ask_once_an_approval_has_nearly_run_out_or_without_a_connection() {
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    for (required, later) in [(true, true), (false, false)] {
+        let root = ScratchDir::new("oc-may-ask");
+        let conn = root.join("connection.json");
+        let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
+            Box::pin(async move {
+                auth(&mut stream, required, 900_000).await;
+                assert!(read_frame(&mut stream).await.unwrap().is_none());
+            })
+        });
+        let control = ModuleControl::new(Some(&conn), "ck setup").unwrap();
+        CLOCK.store(0, Ordering::SeqCst);
+        control.session.lock().unwrap().now =
+            || *START + Duration::from_millis(CLOCK.load(Ordering::SeqCst));
+        assert!(control.vault_start_may_ask(), "not connected yet");
+        preflight(&control, &root).unwrap();
+        assert!(!control.vault_start_may_ask());
+        CLOCK.store(890_000, Ordering::SeqCst);
+        assert_eq!(control.vault_start_may_ask(), later);
+        CLOCK.store(0, Ordering::SeqCst);
+        fs::remove_file(&conn).unwrap();
+        assert!(control.vault_start_may_ask(), "the service has gone");
+        drop(control);
+        worker.join().unwrap();
+    }
+}
+
 #[test]
 fn new_connection_must_authorize_and_a_decline_sends_no_module_request() {
     let root = ScratchDir::new("oc-reconnect");

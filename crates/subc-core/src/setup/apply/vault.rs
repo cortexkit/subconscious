@@ -35,6 +35,12 @@ impl super::super::ModuleControl {
         self.set_enabled("claustrum", running)
             .map_err(|error| error.text)
     }
+
+    /// Whether starting the vault now could ask the person something first.
+    #[doc(hidden)]
+    pub fn vault_start_may_ask(&self) -> bool {
+        self.next_step_may_ask()
+    }
 }
 
 #[derive(Deserialize)]

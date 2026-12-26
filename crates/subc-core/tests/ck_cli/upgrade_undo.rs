@@ -1292,6 +1292,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                     status: Health::Unhealthy,
                     sampled_ms: NOW,
                     first_unhealthy_ms: Some(NOW),
+                    failing: true,
                     healthy_ms: 0,
                 },
             );

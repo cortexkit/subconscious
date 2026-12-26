@@ -135,6 +135,16 @@ impl SystemUpgradeBackend {
         let list = list.unwrap_or_default();
         self.health_before.degraded = Some(modules(&list, |row| row["health"] == "degraded"));
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
+        let down = self.health_before.down.clone();
+        if !down.is_empty() {
+            let noted = crate::window::upgrade_recording::record(|update| update.down_before(down));
+            if let Err(error) = noted {
+                // Only `ck doctor` reads it, so the update goes on.
+                crate::setup::presentation::log(format!(
+                    "could not note which modules didn't run before the update: {error}"
+                ));
+            }
+        }
     }
 
     /// The same for the steps that follow the programs, if none was replaced.

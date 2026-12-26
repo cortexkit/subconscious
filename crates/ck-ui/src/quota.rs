@@ -73,11 +73,7 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
         return email.to_string();
     }
     if !quota_entry_is_connected(entry) {
-        if let Some(reference) = entry
-            .get("credentialRef")
-            .and_then(Value::as_str)
-            .filter(|reference| !reference.is_empty())
-        {
+        if let Some(reference) = credential_ref(entry) {
             return reference.to_string();
         }
     }
@@ -88,11 +84,23 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
             None => account,
         };
     }
+    // A provider that doesn't say whose key it is: with two stored keys only
+    // the names under which they were saved tell the rows apart.
+    if let Some(reference) = credential_ref(entry) {
+        return reference.to_string();
+    }
     entry
         .get("source")
         .and_then(Value::as_str)
         .map(|source| format!("{source} account"))
         .unwrap_or_else(|| "account".to_string())
+}
+
+fn credential_ref(entry: &Value) -> Option<&str> {
+    entry
+        .get("credentialRef")
+        .and_then(Value::as_str)
+        .filter(|reference| !reference.is_empty())
 }
 
 /// The account's organization name, or `None` when the row has none or
@@ -899,6 +907,22 @@ mod tests {
             ),
             "account was rejected"
         );
+    }
+
+    /// Two stored keys of a provider that names no account, one from each of a
+    /// person's computers.
+    #[test]
+    fn rows_without_an_account_carry_the_names_of_their_keys() {
+        let row = |reference: &str| {
+            json!({ "provider": "deepseek", "source": "vault", "credentialRef": reference,
+                    "spend": [{ "id": "balance" }] })
+        };
+        let (first, second) = (row("apikey:deepseek"), row("apikey:deepseek:server"));
+        assert_eq!(account_name(&first, false), "apikey:deepseek");
+        assert_eq!(account_name(&second, false), "apikey:deepseek:server");
+        assert!(!account_name(&second, true).contains("server"));
+        let unnamed = json!({ "provider": "deepseek", "source": "vault" });
+        assert_eq!(account_name(&unnamed, false), "vault account");
     }
 
     #[test]

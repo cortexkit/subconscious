@@ -2,6 +2,7 @@
 
 ## 0.75.7
 
+- When Alfonso can't start on Linux because a package is missing, `ck app open` says so and how to learn which one. It said to open Alfonso once more.
 - When a setting is refused because it holds `{env:…}` or `{file:…}`, the error's message says so. It only named the setting. The value itself is still never in it.
 - The reason why Settings protection needs a review names the setting and the file that CortexKit doesn't accept in a plain sentence: "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc."
 - A settings file of a module that takes no settings from CortexKit no longer keeps Settings protection from going on without a question, for example the file of a plugin whose module leaves it alone. That holds once the module runs from its genuine program, works and has declared no settings. If it declares settings later, for example after an update, its file waits for an approval.

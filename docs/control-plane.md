@@ -2440,7 +2440,9 @@ the computer, and nothing was started. At each start the service asks the person
 systemd manager for the variables that lead to the screen, because its own can be
 older than the desktop. They count only when the display server behind them runs
 under this account, or as root for a session of this account. `app_ended_at_start`:
-the app ended with an error within a second after its start.
+the app ended with an error within a second after its start. When a package is
+missing (exit code 78 from Alfonso 0.2.1 on), the message says so and names the
+command that tells which one.
 
 The Rust client's `SubcConsumer::app_open` returns the open
 `AppOpenReply` status, or `AppOpenError::Refused { code, message }` for any

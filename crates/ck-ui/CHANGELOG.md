@@ -2,6 +2,7 @@
 
 ## 0.9.57
 
+- When a provider doesn't say whose key it is, the account shows the name under which the key was saved, for example `apikey:deepseek:server`. Two keys of one provider had the same name in the list. The screenshot view hides it.
 - When Usage Limits can't read an account and has no email for it, the account shows the stored sign-in label, if available. The screenshot view hides it. In `ck quota`, credit resets and expiries show the local date rather than the date in the provider's reply.
 - The app uses less of the processor on Home, Modules and Activity. A new reading draws up only the parts of the app that show it, and the last exits of all modules arrive together instead of one module after the other.
 - The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.

@@ -47,7 +47,7 @@ use std::{
 };
 
 use prompts::{
-    PendingBackend, PromptBackend, PromptBackendError, PromptBackendUnavailable, PromptService,
+    PromptBackend, PromptBackendError, PromptBackendUnavailable, PromptService,
     StatusBackendFuture, WrapupBackendFuture, WrapupEnqueueStatus, WrapupEnqueued,
 };
 use rmcp::{
@@ -3760,15 +3760,11 @@ impl PromptRouteClient for SubcPromptRouteClient {
 
 struct RouteBackend {
     routes: Arc<dyn PromptRouteClient>,
-    pending: PendingBackend,
 }
 
 impl RouteBackend {
     fn new(routes: Arc<dyn PromptRouteClient>) -> Self {
-        Self {
-            routes,
-            pending: PendingBackend,
-        }
+        Self { routes }
     }
 }
 
@@ -3807,7 +3803,9 @@ impl PromptBackend for RouteBackend {
     fn status<'a>(&'a self, instance_token: Option<&'a str>) -> StatusBackendFuture<'a> {
         Box::pin(async move {
             let Some(instance_token) = instance_token else {
-                return self.pending.status(None).await;
+                return Err(PromptBackendError::Unavailable(
+                    PromptBackendUnavailable::RetrySoon,
+                ));
             };
             // Two-hop resolution: instance tokens are thalamus's identity
             // namespace, so the token is first resolved to the conversation
@@ -3871,7 +3869,9 @@ impl PromptBackend for RouteBackend {
     ) -> WrapupBackendFuture<'a> {
         Box::pin(async move {
             let Some(instance_token) = instance_token else {
-                return self.pending.enqueue_wrapup(None, keep).await;
+                return Err(PromptBackendError::Unavailable(
+                    PromptBackendUnavailable::RetrySoon,
+                ));
             };
             let mut params = serde_json::Map::from_iter([
                 (
@@ -7295,7 +7295,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_backend_uses_pending_fallback_without_instance_token() {
+    async fn route_backend_asks_to_retry_without_instance_token() {
         let routes = Arc::new(MockPromptRouteClient::new([]));
         let backend = RouteBackend::new(routes.clone());
 

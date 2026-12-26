@@ -4,7 +4,6 @@ use rmcp::model::{
     ErrorCode, ErrorData, GetPromptRequestParams, GetPromptResult, JsonObject, ListPromptsResult,
     Prompt, PromptArgument, PromptMessage, Role,
 };
-use serde_json::Value;
 
 const STATUS_NAME: &str = "status";
 const STATUS_DESCRIPTION: &str = "Summarize the current conversation state from Magic Context.";
@@ -58,34 +57,7 @@ pub(crate) enum PromptBackendUnavailable {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptBackendError {
     Unavailable(PromptBackendUnavailable),
-    #[allow(dead_code, reason = "reserved for future prompt backends")]
-    InvalidParams,
     Internal,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct PendingBackend;
-
-impl PromptBackend for PendingBackend {
-    fn status<'a>(&'a self, _instance_token: Option<&'a str>) -> StatusBackendFuture<'a> {
-        Box::pin(async {
-            Err(PromptBackendError::Unavailable(
-                PromptBackendUnavailable::RetrySoon,
-            ))
-        })
-    }
-
-    fn enqueue_wrapup<'a>(
-        &'a self,
-        _instance_token: Option<&'a str>,
-        _keep: Option<i64>,
-    ) -> WrapupBackendFuture<'a> {
-        Box::pin(async {
-            Err(PromptBackendError::Unavailable(
-                PromptBackendUnavailable::RetrySoon,
-            ))
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -198,32 +170,13 @@ fn reject_arguments(prompt_name: &str, arguments: Option<&JsonObject>) -> Result
 }
 
 fn parse_wrapup_keep(arguments: Option<&JsonObject>) -> Result<Option<i64>, ErrorData> {
-    parse_wrapup_keep_pairs(
-        arguments
-            .into_iter()
-            .flat_map(|arguments| arguments.iter().map(|(name, value)| (name.as_str(), value))),
-    )
-}
-
-// MCP arguments are decoded into JsonObject before this handler runs, so duplicate
-// wire keys have already collapsed. The pair check remains defensive for callers
-// that preserve duplicates, while unknown decoded arguments still fail closed.
-fn parse_wrapup_keep_pairs<'a>(
-    arguments: impl IntoIterator<Item = (&'a str, &'a Value)>,
-) -> Result<Option<i64>, ErrorData> {
     let mut keep = None;
-    for (name, value) in arguments {
+    for (name, value) in arguments.into_iter().flatten() {
         if name != KEEP_ARGUMENT {
             return Err(invalid_params(format!(
                 "unknown argument '{name}' for prompt '{WRAPUP_NAME}'"
             )));
         }
-        if keep.is_some() {
-            return Err(invalid_params(format!(
-                "duplicate argument '{KEEP_ARGUMENT}' for prompt '{WRAPUP_NAME}'"
-            )));
-        }
-
         let raw = value
             .as_str()
             .ok_or_else(|| invalid_params("keep must be an integer"))?;
@@ -293,9 +246,6 @@ fn backend_error_to_mcp(error: PromptBackendError) -> ErrorData {
                 None,
             )
         }
-        PromptBackendError::InvalidParams => {
-            ErrorData::invalid_params("prompt backend rejected the request", None)
-        }
         PromptBackendError::Internal => ErrorData::internal_error("prompt backend failed", None),
     }
 }
@@ -312,7 +262,7 @@ fn invalid_params(message: impl Into<std::borrow::Cow<'static, str>>) -> ErrorDa
 mod tests {
     use std::sync::Mutex;
 
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     use super::*;
 
@@ -594,28 +544,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn defensive_pair_parser_rejects_duplicate_and_unknown_argument_names() {
-        let first = json!("20");
-        let second = json!("30");
-        let duplicate =
-            parse_wrapup_keep_pairs([(KEEP_ARGUMENT, &first), (KEEP_ARGUMENT, &second)])
-                .unwrap_err();
-        assert_eq!(duplicate.code, ErrorCode::INVALID_PARAMS);
-        assert_eq!(
-            duplicate.message,
-            "duplicate argument 'keep' for prompt 'wrapup'"
-        );
-
-        let unknown = json!("20");
-        let unknown = parse_wrapup_keep_pairs([("recent", &unknown)]).unwrap_err();
-        assert_eq!(unknown.code, ErrorCode::INVALID_PARAMS);
-        assert_eq!(
-            unknown.message,
-            "unknown argument 'recent' for prompt 'wrapup'"
-        );
-    }
-
     #[tokio::test]
     async fn unknown_prompt_and_status_arguments_return_invalid_params() {
         let backend = Arc::new(MockBackend::success("unused"));
@@ -715,10 +643,6 @@ mod tests {
             queue_full.message,
             "wrapup command queue is full; try again after a queued command expires"
         );
-
-        let invalid = backend_error_to_mcp(PromptBackendError::InvalidParams);
-        assert_eq!(invalid.code, ErrorCode::INVALID_PARAMS);
-        assert_eq!(invalid.message, "prompt backend rejected the request");
 
         let internal = backend_error_to_mcp(PromptBackendError::Internal);
         assert_eq!(internal.code, ErrorCode::INTERNAL_ERROR);

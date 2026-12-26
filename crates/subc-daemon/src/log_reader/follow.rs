@@ -10,9 +10,10 @@
 //! poll is reading is printed once.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -20,8 +21,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
-    rotation_generation, LogDirs, LogEntry, LogError, LogFilterCounts, LogSource,
+    app_log_options, capture_stamp_time, collect_log_text, compare_log_entries,
+    discover_log_sources_in, rotation_generation, LogDirs, LogEntry, LogError, LogFilterCounts,
+    LogSink, LogSource, ModuleLogsOptions, SourceLines,
 };
 
 /// How many leading bytes of a file are compared to notice a rotation.
@@ -115,6 +117,128 @@ impl FileMark {
     }
 }
 
+/// One active file as a poll finds it.
+struct Polled<'a> {
+    module_id: &'a str,
+    source: LogSource,
+    /// The one opened handle answers every question about the file for this
+    /// poll, so a rename between them cannot mix two files.
+    file: fs::File,
+    length: u64,
+    cursor: &'a mut LogCursor,
+    /// If the file was rotated since the last poll: the name that the file
+    /// before it has now, and how far that one was read.
+    rotated: Option<(PathBuf, LogCursor)>,
+}
+
+/// The part of a file that a poll reads.
+struct Appended<'a> {
+    file: &'a fs::File,
+    from: u64,
+    to: u64,
+    /// The beginning of the first line, from an earlier poll.
+    line: Vec<u8>,
+    /// Nothing more is written to the file, so its last line counts also
+    /// without a newline.
+    finished: bool,
+}
+
+impl Appended<'_> {
+    /// Gives `output` the lines one after the other, with the times that
+    /// [`collect_log_text`] finds for the same text. Returns the beginning of
+    /// a last line that isn't complete.
+    fn read_into(
+        self,
+        mut lines: SourceLines<'_>,
+        counts: &mut LogFilterCounts,
+        output: &mut impl LogSink,
+        source_order: &mut usize,
+    ) -> io::Result<Vec<u8>> {
+        let Appended {
+            file,
+            from,
+            to,
+            mut line,
+            finished,
+        } = self;
+        let held = line.len();
+        let mut reader = read_range(file, from, to)?;
+        let mut complete = append_line(&mut reader, &mut line)?;
+        if complete && lines.source.capture {
+            // Unstamped lines at the head inherit the first stamp after them.
+            // The daemon stamps what it captures, so it is nearly always the
+            // first line that has it.
+            lines.first_capture_stamp = capture_stamp_time(&line_text(&line));
+            if lines.first_capture_stamp.is_none() {
+                let next = from + (line.len() - held) as u64;
+                lines.first_capture_stamp =
+                    first_stamp(&mut read_range(file, next, to)?, finished)?;
+                reader = read_range(file, next, to)?;
+            }
+        }
+        while complete || (finished && !line.is_empty()) {
+            lines.push(&line_text(&line), counts, output, source_order);
+            line.clear();
+            complete = append_line(&mut reader, &mut line)?;
+        }
+        Ok(line)
+    }
+}
+
+fn first_stamp(reader: &mut impl BufRead, finished: bool) -> io::Result<Option<SystemTime>> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let complete = append_line(reader, &mut line)?;
+        if !complete && (!finished || line.is_empty()) {
+            return Ok(None);
+        }
+        if let Some(stamp) = capture_stamp_time(&line_text(&line)) {
+            return Ok(Some(stamp));
+        }
+    }
+}
+
+fn read_range(
+    mut file: &fs::File,
+    from: u64,
+    to: u64,
+) -> io::Result<BufReader<io::Take<&fs::File>>> {
+    file.seek(SeekFrom::Start(from))?;
+    Ok(BufReader::new(file.take(to.saturating_sub(from))))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes that this thread looked through for a newline.
+    pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The longest text that this thread held to find the lines in it.
+    pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_search(searched: usize, held: usize) {
+    SEARCHED.with(|total| total.set(total.get() + searched));
+    HELD.with(|most| most.set(most.get().max(held)));
+}
+
+/// Adds the bytes up to the next newline to `line`, which has none yet. Says
+/// whether it found one.
+fn append_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    let _read = reader.read_until(b'\n', line)?;
+    #[cfg(test)]
+    count_search(_read, line.len());
+    Ok(line.ends_with(b"\n"))
+}
+
+/// A line without its terminator, as `str::lines` splits.
+fn line_text(line: &[u8]) -> Cow<'_, str> {
+    let text = line
+        .strip_suffix(b"\n")
+        .map_or(line, |line| line.strip_suffix(b"\r").unwrap_or(line));
+    String::from_utf8_lossy(text)
+}
+
 impl LogFollower {
     /// Starts following at the current end of each active (unrotated) file
     /// among `initial_sources`, for the app, which then reads its tail up to
@@ -174,77 +298,165 @@ impl LogFollower {
         mut before_read: impl FnMut(&Path, u64),
     ) -> Result<Vec<(LogSource, String)>, LogError> {
         let mut out = Vec::new();
-        for source in discover_log_sources_in(&self.dirs, &self.module_id, false)? {
-            if self.module_output_only && source.daemon {
-                continue;
-            }
-            // One opened handle answers every question about this file for
-            // this poll, so a rename between them cannot mix two files.
-            let mut file = match fs::File::open(&source.path) {
-                Ok(file) => file,
-                // Rotated away since it was listed: the next poll sees the
-                // replacement.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(read_error(&source.path, error)),
-            };
-            let metadata = file
-                .metadata()
-                .map_err(|error| read_error(&source.path, error))?;
-            let length = metadata.len();
-            let mark = FileMark::of(&file, &metadata)
-                .map_err(|error| read_error(&source.path, error))?;
-            let cursor = self
-                .cursors
-                .entry(source.path.clone())
-                .or_insert_with(|| LogCursor::new(mark.clone(), 0));
-            let current_prefix = read_prefix(&mut file, cursor.prefix.len() as u64)
-                .map_err(|error| read_error(&source.path, error))?;
-            let rotated = length < cursor.offset
-                || mark.created != cursor.mark.created
-                || current_prefix != cursor.prefix;
-            if rotated {
-                // A rotation may move bytes appended after the previous poll into
-                // `.1`. Drain the rotated file's unseen tail, partial last line
-                // included since nothing more is written there, before
-                // switching the cursor to the replacement active file.
-                let mut rotated_name = source.path.as_os_str().to_os_string();
-                rotated_name.push(".1");
-                let rotated_path = PathBuf::from(rotated_name);
-                let mut tail = std::mem::take(&mut cursor.pending);
-                if let Ok(mut rotated_file) = fs::File::open(&rotated_path) {
-                    read_from(&mut rotated_file, cursor.offset, &mut tail)
-                        .map_err(|error| read_error(&rotated_path, error))?;
+        self.poll_files(|polled| {
+            let Polled {
+                source,
+                mut file,
+                length,
+                cursor,
+                rotated,
+                ..
+            } = polled;
+            if let Some((path, before)) = rotated {
+                let mut tail = before.pending;
+                if let Ok(mut file) = fs::File::open(&path) {
+                    read_from(&mut file, before.offset, &mut tail)
+                        .map_err(|error| read_error(&path, error))?;
                 }
                 if !tail.is_empty() {
                     out.push((source.clone(), String::from_utf8_lossy(&tail).into_owned()));
                 }
-                cursor.offset = 0;
-                cursor.mark = mark;
-                cursor.prefix = read_prefix(&mut file, length.min(PREFIX_BYTES))
-                    .map_err(|error| read_error(&source.path, error))?;
-            } else if cursor.prefix.is_empty() && length != 0 {
-                cursor.prefix = read_prefix(&mut file, length.min(PREFIX_BYTES))
-                    .map_err(|error| read_error(&source.path, error))?;
             }
             if length == cursor.offset {
-                continue;
+                return Ok(());
             }
             before_read(&source.path, cursor.offset);
             // Read to the end as it is now, which may be past `length`, and
             // advance by what was read.
             let mut bytes = std::mem::take(&mut cursor.pending);
+            // What was held back has no newline.
+            let held = bytes.len();
             let read = read_from(&mut file, cursor.offset, &mut bytes)
                 .map_err(|error| read_error(&source.path, error))?;
             cursor.offset += read;
-            match bytes.iter().rposition(|byte| *byte == b'\n') {
+            #[cfg(test)]
+            count_search(bytes.len() - held, bytes.len());
+            match bytes[held..].iter().rposition(|byte| *byte == b'\n') {
                 Some(last_newline) => {
-                    cursor.pending = bytes.split_off(last_newline + 1);
+                    cursor.pending = bytes.split_off(held + last_newline + 1);
                     out.push((source, String::from_utf8_lossy(&bytes).into_owned()));
                 }
                 None => cursor.pending = bytes,
             }
-        }
+            Ok(())
+        })?;
         Ok(out)
+    }
+
+    /// Gives `output` the lines that [`Self::poll`] returns, one at a time, so
+    /// that only what `output` keeps of a large batch is held in memory.
+    /// Each file is read up to the length it has when the poll gets to it.
+    pub fn poll_lines(
+        &mut self,
+        options: &ModuleLogsOptions,
+        output: &mut impl LogSink,
+    ) -> Result<(), LogError> {
+        let mut counts = LogFilterCounts::default();
+        let mut order = 0;
+        self.poll_files(|polled| {
+            let Polled {
+                module_id,
+                source,
+                file,
+                length,
+                cursor,
+                rotated,
+            } = polled;
+            let mut read = |path: &Path, appended: Appended<'_>| {
+                let lines = SourceLines::new(module_id, &source, options, None);
+                appended
+                    .read_into(lines, &mut counts, output, &mut order)
+                    .map_err(|error| read_error(path, error))
+            };
+            if let Some((path, before)) = rotated {
+                let old = fs::File::open(&path).ok();
+                let (old, to) = match &old {
+                    Some(old) => {
+                        let metadata = old.metadata().map_err(|error| read_error(&path, error))?;
+                        (old, metadata.len())
+                    }
+                    // Only the line that was held back is left of it.
+                    None => (&file, before.offset),
+                };
+                read(
+                    &path,
+                    Appended {
+                        file: old,
+                        from: before.offset,
+                        to,
+                        line: before.pending,
+                        finished: true,
+                    },
+                )?;
+            }
+            if length != cursor.offset {
+                cursor.pending = read(
+                    &source.path,
+                    Appended {
+                        file: &file,
+                        from: cursor.offset,
+                        to: length,
+                        line: std::mem::take(&mut cursor.pending),
+                        finished: false,
+                    },
+                )?;
+                cursor.offset = length;
+            }
+            Ok(())
+        })
+    }
+
+    /// Opens each active file and finds out whether it was rotated since the
+    /// last poll. A rotation may move bytes appended after that poll into `.1`,
+    /// so `read` drains the rotated file's unseen tail first, partial last line
+    /// included since nothing more is written there.
+    fn poll_files(
+        &mut self,
+        mut read: impl FnMut(Polled<'_>) -> Result<(), LogError>,
+    ) -> Result<(), LogError> {
+        for source in discover_log_sources_in(&self.dirs, &self.module_id, false)? {
+            if self.module_output_only && source.daemon {
+                continue;
+            }
+            let failed = |error| read_error(&source.path, error);
+            let mut file = match fs::File::open(&source.path) {
+                Ok(file) => file,
+                // Rotated away since it was listed: the next poll sees the
+                // replacement.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(failed(error)),
+            };
+            let metadata = file.metadata().map_err(failed)?;
+            let length = metadata.len();
+            let mark = FileMark::of(&file, &metadata).map_err(failed)?;
+            let cursor = self
+                .cursors
+                .entry(source.path.clone())
+                .or_insert_with(|| LogCursor::new(mark.clone(), 0));
+            let current_prefix =
+                read_prefix(&mut file, cursor.prefix.len() as u64).map_err(failed)?;
+            let rotated = (length < cursor.offset
+                || mark.created != cursor.mark.created
+                || current_prefix != cursor.prefix)
+                .then(|| {
+                    let mut path = source.path.as_os_str().to_os_string();
+                    path.push(".1");
+                    let before = std::mem::replace(cursor, LogCursor::new(mark, 0));
+                    (PathBuf::from(path), before)
+                });
+            if cursor.prefix.is_empty() && length != 0 {
+                cursor.prefix = read_prefix(&mut file, length.min(PREFIX_BYTES)).map_err(failed)?;
+            }
+            read(Polled {
+                module_id: &self.module_id,
+                source,
+                file,
+                length,
+                cursor,
+                rotated,
+            })?;
+        }
+        Ok(())
     }
 
     /// The newest lines of the active files up to where following starts,

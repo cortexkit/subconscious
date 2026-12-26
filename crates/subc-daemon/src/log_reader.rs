@@ -62,6 +62,8 @@ pub struct LogEntry {
     pub level: Option<ParsedLevel>,
     pub tag: Option<String>,
     pub source_order: usize,
+    /// Whether the line is from [`LogSource::capture`].
+    capture: bool,
     text_start: usize,
     offset: u64,
 }
@@ -807,6 +809,7 @@ impl<'a> SourceLines<'a> {
             level: parsed.as_ref().map(|parsed| parsed.level),
             tag: parsed.and_then(|parsed| parsed.component.map(str::to_string)),
             source_order: order,
+            capture: source.capture,
             text_start: if text.is_empty() {
                 line.len()
             } else {

@@ -698,31 +698,16 @@ fn open_app_log(module_id: &str, max: usize) -> Result<ck_ui::live::OpenedLog, C
     })
 }
 
-/// The app's side of a [`LogFollower`]: appended text, parsed and ordered
-/// the way `ck module logs` does, as log view lines.
+/// The app's side of a [`LogFollower`]: the newest appended lines, parsed and
+/// ordered the way `ck module logs` does, as log view lines.
 struct AppLogFollow {
     follower: LogFollower,
 }
 
 impl ck_ui::live::ModuleLogFollow for AppLogFollow {
     fn poll(&mut self) -> Result<Vec<ck_ui::live::ModuleLogLine>, String> {
-        let module_id = self.follower.module_id.clone();
-        let options = app_log_options(usize::MAX);
-        let mut counts = LogFilterCounts::default();
-        let mut entries = Vec::new();
-        let mut order = 0;
-        for (source, text) in self.follower.poll().map_err(|error| error.to_string())? {
-            collect_log_text(
-                &module_id,
-                &source,
-                &text,
-                &options,
-                &mut counts,
-                &mut entries,
-                &mut order,
-            );
-        }
-        sort_log_entries(&mut entries);
+        let newest = self.follower.poll_newest(ck_ui::live::LOG_KEEP);
+        let entries = newest.map_err(|error| error.to_string())?;
         Ok(entries.iter().map(app_log_line).collect())
     }
 }
@@ -1593,8 +1578,9 @@ async fn module_logs(
     Ok(())
 }
 
+#[cfg(test)]
 fn sort_log_entries(entries: &mut [LogEntry]) {
-    entries.sort_by(log_tail::compare_log_entries);
+    entries.sort_by(subc_daemon::log_reader::compare_log_entries);
 }
 
 fn module_log_census(modules: &[Value], json_output: JsonOutput) -> Result<(), CkError> {

@@ -5,6 +5,7 @@
 - The backup before an update looks for the data where the CortexKit service keeps it, also with the settings that Setup writes. It still looked in the folder that the terminal's `XDG_DATA_HOME` names, found nothing there, and the update went on without a copy.
 - `ck setup` stops before it changes anything when `XDG_CONFIG_HOME` or `XDG_DATA_HOME` names another folder than the installed service uses, and says which variable to remove. It wrote settings that the service never read, or moved the service to other settings.
 - The service keeps its data and settings folders when somebody has added spaces to its systemd unit. The next update dropped them, and the service started without its data.
+- The log view of `ck` takes less memory and time when a module writes a lot at once. It keeps the newest 2,000 lines and no longer collects all the others first.
 
 ## 0.25.44
 

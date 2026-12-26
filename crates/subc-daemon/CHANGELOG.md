@@ -4,6 +4,7 @@
 
 - The marker for older lines of a module's log (`before`) no longer holds the beginning of the log file. Somebody who passed on a filtered page passed that text on, too. When the service can't tell anymore where a page ended, for example with a marker from before the update, it answers `log_cursor_stale`, and the reader starts at the newest lines again.
 - A page of a module's log always has its newest line. It could be missing when the line had no end yet and somebody was following the log.
+- A module that writes a lot at once needs less memory and time while somebody follows its log. The service looks at the lines one by one and keeps only those that match.
 
 ## 0.75.4
 

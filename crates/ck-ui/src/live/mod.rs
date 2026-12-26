@@ -114,8 +114,13 @@ pub struct OpenedLog {
     pub follow: Box<dyn ModuleLogFollow>,
 }
 
+/// The most lines the log view keeps; older ones are dropped as new ones
+/// arrive.
+pub const LOG_KEEP: usize = 2000;
+
 /// Follows an open module log: each poll returns only the lines appended
-/// since the one before, never a re-read of what was already returned.
+/// since the one before, never a re-read of what was already returned. Of more
+/// than [`LOG_KEEP`] lines, the newest [`LOG_KEEP`] are enough.
 pub trait ModuleLogFollow: Send {
     fn poll(&mut self) -> Result<Vec<ModuleLogLine>, String>;
 }

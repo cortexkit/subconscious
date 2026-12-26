@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- No change in behaviour: `live::LOG_KEEP` says how many lines the log view keeps, so a program doesn't have to hand over more.
+
 ## 0.9.57
 
 - The app uses less of the processor on Home, Modules and Activity. A new reading draws up only the parts of the app that show it, and the last exits of all modules arrive together instead of one module after the other.

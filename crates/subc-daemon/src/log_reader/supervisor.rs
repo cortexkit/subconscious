@@ -13,7 +13,7 @@ use subc_control::{
 use subc_protocol::MAX_DELIVERED_FRAME_LEN;
 
 use super::{
-    app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
+    app_log_options, discover_log_sources_in,
     follow::FileMark,
     name_before_rotation, rotation_generation, stream_log_source,
     times::{self, FileState, FileTimes, LineTime},
@@ -79,7 +79,7 @@ impl LogQuery {
         })
     }
 
-    fn line(&self, mut entry: LogEntry, capture: bool) -> Option<SupervisorLogLine> {
+    fn line(&self, mut entry: LogEntry) -> Option<SupervisorLogLine> {
         let level = entry.level.map(|level| match level {
             cortexkit_log::ParsedLevel::Error => SupervisorLogLevel::Error,
             cortexkit_log::ParsedLevel::Warn => SupervisorLogLevel::Warn,
@@ -115,7 +115,7 @@ impl LogQuery {
                 .flatten()
                 .map(crate::stderr_tail::unix_ms),
             level,
-            source: if capture {
+            source: if entry.capture {
                 SupervisorLogSource::Stderr
             } else {
                 SupervisorLogSource::Log
@@ -286,7 +286,7 @@ impl LogSink for PageSink<'_> {
         if self.before.is_some_and(|before| position >= *before) {
             return;
         }
-        let Some(line) = self.query.line(entry, self.source.capture) else {
+        let Some(line) = self.query.line(entry) else {
             return;
         };
         // Keep one extra match to distinguish an exactly full last page.
@@ -437,40 +437,45 @@ fn page(
     }
 }
 
+/// The lines that match a query, with what orders them as
+/// [`compare_log_entries`](super::compare_log_entries) does.
+struct Matches<'a> {
+    query: &'a LogQuery,
+    found: Vec<((LineTime, String, usize), SupervisorLogLine)>,
+}
+
+impl LogSink for Matches<'_> {
+    fn push(&mut self, mut entry: LogEntry) {
+        let time = (entry.timestamp.is_none(), entry.timestamp);
+        let order = (time, std::mem::take(&mut entry.lane), entry.source_order);
+        if let Some(line) = self.query.line(entry) {
+            self.found.push((order, line));
+        }
+    }
+}
+
 pub(crate) fn poll(
     follower: &mut LogFollower,
     query: &LogQuery,
 ) -> Result<Vec<SupervisorLogLine>, LogError> {
-    let mut found = Vec::new();
-    let mut order = 0;
-    let options = app_log_options(query.limit);
-    let mut counts = LogFilterCounts::default();
-    for (source, text) in follower.poll()? {
-        let mut entries = Vec::new();
-        collect_log_text(
-            &follower.module_id,
-            &source,
-            &text,
-            &options,
-            &mut counts,
-            &mut entries,
-            &mut order,
-        );
-        for entry in entries {
-            found.push((entry, source.capture));
-        }
-    }
-    found.sort_by(|(left, _), (right, _)| compare_log_entries(left, right));
-    Ok(found
-        .into_iter()
-        .filter_map(|(entry, capture)| query.line(entry, capture))
-        .collect())
+    let mut matches = Matches {
+        query,
+        found: Vec::new(),
+    };
+    follower.poll_lines(&app_log_options(query.limit), &mut matches)?;
+    let mut found = matches.found;
+    found.sort_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(found.into_iter().map(|(_, line)| line).collect())
 }
 
 #[cfg(test)]
 mod supervisor_reads_tests {
     use super::*;
-    use std::{fs, path::Path};
+    use crate::log_reader::{
+        collect_log_text, compare_log_entries,
+        follow::{HELD, SEARCHED},
+    };
+    use std::{fs, io::Write as _, path::Path};
     use subc_control::{ClientControlResponse, SupervisorLogPush};
 
     fn dirs(root: &Path) -> LogDirs {
@@ -666,6 +671,116 @@ mod supervisor_reads_tests {
             vec!["1-1"],
         ];
         assert_eq!(pages().0, changed.map(texts));
+    }
+
+    fn append(path: &Path, bytes: &[u8]) {
+        let mut options = fs::File::options();
+        let mut file = options.create(true).append(true).open(path).unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
+    /// A large batch gives the same lines in the same order as its whole text
+    /// did, and only one of them is held at a time to find the matches.
+    #[test]
+    fn supervisor_reads_follow_a_burst_without_holding_all_of_it() {
+        let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-burst");
+        let dirs = dirs(scratch.path());
+        let log = dirs.module_logs.join("example.log");
+        let capture = dirs.run_logs.as_ref().unwrap().join("example.stderr.log");
+        append(&log, b"2026-11-02T00:00:00Z WARN example first\n");
+        append(&capture, b"2026-11-02T00:00:00.000Z first\nkept in two ");
+
+        let from_whole_text = |follower: &mut LogFollower, query: &LogQuery| {
+            let options = app_log_options(query.limit);
+            let mut counts = LogFilterCounts::default();
+            let mut entries = Vec::<LogEntry>::new();
+            let mut order = 0;
+            for (source, text) in follower.poll().unwrap() {
+                collect_log_text(
+                    "example",
+                    &source,
+                    &text,
+                    &options,
+                    &mut counts,
+                    &mut entries,
+                    &mut order,
+                );
+            }
+            entries.sort_by(compare_log_entries);
+            entries
+                .into_iter()
+                .filter_map(|entry| query.line(entry))
+                .collect::<Vec<_>>()
+        };
+        let filtered = SupervisorLogOptions {
+            levels: Some(vec![SupervisorLogLevel::Warn]),
+            text: Some("KEPT".into()),
+            ..Default::default()
+        };
+        let mut readers: Vec<_> = [SupervisorLogOptions::default(), filtered]
+            .into_iter()
+            .map(|options| {
+                let query = LogQuery::new("example", options, None).unwrap();
+                let follower = || read("example", dirs.clone(), &query, true).unwrap().1;
+                let (by_line, whole) = (follower(), follower());
+                (query, by_line, whole)
+            })
+            .collect();
+        let mut check = |all: usize, matching: usize| {
+            for ((query, by_line, whole), count) in readers.iter_mut().zip([all, matching]) {
+                HELD.with(|held| held.set(0));
+                let lines = poll(by_line, query).unwrap();
+                assert!(HELD.with(std::cell::Cell::get) < 100);
+                assert_eq!(lines, from_whole_text(whole, query));
+                assert_eq!(lines.len(), count);
+            }
+        };
+
+        append(&capture, b"parts\nlast of the rotated file");
+        fs::rename(&capture, capture.with_extension("log.1")).unwrap();
+        append(
+            &capture,
+            b"no stamp \xff\r\n2026-11-02T00:00:03.000Z stamped\nno stamp\n2026-11-02T00:00:02.000Z ha",
+        );
+        let burst: String = (0..1000)
+            .map(|row| {
+                let level = if row % 4 == 0 { "WARN" } else { "INFO" };
+                format!(
+                    "2026-11-02T00:00:0{}Z {level} example kept {row}\n",
+                    row % 7
+                )
+            })
+            .collect();
+        append(&log, burst.as_bytes());
+        append(&log, b"2026-11-02T00:00:01Z WARN example kept, but unfin");
+        check(1005, 250);
+        append(&log, b"ished\n");
+        append(&capture, b"lf\n");
+        check(2, 1);
+        check(0, 0);
+    }
+
+    /// Each poll looks for the end of an unfinished line only in what is new.
+    #[test]
+    fn supervisor_reads_search_a_long_line_in_parts_once() {
+        let scratch = cortexkit_test_support::ScratchDir::new("supervisor-log-parts");
+        let dirs = dirs(scratch.path());
+        let log = dirs.module_logs.join("example.log");
+        append(&log, b"first\n");
+        let query = LogQuery::new("example", SupervisorLogOptions::default(), None).unwrap();
+        let follower = || read("example", dirs.clone(), &query, true).unwrap().1;
+        let (mut by_line, mut whole) = (follower(), follower());
+        let part = "x".repeat(100);
+        SEARCHED.with(|searched| searched.set(0));
+        for _ in 0..40 {
+            append(&log, part.as_bytes());
+            assert!(poll(&mut by_line, &query).unwrap().is_empty());
+            assert!(whole.poll().unwrap().is_empty());
+        }
+        append(&log, b"\n");
+        assert_eq!(poll(&mut by_line, &query).unwrap()[0].text, part.repeat(40));
+        assert_eq!(whole.poll().unwrap()[0].1, format!("{}\n", part.repeat(40)));
+        assert_eq!(SEARCHED.with(std::cell::Cell::get), 2 * 4001);
     }
 
     #[test]

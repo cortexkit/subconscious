@@ -675,10 +675,6 @@ fn record_probe(s: &mut State, module: String, p: subc_client_rs::HealthProbeRes
     record_build_sample(s);
 }
 
-/// The most lines the log view keeps; older ones are dropped as new ones
-/// arrive.
-const LOG_KEEP: usize = 2000;
-
 /// Opens `module`'s log: its files when this program can read them (the
 /// newest lines, then a follower), else the daemon's in-memory stderr. A
 /// failure to read the files shows as the log's error.
@@ -755,7 +751,7 @@ async fn follow_log(
                 if let Some((m, lines)) = s.log.value.as_mut() {
                     if *m == module {
                         lines.extend(new);
-                        let excess = lines.len().saturating_sub(LOG_KEEP);
+                        let excess = lines.len().saturating_sub(super::LOG_KEEP);
                         lines.drain(..excess);
                     }
                 }

@@ -439,6 +439,64 @@ fn a_line_appended_between_the_tail_and_following_is_printed() {
     assert!(followed_text(&mut follower).is_empty());
 }
 
+/// The app's log view gets the newest lines of a large batch, as many as it
+/// keeps, and the older ones aren't even built.
+#[test]
+fn the_app_gets_only_the_lines_of_a_burst_that_it_keeps() {
+    use ck_ui::live::{ModuleLogFollow as _, LOG_KEEP};
+
+    let root = ScratchDir::new("log-follow-burst");
+    let dirs = empty_dirs(&root);
+    let log = dirs.module_logs.join("broca.log");
+    let capture = dirs.run_logs.as_ref().unwrap().join("broca.stderr.log");
+    append(&log, &format!("{}\n", r1(1, 0, "first")));
+    append(&capture, &format!("{}\n", stamped(r1_ms(1), "first")));
+    let sources = discover_log_sources_in(&dirs, "broca", false).unwrap();
+    let start = || super::LogFollower::start("broca", dirs.clone(), &sources).unwrap();
+    let (follower, mut whole) = (start(), start());
+    let newer = LOG_KEEP + 500;
+    let lines = |count: usize, line: &dyn Fn(u32) -> String| -> String {
+        (0..count as u32).map(|row| line(row) + "\n").collect()
+    };
+    append(
+        &log,
+        &lines(newer, &|row| {
+            r1(20 + row / 1000, row % 1000, &format!("row {row}"))
+        }),
+    );
+    append(
+        &capture,
+        &lines(LOG_KEEP, &|row| {
+            stamped(r1_ms(10) + u64::from(row), "older")
+        }),
+    );
+
+    let mut entries = Vec::<LogEntry>::new();
+    let (mut counts, mut order) = (LogFilterCounts::default(), 0);
+    for (source, text) in whole.poll().unwrap() {
+        collect_log_text(
+            "broca",
+            &source,
+            &text,
+            &options(LOG_KEEP, None),
+            &mut counts,
+            &mut entries,
+            &mut order,
+        );
+    }
+    sort_log_entries(&mut entries);
+    let kept: Vec<_> = entries[entries.len() - LOG_KEEP..]
+        .iter()
+        .map(super::super::app_log_line)
+        .collect();
+
+    ENTRIES_BUILT.with(|built| built.set(0));
+    let mut app = super::super::AppLogFollow { follower };
+    assert_eq!(app.poll().unwrap(), kept);
+    assert_eq!(ENTRIES_BUILT.with(std::cell::Cell::get), newer);
+    assert!(app.poll().unwrap().is_empty());
+}
+
 /// A line appended while a poll reads is printed by that poll and never again.
 #[test]
 fn a_line_appended_while_a_poll_reads_is_printed_once() {

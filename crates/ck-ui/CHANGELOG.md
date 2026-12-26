@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.
+- Credit that remains in one unit and is limited in another, for example dollars and credits, shows both units. The limit was shown in the unit of the rest, so 20 credits read as $20.
 
 ## 0.9.56
 

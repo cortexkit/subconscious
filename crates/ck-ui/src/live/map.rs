@@ -517,36 +517,47 @@ fn windows_of(entry: &Value) -> Vec<Window> {
 
 /// A provider's credit pools added up: the remaining and total amounts of
 /// pools that share one unit (with the count when there is more than one),
-/// and the soonest expiry. Pools in different units are only counted.
+/// and the soonest expiry. Pools in different units are only counted; a single
+/// one that remains in one unit and is limited in another shows both.
 pub fn pools_summary(pools: &[quota::SpendPool]) -> Option<(String, Option<Timestamp>)> {
     if pools.is_empty() {
         return None;
     }
-    let unit_of = |p: &quota::SpendPool| {
-        p.remaining
-            .as_ref()
-            .or(p.total.as_ref())
-            .map(|a| a.2.clone())
-            .unwrap_or_default()
+    let amounts = || {
+        pools
+            .iter()
+            .flat_map(|p| [p.remaining.as_ref(), p.total.as_ref()])
+            .flatten()
     };
-    let unit = unit_of(&pools[0]);
+    let unit = amounts().next().map(|a| a.2.clone()).unwrap_or_default();
     let expires = pools
         .iter()
         .filter_map(|p| p.expires_at.as_deref().and_then(parse_rfc3339))
         .min();
     let n = pools.len();
-    if pools.iter().any(|p| unit_of(p) != unit) {
-        return Some((format!("{n} credit pools"), expires));
+    let shown = |minor: i64, exp: i64, unit: &str| {
+        money(
+            &separated(&crate::metrics::format_minor_amount(minor, exp)),
+            unit,
+        )
+    };
+    if amounts().any(|a| a.2 != unit) {
+        let text = match pools {
+            [quota::SpendPool {
+                remaining: Some(left),
+                total: Some(cap),
+                ..
+            }] => format!(
+                "{} of {} left",
+                shown(left.0, left.1, &left.2),
+                shown(cap.0, cap.1, &cap.2)
+            ),
+            _ => format!("{n} credit pools"),
+        };
+        return Some((text, expires));
     }
     // Add in minor units at the largest exponent any pool uses.
-    let exp = pools
-        .iter()
-        .flat_map(|p| [p.remaining.as_ref(), p.total.as_ref()])
-        .flatten()
-        .map(|a| a.1)
-        .max()
-        .unwrap_or(0)
-        .clamp(0, 18);
+    let exp = amounts().map(|a| a.1).max().unwrap_or(0).clamp(0, 18);
     let scaled = |a: &(i64, i64, String)| {
         let up = 10_i64
             .checked_pow((exp - a.1.clamp(0, 18)) as u32)
@@ -561,12 +572,7 @@ pub fn pools_summary(pools: &[quota::SpendPool]) -> Option<(String, Option<Times
     };
     let left = sum(|p| p.remaining.as_ref());
     let cap = sum(|p| p.total.as_ref());
-    let amount = |minor: i64| {
-        money(
-            &separated(&crate::metrics::format_minor_amount(minor, exp)),
-            &unit,
-        )
-    };
+    let amount = |minor: i64| shown(minor, exp, &unit);
     let mut text = match (left, cap) {
         (Some(l), Some(c)) => format!("{} of {} left", amount(l), amount(c)),
         (Some(l), None) => format!("{} left", amount(l)),

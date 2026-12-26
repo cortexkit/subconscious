@@ -1146,6 +1146,23 @@ fn credit_pools_add_up_across_a_providers_accounts() {
     let p = &map::usage(&mixed, now()).unwrap()[0];
     assert_eq!(p.balance.as_deref(), Some("2 credit pools"));
 
+    // So are pools that remain in one unit and are limited in another.
+    let mut in_two_units = pool(150, 0, "USD", None);
+    in_two_units["total"] = json!({ "exponent": 0, "minor": 20, "unit": "credits" });
+    let mixed = json!({ "result": [
+        row("console-1", vec![in_two_units.clone()]),
+        row("console-2", vec![in_two_units.clone()]),
+    ]});
+    let p = &map::usage(&mixed, now()).unwrap()[0];
+    assert_eq!(p.balance.as_deref(), Some("2 credit pools"));
+
+    // A single one adds nothing up, so it shows both amounts.
+    let one = json!({ "result": [ row("console-1", vec![in_two_units]) ] });
+    assert_eq!(
+        map::usage(&one, now()).unwrap()[0].balance.as_deref(),
+        Some("$1.50 of 20 credits left")
+    );
+
     // One pool: no count.
     let one = json!({ "result": [ row("console-1", vec![pool(19663, 20000, "USD", None)]) ] });
     assert_eq!(

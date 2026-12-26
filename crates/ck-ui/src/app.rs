@@ -159,6 +159,8 @@ pub struct App {
     back: Option<Tab>,
     /// The log view's settings while it is open over Modules.
     pub log: Option<LogState>,
+    /// The line display preference is shared by every log opened this run.
+    log_full_lines: bool,
     /// A confirmation waiting for an answer.
     pub confirm: Option<Confirm>,
     /// Stops confirmed here but not yet reported complete by the live layer.
@@ -168,6 +170,7 @@ pub struct App {
     pub metrics: Option<usize>,
     /// Whether the daemon-down screen shows the daemon's log.
     pub down_log: bool,
+    down_log_state: LogState,
     /// The text field that has the keyboard, if any.
     pub field: Option<TextField>,
     /// The Activity screen's selection, kind chip and filter.
@@ -223,10 +226,12 @@ impl App {
             size: (120, 36),
             back: None,
             log: None,
+            log_full_lines: false,
             confirm: None,
             pending_stops: HashMap::new(),
             metrics: None,
             down_log: false,
+            down_log_state: LogState::default(),
             field: None,
             activity: ActivityState::default(),
             usage: UsageState::default(),
@@ -392,7 +397,13 @@ impl App {
                             source: "the CortexKit service log".into(),
                         },
                     );
-                    screens::logs::draw(&mut c, &v, &panel, &LogState::default());
+                    logs::draw(
+                        &mut c,
+                        &v,
+                        &panel,
+                        &self.down_log_state,
+                        self.log_full_lines,
+                    );
                 } else {
                     screens::down::draw(&mut c, &v, d);
                 }
@@ -407,9 +418,13 @@ impl App {
             self.selected(snap),
         ) {
             (Tab::Home, ..) => screens::home::draw(&mut c, &v),
-            (Tab::Modules, Some(state), ..) => {
-                screens::logs::draw(&mut c, &v, &self.log_panel(snap), state)
-            }
+            (Tab::Modules, Some(state), ..) => logs::draw(
+                &mut c,
+                &v,
+                &self.log_panel(snap),
+                state,
+                self.log_full_lines,
+            ),
             (Tab::Modules, None, Some(scroll), Some(m)) => {
                 screens::metrics::draw(&mut c, &v, m, scroll)
             }
@@ -540,6 +555,14 @@ impl App {
             return false;
         }
         if let Daemon::Down(d) = &snap.daemon.data {
+            if self.down_log && d.service != ServiceStatus::NotInstalled {
+                if let Some(handled) =
+                    self.down_log_state
+                        .key(key, &d.log_tail, self.size, &mut self.log_full_lines)
+                {
+                    return handled;
+                }
+            }
             match key.code {
                 KeyCode::Char('q') => self.request_quit(),
                 KeyCode::Enter if d.service == ServiceStatus::NotInstalled => {
@@ -551,7 +574,10 @@ impl App {
                     self.setup_requested = true;
                 }
                 KeyCode::Enter if !self.down_log => self.requests.push(Request::StartDaemon),
-                KeyCode::Char('l') => self.down_log = !self.down_log,
+                KeyCode::Char('l') => {
+                    self.down_log = !self.down_log;
+                    self.down_log_state = LogState::default();
+                }
                 KeyCode::Esc if self.down_log => self.down_log = false,
                 _ => return false,
             }
@@ -1132,76 +1158,14 @@ impl App {
     /// app-wide keys (tabs, palette, help, quit).
     fn log_key(&mut self, key: KeyEvent, snap: &Snapshot) -> Option<bool> {
         let panel = self.log_panel(snap);
-        let rows = logs::rows(i32::from(self.size.1));
         let state = self.log.as_mut()?;
-        if state.typing {
-            match key.code {
-                KeyCode::Esc => {
-                    state.typing = false;
-                    state.query.clear();
-                }
-                KeyCode::Enter => state.typing = false,
-                KeyCode::Backspace => {
-                    state.query.pop();
-                }
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    state.query.push(ch)
-                }
-                _ => return Some(false),
-            }
-            return Some(true);
+        if let Some(handled) =
+            state.key(key, &panel.data.lines, self.size, &mut self.log_full_lines)
+        {
+            return Some(handled);
         }
-        let lines = logs::visible(&panel.data, state);
-        let len = lines.len();
         match key.code {
-            KeyCode::Esc => {
-                if state.query.is_empty() {
-                    self.log = None;
-                } else {
-                    state.query.clear();
-                }
-            }
-            KeyCode::Char('/') => {
-                state.typing = true;
-                state.query.clear();
-            }
-            KeyCode::Char('f') => {
-                state.paused = !state.paused;
-                if !state.paused {
-                    state.scroll = 0;
-                }
-            }
-            KeyCode::Tab => {
-                state.levels = state.levels.next();
-                state.scroll = 0;
-            }
-            KeyCode::Char('n') => {
-                // The next match below the top row shown, wrapping to the
-                // first; the view scrolls to put it on the top row.
-                let hits = logs::matches(&lines, &state.query);
-                let first = logs::first_shown(len, rows, state.scroll);
-                let Some(&next) = hits.iter().find(|&&i| i > first).or(hits.first()) else {
-                    return Some(false);
-                };
-                state.paused = true;
-                state.scroll = len.saturating_sub(rows).saturating_sub(next);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                state.paused = true;
-                state.scroll = (state.scroll + 1).min(len.saturating_sub(rows));
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                state.scroll = state.scroll.saturating_sub(1);
-            }
-            // The oldest line kept, and back to following the newest.
-            KeyCode::Char('g') => {
-                state.paused = true;
-                state.scroll = len.saturating_sub(rows);
-            }
-            KeyCode::Char('G') => {
-                state.paused = false;
-                state.scroll = 0;
-            }
+            KeyCode::Esc => self.log = None,
             KeyCode::Char('m') => {
                 let n = snap.modules.data.len();
                 if n > 0 {
@@ -1610,7 +1574,7 @@ impl App {
                             chips.iter().find(|(cx, cw, _)| x >= *cx && x < cx + cw)
                         {
                             state.levels = *f;
-                            state.scroll = 0;
+                            state.reset_scroll();
                             return true;
                         }
                     }

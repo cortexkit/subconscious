@@ -33,4 +33,4 @@
                                                                                                                         
                                                                                                                         
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  f  pause    /  search    n  next match    m  module    esc  back                         tail of broca.2026-10-20.log 
+  f  pause    /  search    n  next match    m  module    esc  back    w  full lines        tail of broca.2026-10-20.log 

@@ -2,6 +2,7 @@
 
 ## 0.9.58
 
+- In the log view, `w` shows long lines in full or switches back to one row per line. This also works for the service log when the service is down.
 - Usage shows each stored key separately, without treating keys as accounts or adding their usage together. When only keys have percentages, the provider bar shows the fullest key.
 
 ## 0.9.57

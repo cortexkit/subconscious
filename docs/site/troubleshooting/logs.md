@@ -5,6 +5,8 @@ description: Where to find module and service logs on each platform.
 
 The CortexKit service and each module write their own log files. The easiest way to read them is `ck module logs`, which merges every log for one module into a single timeline.
 
+In the full-screen `ck` app, press `l` on a module or on the service-down screen to open its log, then press `w` to show long lines in full or switch back to one row per line.
+
 ## Module logs
 
 ```sh

@@ -6,11 +6,12 @@
 use ck_ui::app::{App, Overlay, Request, Tab};
 use ck_ui::glyphs::{use_on_this_thread, Glyphs};
 use ck_ui::live::settings::{PreviewOutcome, PreviewReply};
-use ck_ui::model::{Daemon, ServiceStatus};
+use ck_ui::model::{Daemon, LogLevel, LogLine, ServiceStatus};
 use ck_ui::screens::logs::LogState;
 use ck_ui::theme::Bg;
 use ck_ui::time::{Timestamp, UtcOffset};
 use ck_ui::{Snapshot, Theme};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
@@ -544,6 +545,49 @@ fn logs_120x36() {
         ..LogState::default()
     });
     check("logs-120x36", &app, &Snapshot::fixture_logs());
+}
+
+fn log_wrap_frame(name: &str) {
+    let mut snap = Snapshot::fixture_logs();
+    let now = Snapshot::fixture_now();
+    let path = format!(
+        "/var/log/service/{}/output.txt",
+        "diagnostic-record-".repeat(7)
+    );
+    let stages: String = (1..=24)
+        .map(|i| format!("stage {i:02} has more diagnostic details to inspect; "))
+        .collect();
+    snap.log_view.as_mut().unwrap().data.lines = [
+        (LogLevel::Error, "The service could not open the captured diagnostic record after its most recent restart; see the full path and details below.".into()),
+        (LogLevel::Warn, format!("Read {path} before restarting.")),
+        (LogLevel::Info, format!("Diagnostic labels: 東京 大阪 京都 札幌 横浜 神戸 福岡 仙台 名古屋 広島 長崎 那覇. {stages}End of record.")),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (level, message))| LogLine {
+        at: Some(now.add_millis(i as i64 * 1234)),
+        level,
+        message,
+    })
+    .collect();
+
+    let mut app = app();
+    app.tab = Tab::Modules;
+    app.size = frame_size(name);
+    for ch in ['l', 'w', 'g'] {
+        assert!(app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), &snap));
+    }
+    check(name, &app, &snap);
+}
+
+#[test]
+fn log_wrap_narrow_80x24() {
+    log_wrap_frame("log-wrap-80x24");
+}
+
+#[test]
+fn log_wrap_wide_120x28() {
+    log_wrap_frame("log-wrap-120x28");
 }
 
 /// The Activity frame's machine is two hours east of UTC: its pane reads

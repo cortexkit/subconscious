@@ -3,6 +3,7 @@
 ## 0.25.50
 
 - `ck quota` names stored keys separately, counts them as keys, and leaves them out of account capacity totals.
+- In the full-screen `ck` app, press `w` in a module or service log to read long lines in full.
 - `ck safety set` and the safety page in Setup save values that already match because of defaults, too. They still work with services that can only plan value changes.
 - `ck policy-root` and the daemon's agent policy pin are gone. Module permissions come from shared permission records now, so nobody has to do anything for this removal. An `agent_policy_root` section left in `subc.jsonc` is ignored like any other entry the service doesn't know; removing it goes through the normal settings gate. Setup no longer reads a vault key to pin a policy root. Setup still reads vault public keys for the message bus's signing keys.
 - Two updates that begin in the same second can't fail any more with "could not reserve an update id".

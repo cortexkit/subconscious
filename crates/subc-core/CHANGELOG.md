@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.43
+
+- With Settings protection on, a project's settings can be saved in Alfonso again. Every attempt ended with "The proposed changes don't match your edits."
+- `ck config status` names projects' settings files with a change that waits, and says how to approve it. It said "Nothing waits for an approval" although a changed file counted for nothing.
+
 ## 0.25.42
 
 - On Windows, `ck upgrade --undo` takes an update back again, and `ck stack stop` succeeds. After Third-Party Harnesses had ended, `ck` waited until its time was up for a proof that none of the programs it had started still ran, and then undid nothing. On Windows they always end with the service.

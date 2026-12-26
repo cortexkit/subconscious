@@ -35,6 +35,10 @@ pub(super) struct Projection {
     pub approved: Arc<super::super::GateSnapshot>,
     pub channel_cutover_pending: bool,
     pub(super) recorded_changes: Arc<BTreeSet<InputKey>>,
+    pub(super) approved_project_files: Arc<super::settings::projects::ApprovedProjectFiles>,
+    /// Files that don't hold an approved change yet because the service hasn't
+    /// written it.
+    pub(super) unwritten_project_files: Arc<BTreeSet<PathBuf>>,
     pub(super) new_settings: Arc<BTreeMap<String, super::release_settings::NewSettings>>,
 }
 
@@ -69,6 +73,14 @@ impl Projection {
             (
                 "recorded changes",
                 self.recorded_changes == other.recorded_changes,
+            ),
+            (
+                "approved project files",
+                self.approved_project_files == other.approved_project_files,
+            ),
+            (
+                "unwritten project files",
+                self.unwritten_project_files == other.unwritten_project_files,
             ),
         ]
         .into_iter()
@@ -139,16 +151,25 @@ impl RuntimeOwner {
         snapshot: Arc<Published>,
     ) -> Result<ConfigStatus> {
         let published = snapshot.clone();
-        let (mut status, captured, project_files) = self
+        let (mut status, captured, mut recorded) = self
             .on_blocking(move |owner| owner.poll_status_settings(&published))
             .await?;
-        if !project_files.is_empty() && self.project_files_are_approved(project_files).await {
-            status.pending_proposals = status.pending_proposals.saturating_sub(1);
-        }
+        // Without these the files of this computer and its workspaces count
+        // nothing here, because one that is known to wait clears `recorded`.
+        status.pending_proposals -= u64::from(!recorded.is_empty());
         if captured {
             self.report_project_settings_file_errors(&snapshot.projection, &mut status)
                 .await;
+            if status.state == "stamped" {
+                status.waiting_project_files = self
+                    .waiting_project_files(&snapshot.projection, &mut recorded)
+                    .await;
+            }
         }
+        if !recorded.is_empty() && !self.project_files_are_approved(recorded).await {
+            status.pending_proposals += 1;
+        }
+        status.pending_proposals += u64::from(!status.waiting_project_files.is_empty());
         status
             .file_errors
             .sort_by(|a, b| (&a.module_id, &a.project_id).cmp(&(&b.module_id, &b.project_id)));
@@ -463,6 +484,12 @@ impl RuntimeOwner {
         };
         let new_settings = Arc::new(super::release_settings::NewSettings::of_all_modules(body));
         let recorded_changes = body.recorded_settings_changes();
+        let approved_project_files = if body.stamped {
+            self.approved_project_files(body, &approved)
+        } else {
+            Arc::default()
+        };
+        let unwritten_project_files = Arc::new(body.project_write_back.keys().cloned().collect());
         let project_tuples = if body.stamped {
             body.versions
                 .iter()
@@ -503,6 +530,8 @@ impl RuntimeOwner {
             approved,
             channel_cutover_pending: state.stamp_channel_cutover,
             recorded_changes: Arc::new(recorded_changes),
+            approved_project_files,
+            unwritten_project_files,
             new_settings,
         }
     }

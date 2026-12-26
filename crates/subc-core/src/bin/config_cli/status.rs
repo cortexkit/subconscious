@@ -71,7 +71,8 @@ fn since(status: &ConfigStatus) -> String {
 
 fn waiting(status: &ConfigStatus, text: &mut String) {
     let programs = status.waiting_programs.len() as u64;
-    let settings = status.pending_proposals > programs;
+    let projects = &status.waiting_project_files;
+    let settings = status.pending_proposals > programs + u64::from(!projects.is_empty());
     match status.pending_proposals {
         0 => text.push_str("Nothing waits for an approval.\n"),
         1 => text.push_str("\n1 change waits:\n"),
@@ -90,6 +91,15 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
             text,
             "Changed settings files. Look at them in Alfonso: Settings, Settings protection.",
         );
+    }
+    if !projects.is_empty() {
+        line(
+            text,
+            "Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>:",
+        );
+        for file in projects {
+            line(text, &format!("  {}: {}", name(&file.module_id), file.path));
+        }
     }
     let held: Vec<_> = status
         .gated_modules
@@ -209,6 +219,20 @@ mod tests {
         assert_eq!(
             shown,
             "Settings protection is on.\n\n2 changes wait:\n  Agent Foundational Toolkit (aft): Settings protection is on, and the program file isn't the approved one.\n  Changed settings files. Look at them in Alfonso: Settings, Settings protection.\n\nEvery detail: ck config status --json\n"
+        );
+    }
+
+    #[test]
+    fn config_status_names_projects_files_that_wait() {
+        let shown = text(&reply(|status| {
+            status["pending_proposals"] = json!(1);
+            status["waiting_project_files"] = json!([{"module_id":"aft", "project_id":"pj-1",
+                "path":"/home/me/app/.cortexkit/aft.jsonc"}]);
+        }))
+        .unwrap();
+        assert_eq!(
+            shown,
+            "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>:\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
         );
     }
 

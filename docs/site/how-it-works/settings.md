@@ -73,6 +73,7 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 | You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. At the [safety levels](#safety-levels) Careful and Locked, it asks more often. At Open, it asks only when a change to a workspace's or project's settings allows more than before. |
 | A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
 | You, in a settings file | The same. CortexKit can't tell who saved a file. |
+| Anybody, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. `ck config apply <digest>` approves it. |
 | `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
 | `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.25
+
+- `ConfigStatus` has `waiting_project_files`: a `ConfigWaitingProjectFile` for each settings file of a project that doesn't say what was approved for it. `pending_proposals` counts them together as one change.
+
 ## 0.52.24
 
 - `operator_prompt::refusal_sentence` has a sentence for `provider_stuck`: an earlier "Verify it's you" question is still open on the screen, and the person has to cancel it there.

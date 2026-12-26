@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.75.3
+
+- With Settings protection on, a project's settings can be saved in Alfonso again. The first plan for a project named every setting of the module, with no old value, and Alfonso refused it because the person had changed only one. It now names what the change really changes.
+- `config.status` names projects' settings files that wait for an approval (`waiting_project_files`). A change that came with a commit had no effect, and nothing said so until somebody asked for a plan.
+
 ## 0.75.2
 
 - Several changes to one module's settings for "Everywhere" are checked together, as for a project. A setting whose parts are all required, such as the start and the end of quiet hours, couldn't be set there: the first change was refused because the second was still missing.

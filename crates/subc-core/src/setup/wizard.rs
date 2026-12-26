@@ -811,7 +811,7 @@ fn refusal_for(plan: &UpgradePlan, target: UpgradeTarget) -> Option<String> {
 ///
 /// When the engine offers a rollback, the person decides through `ask`, if
 /// there is one. The inner backend then isn't asked: it decides for `ck
-/// upgrade`, which has nobody to ask.
+/// upgrade`, which asks nobody and goes back by itself.
 struct Reporting<'a, B> {
     inner: B,
     report: &'a mut dyn FnMut(UpgradeEvent),
@@ -875,7 +875,7 @@ impl<B> Reporting<'_, B> {
     }
 }
 
-type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>;
+pub(super) type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>;
 
 /// Run `plan` as `ck upgrade` does and tell `report` about each stage. The
 /// backend comes back for what is left to do.
@@ -888,10 +888,23 @@ pub fn execute_reported(
     Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
     SystemUpgradeBackend,
 ) {
+    execute_with(plan, backend, report, None)
+}
+
+/// The same with somebody who answers the question about going back.
+pub(super) fn execute_with<'a>(
+    plan: &UpgradePlan,
+    backend: SystemUpgradeBackend,
+    report: &'a mut dyn FnMut(UpgradeEvent),
+    ask: Option<Ask<'a>>,
+) -> (
+    Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
+    SystemUpgradeBackend,
+) {
     let mut reporting = Reporting {
         inner: backend,
         report,
-        ask: None,
+        ask,
         daemon: daemon_target(plan),
         versions: BTreeMap::new(),
         previous: BTreeMap::new(),
@@ -1130,8 +1143,8 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         };
         match ask(question) {
             Some(RollbackChoice::RollBack) => RollbackDecision::Accepted,
-            // Without an answer the new version stays, as `ck upgrade`
-            // keeps it unless told to roll back.
+            // The terminal closed before the person answered. A question that
+            // nobody answered decides nothing, so the new version stays.
             Some(RollbackChoice::Keep) | None => RollbackDecision::Declined,
         }
     }

@@ -1351,7 +1351,7 @@ const NVIDIA_PART_REMOVED: &str = "Local AI Engine: the part for NVIDIA cards wa
 /// What decides whether a part that doesn't work goes back to its old version.
 #[derive(Default)]
 struct RollbackRule {
-    /// Decide alone, because nobody is there to ask.
+    /// Nobody is there to ask, or to start the command again.
     unattended: bool,
     data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
     /// Databases to copy again once their module has stopped.
@@ -1632,8 +1632,8 @@ impl SystemUpgradeBackend {
         self.rollback.final_copies = backup.final_copies(backed_up);
     }
 
-    /// Nobody can answer a question. A part that doesn't work goes back to its
-    /// old version when that can still run.
+    /// Nobody can answer a question, and nobody is there to start the command
+    /// again.
     #[doc(hidden)]
     pub fn set_unattended(&mut self) {
         self.rollback.unattended = true;
@@ -3124,7 +3124,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .find(|(_, change)| *change == DataChange::Unknown)?;
         self.rollback.data_keeps_new = true;
         let sentence = format!(
-            "{} keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.",
+            "{} keeps its new version, because that one may have changed data that the old version can't use any more. Run `ck doctor` to see why it doesn't work, then start the update again.",
             Component::module_display_name(module).unwrap_or(module)
         );
         // An unattended run reports it with the result of this part.
@@ -3135,14 +3135,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     }
 
     fn rollback_decision(&mut self, _target: UpgradeTarget) -> RollbackDecision {
-        let accepted = self.rollback.unattended
-            || env::var("CK_UPGRADE_ROLLBACK")
-                .is_ok_and(|value| matches!(value.as_str(), "accept" | "accepted" | "yes"));
-        if accepted {
-            RollbackDecision::Accepted
-        } else {
-            RollbackDecision::Declined
-        }
+        // `rollback_refusal` has kept every new version whose data the old one
+        // may not understand, so nothing speaks against the old version here.
+        RollbackDecision::Accepted
     }
 
     fn rollback(&mut self, _target: UpgradeTarget) -> Result<String, String> {

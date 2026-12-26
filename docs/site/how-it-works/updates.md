@@ -30,7 +30,7 @@ Then it updates the parts in this order: the service, then the modules, then `ck
 4. restarts it, and
 5. checks that it came back healthy at the new version and is ready to be used.
 
-If that last check fails, the update stops and says what is updated and what isn't. An update that you started in Alfonso first puts the old version of that part back. An update in the terminal leaves the new version in place; run `ck doctor` to see what is wrong. A module that didn't run before the update doesn't stop it: if the module still doesn't run after 20 seconds, the update says so and goes on.
+If that last check fails, the update stops and says what is updated and what isn't. It puts the old version of that part back by itself. The new version stays only if it may have changed data that there is no copy of, for example because you updated without a backup. The update says which of the two happened. Run `ck doctor` to see what is wrong with a new version that stayed. A module that didn't run before the update doesn't stop it: if the module still doesn't run after 20 seconds, the update says so and goes on.
 
 A module that was healthy and ready before must be so again. Healthy alone isn't enough, because a module answers while it still opens its data. The update goes on all the same when the module runs and the update isn't at fault:
 

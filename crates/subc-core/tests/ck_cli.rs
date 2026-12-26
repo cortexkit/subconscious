@@ -7675,11 +7675,7 @@ fn exercise_runner_upgrade(
         assets.insert(format!("/{binary}.zip"), archive.clone());
         (index, assets)
     });
-    let output = fixture
-        .command(&index, &["upgrade"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
-        .output()
-        .unwrap();
+    let output = fixture.command(&index, &["upgrade"]).output().unwrap();
     let after: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     if fails_warm_exec {
         assert!(
@@ -7835,7 +7831,6 @@ fn upgrade_prints_no_undo_on_success_or_failure() {
     });
     let failed = fixture
         .command(&index, &["upgrade", "--no-backup"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
         .output()
         .unwrap();
     assert_exit(&failed, 1);

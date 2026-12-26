@@ -108,6 +108,18 @@ impl Failure {
     }
 }
 
+/// The part that the error of a run begins with, by its row.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum StoppedAt {
+    /// Its new version stays although it doesn't work.
+    Broken(usize),
+    /// Its old version is back.
+    PutBack(usize),
+    /// Nothing of its own is to be said about the part.
+    #[default]
+    Other,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Progress {
     Waiting,
@@ -475,7 +487,7 @@ impl Recorder {
         }
         self.name_not_running();
         if app_failed.is_some() {
-            self.unfinished(None, None)
+            self.unfinished(StoppedAt::Other, None)
         } else {
             UpdateRunResult::Updated
         }
@@ -510,7 +522,11 @@ impl Recorder {
             }
         }
         self.name_not_running();
-        let broken = part.filter(|_| matches!(failure, Failure::KeptNew { .. } | Failure::Unknown));
+        let stopped_at = part.map(|part| match failure {
+            Failure::KeptNew { .. } | Failure::Unknown => StoppedAt::Broken(part),
+            Failure::PutBack => StoppedAt::PutBack(part),
+            _ => StoppedAt::Other,
+        });
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
             let advice = proxy::explained(detail)
                 .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
@@ -522,34 +538,49 @@ impl Recorder {
             );
             return UpdateRunResult::Failed;
         }
-        self.unfinished(broken, Some(detail))
+        self.unfinished(stopped_at.unwrap_or_default(), Some(detail))
     }
 
-    /// Write the error of a run that didn't update everything. `broken` is a part
-    /// whose new version stays although it doesn't work.
-    fn unfinished(&self, broken: Option<usize>, detail: Option<&str>) -> UpdateRunResult {
+    /// Write the error of a run that didn't update everything.
+    fn unfinished(&self, stopped_at: StoppedAt, detail: Option<&str>) -> UpdateRunResult {
         // A part counts as updated as soon as its main program is: for
         // CortexKit itself that is the service, long before the last tool.
         let updated = |row: &Row| row.progress == Progress::Done || row.proved;
+        // The sentence begins with this part.
+        let named = match stopped_at {
+            StoppedAt::Broken(part) | StoppedAt::PutBack(part) => Some(part),
+            StoppedAt::Other => None,
+        };
         let rows = |wanted: bool| {
             self.rows
                 .iter()
                 .enumerate()
-                .filter(move |(at, row)| broken != Some(*at) && updated(row) == wanted)
+                .filter(move |(at, row)| named != Some(*at) && updated(row) == wanted)
                 .map(|(_, row)| row)
         };
         let done = names(rows(true));
-        let mut sentence = String::new();
-        if let Some(broken) = broken {
-            sentence = format!(
-                "The new version of {} doesn't work. ",
-                self.rows[broken].name
-            );
-        }
+        let mut sentence = match stopped_at {
+            StoppedAt::Broken(part) => {
+                format!("The new version of {} doesn't work. ", self.rows[part].name)
+            }
+            StoppedAt::PutBack(part) if done.is_none() => {
+                let sentence = format!(
+                    "The new version of {} didn't work here, so every part has its old version again. Try again later.",
+                    self.rows[part].name
+                );
+                self.run.error("update_failed", &sentence, true, detail);
+                return UpdateRunResult::Failed;
+            }
+            StoppedAt::PutBack(part) => format!(
+                "The new version of {name} didn't work here, so {name} has its old version again. ",
+                name = self.rows[part].name
+            ),
+            StoppedAt::Other => String::new(),
+        };
         if let Some((names, one)) = &done {
             sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
         }
-        if done.is_none() && broken.is_none() {
+        if done.is_none() && named.is_none() {
             let sentence =
                 "The update failed, and every part still has its old version. Try again later.";
             self.run.error("update_failed", sentence, true, detail);

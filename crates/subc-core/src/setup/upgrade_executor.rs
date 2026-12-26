@@ -712,7 +712,7 @@ fn offer_rollback<B: UpgradeExecutionBackend>(
         },
         RollbackDecision::Declined => {
             let detail = match backend.leave_unconfirmed(target) {
-                Ok(()) => "offered; declined; replacement remains in place (set CK_UPGRADE_ROLLBACK=accept to restore)".into(),
+                Ok(()) => "offered; declined; replacement remains in place".into(),
                 Err(error) => format!("could not seal unconfirmed replacement: {error}"),
             };
             report.evidence.push(UpgradeEvidence {

@@ -26,6 +26,6 @@
 {"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"failed","text":"The new version didn't work here, so the old version runs again.","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":27,"state":"skipped","text":"not updated","type":"part"}
 {"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":28,"state":"skipped","text":"not updated","type":"part"}
-{"code":"partly_updated","detail":"ck-mc: no healthy answer in 180 seconds","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit is updated. Context and Memory Manager, Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":29,"type":"error"}
+{"code":"partly_updated","detail":"ck-mc: no healthy answer in 180 seconds","retry":true,"schema":"ck.setup.event/v1","sentence":"The new version of Context and Memory Manager didn't work here, so Context and Memory Manager has its old version again. CortexKit is updated. Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":29,"type":"error"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":30,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"at_ms":1797955200000,"exit_code":1,"schema":"ck.setup.event/v1","seq":31,"type":"end","upgrade":{"app":null,"result":"partly","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

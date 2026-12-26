@@ -1523,18 +1523,8 @@ async fn a_module_update_that_rolls_back_when_it_fails() {
     rig.stamp().await;
     let running = rig.pid("aft");
     rig.publish(vec![unchecked("ck-aft", "1.1.0")]);
-    let output = rig
-        .command(&["upgrade"])
-        .env("CK_UPGRADE_ROLLBACK", "accept")
-        .output()
-        .unwrap();
-    println!(
-        "\n$ CK_UPGRADE_ROLLBACK=accept ck upgrade\n{}{}[{}]",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        output.status
-    );
-    assert!(output.status.success());
+    let (exit, text) = rig.ck(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
     assert_serves(&rig.facts("aft").await, "1.0.0");
     assert_eq!(rig.pid("aft"), running, "it never stopped");
     look(&rig);

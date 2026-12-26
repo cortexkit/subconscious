@@ -1275,7 +1275,9 @@ async fn apply_command(
             let error = failure.to_string();
             drop(install_hold);
             finish_run(&result, recorder, undo_refused);
-            let said = to_log.and_then(|run| run.failure_for_terminal(&error));
+            let said = run
+                .filter(|_| !json)
+                .and_then(|run| run.failure_for_terminal(&error));
             Err(CkError::rejected(said.unwrap_or(error)))
         }
     }

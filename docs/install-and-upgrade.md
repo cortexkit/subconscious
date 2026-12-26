@@ -332,9 +332,10 @@ service then recognises CortexKit's own modules, also those that already run.
 `ck upgrade` upgrades the daemon first, then modules, then `ck` itself. For
 each target it verifies the archive's SHA-256, keeps a rollback copy, places
 the new binary, restarts the target, and checks that it came back healthy at
-the new version. If that check fails, the update stops. An app's update and the
-full-screen `ck` can put the kept copy back; a plain `ck upgrade` leaves the new
-version in place unless `CK_UPGRADE_ROLLBACK=accept` is set.
+the new version. If that check fails, the update stops and puts the kept copy
+back, whether you started it in a terminal or in Alfonso. The full-screen `ck`
+asks you first. The new version stays when it may have changed data that the
+update has no copy of; the update says so then.
 
 - The daemon restarts through the service manager, with a 30-second drain.
   Windows and macOS wait for the old daemon PID (checked against the daemon

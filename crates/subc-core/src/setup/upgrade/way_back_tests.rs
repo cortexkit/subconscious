@@ -427,6 +427,24 @@ fn a_module_that_does_not_end_in_time_is_not_updated() {
     assert_eq!(after.record(), None);
 }
 
+/// `ck upgrade` in a terminal asks nobody and is told nothing, and goes back all
+/// the same.
+#[test]
+fn a_failed_update_in_a_terminal_puts_the_old_version_back_by_itself() {
+    let after = World::new().update(Keeps::Backup, |plan, backend| {
+        let (result, _) = crate::setup::wizard::execute_reported(plan, backend, &mut |_| ());
+        let end = result.unwrap_err().report.evidence.pop().unwrap();
+        assert_eq!(end.stage, "rollback", "{end}");
+        assert!(!end.detail.starts_with("failed: "), "{end}");
+    });
+    assert!(after.has_old_program() && !after.is_unfinished());
+    assert_eq!(after.starts(), NEW_THEN_OLD);
+    assert_eq!(
+        notes(&after.data("state.db")),
+        ["before the update", "when it was stopped"]
+    );
+}
+
 /// The backup knew nothing of the database that is there now. That doesn't say
 /// who made it, so the way back keeps it, also when it ends the whole update.
 #[test]
@@ -461,7 +479,7 @@ fn without_a_copy_the_new_version_stays_and_the_person_reads_why() {
             assert!(!after.is_unfinished(), "{keeps:?}");
             assert_eq!(after.starts(), [], "{keeps:?}");
         });
-        let why = "Agent Foundational Toolkit keeps its new version, because that one may have changed data that the old version can't use any more. Start the update again.";
+        let why = "Agent Foundational Toolkit keeps its new version, because that one may have changed data that the old version can't use any more. Run `ck doctor` to see why it doesn't work, then start the update again.";
         assert!(said.iter().any(|line| line == why), "{said:?}");
     }
 }
@@ -625,12 +643,16 @@ fn the_way_back_keeps_what_the_new_version_had_only_in_its_log() {
     );
 }
 
-/// The person hasn't allowed the way back. Then the new version stays for good:
-/// it can get well, and what it saves until the next command must stay.
+/// The person says no to the way back, which the full-screen `ck` asks about.
+/// Then the new version stays for good: it can get well, and what it saves until
+/// the next command must stay.
 #[test]
 fn an_update_that_may_not_go_back_leaves_nothing_open() {
-    let after = World::new().update(Keeps::Backup, |plan, mut backend| {
-        let failure = execute_upgrade(plan, &mut backend).unwrap_err();
+    let after = World::new().update(Keeps::Backup, |plan, backend| {
+        let mut keep = |_| Some(ck_ui::upgrade::RollbackChoice::Keep);
+        let (result, _) =
+            crate::setup::wizard::execute_with(plan, backend, &mut |_| (), Some(&mut keep));
+        let failure = result.unwrap_err();
         let offer = failure.report.evidence.last().unwrap();
         assert!(offer.detail.starts_with("offered; declined; "), "{offer}");
     });

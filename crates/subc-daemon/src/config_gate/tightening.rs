@@ -188,7 +188,9 @@ impl PendingPlan {
                     || old.workspace.effective != new.workspace.effective;
             }
         }
-        Some(effective_change)
+        // Writing down a chosen level's values changes nothing that counts today, and
+        // every value is the approved one, so there is nothing to ask about either.
+        Some(effective_change || self.writes_only_unchanged_level_values())
     }
 }
 

@@ -663,32 +663,31 @@ async fn config_rollback_restores_the_original_bytes_after_writing_level_default
         .fields
         .iter()
         .all(|field| field.old == field.new));
-    let facts = facts(true);
-    let apply = |plan: &ConfigPlanView, time| {
-        let challenge = wire_begin(&rig.owner, plan, &facts);
+    let apply = |plan: &ConfigPlanView, facts: &ApprovalFacts, time| {
+        let challenge = wire_begin(&rig.owner, plan, facts);
         if plan.level_written.is_some() {
             let ApplyChallenge::Interactive(challenge) = &challenge else {
-                panic!("a plan that only writes defaults still needs an answer");
+                panic!("outside the app, writing the defaults down needs an answer");
             };
             let question = challenge.question().unwrap();
-            assert!(question.shown.contains("No settings values change"));
+            assert!(question.shown.contains("No setting changes now"));
         }
         rig.owner
             .finish_approval(
                 challenge.attempt(),
-                &facts,
+                facts,
                 ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
                 time,
             )
             .unwrap()
     };
-    apply(&plan, 2);
+    apply(&plan, &facts(false), 2);
     let path = rig.root.join("cortexkit/daemon.jsonc");
     let written = std::fs::read(&path).unwrap();
     assert_ne!(written, old.as_bytes());
     let rollback = rig.view(PlanKind::Rollback(target));
     assert!(rollback.refusals.is_empty());
-    apply(&rollback, 3);
+    apply(&rollback, &facts(true), 3);
     let approved = rig.owner.approved_snapshot().unwrap();
     let layer =
         crate::config_gate::fleet::layers::user_layer(&approved.modules[DAEMON_SETTINGS_MODULE])

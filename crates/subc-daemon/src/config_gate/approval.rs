@@ -244,7 +244,7 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
-    fn writes_only_unchanged_level_values(&self) -> bool {
+    pub(super) fn writes_only_unchanged_level_values(&self) -> bool {
         let fields = &self.view.plan.changeset.fields;
         !fields.is_empty()
             && fields
@@ -457,7 +457,8 @@ impl PendingPlan {
     }
 }
 
-const WRITE_LEVEL: &str = "Write down the safety level's values. No settings values change.";
+const WRITE_LEVEL: &str =
+    "Keep the safety level as it is, also after updates. No setting changes now.";
 
 impl ConfigGate {
     /// How many approvals somebody asked for. The service's own cards wait for

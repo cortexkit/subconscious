@@ -378,7 +378,7 @@ async fn all_level_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
                         (field.old_source, field.new_source),
                         (Layer::Default, Layer::User)
                     );
-                    assert!(text.to.contains("No change"));
+                    assert_eq!(text.to, "stays as it is, also after updates");
                     saved_sync_default |=
                         field.module_id == "sample-sync" && field.path == "/confirm";
                 }

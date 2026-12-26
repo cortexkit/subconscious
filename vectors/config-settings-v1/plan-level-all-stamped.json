@@ -62,7 +62,7 @@
             "module_name": "sample-sync",
             "path": "/confirm",
             "title": "confirm",
-            "to": "No change; write down the current value"
+            "to": "stays as it is, also after updates"
           },
           {
             "from": "Off",

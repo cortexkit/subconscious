@@ -48,7 +48,7 @@ impl PendingPlan {
         let mut texts = field_texts(&changes);
         for (text, field) in texts.iter_mut().zip(fields) {
             if writes_unchanged_value(&self.view, field) {
-                text.to = "No change; write down the current value".into();
+                text.to = "stays as it is, also after updates".into();
             }
         }
         texts_that_fit(&self.view, texts)

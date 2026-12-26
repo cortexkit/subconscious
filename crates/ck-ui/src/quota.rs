@@ -50,12 +50,11 @@ pub fn table_account_label(entry: &Value) -> String {
 
 /// The name an account row is shown under.
 ///
-/// Without `redact` it is the account's email when the row carries one, else
-/// its account id (a UUID cut to its first eight characters), else
-/// "<credential source> account", else "account", so a row is never
-/// nameless. An account id gets ", person " and four hex digits when the row
-/// is one person's seat ([`person_id`]), because the people on a shared plan
-/// have the same account id.
+/// Without `redact` it is the account's email when the row carries one. An
+/// unavailable account can use its stored credential label instead, which
+/// identifies the sign-in to replace. Otherwise, fall back to the account id
+/// (a UUID cut to its first eight characters), with a person suffix for one
+/// seat on a shared plan, then to "<credential source> account" or "account".
 ///
 /// With `redact` it is [`account_pseudonym`] instead, for every row. The
 /// account id is replaced too: a UUID names no person, but it is the same in
@@ -65,20 +64,29 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
     if redact {
         return account_pseudonym(entry);
     }
-    let name = entry
+    if let Some(email) = entry
         .get("accountInfo")
         .and_then(|info| info.get("email"))
         .and_then(Value::as_str)
         .filter(|email| !email.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| match (table_account_label(entry), person_id(entry)) {
-            (account, Some(person)) if !account.is_empty() => {
-                format!("{account}, person {}", short_digest(person))
-            }
-            (account, _) => account,
-        });
-    if !name.is_empty() {
-        return name;
+    {
+        return email.to_string();
+    }
+    if !quota_entry_is_connected(entry) {
+        if let Some(reference) = entry
+            .get("credentialRef")
+            .and_then(Value::as_str)
+            .filter(|reference| !reference.is_empty())
+        {
+            return reference.to_string();
+        }
+    }
+    let account = table_account_label(entry);
+    if !account.is_empty() {
+        return match person_id(entry) {
+            Some(person) => format!("{account}, person {}", short_digest(person)),
+            None => account,
+        };
     }
     entry
         .get("source")
@@ -362,12 +370,14 @@ pub fn quota_spend_lines_for_entry(entry: &Value) -> Vec<String> {
         // shown only when the provider stated it, never inferred.
         for (field, verb) in [("resetsAt", "resets"), ("expiresAt", "expires")] {
             if let Some(raw) = pool.get(field).and_then(Value::as_str) {
-                let date = if parse_rfc3339_to_utc_secs(raw).is_some() {
-                    raw.get(..10).unwrap_or(raw)
-                } else {
-                    raw
-                };
-                clauses.push(format!("{verb} {date}"));
+                let date = parse_rfc3339_to_utc_secs(raw)
+                    .and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
+                    .map(|instant| instant.with_timezone(&chrono::Local).format("%F"));
+                // Keep provider wording when the value is not a timestamp.
+                clauses.push(match date {
+                    Some(date) => format!("{verb} {date}"),
+                    None => format!("{verb} {raw}"),
+                });
             }
         }
         if pool.get("spendable").and_then(Value::as_bool) == Some(false) {

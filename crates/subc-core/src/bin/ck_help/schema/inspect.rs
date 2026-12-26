@@ -20,8 +20,8 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ], detail = "Without an ID, read cached health for all supervised modules. With an ID, probe that module."),
     command!("provenance", "<module-id>", "show service-attested and module-declared build and process facts", true, [VERBOSE]),
     command!("quota", "[<provider-id>]", "show AI-provider quota and usage windows", true, [
-        flag("--verbose", "include unavailable accounts, but omit accounts without a quota plan"),
-        flag("--redact", "hide emails and organization names; not with --json"),
+        flag("--verbose", "include unavailable accounts and their full reasons"),
+        flag("--redact", "hide account names and organization names; not with --json"),
     ]),
     command!("routes", "[<module-id>]", "show live route consumers for a module or the whole service", true, [VERBOSE]),
 ];

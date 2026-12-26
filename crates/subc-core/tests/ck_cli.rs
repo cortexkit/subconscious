@@ -10598,6 +10598,210 @@ async fn quota_empty_result_has_a_next_step_and_json_has_no_footer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_first_use_shows_how_to_connect_an_account() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_absent", "error": "no session"},
+        {"provider": "codex", "errorClass": "credential_absent", "error": "no session"}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    for args in [["quota"].as_slice(), ["quota", "--verbose"].as_slice()] {
+        let output = ck_command()
+            .args(args)
+            .arg("--subc")
+            .arg(&server.connection_file_path)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        let last = stdout.lines().last().unwrap();
+        assert!(last.contains("ck auth login"), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_reports_the_locked_vault_instead_of_missing_accounts() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor_with_fast_health(&server);
+    let vault = spawn_stub_with_env(
+        &server,
+        &supervisor,
+        "claustrum",
+        vec![
+            ("FAKE_AFT_ADVERTISE_HEALTH", "1"),
+            ("FAKE_AFT_HEALTH_STATUS", "degraded"),
+            ("FAKE_AFT_HEALTH_METRICS", r#"{"locked":"password_needed"}"#),
+        ],
+    )
+    .await;
+    wait_for_health_status(
+        &server.connection_file_path,
+        "claustrum",
+        SupervisorHealthStatus::Degraded,
+    )
+    .await;
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_absent", "error": "no session"}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("vault is locked"), "stdout:\n{stdout}");
+    assert!(stdout.contains("ck auth unlock"), "stdout:\n{stdout}");
+    assert!(
+        !stdout.contains("no connected accounts"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!stdout.contains("ck auth login"), "stdout:\n{stdout}");
+
+    let body = assert_json_success(ck_with_subc(
+        &server.connection_file_path,
+        ["quota", "--json"],
+    ));
+    assert_eq!(body["result"], fixture);
+
+    module.stop().await.unwrap();
+    vault.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_verbose_preserves_the_whole_unavailable_reason() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let head = "The provider did not recognize the saved credentials for this account, so Usage Limits could not read usage windows.";
+    let advice = "Sign in again to restore the reading.";
+    let error = format!("{head} {advice}");
+    let fixture = json!([
+        {"provider": "claude", "errorClass": "credential_unusable", "error": error},
+        {"provider": "codex", "usage": {}, "error": error}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let default = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&default, 0);
+    let stdout = text(&default.stdout);
+    assert!(stdout.contains(&format!("{head}…")), "stdout:\n{stdout}");
+    assert!(!stdout.contains(advice), "stdout:\n{stdout}");
+
+    let verbose = ck_with_subc(&server.connection_file_path, ["quota", "--verbose"]);
+    assert_exit(&verbose, 0);
+    let stdout = text(&verbose.stdout);
+    assert_eq!(stdout.matches(&error).count(), 2, "stdout:\n{stdout}");
+    assert!(!stdout.contains('…'), "stdout:\n{stdout}");
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_names_failed_accounts_by_email_or_credential_reference() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([
+        {
+            "provider": "codex", "account": "01234567-aaaa-bbbb-cccc-000000000001",
+            "credentialRef": "chatgpt:openai:work", "errorClass": "credential_unusable",
+            "error": "Sign in again with chatgpt:openai:work."
+        },
+        {
+            "provider": "codex", "account": "89abcdef-aaaa-bbbb-cccc-000000000001",
+            "accountInfo": {"email": "team@example.test"}, "credentialRef": "chatgpt:openai:team",
+            "errorClass": "credential_unusable", "error": "Sign in again as team@example.test."
+        }
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("○ chatgpt:openai:work ["),
+        "stdout:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("○ team@example.test ["),
+        "stdout:\n{stdout}"
+    );
+    for hidden in ["01234567", "89abcdef", "chatgpt:openai:team"] {
+        assert!(!stdout.contains(hidden), "stdout:\n{stdout}");
+    }
+
+    let output = ck_with_subc(&server.connection_file_path, ["quota", "--redact"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert_eq!(stdout.matches("○ account ").count(), 2, "stdout:\n{stdout}");
+    for hidden in [
+        "chatgpt:openai:",
+        "team@example.test",
+        "01234567",
+        "89abcdef",
+    ] {
+        assert!(!stdout.contains(hidden), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_shows_unavailable_no_plan_rows_on_request() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let reason = "This account has no subscription that reports usage.";
+    let fixture = json!([
+        {"provider": "copilot", "errorClass": "no_quota_reported", "error": reason}
+    ]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let default = ck_with_subc(&server.connection_file_path, ["quota"]);
+    assert_exit(&default, 0);
+    assert!(!text(&default.stdout).contains(reason));
+
+    for arg in ["--verbose", "copilot"] {
+        let output = ck_with_subc(&server.connection_file_path, ["quota", arg]);
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert!(stdout.contains("Copilot — 1 account"), "stdout:\n{stdout}");
+        assert!(stdout.contains(reason), "stdout:\n{stdout}");
+    }
+
+    module.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quota_credit_dates_follow_local_days() {
+    let server = TestServer::start().await;
+    let supervisor = supervisor(&server);
+    let fixture = json!([{
+        "provider": "claude-console", "usage": {},
+        "spend": [{
+            "label": "Credit", "remaining": {"minor": 5, "exponent": 0, "unit": "USD"},
+            "expiresAt": "2027-01-01T00:00:00Z", "resetsAt": "2026-07-01T04:30:00Z"
+        }]
+    }]);
+    let module = spawn_quota_stub(&server, &supervisor, "insula", &fixture).await;
+
+    let output = ck_command()
+        .env("TZ", "America/New_York")
+        .args(["quota", "--subc"])
+        .arg(&server.connection_file_path)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(
+        text(&output.stdout),
+        "Claude Console — 1 account\n  ● account\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
+    );
+
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quota_reports_local_provider_not_running_in_one_line() {
     let server = TestServer::start().await;
     let supervisor = supervisor(&server);

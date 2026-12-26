@@ -171,7 +171,7 @@ fn account_header_extras_are_additive_and_absent_safe() {
     let bare = serde_json::json!({ "provider": "codex", "account": "291f5165" });
     assert!(quota_account_header_extras(&bare, false).is_empty());
 
-    // Enriched entry per QTA's committed additive contract.
+    // An entry with optional account and saved-reset details.
     let enriched = serde_json::json!({
         "provider": "codex",
         "account": "operator@example.com",
@@ -317,7 +317,7 @@ fn window_slots_are_walked_past_a_hole() {
     );
     // Walking past the hole matters because the LATER slot carries the binding
     // constraint: reporting only the first shows 25% for an account limited at
-    // 36%, which is the bug another consumer of this wire shipped.
+    // 36%.
     let worst = rows
         .iter()
         .filter_map(|(_, w)| w.get("usedPercent").and_then(Value::as_f64))
@@ -476,7 +476,7 @@ fn spend_total_without_remaining_shows_stated_limit() {
 #[test]
 fn spend_reset_shows_date_and_absence_claims_nothing() {
     let entry = json!({"spend": [
-        {"label": "Monthly", "remaining": {"minor": 1, "exponent": 0, "unit": "USD"}, "resetsAt": "2026-10-01T00:00:00Z"},
+        {"label": "Monthly", "remaining": {"minor": 1, "exponent": 0, "unit": "USD"}, "resetsAt": local_noon(10, 1)},
         {"label": "No date", "remaining": {"minor": 1, "exponent": 0, "unit": "USD"}},
         {"label": "Unparsed", "remaining": {"minor": 1, "exponent": 0, "unit": "USD"}, "resetsAt": "next billing cycle"}
     ]});
@@ -496,9 +496,9 @@ fn spend_expiry_shows_date_apart_from_reset() {
         {"label": "API credit (Max 20x)", "funding": "subscription",
          "remaining": {"minor": 19663, "exponent": 2, "unit": "USD"},
          "total": {"minor": 20000, "exponent": 2, "unit": "USD"},
-         "expiresAt": "2026-11-06T00:00:00Z"},
+         "expiresAt": local_noon(11, 6)},
         {"label": "Both", "remaining": {"minor": 1, "exponent": 0, "unit": "USD"},
-         "resetsAt": "2026-10-01T00:00:00Z", "expiresAt": "2026-12-31T00:00:00Z"}
+         "resetsAt": local_noon(10, 1), "expiresAt": local_noon(12, 31)}
     ]});
     assert_eq!(
         quota_spend_lines_for_entry(&entry),
@@ -507,6 +507,14 @@ fn spend_expiry_shows_date_apart_from_reset() {
             "Both  1 USD left · resets 2026-10-01 · expires 2026-12-31"
         ]
     );
+}
+
+fn local_noon(month: u32, day: u32) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .with_ymd_and_hms(2026, month, day, 12, 0, 0)
+        .unwrap()
+        .to_rfc3339()
 }
 
 #[test]
@@ -567,25 +575,22 @@ fn empty_quota_table_distinguishes_a_silent_module_from_a_quiet_host() {
     // unavailable entries. So an empty wire array can only be a cold module
     // or a structural failure, and it must not share a message with the
     // case where every provider answered and none were connected.
-    let silent_module = quota_empty_reason(true, false, false);
-    let all_unavailable = quota_empty_reason(false, false, true);
-    let filtered_miss = quota_empty_reason(false, true, false);
+    let silent_module = quota_empty_reason(true, false);
+    let all_unavailable = quota_empty_reason(false, true);
 
     assert_ne!(
         silent_module, all_unavailable,
         "an empty wire array must not read the same as a host whose providers all answered"
     );
-    assert_ne!(silent_module, filtered_miss);
-    assert_ne!(all_unavailable, filtered_miss);
 
     // The silent-module case is the only one where something upstream is
     // actually broken, so it has to say so rather than describe the host.
     assert!(
-        silent_module.contains("quota module"),
+        silent_module.contains("Usage Limits"),
         "empty wire array must name the module, got: {silent_module}"
     );
     assert!(
-        !all_unavailable.contains("quota module"),
+        !all_unavailable.contains("Usage Limits"),
         "a fully-answered host must not blame the module, got: {all_unavailable}"
     );
 }
@@ -703,12 +708,9 @@ fn a_class_this_build_has_never_seen_still_surfaces() {
     );
 }
 
-/// The incident QTA relayed from insula#8: a provider whose EVERY account is
-/// degraded must stay a named entry in the DEFAULT view. Its absence reads
-/// as unconfigured -- the one meaning it is not -- and sends the operator
-/// to re-check provider bindings instead of the credential. Asserted at the
-/// table-selection layer (the layer that dropped it), with the inert
-/// neighbour proving the filter still excludes what it should.
+/// A provider with only degraded accounts stays named in the default view.
+/// Otherwise it looks unconfigured, and people may check provider bindings
+/// instead of the credential. A never-configured provider stays hidden.
 #[test]
 fn a_fully_degraded_provider_stays_in_the_default_table() {
     let providers = vec![
@@ -731,7 +733,7 @@ fn a_fully_degraded_provider_stays_in_the_default_table() {
 }
 
 #[test]
-fn quota_hides_no_plan_rows_even_when_verbose_or_filtered() {
+fn quota_hides_no_plan_rows_only_in_the_default_view() {
     let providers = [
         json!({"provider": "claude", "account": "no-plan", "errorClass": "no_quota_reported"}),
         json!({"provider": "claude", "account": "rejected", "errorClass": "credential_rejected"}),
@@ -741,9 +743,9 @@ fn quota_hides_no_plan_rows_even_when_verbose_or_filtered() {
     ];
     for (filter, verbose, expected) in [
         (None, false, &providers[1..3]),
-        (None, true, &providers[1..4]),
-        (Some("claude"), false, &providers[1..4]),
-        (Some("jetbrains"), false, &providers[0..0]),
+        (None, true, &providers[..]),
+        (Some("claude"), false, &providers[..4]),
+        (Some("jetbrains"), false, &providers[4..]),
     ] {
         let entries = quota_entries_for_table(&providers, filter, verbose);
         let expected = expected.iter().collect::<Vec<_>>();

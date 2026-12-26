@@ -744,6 +744,29 @@ fn usage_120x36() {
     check("usage-120x36", &app, &snap);
 }
 
+#[test]
+fn usage_failed_account_shows_its_credential_label_until_redacted() {
+    let mut app = app();
+    app.tab = Tab::Usage;
+    let mut snap = Snapshot::fixture();
+    let now = Snapshot::fixture_now();
+    let reply = serde_json::json!({"result": [{
+        "provider": "codex", "account": "01234567-aaaa-bbbb-cccc-000000000001",
+        "credentialRef": "chatgpt:openai:work", "errorClass": "credential_unusable",
+        "error": "Sign in again."
+    }]});
+    snap.usage.data.providers = ck_ui::live::map::usage(&reply, now).unwrap();
+
+    let text = glyph_rows(&render_at(&app, &snap, 120, 36, now)).join("\n");
+    assert!(text.contains("│  chatgpt:openai:work"), "{text}");
+    assert!(!text.contains("01234567"), "{text}");
+
+    app.redact = true;
+    let text = glyph_rows(&render_at(&app, &snap, 120, 36, now)).join("\n");
+    assert!(text.contains("│  account "), "{text}");
+    assert!(!text.contains("chatgpt:openai:work"), "{text}");
+}
+
 /// Settings → Updates as the Upgrade frame draws it, before an upgrade
 /// runs: the fixture's plan rows, checked twelve minutes before the
 /// fixture's moment.

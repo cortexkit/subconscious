@@ -21,13 +21,13 @@ use tokio::time;
 
 use super::{
     ansi_color_enabled, format_duration_two_units, month_abbr, next_step, print_help_footer,
-    utc_parts_from_epoch_secs, CkClient, CkError, Command, JsonOutput,
+    utc_parts_from_epoch_secs, vault_lock, CkClient, CkError, Command, JsonOutput,
 };
 
 #[cfg(test)]
 mod tests;
 
-pub(super) const QUOTA_HELP: &str = "ck quota - AI-provider quota and usage windows\n\nusage: ck [--json] quota [--verbose] [--redact] [<provider-id>]\n\n  ck quota              connected providers and their usage windows\n  ck quota --verbose    include unavailable accounts, but omit accounts without a quota plan\n  ck quota claude       one provider's windows and status in detail\n  ck quota --redact     hide emails and org names for screenshots; not with --json";
+pub(super) const QUOTA_HELP: &str = "ck quota - AI-provider quota and usage windows\n\nusage: ck [--json] quota [--verbose] [--redact] [<provider-id>]\n\n  ck quota              connected providers and their usage windows\n  ck quota --verbose    include unavailable accounts and their full reasons\n  ck quota claude       one provider's windows and status in detail\n  ck quota --redact     hide account names and organizations for screenshots; not with --json";
 
 pub(super) const QUOTA_REDACT_JSON_REFUSAL: &str = "--redact cannot be used with --json. Omit --json for redacted text output, or omit --redact for unredacted JSON.";
 
@@ -98,7 +98,32 @@ pub(super) async fn quota(
     if json_output.enabled {
         json_output.print(&body)?;
     } else {
-        print_quota_table(&providers, provider_filter, verbose, redact, subc);
+        let entries = quota_entries_for_table(&providers, provider_filter, verbose);
+        // A missing reading is not evidence that someone has never signed in.
+        // Only offer login when every provider reports that it has no credential.
+        let no_credentials = !providers.is_empty()
+            && providers.iter().all(|entry| {
+                !quota_entry_is_connected(entry)
+                    && entry.get("errorClass").and_then(Value::as_str) == Some("credential_absent")
+            });
+        if !providers.is_empty() && (entries.is_empty() || no_credentials) {
+            match vault_lock::answer(client).await {
+                Some(vault_lock::Vault::PasswordNeeded) => {
+                    println!("{}", vault_lock::locked());
+                    return Ok(());
+                }
+                Some(vault_lock::Vault::Closed(summary)) => {
+                    println!("{summary}");
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if entries.is_empty() {
+            print_empty_quota(providers.is_empty(), !verbose && !no_credentials, subc);
+        } else {
+            print_quota_table(&providers, entries, provider_filter, verbose, redact);
+        }
         let value_lines = subscription_value_lines(client, provider_filter, verbose).await;
         if !value_lines.is_empty() {
             // A blank line sets the section apart from the quota table's last row.
@@ -106,6 +131,9 @@ pub(super) async fn quota(
         }
         for line in value_lines {
             println!("{line}");
+        }
+        if no_credentials {
+            print_help_footer(&[next_step("ck auth login", "to connect an account", subc)]);
         }
     }
     Ok(())
@@ -389,21 +417,16 @@ fn quota_entries_for_table<'a>(
         .filter(|entry| {
             let matches_filter =
                 filter.is_none() || filter.is_some_and(|wanted| provider_id(entry) == wanted);
-            // The default view shows connected providers PLUS classified
-            // degraded ones. A provider whose every account is degraded used to
-            // vanish here entirely, and its absence read as UNCONFIGURED -- the
-            // one meaning it definitely is not, and the reading that sends the
-            // operator to re-check bindings instead of the credential (QTA,
-            // from insula#8: an Anthropic lane went credential_unusable and the
-            // whole Claude section disappeared). Inert entries -- never
-            // configured, or a producer predating errorClass -- stay summary-
-            // only so an idle fleet does not render as a wall of alarms.
+            // The default view keeps degraded accounts visible so they are not
+            // mistaken for unconfigured ones. A detailed view also shows rows
+            // without a credential, without a quota plan, or without a class.
             matches_filter
-                && entry.get("errorClass").and_then(Value::as_str) != Some("no_quota_reported")
                 && (filter.is_some()
                     || verbose
-                    || quota_entry_is_connected(entry)
-                    || quota_disconnect_kind(entry) != QuotaDisconnectKind::Inert)
+                    || (entry.get("errorClass").and_then(Value::as_str)
+                        != Some("no_quota_reported")
+                        && (quota_entry_is_connected(entry)
+                            || quota_disconnect_kind(entry) != QuotaDisconnectKind::Inert)))
         })
         .collect()
 }
@@ -428,13 +451,12 @@ fn quota_entry_not_running_locally(entry: &Value) -> bool {
 /// display flag must not be able to change what the payload says.
 fn print_quota_table(
     providers: &[Value],
+    entries: Vec<&Value>,
     filter: Option<&str>,
     verbose: bool,
     redact: bool,
-    subc: Option<&Path>,
 ) {
     let color_enabled = ansi_color_enabled();
-    let entries = quota_entries_for_table(providers, filter, verbose);
 
     // Group by provider so each provider renders as one section with its
     // accounts beneath it, mirroring the breakdown layout users know from
@@ -447,30 +469,6 @@ fn print_quota_table(
             order.push(id.clone());
         }
         grouped.entry(id).or_default().push(entry);
-    }
-
-    if order.is_empty() {
-        // Verbose can reveal unavailable accounts, but never accounts with no
-        // quota plan. Don't suggest a command that would print the same list.
-        let show_verbose = !verbose
-            && filter.is_none()
-            && !quota_entries_for_table(providers, None, true).is_empty();
-        let reason = quota_empty_reason(providers.is_empty(), filter.is_some(), show_verbose);
-        println!("{}", dim_text(reason, color_enabled));
-        if providers.is_empty() {
-            print_help_footer(&[next_step(
-                "ck module status <module-id>",
-                "to check the quota module",
-                subc,
-            )]);
-        } else if show_verbose {
-            print_help_footer(&[next_step(
-                "ck quota --verbose",
-                "to list unavailable providers",
-                subc,
-            )]);
-        }
-        return;
     }
 
     let mut first_provider = true;
@@ -595,14 +593,31 @@ fn quota_entry_worst_used(entry: &Value) -> Option<f64> {
         })
 }
 
-/// An empty array from the quota module means it reported nothing at all,
+fn print_empty_quota(empty_reply: bool, show_verbose: bool, subc: Option<&Path>) {
+    let reason = quota_empty_reason(empty_reply, show_verbose);
+    println!("{}", dim_text(reason, ansi_color_enabled()));
+    if empty_reply {
+        print_help_footer(&[next_step(
+            "ck module status <module-id>",
+            "to check Usage Limits",
+            subc,
+        )]);
+    } else if show_verbose {
+        print_help_footer(&[next_step(
+            "ck quota --verbose",
+            "to list unavailable providers",
+            subc,
+        )]);
+    }
+}
+
+/// An empty array from Usage Limits means it reported nothing at all,
 /// not that every reported row was hidden.
-fn quota_empty_reason(empty_reply: bool, filtered: bool, show_verbose: bool) -> &'static str {
-    match (empty_reply, filtered, show_verbose) {
-        (true, _, _) => "no providers reported - the quota module may still be starting",
-        (false, true, _) => "no accounts matched that provider",
-        (false, false, true) => "no connected accounts (--verbose to list unavailable providers)",
-        (false, false, false) => "no connected accounts",
+fn quota_empty_reason(empty_reply: bool, show_verbose: bool) -> &'static str {
+    match (empty_reply, show_verbose) {
+        (true, _) => "no providers reported — Usage Limits may still be starting",
+        (false, true) => "no connected accounts (--verbose to list unavailable providers)",
+        (false, false) => "no connected accounts",
     }
 }
 
@@ -619,6 +634,11 @@ fn print_quota_account(
     let label = account_name(entry, redact);
     if !quota_entry_is_connected(entry) {
         let reason = quota_error_text(entry, redact).unwrap_or_else(|| "no usage data".to_string());
+        let reason = if verbose {
+            reason
+        } else {
+            shorten_quota_reason(&reason)
+        };
         // "Which ones" is the first question after seeing the failing count, so
         // the class is named here rather than left to the prose. The prose is the
         // producer's human message and carries no stability promise; the class is
@@ -629,12 +649,12 @@ fn print_quota_account(
             quota_disconnect_kind(entry),
         ) {
             (_, QuotaDisconnectKind::ModuleDefect) => {
-                format!("{label} [quota-module defect] — {}", truncate_cell(&reason))
+                format!("{label} [quota-module defect] — {reason}")
             }
             (Some(class), QuotaDisconnectKind::UserFixable) => {
-                format!("{label} [{class}] — {}", truncate_cell(&reason))
+                format!("{label} [{class}] — {reason}")
             }
-            _ => format!("{label} — {}", truncate_cell(&reason)),
+            _ => format!("{label} — {reason}"),
         };
         println!(
             "  {} {}",
@@ -660,7 +680,8 @@ fn print_quota_account(
     // --verbose surfaces it under the account header.
     if verbose {
         if let Some(detail) = quota_error_text(entry, redact) {
-            println!("      {}", dim_text(&warning(&detail), color_enabled));
+            let warning = format!("{} {detail}", ck_ui::glyphs::text("⚠"));
+            println!("      {}", dim_text(&warning, color_enabled));
         }
     }
 
@@ -841,15 +862,13 @@ fn quota_error_text(entry: &Value, redact: bool) -> Option<String> {
 }
 
 /// Optional account metadata after the label: org, plan, saved resets, and
-/// staleness. Every field is additive on the wire (QTA ships them
-/// incrementally), so absence simply omits the segment.
+/// staleness. The producer adds these fields incrementally, so skipped fields
+/// do not produce empty segments.
 fn quota_account_header_extras(entry: &Value, redact: bool) -> Vec<String> {
     let mut extras = Vec::new();
     let info = entry.get("accountInfo");
-    // The account's name (its email, id or source, or a pseudonym under
-    // `--redact`) is printed before these extras, so they start at the
-    // organization, which `--redact` hides too (see
-    // `ck_ui::quota::account_org`).
+    // The account name precedes these extras. The organization comes first if
+    // the provider reports it and `--redact` is not set.
     if let Some(org) = account_org(entry, redact) {
         extras.push(org);
     }
@@ -1095,18 +1114,20 @@ fn format_reset_timestamp(raw: &str) -> Option<String> {
     }
 }
 
-/// Cap a table cell so one module's large opaque metrics blob cannot make the
-/// whole table unreadable; `--json` is the full-fidelity view.
-fn truncate_cell(cell: &str) -> String {
+/// Keep the default table short without splitting words in the reason.
+fn shorten_quota_reason(reason: &str) -> String {
     const MAX: usize = 120;
-    if cell.chars().count() <= MAX {
-        return cell.to_string();
-    }
-    let head: String = cell.chars().take(MAX).collect();
-    format!("{head}… (--json for full)")
-}
-
-/// A module's own words about something that went wrong, cut to one line.
-fn warning(detail: &str) -> String {
-    format!("{} {}", ck_ui::glyphs::text("⚠"), truncate_cell(detail))
+    let Some((end, next)) = reason.char_indices().nth(MAX) else {
+        return reason.to_string();
+    };
+    let head = &reason[..end];
+    let complete = if next.is_whitespace() || head.ends_with(char::is_whitespace) {
+        head.trim_end()
+    } else if let Some((words, _)) = head.rsplit_once(char::is_whitespace) {
+        words.trim_end()
+    } else {
+        // A single unbroken word can be longer than the entire cell.
+        ""
+    };
+    format!("{complete}… (--verbose for full)")
 }

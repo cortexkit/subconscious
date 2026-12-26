@@ -139,15 +139,6 @@ The [Credential Vault](../how-it-works/vault.md) locks your sign-ins and keys wi
 
 On an older system, a password does it. `ck setup` asks you to choose one, with at least 12 characters. Run it yourself in a terminal the first time, because `ck setup --yes` can't ask.
 
-If you want to keep the vault's key in a file instead, make the file first and name it:
-
-```sh
-(umask 077; openssl rand -hex 32 > ~/ck-vault-key)
-ck setup --key-path ~/ck-vault-key
-```
-
-The file has to hold 64 hexadecimal characters, and only your account may read it. Keep a copy in a safe place: without the file, only your recovery key opens the vault.
-
 After every restart of the computer, enter the password once:
 
 ```sh

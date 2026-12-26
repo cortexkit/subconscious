@@ -622,10 +622,10 @@ fn money(amount: &str, unit: &str) -> String {
 /// provider in reply order and read with the same row parser `ck quota`
 /// uses. A provider's bar is the window closest to its limit: among the
 /// windows its readable accounts report, the one with the highest average
-/// share used across the accounts reporting it. A failing account is listed
-/// as failing and left out of the sum; a provider with no readable account
-/// carries an error instead of a share; one whose accounts report only
-/// credit shows what is left of it.
+/// share used across the accounts reporting it. Accountless keys never enter
+/// that sum: a provider with only keys shows its fullest key's window. A
+/// failing row is listed as failing and left out of the sum; a provider with
+/// no readable row carries an error instead of a share.
 pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
     if let Some(err) = reply_error(reply) {
         return Err(err);
@@ -648,6 +648,10 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
         let mut pools: Vec<quota::SpendPool> = Vec::new();
         let mut unmetered: Vec<quota::UnmeteredPool> = Vec::new();
         let mut first_failure: Option<Fault> = None;
+        let mut key_pool_count = 0;
+        let has_accounts = groups[&id]
+            .iter()
+            .any(|entry| account_failure(entry).is_ok() && !quota::account_label(entry).is_empty());
         for entry in &groups[&id] {
             let failure = match account_failure(entry) {
                 Err(()) => continue,
@@ -668,6 +672,12 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
             } else {
                 Vec::new()
             };
+            if quota::account_label(entry).is_empty()
+                && windows.is_empty()
+                && (!own_pools.is_empty() || !own_unmetered.is_empty())
+            {
+                key_pool_count += 1;
+            }
             if first_failure.is_none() {
                 first_failure = failure.clone();
             }
@@ -690,8 +700,12 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
                     .collect::<Vec<_>>()
                     .join(" · ")
             };
-            unmetered.extend(own_unmetered);
+            let contributes = !quota::account_label(entry).is_empty() || !has_accounts;
+            if contributes {
+                unmetered.extend(own_unmetered);
+            }
             accounts.push(Account {
+                is_key: quota::account_label(entry).is_empty(),
                 who: quota::account_name(entry, false),
                 redacted: quota::account_name(entry, true),
                 identifiers: quota::account_identifiers(entry),
@@ -709,18 +723,19 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
                     _ => f.text,
                 }),
             });
-            if windows.is_empty() {
+            if contributes && windows.is_empty() {
                 pools.extend(own_pools);
             }
-            all_windows.extend(windows);
+            if contributes {
+                all_windows.extend(windows);
+            }
         }
         if accounts.is_empty() {
             continue;
         }
-        // Pick the one usage window to show for this provider: the label
-        // whose windows are, on average across the provider's accounts, the
-        // most used (closest to 100% of their quota). A tie goes to the
-        // longer window.
+        let key_count = accounts.iter().filter(|row| row.is_key).count();
+        // Choose the highest average among accounts, or the fullest individual
+        // key when there are no accounts. A tie goes to the longer window.
         let mut labels: Vec<(&str, i64)> = Vec::new();
         for w in &all_windows {
             if !labels.iter().any(|(l, _)| *l == w.label) {
@@ -729,7 +744,11 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
         }
         let share = |label: &str| {
             let of: Vec<&Window> = all_windows.iter().filter(|w| w.label == label).collect();
-            of.iter().map(|w| w.used).sum::<f64>() / of.len().max(1) as f64
+            if has_accounts {
+                of.iter().map(|w| w.used).sum::<f64>() / of.len().max(1) as f64
+            } else {
+                of.iter().map(|w| w.used).fold(0.0, f64::max)
+            }
         };
         let chosen = labels
             .iter()
@@ -750,10 +769,19 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
             .iter()
             .max_by_key(|p| p.included)
             .map(|p| (p.known().to_string(), None));
-        let summary = pools_summary(&pools).or(unmetered);
+        let summary = if !has_accounts && key_pool_count > 1 {
+            Some((format!("{key_count} keys"), None))
+        } else {
+            pools_summary(&pools).or(unmetered)
+        };
         let (window, used, of, resets_at, error) = match &chosen {
             Some(label) => {
-                let ws: Vec<&Window> = all_windows.iter().filter(|w| &w.label == label).collect();
+                let mut ws: Vec<&Window> =
+                    all_windows.iter().filter(|w| &w.label == label).collect();
+                if !has_accounts {
+                    ws.sort_by(|a, b| b.used.total_cmp(&a.used));
+                    ws.truncate(1);
+                }
                 let resets = ws
                     .iter()
                     .filter_map(|w| w.resets_at)
@@ -784,7 +812,14 @@ pub fn usage(reply: &Value, now: Timestamp) -> Result<Vec<Provider>, Fault> {
             window,
             used,
             of,
-            unit: if of == 1 { "account" } else { "accounts" }.into(),
+            unit: if !has_accounts {
+                "key"
+            } else if of == 1 {
+                "account"
+            } else {
+                "accounts"
+            }
+            .into(),
             resets_at,
             accounts,
             error_kind: error.as_ref().map(|f| f.kind).unwrap_or_default(),

@@ -745,6 +745,37 @@ fn usage_120x36() {
 }
 
 #[test]
+fn point_1_and_3_two_stored_keys_usage_frame() {
+    let mut app = app();
+    app.tab = Tab::Usage;
+    let mut snap = Snapshot::fixture();
+    let now = Snapshot::fixture_now();
+    let reply: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/quota-wire-v6/usage-get-two-keys.json"
+    ))
+    .unwrap();
+    snap.usage.data.providers = ck_ui::live::map::usage(&reply, now).unwrap();
+    check_at("usage-two-keys-120x36", &app, &snap, now);
+}
+
+#[test]
+fn point_3_mixed_usage_counts_only_verified_accounts() {
+    let mut app = app();
+    app.tab = Tab::Usage;
+    let mut snap = Snapshot::fixture();
+    let now = Snapshot::fixture_now();
+    let mut reply: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/quota-wire-v6/usage-get-two-keys.json"
+    ))
+    .unwrap();
+    reply["result"].as_array_mut().unwrap().push(serde_json::json!({"provider":"deepseek", "account":"verified", "usage":{"primary":{"usedPercent":20,"windowMinutes":60}}}));
+    snap.usage.data.providers = ck_ui::live::map::usage(&reply, now).unwrap();
+    let text = glyph_rows(&render_at(&app, &snap, 120, 36, now)).join("\n");
+    assert!(text.contains("DeepSeek · 1 account, 2 keys · 1h"), "{text}");
+    assert!(text.contains("0.2 of 1 account used"), "{text}");
+}
+
+#[test]
 fn usage_failed_account_shows_its_credential_label_until_redacted() {
     let mut app = app();
     app.tab = Tab::Usage;

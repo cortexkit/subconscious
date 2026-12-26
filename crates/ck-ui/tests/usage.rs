@@ -65,6 +65,7 @@ fn windows(prefix: &str, n: usize) -> Vec<UsageWindow> {
 
 fn account(email: &str, windows: Vec<UsageWindow>) -> Account {
     Account {
+        is_key: false,
         who: email.into(),
         redacted: ck_ui::quota::account_name(&json!({ "accountInfo": { "email": email } }), true),
         identifiers: vec![email.into()],
@@ -452,6 +453,18 @@ fn homes_usage_panel_masks_identifiers_in_a_providers_error_while_hidden() {
 }
 
 // ---- reaching every window and account --------------------------------------------
+
+#[test]
+fn point_3_hidden_key_above_selection_is_counted_as_a_key() {
+    let mut snap = crowded();
+    snap.usage.data.providers[0].accounts[0].is_key = true;
+    let mut app = App::new(Theme::test());
+    app.tab = Tab::Usage;
+    app.usage.focus = Focus::Accounts;
+    app.usage.account = 19;
+    let shown = screen(&render(&app, &snap, 80, 24));
+    assert!(shown.contains("1 more key"), "{shown}");
+}
 
 #[test]
 fn the_keyboard_reaches_the_last_window_and_the_last_account_at_80x24() {

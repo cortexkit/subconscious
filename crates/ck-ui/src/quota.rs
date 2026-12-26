@@ -51,10 +51,10 @@ pub fn table_account_label(entry: &Value) -> String {
 /// The name an account row is shown under.
 ///
 /// Without `redact` it is the account's email when the row carries one. An
-/// unavailable account can use its stored credential label instead, which
-/// identifies the sign-in to replace. Otherwise, fall back to the account id
-/// (a UUID cut to its first eight characters), with a person suffix for one
-/// seat on a shared plan, then to "<credential source> account" or "account".
+/// unavailable account can use its stored credential reference and label,
+/// which identify the sign-in to replace. Otherwise, fall back to the account
+/// id (a UUID cut to its first eight characters), with a person suffix for a
+/// shared-plan seat, then to the key label or provider name.
 ///
 /// With `redact` it is [`account_pseudonym`] instead, for every row. The
 /// account id is replaced too: a UUID names no person, but it is the same in
@@ -74,7 +74,14 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
     }
     if !quota_entry_is_connected(entry) {
         if let Some(reference) = credential_ref(entry) {
-            return reference.to_string();
+            return match entry
+                .get("label")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                Some(label) => format!("{reference} ({label})"),
+                None => reference.to_string(),
+            };
         }
     }
     let account = table_account_label(entry);
@@ -84,16 +91,23 @@ pub fn account_name(entry: &Value, redact: bool) -> String {
             None => account,
         };
     }
-    // A provider that doesn't say whose key it is: with two stored keys only
-    // the names under which they were saved tell the rows apart.
-    if let Some(reference) = credential_ref(entry) {
-        return reference.to_string();
-    }
     entry
-        .get("source")
+        .get("label")
         .and_then(Value::as_str)
-        .map(|source| format!("{source} account"))
-        .unwrap_or_else(|| "account".to_string())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let provider = provider_id(entry);
+            if provider == "-" {
+                entry
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(|source| format!("{source} account"))
+                    .unwrap_or_else(|| "account".to_string())
+            } else {
+                format_provider_display_name(&provider)
+            }
+        })
 }
 
 fn credential_ref(entry: &Value) -> Option<&str> {
@@ -174,9 +188,9 @@ pub fn account_pseudonym(entry: &Value) -> String {
 
 /// The values `--redact` hides for one row: its email, its account id
 /// (whole, and shortened as [`account_name`] shows it), the id of the person
-/// whose seat it is, its organization's name, and the label of the stored credential the reading came from
-/// (`credentialRef`). That label was chosen when the credential was saved, so
-/// it can read like a nickname. Empty values are left out.
+/// whose seat it is, its organization's name, and the stored credential's
+/// reference and label. A label can be a personal nickname, so it must be
+/// masked wherever the reference is. Empty values are left out.
 pub fn account_identifiers(entry: &Value) -> Vec<String> {
     let email = entry
         .get("accountInfo")
@@ -194,7 +208,12 @@ pub fn account_identifiers(entry: &Value) -> Vec<String> {
         .to_string();
     let mut out: Vec<String> = Vec::new();
     let person = person_id(entry).unwrap_or_default().to_string();
-    for value in [email, id, short, person, org, credential] {
+    let label = entry
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    for value in [email, id, short, person, org, credential, label] {
         if !value.is_empty() && !out.contains(&value) {
             out.push(value);
         }
@@ -689,6 +708,9 @@ pub fn unmetered_pools(entry: &Value) -> Vec<UnmeteredPool> {
 
 /// A provider id as a display name: "claude-console" is "Claude Console".
 pub fn format_provider_display_name(id: &str) -> String {
+    if id == "deepseek" {
+        return "DeepSeek".to_string();
+    }
     id.split(['-', '_'])
         .filter(|part| !part.is_empty())
         .map(|part| {
@@ -909,20 +931,20 @@ mod tests {
         );
     }
 
-    /// Two stored keys of a provider that names no account, one from each of a
-    /// person's computers.
+    /// Accountless keys use their labels, or the provider's name when unnamed.
     #[test]
     fn rows_without_an_account_carry_the_names_of_their_keys() {
         let row = |reference: &str| {
             json!({ "provider": "deepseek", "source": "vault", "credentialRef": reference,
-                    "spend": [{ "id": "balance" }] })
+                    "usage": { "primary": { "usedPercent": 10.0, "windowMinutes": 60 } } })
         };
-        let (first, second) = (row("apikey:deepseek"), row("apikey:deepseek:server"));
-        assert_eq!(account_name(&first, false), "apikey:deepseek");
-        assert_eq!(account_name(&second, false), "apikey:deepseek:server");
+        let (first, mut second) = (row("apikey:deepseek"), row("apikey:deepseek:server"));
+        second["label"] = json!("server");
+        assert_eq!(account_name(&first, false), "DeepSeek");
+        assert_eq!(account_name(&second, false), "server");
         assert!(!account_name(&second, true).contains("server"));
         let unnamed = json!({ "provider": "deepseek", "source": "vault" });
-        assert_eq!(account_name(&unnamed, false), "vault account");
+        assert_eq!(account_name(&unnamed, false), "DeepSeek");
     }
 
     #[test]

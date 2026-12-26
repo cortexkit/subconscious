@@ -126,6 +126,10 @@ fn usage_rows() -> Value {
 }
 
 fn boot() -> Daemon {
+    boot_with_rows(usage_rows())
+}
+
+fn boot_with_rows(rows: Value) -> Daemon {
     let root = ScratchDir::new("ck-quota-output");
     for dir in ["config/cortexkit", "runtime", "data/cortexkit/run"] {
         fs::create_dir_all(root.join(dir)).unwrap();
@@ -139,7 +143,7 @@ fn boot() -> Daemon {
                     "FAKE_AFT_MODULE_ID": "insula",
                     "FAKE_AFT_ROLE": "management_surface",
                     "FAKE_AFT_PID_PATH": root.join("insula.pid"),
-                    "FAKE_AFT_USAGE_GET_FIXTURE": usage_rows().to_string(),
+                    "FAKE_AFT_USAGE_GET_FIXTURE": rows.to_string(),
                 }
             }
         }
@@ -184,6 +188,65 @@ fn boot() -> Daemon {
     daemon
 }
 
+#[test]
+fn point_1_and_2_recorded_keys_print_individually_and_redact() {
+    let ten = "      ● 1h  ██░░░░░░░░░░░░░░  10% used · resets Jan 15 13:00 UTC\n";
+    let seventy = "      ● 1h  ███████████░░░░░  70% used · resets Jan 15 13:00 UTC\n";
+    for (name, fixture, plain, redacted) in [
+        (
+            "two-keys",
+            include_str!("../../ck-ui/tests/fixtures/quota-wire-v6/usage-get-two-keys.json"),
+            format!("DeepSeek — 2 keys\n  ● DeepSeek · fetched <age> ago\n{ten}  ● server · fetched <age> ago\n{seventy}"),
+            format!("DeepSeek — 2 keys\n  ● account · fetched <age> ago\n{ten}  ● account · fetched <age> ago\n{seventy}"),
+        ),
+        (
+            "one-failing",
+            include_str!("../../ck-ui/tests/fixtures/quota-wire-v6/usage-get-one-failing.json"),
+            format!("DeepSeek — 2 keys\n  ● DeepSeek · fetched <age> ago\n{ten}  ○ apikey:deepseek:server (server) [credential_rejected] — unauthorized: synthetic key rejected\n"),
+            format!("DeepSeek — 2 keys\n  ● account · fetched <age> ago\n{ten}  ○ account [credential_rejected] — unauthorized: synthetic key rejected\n"),
+        ),
+        (
+            "other-computer",
+            include_str!("../../ck-ui/tests/fixtures/quota-wire-v6/usage-get-other-computer.json"),
+            format!("DeepSeek — 1 key\n  ● desktop-copy · fetched <age> ago\n{ten}"),
+            format!("DeepSeek — 1 key\n  ● account · fetched <age> ago\n{ten}"),
+        ),
+        (
+            "unnamed-sign-in",
+            include_str!("../../ck-ui/tests/fixtures/quota-wire-v6/usage-get-unnamed-sign-in.json"),
+            format!("Claude — 1 key\n  ● Claude · fetched <age> ago\n{ten}"),
+            format!("Claude — 1 key\n  ● account · fetched <age> ago\n{ten}"),
+        ),
+    ] {
+        let reply: Value = serde_json::from_str(fixture).unwrap();
+        let daemon = boot_with_rows(reply["result"].clone());
+        for (args, expected) in [(vec!["quota"], plain), (vec!["quota", "--redact"], redacted)] {
+            let got = daemon.ck(&args);
+            let normalized = got.lines().map(|line| match line.split_once(" · fetched ") {
+                Some((prefix, _)) => format!("{prefix} · fetched <age> ago\n"),
+                None => format!("{line}\n"),
+            }).collect::<String>();
+            assert_eq!(normalized, expected, "{name} {args:?}");
+        }
+    }
+}
+
+#[test]
+fn point_2_mixed_provider_counts_accounts_and_keys_separately() {
+    let reply: Value = serde_json::from_str(include_str!(
+        "../../ck-ui/tests/fixtures/quota-wire-v6/usage-get-two-keys.json"
+    ))
+    .unwrap();
+    let mut rows = reply["result"].as_array().unwrap().clone();
+    rows.push(
+        json!({"provider":"deepseek", "account":"verified", "usage":{
+        "primary":{"usedPercent":20,"windowMinutes":60}}}),
+    );
+    let got = boot_with_rows(Value::Array(rows)).ck(&["quota"]);
+    assert!(got.starts_with("DeepSeek — 1 account, 2 keys\n"), "{got}");
+    assert!(!got.contains("capacity:"), "{got}");
+}
+
 const QUOTA_DEFAULT: &str = "Antigravity — 1 account\n  ● ag@example.test\n      ● Gemini Models weekly          ████████████████  100% used · resets Jan 03 22:00 UTC\n      ● Claude and GPT models weekly  ████████████████  100% used · resets Jan 01 21:23 UTC\n\nClaude — 2 accounts\n  ● ops@example.test · Ops Example Org · plan: max\n      ● 5h           ████░░░░░░░░░░░░  25% used · resets Jan 01 05:00 UTC\n      ● week         ██████████░░░░░░  60% used (40% eff · resets banked) · resets Jan 07 00:00 UTC\n      ● Opus weekly  ███████████░░░░░  70% used · resets Jan 07 00:00 UTC\n  ○ dev@example.test [credential_expired] — token expired for dev@example.test\n\nKimi — 1 account\n  ○ account [quota-module defect] — the quota module crashed\n\nClaude Console — 1 account\n  ● 0f1e2d3c\n      API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription\n      Bought credit  5.00 USD left · bought credit\n\nDeepseek — 1 account\n  ● account\n      Balance  24.02 CNY left\n\n2 providers not configured\n";
 const QUOTA_VERBOSE: &str = "Antigravity — 1 account\n  ● ag@example.test\n      ● Gemini Models weekly          ████████████████  100% used · resets Jan 03 22:00 UTC\n      ● Claude and GPT models weekly  ████████████████  100% used · resets Jan 01 21:23 UTC\n\nClaude — 2 accounts\n  ● ops@example.test · Ops Example Org · plan: max\n      ● 5h           ████░░░░░░░░░░░░  25% used · resets Jan 01 05:00 UTC\n      ● week         ██████████░░░░░░  60% used (40% eff · resets banked) · resets Jan 07 00:00 UTC\n      ● Opus weekly  ███████████░░░░░  70% used · resets Jan 07 00:00 UTC\n  ○ dev@example.test [credential_expired] — token expired for dev@example.test\n\nCodebuff — 1 account\n  ○ account — no session\n\nJetbrains — 1 account\n  ○ account — no quota reported\n\nKimi — 1 account\n  ○ account [quota-module defect] — the quota module crashed\n\nClaude Console — 1 account\n  ● 0f1e2d3c\n      API credit (Max 20x)  196.63 of 200.00 USD left · expires 2020-01-25 · included in subscription\n      Bought credit  5.00 USD left · bought credit\n\nDeepseek — 1 account\n  ● account\n      Balance  24.02 CNY left\n";
 
@@ -196,6 +259,20 @@ fn ck_quota_prints_pinned_default_and_verbose_text() {
     ];
     let mut report = String::new();
     for (args, want) in cases {
+        let want = want
+            .replace("Kimi — 1 account\n  ○ account", "Kimi — 1 key\n  ○ Kimi")
+            .replace(
+                "Codebuff — 1 account\n  ○ account",
+                "Codebuff — 1 key\n  ○ Codebuff",
+            )
+            .replace(
+                "Jetbrains — 1 account\n  ○ account",
+                "Jetbrains — 1 key\n  ○ Jetbrains",
+            )
+            .replace(
+                "Deepseek — 1 account\n  ● account",
+                "DeepSeek — 1 key\n  ● DeepSeek",
+            );
         let got = daemon.ck(args);
         if got != want {
             report += &format!("ck {args:?}\n--- got ---\n{got:?}\n--- want ---\n{want:?}\n");
@@ -213,12 +290,12 @@ fn ck_quota_reports_the_no_plan_reason_for_a_named_provider() {
     ] {
         assert_eq!(
             daemon.ck(args),
-            "Jetbrains — 1 account\n  ○ account — no quota reported\n"
+            "Jetbrains — 1 key\n  ○ Jetbrains — no quota reported\n"
         );
     }
     assert_eq!(
         daemon.ck(&["quota", "codebuff"]),
-        "Codebuff — 1 account\n  ○ account — no session\n"
+        "Codebuff — 1 key\n  ○ Codebuff — no session\n"
     );
 }
 

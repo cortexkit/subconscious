@@ -10,9 +10,9 @@ use std::{
 // How `ck quota` and the app read the quota module's usage rows and name
 // its accounts.
 use ck_ui::quota::{
-    account_identifiers, account_name, account_org, account_pseudonym, entry_error_detail,
-    format_provider_display_name, mask_identifiers, parse_rfc3339_to_utc_secs, provider_id,
-    quota_disconnect_kind, quota_entry_is_balance_only, quota_entry_is_connected,
+    account_identifiers, account_label, account_name, account_org, account_pseudonym,
+    entry_error_detail, format_provider_display_name, mask_identifiers, parse_rfc3339_to_utc_secs,
+    provider_id, quota_disconnect_kind, quota_entry_is_balance_only, quota_entry_is_connected,
     quota_pool_lines_for_entry, quota_window_rows_for_entry, quota_window_used_percent, usage_rows,
     QuotaDisconnectKind, USAGE_METHOD, USAGE_MODULE,
 };
@@ -478,15 +478,28 @@ fn print_quota_table(
         }
         first_provider = false;
         let group = &grouped[&id];
-        let connected: Vec<&&Value> = group
+        let account_count = group
             .iter()
-            .filter(|entry| quota_entry_is_connected(entry))
-            .collect();
-        let account_word = if group.len() == 1 {
-            "account"
-        } else {
-            "accounts"
-        };
+            .filter(|entry| !account_label(entry).is_empty())
+            .count();
+        let key_count = group.len() - account_count;
+        let mut counts = Vec::new();
+        if account_count > 0 {
+            counts.push(format!(
+                "{account_count} {}",
+                if account_count == 1 {
+                    "account"
+                } else {
+                    "accounts"
+                }
+            ));
+        }
+        if key_count > 0 {
+            counts.push(format!(
+                "{key_count} {}",
+                if key_count == 1 { "key" } else { "keys" }
+            ));
+        }
         if group
             .iter()
             .all(|entry| quota_entry_not_running_locally(entry))
@@ -501,7 +514,7 @@ fn print_quota_table(
         println!(
             "{} {}",
             color_text(&format_provider_display_name(&id), "1;36", color_enabled),
-            dim_text(&format!("— {} {account_word}", group.len()), color_enabled)
+            dim_text(&format!("— {}", counts.join(", ")), color_enabled)
         );
 
         // A shared label template across the provider's accounts keeps window
@@ -526,7 +539,7 @@ fn print_quota_table(
             );
         }
 
-        if connected.len() > 1 {
+        if account_count > 1 {
             let stats = quota_provider_window_stats(group);
             if !stats.is_empty() {
                 let parts: Vec<String> = stats
@@ -995,6 +1008,9 @@ struct QuotaWindowStat {
 fn quota_provider_window_stats(group: &[&Value]) -> Vec<QuotaWindowStat> {
     let mut buckets: Vec<(String, Vec<f64>)> = Vec::new();
     for entry in group {
+        if account_label(entry).is_empty() {
+            continue;
+        }
         let mut account_max: HashMap<String, f64> = HashMap::new();
         for (label, window) in quota_window_rows_for_entry(entry) {
             let Some(used) = quota_window_used_percent(&window) else {

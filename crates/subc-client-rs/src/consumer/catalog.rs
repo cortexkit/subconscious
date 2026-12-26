@@ -66,6 +66,39 @@ impl SubcConsumer {
             .await
     }
 
+    /// Who offers `capability` on this computer, whether or not it runs now.
+    ///
+    /// Use this instead of [`Self::resolve_provider`] when "nobody has it here"
+    /// leads to another decision than "it is away for a moment", for example to
+    /// go on without it. `resolve_provider` answers `CapabilityUnprovided` in
+    /// both cases, also in the seconds in which an update restarts the provider.
+    ///
+    /// Several running providers are an error, as for `resolve_provider`.
+    pub async fn find_provider(&self, capability: &str) -> Result<CapabilityProvider, CallError> {
+        validate_capability_for_resolution(capability)?;
+        let offered = self.catalog_providing(capability).await?;
+        let mut running = capability_claimants(&offered.modules, capability);
+        match running.len() {
+            0 => {}
+            1 => return Ok(CapabilityProvider::Running(running.remove(0))),
+            _ => {
+                return Err(CallError::CapabilityAmbiguous {
+                    capability: capability.to_string(),
+                    claimants: running,
+                })
+            }
+        }
+        let away = offering_modules(&offered.modules, capability);
+        if !away.is_empty() {
+            return Ok(CapabilityProvider::Away(away));
+        }
+        // The narrowed list leaves out a module whose declaration nobody knows
+        // yet, and it could be the one. Only the whole list shows it.
+        let all: subc_control::CatalogListReply =
+            self.catalog_reply(&CatalogListRequest::all()).await?;
+        Ok(provider_when_none_is_listed(&all, capability))
+    }
+
     async fn catalog_reply<T: serde::de::DeserializeOwned>(
         &self,
         request: &CatalogListRequest,
@@ -189,3 +222,69 @@ pub(super) fn decode_route_open_response(
     let authority = RouteOpenReplyExt::read_from(&value)?;
     Ok((serde_json::from_value(value)?, authority))
 }
+
+/// The answer of [`SubcConsumer::find_provider`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CapabilityProvider {
+    /// This module offers it and runs. It can still be warming up.
+    Running(String),
+    /// These installed modules offer it, and none runs now: it restarts, was
+    /// stopped or has failed. Waiting can help, for example with
+    /// [`SubcConsumer::catalog_watch`].
+    Away(Vec<(String, CatalogState)>),
+    /// No installed module offers it, or the ones that do are switched off in the settings.
+    NotOffered,
+    /// The service can't say: it is still adding or removing modules, it doesn't
+    /// know yet what a new one offers, or it is older and lists only what runs.
+    /// Don't take this for [`Self::NotOffered`].
+    Unknown,
+}
+
+/// The modules that offer `capability`, don't run and aren't switched off.
+fn offering_modules(modules: &[CatalogEntry], capability: &str) -> Vec<(String, CatalogState)> {
+    let mut away = modules
+        .iter()
+        .filter(|module| module.configured_enabled != Some(false))
+        .filter(|module| {
+            module
+                .capabilities
+                .as_ref()
+                .is_some_and(|declared| declared.provides.iter().any(|claim| claim == capability))
+        })
+        .filter_map(|module| Some((module.module_id.clone(), module.state.clone()?)))
+        .filter(|(_, state)| *state != CatalogState::Running)
+        .collect::<Vec<_>>();
+    away.sort_by(|a, b| a.0.cmp(&b.0));
+    away
+}
+
+/// What it means that no module is known to offer `capability`. `all` is the
+/// whole catalog, read a moment after the narrowed one, so it can already show one.
+fn provider_when_none_is_listed(
+    all: &subc_control::CatalogListReply,
+    capability: &str,
+) -> CapabilityProvider {
+    let mut running = capability_claimants(&all.modules, capability);
+    if running.len() == 1 {
+        return CapabilityProvider::Running(running.remove(0));
+    }
+    let away = offering_modules(&all.modules, capability);
+    if !away.is_empty() {
+        return CapabilityProvider::Away(away);
+    }
+    let undeclared = all.modules.iter().any(|module| {
+        !module.is_running()
+            && module.configured_enabled != Some(false)
+            && module.capabilities.is_none()
+    });
+    if running.is_empty() && all.catalog_complete == Some(true) && !undeclared {
+        CapabilityProvider::NotOffered
+    } else {
+        CapabilityProvider::Unknown
+    }
+}
+
+#[cfg(test)]
+#[path = "find_provider_tests.rs"]
+mod find_provider_tests;

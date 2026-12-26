@@ -796,6 +796,46 @@ async fn reader_skew_catalog_capability_resolution_ignores_stopped_claimants() {
     }
 }
 
+#[tokio::test]
+async fn find_provider_asks_for_the_whole_list_before_it_says_nobody() {
+    let (consumer, mut wire) = fixture();
+    let list = |modules: Value| {
+        json!({
+            "op": "catalog.list", "generation": 7, "subc_ops": [],
+            "catalog_complete": true, "modules": modules,
+        })
+    };
+    let router = json!({"module_id": "router", "state": "restarting", "ready": false,
+        "configured_enabled": true, "roles": [], "control_ops": [],
+        "capabilities": {"provides": ["routing/v1"]}});
+    let undeclared = json!({"module_id": "new", "state": "starting", "ready": false,
+        "configured_enabled": true, "roles": [], "control_ops": []});
+    for (replies, expected) in [
+        (
+            vec![list(json!([router]))],
+            CapabilityProvider::Away(vec![("router".into(), CatalogState::Restarting)]),
+        ),
+        (
+            vec![list(json!([])), list(json!([]))],
+            CapabilityProvider::NotOffered,
+        ),
+        (
+            vec![list(json!([])), list(json!([undeclared]))],
+            CapabilityProvider::Unknown,
+        ),
+    ] {
+        let caller = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { caller.find_provider("routing/v1").await });
+        for (nth, response) in replies.into_iter().enumerate() {
+            let request = wire.recv().await.unwrap().frame;
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body.get("provides").is_some(), nth == 0, "{body}");
+            reply(&consumer, request.header.corr, response).await;
+        }
+        assert_eq!(call.await.unwrap().unwrap(), expected);
+    }
+}
+
 #[test]
 fn reader_skew_authority_changed_reopens_and_stale_epoch_is_retryable_not_never_forwarded() {
     let push = ControlPush {

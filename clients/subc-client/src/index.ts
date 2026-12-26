@@ -32,6 +32,7 @@ export {
   type CatalogRichUiDescriptor,
   type CatalogEntry,
   type CatalogSnapshot,
+  type CapabilityProvider,
   type RequestOptions,
   type ManagedCallOptions,
   type ManagedToolCallOptions,

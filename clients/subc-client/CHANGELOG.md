@@ -2,6 +2,9 @@
 
 ## 0.31.0
 
+- `findProvider` tells an installed provider that restarts, was stopped or failed (`away`)
+  from one that nobody has here (`not_offered`), and says `unknown` while the service
+  can't tell. `resolveProvider` answers `capability_unprovided` to all three.
 - `restartSelf` now lists `os_permission_granted` as a reason to ask for a new process after a person grants an OS permission.
 - A module whose request for its settings gets no answer in time asks again,
   after 5 seconds at first and after a minute at most, until the service

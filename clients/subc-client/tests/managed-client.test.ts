@@ -150,6 +150,8 @@ interface FakeDaemonOptions {
   // unanswered is explained by OUR own in-flight control op.
   holdCatalogList?: boolean;
   catalogModules?: CatalogEntry[];
+  // Answer as a current service does: with these members, and narrowed by `provides`.
+  catalogReply?: { generation: number; catalog_complete?: boolean };
   onHeldData?: (reply: () => Promise<void>) => void;
   // Ask this during the given data request of a connection, the first by default.
   // Without a `corr`, the question has the same number as that data request.
@@ -848,6 +850,37 @@ describe("SubcClient capability resolution", () => {
       });
     } finally {
       client.close();
+    }
+  });
+
+  test("tells a provider that restarts from one that nobody has here", async () => {
+    const claim = ["routing/v1"];
+    const router = (state: string, configured_enabled = true) =>
+      ({ ...catalogEntry("router", claim), state, configured_enabled });
+    const other = { ...catalogEntry("other", ["other/v1"]), state: "running" };
+    const undeclared = { ...catalogEntry("new", undefined), state: "starting", configured_enabled: true };
+    for (const [modules, catalog_complete, expected] of [
+      [[other, router("running")], true, { status: "running", moduleId: "router" }],
+      [[other, router("restarting")], true, { status: "away", modules: [{ moduleId: "router", state: "restarting" }] }],
+      [[other, router("disabled", false)], true, { status: "not_offered" }],
+      [[other], true, { status: "not_offered" }],
+      [[other], false, { status: "unknown" }],
+      [[other], undefined, { status: "unknown" }],
+      [[other, undeclared], true, { status: "unknown" }],
+    ] as const) {
+      const { connFile } = tempConnectionFile();
+      const daemon = await startFakeDaemon({
+        stats: newStats(),
+        catalogModules: [...modules] as CatalogEntry[],
+        catalogReply: { generation: 3, ...(catalog_complete === undefined ? {} : { catalog_complete }) },
+      });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile });
+      try {
+        expect(await client.findProvider("routing/v1")).toEqual(expected as never);
+      } finally {
+        client.close();
+      }
     }
   });
 
@@ -3343,7 +3376,14 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
         options.stats.catalogProvides.push((request as { provides?: unknown }).provides);
         await writeFrame(
           socket,
-          responseFrame(frame, { op: "catalog.list", modules: options.catalogModules ?? [] }),
+          responseFrame(frame, {
+            op: "catalog.list",
+            ...options.catalogReply,
+            modules: (options.catalogModules ?? []).filter((module) => {
+              const wanted = (request as { provides?: string }).provides;
+              return !options.catalogReply || !wanted || module.capabilities?.provides.includes(wanted);
+            }),
+          }),
           deadline,
         );
       } else if (request.op === "catalog.watch") {

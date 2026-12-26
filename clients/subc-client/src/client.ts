@@ -289,6 +289,23 @@ export interface CatalogEntry {
   nonce_verified?: true;
 }
 
+/**
+ * The answer of `findProvider`.
+ * - `running`: this module offers it and runs. It can still be warming up.
+ * - `away`: these installed modules offer it, and none runs now: it restarts, was stopped
+ *   or has failed. Waiting can help, for example with `catalogWatch`.
+ * - `not_offered`: no installed module offers it, or the ones that do are switched off in
+ *   the settings.
+ * - `unknown`: the service can't say. It is still adding or removing modules, it doesn't know
+ *   yet what a new one offers, or it is older and lists only what runs. Don't take this for
+ *   `not_offered`.
+ */
+export type CapabilityProvider =
+  | { status: "running"; moduleId: string }
+  | { status: "away"; modules: { moduleId: string; state: string }[] }
+  | { status: "not_offered" }
+  | { status: "unknown" };
+
 /** An unchecked `catalog.list` reply. */
 interface CatalogReply {
   generation?: unknown;
@@ -1105,12 +1122,18 @@ export class SubcClient {
    *
    * This expresses singular intent even when the fleet permits plural claims;
    * ambiguity is returned instead of selecting an arbitrary module.
+   * `capability_unprovided` also covers an installed provider that restarts at this
+   * moment. Use `findProvider` where that makes a difference.
    */
   async resolveProvider(capability: string): Promise<string> {
     const claimants = await this.resolveProviders(capability);
     if (claimants.length === 0) {
       throw new SubcError(`no catalog claimant for capability ${capability}`, "capability_unprovided");
     }
+    return this.sole(capability, claimants);
+  }
+
+  private sole(capability: string, claimants: string[]): string {
     if (claimants.length > 1) {
       throw new SubcError(
         `multiple catalog claimants for capability ${capability}: ${claimants.join(", ")}`,
@@ -1118,6 +1141,32 @@ export class SubcClient {
       );
     }
     return claimants[0]!;
+  }
+
+  /**
+   * Who offers `capability` on this computer, whether or not it runs now.
+   *
+   * Use this instead of `resolveProvider` when "nobody has it here" leads to another
+   * decision than "it is away for a moment", for example to go on without it.
+   * `resolveProvider` answers `capability_unprovided` in both cases, also in the seconds
+   * in which an update restarts the provider. Several running providers are an error, as there.
+   */
+  async findProvider(capability: string): Promise<CapabilityProvider> {
+    const running = await this.resolveProviders(capability);
+    if (running.length > 0) return { status: "running", moduleId: this.sole(capability, running) };
+    // The narrowed list leaves out a module whose declaration nobody knows yet, and it
+    // could be the one. Only the whole list shows it.
+    const { modules, catalog_complete: complete } = await this.catalogSnapshot();
+    const enabled = modules.filter((module) => module.configured_enabled !== false);
+    const offering = enabled.filter((module) => module.capabilities?.provides.includes(capability));
+    const started = offering.filter(isCatalogEntryRunning).map((module) => module.module_id);
+    if (started.length > 0) return { status: "running", moduleId: this.sole(capability, started) };
+    if (offering.length > 0) {
+      const away = offering.map((module) => ({ moduleId: module.module_id, state: module.state as string }));
+      return { status: "away", modules: away.sort((a, b) => (a.moduleId < b.moduleId ? -1 : 1)) };
+    }
+    const undeclared = enabled.some((module) => !isCatalogEntryRunning(module) && !module.capabilities);
+    return { status: complete === true && !undeclared ? "not_offered" : "unknown" };
   }
 
   /** Resolve every running catalog claimant in deterministic module-id order. */

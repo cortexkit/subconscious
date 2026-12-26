@@ -130,7 +130,11 @@ pub use connection_facts::ConnectionFacts;
 mod supervisor_ops;
 mod updates;
 use catalog::decode_route_open_response;
-pub use {catalog::CatalogSubscription, config_ops::*, updates::UpdatesSubscription};
+pub use {
+    catalog::{CapabilityProvider, CatalogSubscription},
+    config_ops::*,
+    updates::UpdatesSubscription,
+};
 
 #[cfg(test)]
 mod app_trust_tests;
@@ -1912,6 +1916,9 @@ impl SubcConsumer {
     /// Only explicit capability declarations count, not module ids or role names.
     /// More than one running claimant returns an ambiguity error rather than
     /// selecting an arbitrary module.
+    ///
+    /// `CapabilityUnprovided` also covers an installed provider that restarts at
+    /// this moment. Use [`Self::find_provider`] where that makes a difference.
     pub async fn resolve_provider(&self, capability: &str) -> Result<String, CallError> {
         let claimants = self.resolve_providers(capability).await?;
         match claimants.as_slice() {

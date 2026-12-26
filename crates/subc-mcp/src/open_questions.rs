@@ -105,32 +105,16 @@ impl ReverseRelay {
         }
     }
 
-    /// Handles a Cancel from the module. It names a call that the module gives
-    /// up or, when no call with that number is running, a question to which the
-    /// module no longer wants an answer: the two are numbered independently.
-    pub(super) async fn handle_module_cancel(
-        &self,
-        handle: RouteHandle,
-        corr: u64,
-        calls: &Mutex<HashMap<PendingKey, PendingRequest>>,
-    ) {
+    /// Withdraws the question `corr` for the module that asked it. The number
+    /// is the module's own: a call of the gateway can have the same one, and
+    /// goes on.
+    pub(super) async fn take_back_question(&self, handle: RouteHandle, corr: u64) {
         let key = (handle.channel, handle.epoch, corr);
-        let names_call = calls.lock().await.contains_key(&key);
-        if !names_call {
-            let question = self.remove_pending_for_current_task(key).await;
-            if let Some(entry) = question {
-                self.withdraw_question(key, entry, "the module withdrew its question")
-                    .await;
-                return;
-            }
+        let question = self.remove_pending_for_current_task(key).await;
+        if let Some(entry) = question {
+            self.withdraw_question(key, entry, "the module withdrew its question")
+                .await;
         }
-        self.withdraw_call_questions(
-            handle,
-            corr,
-            calls,
-            "provider cancelled the enclosing route request",
-        )
-        .await;
     }
 
     async fn withdraw_question(
@@ -249,8 +233,10 @@ mod tests {
         assert!(relay.pending.lock().await.is_empty());
     }
 
+    /// Both sides number their requests from 1, so the withdrawn question and
+    /// the running call can have the same number.
     #[tokio::test]
-    async fn a_module_can_withdraw_one_of_its_questions() {
+    async fn a_cancel_from_a_module_ends_one_question_and_no_call() {
         let (subc, mut service) = connect();
         let relay = subc.relay();
         let route = subc.route_handle(7, 1);
@@ -259,19 +245,21 @@ mod tests {
             .install_route(route, Arc::clone(&session))
             .await
             .unwrap();
-        let (running, _replies) = call(&subc, route).await;
-        for question in [901, 902] {
+        let (running, mut replies) = call(&subc, route).await;
+        let other = running + 1;
+        for question in [running, other] {
             relay
                 .admit_pending((7, 1, question), &session, Some(running))
                 .await
                 .unwrap();
         }
 
-        let cancel = build_frame(FrameType::Cancel, data_flags(), 7, 1, 901, Vec::new()).unwrap();
+        let cancel =
+            build_frame(FrameType::Cancel, data_flags(), 7, 1, running, Vec::new()).unwrap();
         write_frame(&mut service, &cancel).await.unwrap();
         assert_eq!(
             next_frames(&mut service, 2).await,
-            [(FrameType::Request, running), (FrameType::Error, 901)]
+            [(FrameType::Request, running), (FrameType::Error, running)]
         );
         let open = relay
             .pending
@@ -280,7 +268,23 @@ mod tests {
             .keys()
             .copied()
             .collect::<Vec<_>>();
-        assert_eq!(open, [(7, 1, 902)]);
+        assert_eq!(open, [(7, 1, other)]);
+
+        let answer = build_frame(
+            FrameType::Response,
+            data_flags(),
+            7,
+            1,
+            running,
+            br#"{"content":[]}"#.to_vec(),
+        )
+        .unwrap();
+        write_frame(&mut service, &answer).await.unwrap();
+        let reply = time::timeout(Duration::from_secs(5), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.header.ty, FrameType::Response);
     }
 
     #[tokio::test]

@@ -5757,9 +5757,8 @@ async fn subc_reader_loop_until_closed<R>(
                 }
 
                 if frame.header.ty == FrameType::Cancel && frame.header.channel != 0 {
-                    relay
-                        .handle_module_cancel(route, frame.header.corr, &pending)
-                        .await;
+                    relay.take_back_question(route, frame.header.corr).await;
+                    continue;
                 }
 
                 let key = (frame.header.channel, frame.header.epoch, frame.header.corr);

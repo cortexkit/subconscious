@@ -4,6 +4,7 @@
 
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
 - Cancelling one tool call no longer takes back the questions that other tool calls of the same module are asking.
+- A module that takes back one of its questions no longer ends an unrelated tool call that happens to have the same number, or takes its other questions along.
 - When a module stops while it asks something, the question leaves the screen.
 - An answer that is too large to pass on now ends the question with an error. Before, the module went on waiting.
 - A long session can start any number of subagents. After 32 of them, the tools that belong to a conversation refused every new one until the app reconnected. Now the conversation that has been idle longest makes room.

@@ -56,6 +56,11 @@ forwards these like any other frame. Tests:
 8. Body bytes are opaque to subc (thin-core). The elicitation JSON shape is a
    module↔consumer contract; for the MCP gateway it is the MCP
    `elicitation/create` / `sampling/createMessage` / `roots/list` passthrough.
+9. A module takes back a question with a `Cancel` that carries the question's
+   own corr. The consumer withdraws that question only and answers it with an
+   `Error`. By rule 2 the corr never names a request of the consumer, even if
+   one with the same number is running: a module ends a forward call with its
+   terminal frame, not with a `Cancel`.
 
 ## 2. What subc-core does NOT add
 

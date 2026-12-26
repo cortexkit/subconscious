@@ -489,6 +489,24 @@ impl SubcConsumer {
         }
     }
 
+    /// Prepare plans to save a safety preset, including values supplied only
+    /// by defaults that already match. Use this when a person chooses a level;
+    /// use [`Self::config_plan_level`] for differences only or with services
+    /// that don't advertise `config-level-all/v1`. Neither call applies the
+    /// plans or prompts. Check all views for refusals before applying any.
+    pub async fn config_plan_level_all(
+        &self,
+        level: SafetyLevel,
+    ) -> Result<Vec<ConfigPlanView>, CallError> {
+        match self
+            .config_request(ConfigControlRequest::PlanLevelAll { level }, false)
+            .await?
+        {
+            ConfigControlResponse::PlanLevelAll { plans } => Ok(plans),
+            _ => Err(unexpected("config.plan_level_all")),
+        }
+    }
+
     /// Prepare a plan that turns settings approval on and approves everything
     /// as it is now (`config.stamp`). `programs` in the view names every program
     /// file that this approves, so tell the person which of them aren't
@@ -1005,6 +1023,9 @@ mod tests {
         for name in [
             "plan-edit.json",
             "plan-level-stamped.json",
+            "plan-level-all-stamped.json",
+            "plan-level-all-only-written.json",
+            "plan-level-all-unstamped.json",
             "plan-program.changed.json",
             "plan-program.new-file.json",
             "plan-program.nothing-to-approve.error.json",
@@ -1043,6 +1064,10 @@ mod tests {
                         .config_plan_level(level)
                         .await
                         .map(|plans| ConfigControlResponse::PlanLevel { plans }),
+                    ConfigControlRequest::PlanLevelAll { level } => consumer
+                        .config_plan_level_all(level)
+                        .await
+                        .map(|plans| ConfigControlResponse::PlanLevelAll { plans }),
                     ConfigControlRequest::PlanProgram { module_id } => consumer
                         .config_plan_program(module_id)
                         .await

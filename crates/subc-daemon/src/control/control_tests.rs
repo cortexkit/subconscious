@@ -2885,7 +2885,11 @@ fn server_describe_default_build_advertises_no_config_capability() {
             "a default build must not announce configuration authority: {capabilities:?}"
         );
         // Without a runtime there is nothing to turn on and no shared setting to read.
-        for capability in ["settings-protection/v1", "fleet-setting-list/v1"] {
+        for capability in [
+            "settings-protection/v1",
+            "fleet-setting-list/v1",
+            "config-level-all/v1",
+        ] {
             assert_eq!(
                 capabilities.contains(&Value::from(capability)),
                 !allowed.is_empty(),

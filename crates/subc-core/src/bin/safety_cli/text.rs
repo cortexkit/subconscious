@@ -247,6 +247,9 @@ pub(super) fn plans(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
     };
     for view in plans {
         for field in &view.plan.changeset.fields {
+            if super::writes_unchanged_value(view, field) {
+                continue;
+            }
             print(&format!(
                 "  {} {}: {} → {}",
                 inline(&field.module_id),

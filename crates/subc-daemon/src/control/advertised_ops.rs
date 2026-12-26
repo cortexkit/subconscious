@@ -91,6 +91,7 @@ pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
     "config.safety_levels",
     "config.plan",
     "config.plan_level",
+    "config.plan_level_all",
     "config.plan_get",
     "config.plan_discard",
     "config.apply",

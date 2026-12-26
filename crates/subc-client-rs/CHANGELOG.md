@@ -2,6 +2,7 @@
 
 ## 0.52.34
 
+- `SubcConsumer::config_plan_level_all` prepares plans to save a safety preset, including values that already match their defaults.
 - A module waits up to 20 seconds for the service's answer when it connects at its start, no longer 2. On a slow computer that starts all modules at once, a module gave up and counted as crashed, and after a few times it stayed off.
 - Linux: modules that take their registration channel themselves instead of using `serve` show their own name in `ps` and `top`, too. `subc-os` does it now.
 

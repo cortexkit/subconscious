@@ -942,6 +942,10 @@ impl ConfigGate {
         view.unstamped = status.state == StoreState::Unstamped;
         if let Some(edit) = &edits {
             view.refusals = edit.refusals.clone();
+            view.level_written = edit
+                .level_plan
+                .filter(|plan| plan.write_all)
+                .map(|p| p.level);
         }
         view.refusals.extend(refusals);
         if self.plans.get(&view.digest).is_some_and(|plan| {

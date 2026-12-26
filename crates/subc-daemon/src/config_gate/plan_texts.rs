@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
-use subc_config::{field_texts, ChangedSetting, FieldChange, Schema, SettingView};
+use subc_config::{field_texts, ChangedSetting, FieldChange, Layer, Schema, SettingView};
 use subc_control::config::{ConfigFieldText, ConfigPlanView};
 use subc_protocol::consent::ConsentRequest;
 
@@ -45,8 +45,21 @@ impl PendingPlan {
                 after: after.view(field),
             })
             .collect();
-        texts_that_fit(&self.view, field_texts(&changes))
+        let mut texts = field_texts(&changes);
+        for (text, field) in texts.iter_mut().zip(fields) {
+            if writes_unchanged_value(&self.view, field) {
+                text.to = "No change; write down the current value".into();
+            }
+        }
+        texts_that_fit(&self.view, texts)
     }
+}
+
+pub(super) fn writes_unchanged_value(view: &ConfigPlanView, field: &FieldChange) -> bool {
+    view.level_written.is_some()
+        && field.old_source == Layer::Default
+        && field.new_source == Layer::User
+        && field.old == field.new
 }
 
 fn texts_that_fit(view: &ConfigPlanView, texts: Vec<ConfigFieldText>) -> Vec<ConfigFieldText> {

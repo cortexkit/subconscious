@@ -125,6 +125,9 @@ fn matches_display(
             repaired.insert(module);
         }
         for field in &changes.fields {
+            if super::writes_unchanged_value(view, field) {
+                continue;
+            }
             let change = (contained(&field.old)?, contained(&field.new)?);
             let key = (field.module_id.as_str(), field.path.as_str());
             if invalid.contains(key.0) {
@@ -133,7 +136,15 @@ fn matches_display(
             agrees &= expected.get(&key) == Some(&change);
         }
     }
-    let actual_keys: BTreeSet<_> = fields(plans)
+    let actual_keys: BTreeSet<_> = plans
+        .iter()
+        .flat_map(|view| {
+            view.plan
+                .changeset
+                .fields
+                .iter()
+                .filter(|field| !super::writes_unchanged_value(view, field))
+        })
         .map(|field| (field.module_id.as_str(), field.path.as_str()))
         .filter(|(module, _)| !invalid.contains(module))
         .collect();
@@ -146,6 +157,14 @@ fn is_left_out(left_out: &[LeftOut], module: &str) -> bool {
 
 fn fields(plans: &[ConfigPlanView]) -> impl Iterator<Item = &FieldChange> {
     plans.iter().flat_map(|plan| &plan.plan.changeset.fields)
+}
+
+fn changes_value(view: &ConfigPlanView) -> bool {
+    let fields = &view.plan.changeset.fields;
+    fields.is_empty()
+        || fields
+            .iter()
+            .any(|field| !super::writes_unchanged_value(view, field))
 }
 
 async fn discard(client: &mut CkClient, plans: &[ConfigPlanView]) {
@@ -200,7 +219,11 @@ async fn apply(
                         text::status(&status, print);
                     }
                 }
-                return Outcome::from_error(level, &error, index > 0);
+                return Outcome::from_error(
+                    level,
+                    &error,
+                    plans[..index].iter().any(changes_value),
+                );
             }
 
             // A timed-out or broken stream may still belong to an in-flight
@@ -221,7 +244,7 @@ async fn apply(
     if waiting {
         return Outcome::waiting(level);
     }
-    Outcome::applied(level, !plans.is_empty())
+    Outcome::applied(level, plans.iter().any(changes_value))
 }
 
 fn lost_reply(
@@ -231,11 +254,23 @@ fn lost_reply(
     left_out: &[LeftOut],
     observed: Option<&Levels>,
 ) -> Outcome {
-    let acknowledged = index > 0;
+    let acknowledged = plans[..index].iter().any(changes_value);
     let inconclusive = || Outcome::failed(level, acknowledged.then_some(true));
     let Some(status) = observed else {
         return inconclusive();
     };
+    let in_flight = &plans[index];
+    if in_flight
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .any(|field| super::writes_unchanged_value(in_flight, field))
+    {
+        // The effective value was already in force. A status read cannot tell
+        // whether the service also saved it before the connection closed.
+        return inconclusive();
+    }
     let entries: BTreeMap<Key<'_>, &ConfigSafetyLevelEntry> = status
         .entries
         .iter()

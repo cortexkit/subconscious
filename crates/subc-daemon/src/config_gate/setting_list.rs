@@ -67,7 +67,12 @@ impl PendingPlan {
     fn setting_lines(&self, caller: &CallerIdentity) -> Option<(&str, Vec<String>)> {
         let changes = &self.view.plan.changeset;
         if changes.policy_changes.is_empty() && changes.launch_manifests.is_empty() {
-            let module = changes.fields.first()?.module_id.as_str();
+            let mut fields = changes
+                .fields
+                .iter()
+                .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field))
+                .peekable();
+            let module = fields.peek()?.module_id.as_str();
             let mut keys = self.changed.iter();
             let one_file = matches!(
                 (keys.next(), keys.next()),
@@ -76,9 +81,7 @@ impl PendingPlan {
             if !one_file {
                 return None;
             }
-            let lines: Option<_> = changes
-                .fields
-                .iter()
+            let lines: Option<_> = fields
                 .map(|field| {
                     if field.module_id != module
                         || field.project_id.is_some()

@@ -1018,6 +1018,7 @@ not new variants of the legacy exhaustive client control enums:
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. The service then takes over [the settings files of projects](#the-settings-files-of-projects-when-protection-goes-on). See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
 | `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
+| `config.plan_level_all` | Return the plans to save a safety preset, including matching defaults. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). For a module's process the change can [wait for a card](#changes-from-a-modules-process) instead. |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
@@ -1446,8 +1447,8 @@ ones change together with tightening ones. History then has `presence_skipped:
 "ordinary_settings"`. One setting that is neither makes the whole plan ask. Under
 `prompt_always` an ordinary change asks, too.
 
-`config.plan`, `config.plan_level` and `config.plan_get` can also return
-`view.field_directions` (on each view in `plans` for `config.plan_level`). The
+`config.plan`, `config.plan_level`, `config.plan_level_all` and `config.plan_get`
+can also return `view.field_directions` (on each view in a level plan's `plans`). The
 array is in `plan.changeset.fields` order and each row repeats the field's
 `module_id`, `path` (JSON pointer) and `project_id` when present. Its `direction`
 is `ordinary` if the approved declaration says so with `x-ck-guards: false`,
@@ -1863,7 +1864,8 @@ Samples are `apply-waiting.json`, `unstamp-person-only.json` and
 #### Safety-level reads, answer state and plans
 
 The standalone client requests `{"op":"config.safety_levels"}` and
-`{"op":"config.plan_level","level":"careful"}` are not listed in `subc_ops`.
+`{"op":"config.plan_level","level":"careful"}` and `config.plan_level_all`
+are not listed in `subc_ops`.
 `level` is one of `open`, `balanced`, `careful` or `locked`. Both operations
 use the marked settings of `daemon` and modules with currently admitted
 declarations. On a stamped store they use approved marks, not declarations
@@ -1935,6 +1937,21 @@ unapproved edit in a touched file causes a refusal, except that an invalid
 approved `daemon` layer can be replaced as a whole. An unrelated hand edit
 remains pending. If a touched file changes after planning, apply stops with
 `config_changed_since_review`.
+
+Use `{"op":"config.plan_level_all","level":"careful"}` when someone chooses a
+level. It returns `{"op":"config.plan_level_all","plans":[...]}` with the same
+batch and approval rules. It also writes down matching values that come from
+defaults so that a later change of a default doesn't change the chosen level.
+It leaves matching fleet values alone. Use `config.plan_level` for differences
+only, or when an older service answers `unknown_control_op` to the new request.
+A service that supports the new request advertises `config-level-all/v1`.
+
+Each new view has `level_written` with the preset name, for display only. It
+doesn't enter the digest. If both operations produce the same plan,
+`config.plan_get` returns the retained view, which may omit `level_written`.
+Keep rows with equal old and new values in the digest-bound plan; they record
+writing the value from `default` to `user`. They are not changes to list for a
+person. `field_texts` still has a row for each of them, in field order.
 
 A plan with refusals can't be applied. If it also has changed fields, or if
 every plan has refusals, apply none. Otherwise discard the plans with refusals,
@@ -4594,6 +4611,7 @@ only in `server.describe`.
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
+| `config-level-all/v1` | `server.describe` only, never `HELLO_ACK`. Supports `config.plan_level_all` so that choosing a safety level writes matching defaults too. |
 
 A client checks for a capability before sending a field or op that depends on
 it. Modules supporting older daemons must check `server.describe` when

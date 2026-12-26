@@ -140,11 +140,11 @@ fn script_offer(
 }
 
 fn plan_request(level: SafetyLevel) -> Value {
-    json!({"op":"config.plan_level", "level":level})
+    json!({"op":"config.plan_level_all", "level":level})
 }
 
 fn plan_reply(plans: &[Value]) -> Value {
-    json!({"op":"config.plan_level", "plans":plans})
+    json!({"op":"config.plan_level_all", "plans":plans})
 }
 
 fn view(module: &str, old: i64) -> Value {
@@ -192,6 +192,67 @@ async fn run_set(path: &Path) -> Outcome {
     batch::run(&mut client, &shown, LOCKED, false, &|_| {})
         .await
         .outcome()
+}
+
+#[tokio::test]
+async fn safety_set_falls_back_to_plan_level_only_when_service_is_older() {
+    let plan = view("daemon", 1);
+    let root = ScratchDir::new("safety-older-service");
+    let (path, task) = script(
+        &root,
+        vec![vec![
+            reply(read_request(), levels(vec![setting("daemon", 1)], None)),
+            refuse(plan_request(LOCKED), "unknown_control_op"),
+            reply(
+                json!({"op":"config.plan_level","level":"locked"}),
+                json!({"op":"config.plan_level","plans":[plan]}),
+            ),
+            ack(&plan),
+        ]],
+    );
+    assert_eq!(
+        run_set(&path).await.json(),
+        json!({"safety_level":"locked","safety_level_changed":true})
+    );
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn setup_accepts_level_rows_that_only_write_the_current_value() {
+    let root = ScratchDir::new("safety-write-only");
+    let mut plan: ConfigPlanView = serde_json::from_value(view("daemon", 3)).unwrap();
+    plan.plan.changeset.fields[0].new_source = subc_config::Layer::User;
+    plan.digest = plan.plan.digest().unwrap();
+    plan.level_written = Some(LOCKED);
+    text::plans(std::slice::from_ref(&plan), &|line| {
+        panic!("a saved default isn't a change to print: {line}")
+    });
+    let plan = json!(plan);
+    let (path, task) = script(
+        &root,
+        vec![vec![
+            reply(
+                read_request(),
+                levels(vec![setting("daemon", 3)], Some(LOCKED)),
+            ),
+            reply(
+                plan_request(LOCKED),
+                plan_reply(std::slice::from_ref(&plan)),
+            ),
+            ack(&plan),
+        ]],
+    );
+    let mut client = connect(Some(&path)).await.unwrap();
+    let (shown, _) = read(&mut client).await.unwrap();
+    let outcome = batch::run(&mut client, &shown, LOCKED, true, &|_| {})
+        .await
+        .outcome();
+    assert_eq!(
+        outcome.json(),
+        json!({"safety_level":"locked","safety_level_changed":false})
+    );
+    drop(client);
+    task.await.unwrap();
 }
 
 #[tokio::test]
@@ -248,15 +309,11 @@ async fn safety_set_wire_outcomes_keep_refusal_codes_distinct() {
         ("config_busy", "failed"),
         ("config_gated", "failed"),
         ("config_unavailable", "failed"),
-        ("unknown_control_op", "failed"),
     ] {
         let plan = view("daemon", 1);
         let root = ScratchDir::new("safety-outcome");
         let mut steps = vec![reply(read_request(), initial.clone())];
-        if matches!(
-            code,
-            "config_busy" | "config_gated" | "config_unavailable" | "unknown_control_op"
-        ) {
+        if matches!(code, "config_busy" | "config_gated" | "config_unavailable") {
             steps.push(refuse(plan_request(LOCKED), code));
         } else {
             steps.extend([

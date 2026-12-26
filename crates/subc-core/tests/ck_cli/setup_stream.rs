@@ -1068,8 +1068,8 @@ async fn full_install(pick: speech_models::Pick, timed_out: bool) {
                 },
             },
         })),
-        (json!({"op":"config.plan_level","level":"balanced"}), json!({
-            "op":"config.plan_level", "plans":[safety_view.clone()]
+        (json!({"op":"config.plan_level_all","level":"balanced"}), json!({
+            "op":"config.plan_level_all", "plans":[safety_view.clone()]
         })),
     ].into_iter().map(|(request, reply)| (request, Ok(reply))).collect();
     safety_steps.push((

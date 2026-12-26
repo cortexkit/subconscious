@@ -654,7 +654,7 @@ async fn replaces_invalid_layer_sentences_never_repeat_broken_file() {
         }
 
         let plans = owner
-            .prepare_level(SafetyLevel::Balanced, "linux".into())
+            .prepare_level(SafetyLevel::Balanced, "linux".into(), false)
             .await
             .unwrap();
         let views = owner

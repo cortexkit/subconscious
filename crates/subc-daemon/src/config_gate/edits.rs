@@ -24,6 +24,7 @@ use subc_protocol::config::{ConfigLayerSnapshot, ConfigStatus, ConfigView};
 #[derive(Clone, Copy)]
 pub(crate) struct LevelPlan {
     pub level: SafetyLevel,
+    pub write_all: bool,
     /// The level that every setting matched, if one did.
     pub matched: Option<SafetyLevel>,
     /// Otherwise the level that the settings came closest to.

@@ -347,9 +347,11 @@ fn config_many_modules_a_publication_copies_no_unchanged_declaration() {
     };
     let (modules, all) = declarations();
     assert_eq!((modules.len(), all.len()), (MODULES, MODULES + 1));
-    let before = projection_builds(&many.owner);
+    let copies = || many.owner.declaration_copies.load(SeqCst);
+    let (before, copied) = (projection_builds(&many.owner), copies());
     many.owner.lock().unwrap().changed = true;
     assert_eq!(projection_builds(&many.owner), before + 1);
+    assert_eq!(copies(), copied, "nothing was declared anew");
     let (modules_after, all_after) = declarations();
     assert!(Arc::ptr_eq(&modules, &modules_after));
     assert!(Arc::ptr_eq(&all, &all_after));
@@ -359,6 +361,7 @@ fn config_many_modules_a_publication_copies_no_unchanged_declaration() {
     many.owner
         .declare(ConnectionId::new(1), "m03", changed.clone(), true)
         .unwrap();
+    assert_eq!(copies(), copied + MODULES);
     let (modules, all) = declarations();
     assert_eq!(modules["m03"], changed);
     assert_eq!(all["m03"], changed);

@@ -96,6 +96,9 @@ pub struct RuntimeOwner {
     projection_stale: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     projection_builds: std::sync::atomic::AtomicUsize,
+    /// How many declarations were copied to be published.
+    #[cfg(test)]
+    declaration_copies: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     owner_guards: std::sync::atomic::AtomicUsize,
     /// Which callers of [`Self::lock`] published, to name them in tests.
@@ -1455,6 +1458,8 @@ impl RuntimeOwner {
             projection_stale: std::sync::atomic::AtomicBool::new(true),
             #[cfg(test)]
             projection_builds: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            declaration_copies: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             owner_guards: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]

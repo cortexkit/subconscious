@@ -10,6 +10,7 @@
 - With Settings protection on, all modules start sooner. Each start checked the signature of every release list on the computer; now each list is checked once for all of them. The files are still read at each start, so a change counts at once.
 - Approving a change takes less computing time on a computer with many settings for "Everywhere". The size of all of them was counted again for each module; now it is counted once.
 - Stopping or restarting a module with thousands of open routes takes less computing time.
+- With many modules, each change in the service's settings state takes less memory and time: it copied the settings declarations of all modules only to find that they were the same.
 
 ## 0.75.4
 

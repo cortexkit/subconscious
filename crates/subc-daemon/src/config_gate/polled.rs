@@ -478,13 +478,13 @@ impl RuntimeOwner {
                     .map(|entry| (connection, entry))
             });
         let (_, body) = state.store.loaded_admission_state();
-        let mut config_declarations = if body.stamped {
-            body.approved_delivery()
-                .map(|delivery| delivery.declarations.clone())
-                .unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        // Borrowed, because most publications change no declaration.
+        let mut declarations: BTreeMap<&String, &ConfigDeclareRequest> = body
+            .stamped
+            .then(|| body.approved_delivery())
+            .flatten()
+            .map(|delivery| delivery.declarations.iter().collect())
+            .unwrap_or_default();
         let new_settings = Arc::new(super::release_settings::NewSettings::of_all_modules(body));
         let recorded_changes = body.recorded_settings_changes();
         let approved_project_files = if body.stamped {
@@ -504,8 +504,7 @@ impl RuntimeOwner {
         };
         for (module, connection) in &state.active_declarations {
             if let Some((_, declaration)) = state.declarations.get(connection) {
-                config_declarations
-                    .insert(module.clone(), ConfigDeclareRequest::clone(declaration));
+                declarations.insert(module, declaration);
             }
         }
         let previous = self.published.read().ok().map(|view| view.clone());
@@ -513,7 +512,10 @@ impl RuntimeOwner {
             .as_ref()
             .map(|previous| &previous.projection)
             .filter(|previous| {
-                *previous.config_declarations == config_declarations
+                previous
+                    .config_declarations
+                    .iter()
+                    .eq(declarations.iter().map(|(module, known)| (*module, *known)))
                     && previous.daemon_declaration.as_ref() == Some(&state.daemon_declaration)
             })
             .map(|previous| {
@@ -523,6 +525,13 @@ impl RuntimeOwner {
                 )
             })
             .unwrap_or_else(|| {
+                #[cfg(test)]
+                self.declaration_copies
+                    .fetch_add(declarations.len(), std::sync::atomic::Ordering::SeqCst);
+                let config_declarations: BTreeMap<_, _> = declarations
+                    .iter()
+                    .map(|(module, known)| ((*module).clone(), (*known).clone()))
+                    .collect();
                 let mut all = config_declarations.clone();
                 all.insert(
                     super::super::daemon_settings::DAEMON_SETTINGS_MODULE.into(),

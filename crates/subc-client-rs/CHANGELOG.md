@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.
+
 ## 0.52.32
 
 - A connection that a module opens before it has registered is refused ("the module's own connection isn't open") where it has no launch nonce, as with Settings protection on. Open it again after registering. Before, the connection stayed open without a proof, and the service treated all its routes as those of any local program: after a restart of the computer, the message bus could not read its hub until it was restarted.

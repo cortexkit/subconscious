@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock,
     },
     task::{Context, Poll},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -3258,10 +3258,10 @@ struct Shared {
     #[cfg(test)]
     before_wait: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     close_token: CancellationToken,
-    /// Epoch milliseconds of the last frame dispatched from the current connection.
-    /// The liveness probe reads this to distinguish a healthy slow request from a
-    /// socket that has silently stopped delivering inbound traffic.
-    last_inbound_ms: AtomicU64,
+    /// Frames dispatched since the consumer was made. The liveness probe compares two
+    /// readings to distinguish a healthy slow request from a socket that has silently
+    /// stopped delivering inbound traffic. A count, because the clock can be set back.
+    inbound_frames: AtomicU64,
     /// Only one deadline-triggered liveness probe may be active across generations.
     liveness_probe_running: AtomicBool,
     pushes_dropped_no_receiver: AtomicU64,
@@ -3631,7 +3631,7 @@ impl Shared {
             #[cfg(test)]
             before_wait: Mutex::new(None),
             close_token: CancellationToken::new(),
-            last_inbound_ms: AtomicU64::new(0),
+            inbound_frames: AtomicU64::new(0),
             liveness_probe_running: AtomicBool::new(false),
             pushes_dropped_no_receiver: AtomicU64::new(0),
             control_pushes_dropped: AtomicU64::new(0),
@@ -3716,7 +3716,6 @@ impl Shared {
             inner.daemon_origin_trusted = opened.daemon_origin_trusted;
             inner.daemon_ver = opened.daemon_ver;
             inner.route_open_capabilities = None;
-            self.last_inbound_ms.store(0, Ordering::Release);
             (
                 generation,
                 epoch,
@@ -4483,75 +4482,6 @@ impl Shared {
                 Err(classify_failure(accepted, "consumer closed while request was pending", OutcomeUnknownCause::ConsumerClosed))
             }
         }
-    }
-
-    /// Probe a connection retained after an accepted request reaches its reply deadline.
-    ///
-    /// Deadline timeouts deliberately keep a connection because scheduler pressure can delay
-    /// an otherwise healthy reply. A channel-0 Ping plus any later inbound frame separates that
-    /// case from a half-open socket, which would otherwise pin every subsequent request.
-    fn spawn_liveness_probe(self: &Arc<Self>) {
-        if self.liveness_probe_running.swap(true, Ordering::AcqRel) {
-            return;
-        }
-
-        let started = {
-            let mut inner = self.lock_inner();
-            // The service answers a Ping in the loop that reads the connection's
-            // frames one after another. A control request it handles in that loop
-            // can hold the Ping up for seconds, so silence proves nothing while one
-            // is waiting. The next deadline tries again.
-            let ping_may_wait = inner.pending.iter().any(|(key, entry)| {
-                key.generation == inner.generation && key.channel == 0 && entry.may_hold_reader
-            });
-            if inner.closed || ping_may_wait || !matches!(&inner.reconnect, ReconnectState::Idle) {
-                None
-            } else {
-                match (inner.next_corr, inner.writer.clone()) {
-                    (Some(corr), Some(writer)) => {
-                        inner.next_corr = corr.checked_add(1);
-                        let t0 = epoch_millis();
-                        // Every request is registered under this lock before it is
-                        // queued, so one that isn't pending yet is written after the
-                        // Ping and can't hold it up.
-                        Some((inner.generation, t0, liveness_ping::queue(writer, corr)))
-                    }
-                    (None, _) | (_, None) => None,
-                }
-            }
-        };
-        let Some((generation, t0, waiting_send)) = started else {
-            self.liveness_probe_running.store(false, Ordering::Release);
-            return;
-        };
-
-        let window = self.opts.liveness_probe_window;
-        let shared = Arc::clone(self);
-        tokio::spawn(async move {
-            let window_end = Instant::now() + window;
-            // A write failure proves nothing in the healthy direction: it may be the
-            // first sign of the same broken transport. Let the inbound window decide.
-            if let Some(send) = waiting_send {
-                let _ = timeout_at(window_end, send).await;
-            }
-            sleep_until(window_end).await;
-
-            if !shared.close_token.is_cancelled()
-                && shared.generation_is_current(generation)
-                && shared.last_inbound_ms.load(Ordering::Acquire) < t0
-            {
-                shared.handle_generation_drop(
-                    generation,
-                    format!(
-                        "liveness probe convicted a half-open socket: no inbound frame for {}ms after a channel-0 Ping",
-                        window.as_millis()
-                    ),
-                );
-            }
-            shared
-                .liveness_probe_running
-                .store(false, Ordering::Release);
-        });
     }
 
     async fn send_subscription(
@@ -6723,14 +6653,14 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
 }
 
 impl Shared {
-    /// Stamp after holding the same state lock that guards generation changes, so a
+    /// Count while holding the same state lock that guards generation changes, so a
     /// late frame from an older reader can never vouch for a newly installed socket.
     ///
     /// PLACEMENT IS LOAD-BEARING: the single caller sits on the frame-read
     /// return, the one point every inbound frame passes before demux -- which
-    /// is why one stamp suffices. A future fast path or drain-and-dispatch
+    /// is why one count suffices. A future fast path or drain-and-dispatch
     /// refactor that hands frames onward without crossing that point makes the
-    /// stamp skippable, and the liveness watermark quietly stops meaning "the
+    /// count skippable, and the liveness probe's evidence quietly stops meaning "the
     /// link delivered bytes": the cheapest correctness property in this file
     /// and the easiest to lose in a refactor.
     fn record_inbound_if_current(&self, generation: u64) -> bool {
@@ -6738,8 +6668,7 @@ impl Shared {
         if inner.closed || inner.generation != generation || inner.writer.is_none() {
             return false;
         }
-        self.last_inbound_ms
-            .store(epoch_millis(), Ordering::Release);
+        self.inbound_frames.fetch_add(1, Ordering::Release);
         true
     }
 
@@ -6994,16 +6923,6 @@ fn capability_claimants(catalog: &CatalogList, capability: &str) -> Vec<String> 
         .collect::<Vec<_>>();
     claimants.sort();
     claimants
-}
-
-fn epoch_millis() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
 }
 
 /// Reclassify a route-open failure seen by a managed `call` or `subscribe`.

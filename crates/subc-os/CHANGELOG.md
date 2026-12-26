@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.95
+
+- Linux: a module gets its own name back in `ps` and `top` when it takes its registration channel with `take_registration_channel()`. The service starts it through an open file, and Linux named it after the file's number. Modules that sign in without the channel call the new `process_name::restore()` at their start.
+
 ## 0.1.94
 
 - `ProcessTable` finds the processes of a tree without going through the whole table for each one. With many running commands, a look at their memory and processor time takes less computing time.

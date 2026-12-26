@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.34
+
+- Linux: modules that take their registration channel themselves instead of using `serve` show their own name in `ps` and `top`, too. `subc-os` does it now.
+
 ## 0.52.33
 
 - `find_provider` reports ambiguity if two providers start between its catalog requests, rather than saying the service can't tell who offers the capability.

@@ -5,12 +5,15 @@
 //! a process after the last part of the path it was started by, and that path
 //! ends in the file's number: every module would be called `20` or `77`.
 
+#[cfg(target_os = "linux")]
 use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::Path};
 
 /// Linux keeps 15 bytes of a process name.
+#[cfg(target_os = "linux")]
 const LONGEST: usize = 15;
 
 /// The name to set, if the current one is only a number.
+#[cfg(target_os = "linux")]
 fn better(current: &[u8], program: Option<OsString>) -> Option<Vec<u8>> {
     let current = current.trim_ascii_end();
     if current.is_empty() || !current.iter().all(u8::is_ascii_digit) {
@@ -23,19 +26,27 @@ fn better(current: &[u8], program: Option<OsString>) -> Option<Vec<u8>> {
 }
 
 /// Give this process the name of its program, if the service's way of starting
-/// it left a number there. A program that closed its `/proc` files to its own
-/// account, as the Credential Vault does, keeps the number.
-pub(crate) fn restore() {
-    const NAME: &str = "/proc/self/comm";
-    if let Some(name) = std::fs::read(NAME)
-        .ok()
-        .and_then(|current| better(&current, std::env::args_os().next()))
+/// it left a number there. It names the process as a whole, from whichever thread
+/// it is called. A program that closed its `/proc` files to its own account, as
+/// the Credential Vault does, keeps the number.
+///
+/// [`take_registration_channel`](crate::registration_channel::take_registration_channel)
+/// calls it. A module that signs in without that channel calls it at its start.
+/// It does nothing on macOS and Windows, which name a process after its file.
+pub fn restore() {
+    #[cfg(target_os = "linux")]
     {
-        let _ = std::fs::write(NAME, name);
+        const NAME: &str = "/proc/self/comm";
+        if let Some(name) = std::fs::read(NAME)
+            .ok()
+            .and_then(|current| better(&current, std::env::args_os().next()))
+        {
+            let _ = std::fs::write(NAME, name);
+        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{
@@ -63,17 +74,32 @@ mod tests {
     /// Runs in the child of the next test and does nothing in a normal run.
     #[test]
     fn child_prints_its_name() {
-        if std::env::var_os("CK_TEST_PROCESS_NAME").is_none() {
+        let Some(way) = std::env::var_os("CK_TEST_PROCESS_NAME") else {
             return;
-        }
+        };
         let before = std::fs::read_to_string("/proc/self/comm").unwrap();
-        restore();
+        if way == "channel" {
+            let _ = crate::registration_channel::take_registration_channel();
+        } else {
+            restore();
+        }
         let after = std::fs::read_to_string("/proc/self/comm").unwrap();
         println!("name:{}>{}", before.trim(), after.trim());
     }
 
     #[test]
     fn a_program_started_through_an_open_file_gets_its_name_back() {
+        name_comes_back("restore");
+    }
+
+    /// Modules that don't use the client library's `serve` only do this.
+    #[test]
+    fn taking_the_registration_channel_gives_the_name_back() {
+        name_comes_back("channel");
+    }
+
+    #[track_caller]
+    fn name_comes_back(way: &str) {
         let file = File::open(std::env::current_exe().unwrap()).unwrap();
         // The child opens the file through the parent's list, because this
         // descriptor closes when the child starts.
@@ -85,7 +111,7 @@ mod tests {
                 "process_name::tests::child_prints_its_name",
                 "--nocapture",
             ])
-            .env("CK_TEST_PROCESS_NAME", "1")
+            .env("CK_TEST_PROCESS_NAME", way)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);

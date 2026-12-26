@@ -181,6 +181,7 @@ mod private_directory;
 #[cfg(unix)]
 pub mod process_group;
 pub mod process_identity;
+pub mod process_name;
 pub use private_directory::{create_private_directory_exclusive, keep_new_files_private};
 pub mod registration_channel;
 pub mod script_pipe;

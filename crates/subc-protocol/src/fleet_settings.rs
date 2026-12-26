@@ -80,6 +80,11 @@ pub enum FleetRecordState {
     Waiting,
     Refused,
     Superseded,
+    /// A state from a newer service. Without this arm one new word would make the
+    /// whole reply unreadable, and every answer in it would be asked for again.
+    /// A reader treats that one record as unanswered. The service never sends it.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The answer for one delivered record.
@@ -150,6 +155,14 @@ mod tests {
             r#"{"op":"config.get","results":[]}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn one_unknown_state_leaves_the_other_answers_readable() {
+        let reply = r#"{"op":"config.fleet_deliver","results":[{"record_id":"r","state":"from_a_later_version"},{"record_id":"s","state":"applied"}]}"#;
+        let decoded: FleetDeliverResponse = serde_json::from_str(reply).unwrap();
+        assert_eq!(decoded.results[0].state, FleetRecordState::Unknown);
+        assert_eq!(decoded.results[1].state, FleetRecordState::Applied);
     }
 
     #[test]

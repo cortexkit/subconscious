@@ -559,6 +559,14 @@ The `config.settings.projects/v1` capability
 adds workspace and project settings. These operations remain on channel 0 with
 their existing admission checks; a `project_id` selects settings, not caller authority.
 
+They are answered on a connection whose owner the service observed, which is any
+local connection of the same account. A module can also send `config.status`,
+`config.modules`, `config.schema`, `config.show` and `config.watch` on the channel
+that it inherited at its start, from the service of core 0.25.47 on. Older ones answer
+`owner_required` there; a module that has to work with them opens a connection of its
+own for these questions. Every other `config.*` operation of this kind stays refused on
+that channel.
+
 `daemon` is the built-in settings id for the live settings of the CortexKit
 service in `daemon.jsonc`.
 It is listed by `config.modules` and can be read and edited like other settings,

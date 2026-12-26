@@ -220,3 +220,59 @@ async fn a_settings_plan_that_waits_for_a_silent_module_lets_other_frames_pass()
     }
     close(socket, server).await;
 }
+
+/// The service made a module's channel itself, so nobody was observed on it. The
+/// module may read there what it could read on a connection that it opens, and
+/// nothing more.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn a_module_reads_settings_state_on_the_channel_it_registered_on() {
+    let settings = SettingsRig::new();
+    let owner = settings.owner.clone();
+    let mut rig =
+        super::super::super::claims::tests::rig_with(|handler| handler.with_config_runtime(owner))
+            .await;
+    let asked = |corr, body: Value| request_with_corr(body, corr);
+
+    let router = rig.router.clone();
+    let modules = rig
+        .primary
+        .call(&router, asked(2, json!({"op":"config.modules"})))
+        .await;
+    let body: Value = serde_json::from_slice(&modules.body).unwrap();
+    assert_eq!(modules.header.ty, FrameType::Response, "{body}");
+    assert_eq!(body["stamped"], false, "{body}");
+
+    let watch = rig
+        .primary
+        .call(&router, asked(3, json!({"op":"config.watch"})))
+        .await;
+    let body: Value = serde_json::from_slice(&watch.body).unwrap();
+    assert_eq!(watch.header.ty, FrameType::StreamData, "{body}");
+    assert_eq!(body["event"], "resync", "{body}");
+    rig.handler
+        .cancel_config_settings_subscription(rig.primary.connection.id(), 3);
+
+    for (corr, body) in [
+        (4, json!({"op":"config.stamp"})),
+        (5, json!({"op":"config.unstamp"})),
+        (
+            6,
+            json!({"op":"config.plan","base_generations":{"sample-reader":0},"edits":[]}),
+        ),
+    ] {
+        let reply = rig.primary.call(&router, asked(corr, body.clone())).await;
+        let refusal: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(refusal["code"], "owner_required", "{body}: {refusal}");
+    }
+
+    // Once the module's program has ended, its channel stands for nobody.
+    rig.spawn.retire_registration_channel();
+    let reply = rig
+        .handler
+        .handle_control_frame(&rig.primary.ctx, asked(7, json!({"op":"config.modules"})))
+        .await
+        .unwrap();
+    let refusal: Value = serde_json::from_slice(&reply[0].body).unwrap();
+    assert_eq!(refusal["code"], "owner_required", "{refusal}");
+}

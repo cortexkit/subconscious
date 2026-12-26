@@ -96,6 +96,19 @@ pub(super) fn module_config_op(op: &str) -> Option<&'static str> {
     }
 }
 
+/// The requests that change nothing and ask nobody. A module may send them on the
+/// channel it registers on; it could read the same on a connection that it opens.
+fn reads_settings(request: &ConfigControlRequest) -> bool {
+    matches!(
+        request,
+        ConfigControlRequest::Status {}
+            | ConfigControlRequest::Modules {}
+            | ConfigControlRequest::Schema { .. }
+            | ConfigControlRequest::Show { .. }
+            | ConfigControlRequest::Watch { .. }
+    )
+}
+
 #[derive(Clone)]
 struct ModuleConfigLog {
     op: &'static str,
@@ -1075,7 +1088,9 @@ impl ControlHandler {
                 "no config store configured",
             )?]);
         };
-        if !self.config_owner_connection(ctx.connection_id) {
+        if !self.config_owner_connection(ctx.connection_id)
+            && !(reads_settings(&request) && self.is_live_module_channel(ctx.connection_id))
+        {
             return Ok(vec![control_error_frame(
                 &frame,
                 "owner_required",
@@ -1106,6 +1121,15 @@ impl ControlHandler {
                 self.config_request_error_frame(&frame, op, false, error)?
             ]),
         }
+    }
+
+    /// Whether this is the channel that a running module inherited at its start.
+    /// The service made it and started the program at its other end, so it belongs
+    /// to the owner, although no peer was ever accepted and observed on it.
+    fn is_live_module_channel(&self, connection: ConnectionId) -> bool {
+        self.supervisor
+            .registration_spawn(connection)
+            .is_some_and(|spawn| spawn.launch_ready())
     }
 
     pub(super) fn config_owner_connection(&self, connection: ConnectionId) -> bool {

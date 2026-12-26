@@ -171,6 +171,7 @@ export {
   type PipelineAppliesToInput,
   type PipelineStageKind,
   type ProviderConnectionState,
+  type HealthCause,
   type HealthReport,
   type HealthStatus,
   type ProviderHandler,

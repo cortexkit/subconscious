@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.19
+
+- Add `HealthAnswer` for health replies with optional causes, without changing `HealthReport` or the legacy control response.
+
 ## 0.40.18
 
 - The `policy_root` module and the `policy_root.get` / `policy_root.rotate` variants of `ModuleControlRequestFromModule` and `ModuleControlResponseToModule` are marked deprecated. The daemon removed these operations and agent policy roots; module permissions come from shared permission records now. The types, constants and helpers stay and still read and write their old wire shape, so nothing breaks and nobody has to change stored or recorded data.

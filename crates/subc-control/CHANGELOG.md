@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.28
+
+- Expose a module's optional causes in cached and fresh supervisor health replies without changing the existing response variants.
+
 ## 0.52.27
 
 - Add `config.plan_level_all` and the display-only `level_written` plan member, without changing `config.plan_level`.

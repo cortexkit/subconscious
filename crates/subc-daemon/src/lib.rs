@@ -45,6 +45,7 @@ pub mod fleet_lint;
 pub mod forwarding;
 #[cfg(unix)]
 mod group_recovery;
+mod health_causes;
 mod health_summary;
 pub mod identity;
 mod line_file;

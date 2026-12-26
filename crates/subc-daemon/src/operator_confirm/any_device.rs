@@ -219,6 +219,7 @@ fn remote_answer(
         Some(
             ModuleControlRpcOutcome::MalformedResponse(_)
             | ModuleControlRpcOutcome::UnexpectedOp { .. }
+            | ModuleControlRpcOutcome::Health(..)
             | ModuleControlRpcOutcome::Response(_),
         ) => {
             return (RemoteAudit::new("malformed"), None);

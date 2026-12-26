@@ -943,6 +943,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-causes"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce72e382a4246f541aed276fc4238003db3d21d559854620ab849ecd4d8c318c"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cortexkit-doctor"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4186,7 +4196,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.27"
+version = "0.52.28"
 dependencies = [
  "serde",
  "serde_json",
@@ -4258,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.77.0"
+version = "0.77.1"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4409,9 +4419,10 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.18"
+version = "0.40.19"
 dependencies = [
  "base64 0.22.1",
+ "cortexkit-causes",
  "serde",
  "serde_json",
  "sha2",

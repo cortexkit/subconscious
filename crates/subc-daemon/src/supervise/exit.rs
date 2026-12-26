@@ -854,6 +854,7 @@ pub(super) fn clear_current_process_facts(state: &mut SupervisorSnapshot) {
     state.waiting_for_previous_pid = None;
     state.waiting_for_previous_detail = None;
     state.process_alive = false;
+    state.health_causes = None;
     state.spawned_protocol = None;
     state.pid = None;
     #[cfg(windows)]

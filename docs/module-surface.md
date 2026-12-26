@@ -880,6 +880,12 @@ a fixed line for the status, and `detail` only when a person asks for details.
 Older daemons ignore the field. The Rust SDK sets it with
 `HealthReport::with_summary`, the TypeScript SDK with `HealthReport.summary`.
 
+A reply may also carry optional structured `causes` beside `summary` for
+translated readers (see [health.md](health.md) for limits and relaying). Send
+`summary` as well for `ck` text output and readers that don't use causes. In
+Rust, override `ModuleHandler::health_answer` instead of `health` to attach
+causes; in TypeScript, return `causes` from the existing health callback.
+
 The reply must come from in-memory state and must not wait on anything that a
 busy module also waits on. [`health-path-rule.md`](health-path-rule.md) states
 that rule, and [`health.md`](health.md) the probing and escalation design.

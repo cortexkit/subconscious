@@ -2003,6 +2003,10 @@ impl ControlHandler {
         match completion {
             ModuleControlRpcCompletion::Unknown => false,
             ModuleControlRpcCompletion::Settled => true,
+            ModuleControlRpcCompletion::HealthCausesDropped { module_id, counts } => {
+                counts.warn(&module_id);
+                true
+            }
             ModuleControlRpcCompletion::LateHealthAnswer { module_id, latency } => {
                 let latency_ms = latency.as_millis().min(u128::from(u64::MAX)) as u64;
                 info!(
@@ -2135,7 +2139,25 @@ impl ControlHandler {
                     }
                 }
                 Ok(probe) => {
-                    let outcome = if matches!(
+                    let outcome = if probe.op == MODULE_CONTROL_OP_HEALTH_CHECK {
+                        match crate::health_causes::decode(&frame.body) {
+                            Ok((answer, received)) => {
+                                let module_id = self
+                                    .forwarding
+                                    .module_id_for_connection(connection_id)
+                                    .map_err(RouterError::Forwarding)?;
+                                let (answer, dropped) = crate::health_causes::relay(
+                                    module_id.as_deref().unwrap_or(""),
+                                    answer,
+                                    received,
+                                );
+                                ModuleControlRpcOutcome::Health(answer, dropped)
+                            }
+                            Err(err) => ModuleControlRpcOutcome::MalformedResponse(format!(
+                                "malformed health.check response body: {err}"
+                            )),
+                        }
+                    } else if matches!(
                         probe.op.as_str(),
                         "config.review"
                             | "consent/v1"

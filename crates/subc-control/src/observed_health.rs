@@ -1,4 +1,6 @@
 use super::{Deserialize, Serialize, StoppedReason, SupervisorHealthEntry, SupervisorHealthStatus};
+use serde_json::Value;
+use subc_protocol::session::{Causes, HealthReport};
 
 open_string_enum! {
     /// What the daemon has observed, independently of the module's health probe.
@@ -89,6 +91,12 @@ impl SupervisorHealthEntry {
 pub struct SupervisorHealthReport {
     #[serde(flatten)]
     entry: SupervisorHealthEntry,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_causes"
+    )]
+    causes: Option<Causes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observed: Option<ObservedHealth>,
     /// Present while the module is stopped for an update: the Unix
@@ -104,10 +112,22 @@ impl SupervisorHealthReport {
     pub fn new(entry: SupervisorHealthEntry, observed: Option<ObservedHealth>) -> Self {
         Self {
             entry,
+            causes: None,
             observed,
             update_hold_until_ms: None,
             stopped: None,
         }
+    }
+
+    /// Set or clear the causes relayed from the module's health answer.
+    #[must_use]
+    pub fn with_causes(mut self, causes: Option<Causes>) -> Self {
+        self.causes = causes;
+        self
+    }
+
+    pub fn causes(&self) -> Option<&Causes> {
+        self.causes.as_ref()
     }
 
     /// Set or clear why the module isn't running.
@@ -163,6 +183,67 @@ impl SupervisorHealthReport {
     }
 }
 
+/// A fresh `supervisor.health_probe` reply, including the module's causes.
+/// The legacy `ClientControlResponse::SupervisorHealthProbe` reader still
+/// accepts it, ignoring `causes`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
+pub struct SupervisorHealthProbeReply {
+    op: HealthProbeOp,
+    module_id: String,
+    #[serde(flatten)]
+    report: HealthReport,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_causes"
+    )]
+    causes: Option<Causes>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+enum HealthProbeOp {
+    #[serde(rename = "supervisor.health_probe")]
+    Probe,
+}
+
+impl SupervisorHealthProbeReply {
+    pub fn new(module_id: String, report: HealthReport) -> Self {
+        Self {
+            op: HealthProbeOp::Probe,
+            module_id,
+            report,
+            causes: None,
+        }
+    }
+
+    pub fn module_id(&self) -> &str {
+        &self.module_id
+    }
+
+    pub fn report(&self) -> &HealthReport {
+        &self.report
+    }
+
+    /// Set or clear the causes relayed from the module's health answer.
+    #[must_use]
+    pub fn with_causes(mut self, causes: Option<Causes>) -> Self {
+        self.causes = causes;
+        self
+    }
+
+    pub fn causes(&self) -> Option<&Causes> {
+        self.causes.as_ref()
+    }
+}
+
+fn read_causes<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Causes>, D::Error> {
+    let causes = Value::deserialize(decoder)?;
+    Ok(Causes::from_object(
+        &serde_json::json!({ "causes": causes }),
+    ))
+}
+
 /// The `supervisor.health` reply for callers that read daemon observations.
 /// The existing `ClientControlResponse::SupervisorHealth` decoder still
 /// accepts the same reply and reads only the original fields.
@@ -207,6 +288,29 @@ mod tests {
     use super::*;
     use crate::{ClientControlResponse, SupervisorEntry};
     use serde_json::json;
+
+    #[test]
+    fn health_probe_reply_keeps_legacy_bytes_and_old_readers_ignore_causes() {
+        let legacy = br#"{"op":"supervisor.health_probe","module_id":"reader","status":"degraded","detail":"pending 3","metrics":{"pending":3},"summary":"Replies are slow."}"#;
+        let decoded: SupervisorHealthProbeReply = serde_json::from_slice(legacy).unwrap();
+        assert_eq!(decoded.module_id(), "reader");
+        assert!(decoded.causes().is_none());
+        let reply = SupervisorHealthProbeReply::new("reader".into(), decoded.report().clone());
+        assert_eq!(serde_json::to_vec(&reply).unwrap(), legacy);
+
+        let causes = Causes::from_object(
+            &json!({"causes":[{"code":"queue_growing","group":"wait","module":"reader"}]}),
+        );
+        let encoded = serde_json::to_vec(&reply.with_causes(causes.clone())).unwrap();
+        let old: crate::ClientControlResponse = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(serde_json::to_vec(&old).unwrap(), legacy);
+        let modern: SupervisorHealthProbeReply = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(modern.causes(), causes.as_ref());
+        assert!(serde_json::from_str::<SupervisorHealthProbeReply>(
+            r#"{"op":"supervisor.health","module_id":"reader","status":"ok"}"#
+        )
+        .is_err());
+    }
 
     #[test]
     fn observed_health_is_optional_and_accepts_future_states_and_reasons() {

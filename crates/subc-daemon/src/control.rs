@@ -20,9 +20,10 @@ use subc_control::{
     ReloadPathAgreement, ReloadPathUnavailableReason, RouteCloseReason, SpawnCursor,
     StderrCaptureState, StderrTail, StderrTailEntry, SupervisorAuthorizeModuleControlReply,
     SupervisorAuthorizeModuleControlRequest, SupervisorDaemonProvenance, SupervisorEntry,
-    SupervisorHealthEntry, SupervisorHealthReport, SupervisorHealthReports,
-    SupervisorModuleProvenance, SupervisorObservedProcess, SupervisorRescanResult, SupervisorRoute,
-    SupervisorRouteConsumer, SupervisorRouteModule, SupervisorStopForUpdateRequest,
+    SupervisorHealthEntry, SupervisorHealthProbeReply, SupervisorHealthReport,
+    SupervisorHealthReports, SupervisorModuleProvenance, SupervisorObservedProcess,
+    SupervisorRescanResult, SupervisorRoute, SupervisorRouteConsumer, SupervisorRouteModule,
+    SupervisorStopForUpdateRequest,
 };
 use subc_protocol::{
     call_mode::{derive_call_mode, CALL_MODES_CAPABILITY},
@@ -49,7 +50,7 @@ use subc_protocol::{
         SCOPE_SYNC_OP,
     },
     session::{
-        validate_role_versions, HealthReport, ModuleControlPush, ModuleControlRequest,
+        validate_role_versions, ModuleControlPush, ModuleControlRequest,
         ModuleControlRequestFromModule, ModuleControlResponse, ModuleControlResponseToModule,
         OperatorConfirmRequest, MODULE_CONTROL_OP_HEALTH_CHECK, MODULE_TO_SUBC_OP_CATALOG_UPDATE,
         MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS, ROLE_VERSIONS_FIELD,

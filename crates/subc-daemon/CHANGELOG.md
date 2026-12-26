@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.77.1
+
+- Relay causes reported by modules in cached and fresh supervisor health. Invalid and oversized entries are omitted without affecting the rest of the answer.
+
 ## 0.77.0
 
 - After an update, a changed settings file can be approved with "Verify it's you" or on the card, as before the update. The next plan also notes which newer programs have checked the settings, and because of these rows the service said that it can't ask about the change.

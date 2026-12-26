@@ -293,7 +293,17 @@ describe("SubcProvider serve loop", () => {
     expect(parseJson(response.body)).toEqual({ op: "health.check", status: "ok" });
   });
 
-  test("health.check carries a module's summary beside detail", async () => {
+  const cause = { code: "queue_growing", group: "wait", values: { queued: 3 }, future: true };
+  const oldHealth = '{"op":"health.check","status":"degraded","detail":"queue 3","summary":"Replies are slow right now."}';
+  for (const [label, causes, expected] of [
+    ["without causes keeps legacy bytes", undefined, oldHealth],
+    ["adds causes beside summary without interpreting entries", [cause],
+      '{"op":"health.check","status":"degraded","detail":"queue 3","summary":"Replies are slow right now.","causes":[{"code":"queue_growing","group":"wait","values":{"queued":3},"future":true}]}'],
+    ["does not send an empty causes array", [], oldHealth],
+    ["does not send nine causes", Array(9).fill(cause), oldHealth],
+    ["does not send an entry that is not an object", [cause, null], oldHealth],
+    ["does not send a non-array causes field", cause, oldHealth],
+  ] as const) test(`health.check ${label}`, async () => {
     const writes: Frame[] = [];
     const sock = fakeWritableSocket(writes);
     const provider = Object.create(SubcProvider.prototype) as {
@@ -312,7 +322,12 @@ describe("SubcProvider serve loop", () => {
     provider.inflight = new Map();
     provider.opts = {
       handler: () => new Uint8Array(0),
-      health: () => ({ status: "degraded", detail: "queue 3", summary: "Replies are slow right now." }),
+      health: () => ({
+        status: "degraded",
+        detail: "queue 3",
+        summary: "Replies are slow right now.",
+        ...(causes === undefined ? {} : { causes: causes as unknown as NonNullable<HealthReport["causes"]> }),
+      }),
     };
 
     await provider.handleControlRequest(
@@ -322,9 +337,7 @@ describe("SubcProvider serve loop", () => {
     );
 
     await waitForCondition(() => writes.length === 1, "health response");
-    expect(new TextDecoder().decode(writes[0]!.body)).toBe(
-      '{"op":"health.check","status":"degraded","detail":"queue 3","summary":"Replies are slow right now."}',
-    );
+    expect(new TextDecoder().decode(writes[0]!.body)).toBe(expected);
   });
 
   test("health.check is answered while every request slot is taken", async () => {

@@ -5,12 +5,14 @@
 //! runs. `ck` reaches that service all the same, so without this the same command
 //! would find it and be told by systemd that it can't be asked about.
 
+use std::process::Command;
+#[cfg(unix)]
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Command,
 };
 
+#[cfg(unix)]
 const RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 
 /// What a person can do when the service manager gives no answer.
@@ -36,6 +38,7 @@ pub(crate) fn unanswered(cause: &str) -> String {
 
 /// Let `command` find the account's systemd, if this process doesn't know where
 /// it is.
+#[cfg(unix)]
 pub(super) fn find_for(command: &mut Command) {
     if !cfg!(target_os = "linux") {
         return;
@@ -52,26 +55,21 @@ pub(super) fn find_for(command: &mut Command) {
     }
 }
 
+/// Windows has no systemd.
+#[cfg(not(unix))]
+pub(super) fn find_for(_: &mut Command) {}
+
 /// `usual`, if it is this account's own folder. A run with a HOME of its own is
 /// apart on purpose and must not reach the account's real service: finding the
 /// connection file (`subc_transport::connection_file`) follows the same rule.
+#[cfg(unix)]
 fn usable(usual: PathBuf, home: Option<&Path>, real_home: Option<&Path>) -> Option<PathBuf> {
     if home.is_none() || home != real_home {
         return None;
     }
     let info = usual.symlink_metadata().ok()?;
-    (info.is_dir() && is_own(&info)).then_some(usual)
-}
-
-#[cfg(unix)]
-fn is_own(info: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    info.uid() == rustix::process::geteuid().as_raw()
-}
-
-#[cfg(not(unix))]
-fn is_own(_: &std::fs::Metadata) -> bool {
-    false
+    let own = std::os::unix::fs::MetadataExt::uid(&info) == rustix::process::geteuid().as_raw();
+    (info.is_dir() && own).then_some(usual)
 }
 
 #[cfg(all(test, unix))]

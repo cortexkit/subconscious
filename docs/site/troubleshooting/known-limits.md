@@ -23,6 +23,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A mistake in a project's settings file, with Settings protection off.** If a project's `magic-context.jsonc` can't be read, Context and Memory Manager uses your general settings for that project after its next start. If you had switched memory off for this project, it's on again until the file is right. After you edit such a file, run `ck config status`: it names a file with a mistake. With Settings protection on, the last version that you approved goes on counting.
 
+**Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
+
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.

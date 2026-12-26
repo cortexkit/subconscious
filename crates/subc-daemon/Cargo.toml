@@ -9,7 +9,6 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 bench-harness = []
-loom = []
 key-list = ["subc-protocol/key-list"]
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-presence/test-support"]
 dev-desktop-approval = []
@@ -114,9 +113,7 @@ cortexkit-test-support = "0.1.3"
 # Signs fleet setting records in tests with a fixed P-256 device key.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-loom = "0.7"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }

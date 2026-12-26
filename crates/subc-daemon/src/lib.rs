@@ -41,8 +41,6 @@ pub mod control;
 pub mod cortexkit_modules;
 pub mod daemon_config;
 mod disk_monitor;
-#[cfg(test)]
-pub(crate) mod dispatch_spike;
 pub mod fleet_lint;
 pub mod forwarding;
 #[cfg(unix)]

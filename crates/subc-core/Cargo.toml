@@ -90,7 +90,6 @@ required-features = ["test-support"]
 
 [features]
 bench-harness = ["subc-daemon/bench-harness"]
-loom = ["subc-daemon/loom"]
 key-list = ["dep:cortexkit-trust", "subc-daemon/key-list"]
 # Enables the dedicated CLI fixture targets, never the shipped CLI test key.
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-daemon/test-support", "subc-presence/test-support"]
@@ -187,4 +186,3 @@ cortexkit-windows-program-info = "0.1"
 # scripts/checks/check-core-unsafe.py (run by `scripts/gate.sh fast`) fails if
 # any other unsafe-code lint exception appears; every other target root forbids unsafe.
 unsafe_code = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }

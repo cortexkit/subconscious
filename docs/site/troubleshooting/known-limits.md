@@ -105,6 +105,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
 
+**Reminders while your computer is off.** A reminder that falls due while your computer is asleep or off comes when you open it again. If the computer stays off for many hours after that time, the reminder can be lost without a message. For an important one, tell your Fonso: "Keep this reminder for a week after its time." Automations that run regularly aren't affected.
+
 **Watching GitHub for another project.** If you ask a Fonso to tell you when something changes in the repository of another project of yours, it says that it's watching, but it doesn't hear anything. Ask a Fonso of that project instead.
 
 ## Backup and restore

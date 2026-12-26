@@ -25,11 +25,15 @@ impl Samples {
             other => panic!("unexpected frame in {tag}: {other:?}"),
         };
         let mut body = decoded(&frame);
-        if !tag.starts_with("logs") {
+        let mut request_body = decoded(request);
+        if tag.starts_with("logs") {
+            fix_cursor_mark(&mut request_body);
+            fix_cursor_mark(&mut body);
+        } else {
             self.normalize(&mut body);
         }
         self.rows.push(json!({
-            "tag": tag, "request": decoded(request), "frame": frame_type,
+            "tag": tag, "request": request_body, "frame": frame_type,
             "channel": frame.header.channel, "corr": frame.header.corr, "body": body,
         }));
     }
@@ -125,6 +129,25 @@ impl Samples {
             assert!(got.as_bytes() == expected.as_bytes(), "{name}: byte drift");
         }
     }
+}
+
+/// A log cursor names its file by the file system's number and creation time,
+/// which differ on every run. The rest stays as the daemon wrote it: parsing and
+/// writing it again could change the order of the fields.
+fn fix_cursor_mark(body: &mut Value) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    const MARK: &str =
+        r#"{"file":1,"created":{"secs_since_epoch":1793600000,"nanos_since_epoch":0}}"#;
+    let Some(before) = body.get("before").and_then(Value::as_str) else {
+        return;
+    };
+    let (version, content) = before.split_once('.').unwrap();
+    let content = String::from_utf8(URL_SAFE_NO_PAD.decode(content).unwrap()).unwrap();
+    // It is the last field.
+    let (rest, _) = content.split_once(r#""mark":"#).unwrap();
+    let content = format!(r#"{rest}"mark":{MARK}}}"#);
+    body["before"] = json!(format!("{version}.{}", URL_SAFE_NO_PAD.encode(content)));
 }
 
 async fn sample(

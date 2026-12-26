@@ -56,7 +56,7 @@ fn too_many_for_a_card(plan: &PendingPlan) -> Option<usize> {
 /// What a plan changes, if the card for personal and workspace files would cover
 /// all of it. It never covers `subc.jsonc`, a project's own file, or what only the
 /// computer itself may approve.
-pub(super) fn covered_by_a_card(plan: &PendingPlan) -> Option<Proposal> {
+pub(in crate::config_gate) fn covered_by_a_card(plan: &PendingPlan) -> Option<Proposal> {
     (plan.view.plan.changeset.fields.len() <= CARD_MAX_CHANGES)
         .then(|| covered_but_for_its_size(plan))
         .flatten()

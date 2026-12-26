@@ -1,5 +1,5 @@
 use super::*;
-use crate::config_gate::proposals::covered_by_a_card;
+use crate::config_gate::runtime::covered_by_a_card;
 use crate::config_gate::runtime::daemon_review;
 
 type Change = (String, Value, Value);
@@ -182,6 +182,24 @@ fn settings_question_labels_follow_the_mark_of_the_same_program() {
     }
     let foreign = SpawnAuthorityRecord::new("settings-question", 3, "a");
     assert!(!can_name(&current, &foreign, &base));
+}
+
+/// The titles come from the module's own declaration, so only the module whose program
+/// was checked may put its words into the question.
+#[test]
+fn settings_question_takes_titles_only_from_the_checked_module() {
+    let mut rig = stamped();
+    let mut view = rig.change_settings(&settings(1), |_| {});
+    view.field_texts = serde_json::from_value(json!([{
+        "module_id":"a", "path":"/limit0", "module_name":"Part A", "title":"Limit",
+        "from":"0", "to":"100"
+    }]))
+    .unwrap();
+    let field = &view.plan.changeset.fields[0];
+    let labels = |checked| super::super::plan_texts::question_labels(&view, field, checked);
+    assert_eq!(labels(Some("a")), Some(("Part A", "Limit")));
+    assert_eq!(labels(Some("b")), None);
+    assert_eq!(labels(None), None);
 }
 
 #[test]

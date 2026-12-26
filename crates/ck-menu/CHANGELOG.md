@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.10
 
 - The menu starts one `ck` instead of two each time it reads the state. With an older `ck`, it still starts both.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8
 
 - A member that is added to an object goes into the last copy where the object's key is written more than once. JSON readers keep that copy; the member went into the first one and had no effect. `jsonc_object_span` and `jsonc_member_span` follow the same rule.
 

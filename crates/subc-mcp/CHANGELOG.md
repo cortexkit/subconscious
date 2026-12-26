@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.60
 
 - A memory or note is no longer lost after an app reconnects. With a launcher that names the conversation, such as `ck-claude`, the first memory or note written after a reconnect could count as a repeat of an earlier one and wasn't saved. Two connections of one launch also no longer close each other's tools and questions.
 - Cancelling one tool call no longer takes back the questions that other tool calls of the same module are asking.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.57
 
 - The app uses less of the processor on Home, Modules and Activity. A new reading draws up only the parts of the app that show it, and the last exits of all modules arrive together instead of one module after the other.
 - The log view goes on after a line that begins with a long word with an accent or another such character. It could stop there until the next connection.

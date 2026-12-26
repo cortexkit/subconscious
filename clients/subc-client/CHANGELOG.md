@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.0
 
 - A module with 64 requests open still answers its health check. Until now
   CortexKit could restart such a module in the middle of its work.

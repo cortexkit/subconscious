@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.4
 
 - A number out of range in `CK_LOG_MAX_AGE_DAYS` or `CK_LOG_ALARM_SEGMENT_MB`, such as `-1` or `0`, no longer stops a plugin from starting. The logger reports the value once on stderr and uses the default.
 

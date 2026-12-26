@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.102
 
 - A message from another computer that expired before this one could read it stopped the
   clean-up of this computer's inbox on the hub for good. Now the clean-up goes on once the

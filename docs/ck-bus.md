@@ -1188,6 +1188,12 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   delivery id, and advances only after the publish ack. A redelivered local original
   whose delivery id matches the reservation reuses its sequence, so a crash neither
   skips nor reuses a number.
+  - Epoch. Beside the sequence, each frame carries the sender's epoch, a random number
+    that ck-bus makes anew at every start. The sequences then begin at 1 again. A store
+    can't tell from the inside that it was put back from a backup, or that a second
+    computer uses a copy of it. With an epoch that lives as long as the store, both would
+    give out numbers again that the recipient drops as repeats. A frame that is sealed
+    already keeps its epoch and sequence, so a crash still delivers nothing twice.
 - Opening. For each inbound frame on its own inbox, ck-bus makes one call:
   `credential.open {credential_id, enc_b64, ciphertext_b64, info_b64, aad_b64}`,
   answered `{plaintext_b64, key_id}`, by `credential_id` and never by handle. No
@@ -1204,7 +1210,13 @@ Federation state is reported separately under `detail` keys prefixed `fed.`.
   reported. ck-bus then verifies the inner signature against the sender's current
   `msgsig` record and checks the signed machine ids against the sender and itself. It rejects any
   mismatch between the opened destination and the arrival subject, and dedupes on
-  (sender, sequence) against `fed_recv/{sender}.json`, which it fsyncs before acking.
+  (sender, epoch, sequence) against `fed_recv/{sender}.json`, which it fsyncs before
+  acking. Several epochs of one sender stand beside each other, and a frame of an older
+  epoch is still delivered after the first of a new one. A receipt is kept for 8 days, a
+  day longer than a frame can wait. The highest sequence of an epoch, kept for gap
+  reports, goes with its last receipt once the sender uses another epoch. A dropped
+  repeat is logged as `ckbus.federation.repeats_dropped` with `sender`, its machine id,
+  and `count`, at most one line a minute for each sender.
   It reports gaps as `fed.gap`. Unsigned, unverifiable, mismatched, retired-generation
   or unopenable frames are quarantined under their own terminal disposition. They are
   never acked as delivered, and never `Absent` or a digest mismatch. While Claustrum is

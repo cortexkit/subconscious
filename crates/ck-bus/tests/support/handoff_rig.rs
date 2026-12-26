@@ -51,7 +51,7 @@ use crate::{
     federation::handoff::{
         in_durable,
         mover::{Inputs, Mover},
-        out_durable,
+        new_epoch, out_durable,
         production::{ensure_inbox, mover_grant},
         tests::{hpke_open, rig_seal, rig_stamp, start_once_the_key_is_allowed, A, B},
         Health, OpenError, Opener, Peer, PeerKeys, Peers,
@@ -320,6 +320,8 @@ impl BoxServer {
                 signing: vault.clone(),
                 opener: vault.clone(),
                 health: health.clone(),
+                // Every mover here stands for a new start of the module.
+                epoch: new_epoch(),
                 hub: Some(self.hub.clone()),
                 linked: tokio::sync::watch::channel(true).1,
                 sources: self.purge_sources.clone(),
@@ -864,6 +866,34 @@ async fn handoff_rig() {
     assert!(waiting.ack_floor.stream_sequence < forged_seq);
     assert!(peer.get_raw_message(5).await.is_err());
     assert_eq!(b_health.metrics()["fed.inbound_quarantined"], 1);
+
+    // What A seals after its restart has a new epoch and counts from 1.
+    let after_restart = "delivery-a-3";
+    publish(
+        &publisher,
+        &original,
+        after_restart,
+        b"sealed after the restart",
+    )
+    .await;
+    fixture::wait_for("first message of A's new epoch", DEADLINE, || async {
+        peer.get_raw_message(5).await.is_ok()
+    })
+    .await;
+    let fresh = hub_inbox
+        .get_last_raw_message_by_subject(&on_hub)
+        .await
+        .unwrap();
+    let (epoch_now, sequence) = rig_stamp(
+        &a_id,
+        &b_id,
+        &b_vault.seal,
+        &fresh.payload,
+        peer_tail,
+        after_restart,
+    );
+    assert_ne!(epoch_now, epoch);
+    assert_eq!(sequence, 1);
     stop(a_task).await;
     stop(b_task).await;
 }

@@ -4,16 +4,19 @@ use std::{cell::Cell, path::Path};
 
 use async_nats::HeaderMap;
 use async_trait::async_trait;
+use hpke::{kem::X25519HkdfSha256, Kem as _, Serializable as _};
+use nkeys::KeyPair;
 use tokio::time::{sleep, Instant};
 
 use super::{
     super::{
         store,
-        tests::{A, B},
+        tests::{hpke_open, rig_seal, A, B},
+        PeerKeys,
     },
     *,
 };
-use crate::federation::test_support::KeyVault;
+use crate::federation::{leaf::area::LOGGED, test_support::KeyVault};
 
 thread_local! {
     static CLOCK_SET_FORWARD: Cell<i64> = const { Cell::new(0) };
@@ -42,6 +45,10 @@ impl Opener for Unreachable {
 
 /// A mover whose connections have ended: whatever it sends or acknowledges fails at once.
 async fn mover(directory: &Path) -> Mover {
+    mover_with(directory, Arc::new(Unreachable), Arc::new(Unreachable)).await
+}
+
+async fn mover_with(directory: &Path, peers: Arc<dyn Peers>, opener: Arc<dyn Opener>) -> Mover {
     let client = async_nats::ConnectOptions::new()
         .retry_on_initial_connect()
         .max_reconnects(1)
@@ -58,10 +65,11 @@ async fn mover(directory: &Path) -> Mover {
             names: AccountNames::derive(&format!("box_{A}")).unwrap(),
             box_js: js.clone(),
             fed_js: js,
-            peers: Arc::new(Unreachable),
+            peers,
             signing: Arc::new(KeyVault::default()),
-            opener: Arc::new(Unreachable),
+            opener,
             health: Arc::default(),
+            epoch: 1,
             hub: Some(HubName::from_key_pin(&"01".repeat(32)).unwrap()),
             linked: watch::channel(true).1,
             sources: Vec::new(),
@@ -172,11 +180,97 @@ async fn the_cleanup_keeps_receipts_when_the_clock_was_set_forward() {
 #[tokio::test]
 async fn a_slow_journal_write_lets_the_other_lanes_go_on() {
     let directory = tempfile::tempdir().unwrap();
-    let journal = Journal::new(Store::open(&directory.path().join("handoff.sqlite3")).unwrap());
+    let journal = Journal::new(Store::open(&directory.path().join("handoff.sqlite3"), 1).unwrap());
     let (other_lane_ran, disk) = std::sync::mpsc::channel();
     let (written, ()) = tokio::join!(
         journal.run(move |_| Ok(disk.recv_timeout(Duration::from_secs(10)).is_ok())),
         async { other_lane_ran.send(()).unwrap() },
     );
     assert!(written.unwrap());
+}
+
+type Secret = <X25519HkdfSha256 as hpke::Kem>::PrivateKey;
+
+/// This computer's key, and the ones of the computer that sends.
+struct Paired(Secret, PeerKeys);
+
+#[async_trait]
+impl Peers for Paired {
+    async fn lookup(&self, _: &BoxId) -> Result<Peer, String> {
+        Ok(Peer::Live(self.1))
+    }
+}
+
+#[async_trait]
+impl Opener for Paired {
+    async fn open(&self, enc: &[u8], ciphertext: &[u8], info: &[u8]) -> Result<Vec<u8>, OpenError> {
+        hpke_open(&self.0, enc, ciphertext, info)
+            .map_err(|_| OpenError::Refused("open_failed".into()))
+    }
+}
+
+/// A repeat is dropped, so the log is the only place where a person can find out about it.
+#[tokio::test(start_paused = true)]
+async fn dropped_repeats_leave_one_log_line_a_minute_with_the_sender_and_the_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let (secret, public) = X25519HkdfSha256::derive_keypair(&[2; 32]);
+    let seal = public.to_bytes().into();
+    let signer = KeyPair::new_account();
+    let sign = nkeys::from_public_key(&signer.public_key()).unwrap().1;
+    let paired = Arc::new(Paired(secret, PeerKeys { seal, sign }));
+    let mover = mover_with(directory.path(), paired.clone(), paired).await;
+    let (sender, here) = (BoxId::parse(B).unwrap(), BoxId::parse(A).unwrap());
+    let peer = sender.clone();
+    mover
+        .journal
+        .run(move |journal| journal.received(&peer, 71, 1))
+        .await
+        .unwrap();
+
+    let (tail, id) = ("peer.agent_x.handoff", "delivery-1");
+    let mut headers = HeaderMap::new();
+    headers.insert(NATS_MESSAGE_ID, id);
+    let message = Message {
+        message: async_nats::Message {
+            subject: format!("ck.{A}.{tail}").into(),
+            reply: None,
+            payload: rig_seal(&sender, &here, &seal, &signer, tail, id, (71, 1)).into(),
+            headers: Some(headers),
+            status: None,
+            description: None,
+            length: 0,
+        },
+        context: mover.fed_js.clone(),
+    };
+    let source = Source::new(1, &message.subject, Some(id));
+    let repeats = async |count: usize| {
+        for _ in 0..count {
+            // Nothing is delivered: these connections have ended.
+            assert!(matches!(mover.receive(&message, &source).await, Ok(true)));
+        }
+    };
+    let lines = || {
+        LOGGED.with_borrow(|logged| {
+            logged
+                .iter()
+                .filter(|line| line["event"] == "ckbus.federation.repeats_dropped")
+                .map(|line| (line["sender"].clone(), line["count"].clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let line = |count: u64| (json!(B), json!(count));
+    tokio::select! {
+        () = mover.health.repeats.run() => {}
+        () = async {
+            repeats(4).await;
+            assert_eq!(lines(), [line(1)]);
+            sleep(Duration::from_secs(130)).await;
+            assert_eq!(lines(), [line(1), line(3)]);
+            sleep(Duration::from_secs(600)).await;
+            assert_eq!(lines(), [line(1), line(3)]);
+            repeats(1).await;
+            assert_eq!(lines(), [line(1), line(3), line(1)]);
+        } => {}
+    }
+    assert_eq!(mover.health.metrics()["fed.inbound_duplicate"], 5);
 }

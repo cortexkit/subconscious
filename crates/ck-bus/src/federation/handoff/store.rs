@@ -8,7 +8,7 @@ use std::{
 };
 
 use cortexkit_bus_naming::federation::BoxId;
-use rand_core::{OsRng, TryRngCore as _};
+use rand_core::{OsRng, RngCore as _, TryRngCore as _};
 use rusqlite::{params, Connection, OptionalExtension as _, Transaction};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -19,6 +19,22 @@ const RECEIPT_RETENTION_SECS: i64 = 8 * 24 * 60 * 60;
 pub(super) struct Store {
     db: Connection,
     epoch: u64,
+}
+
+/// The number that a start of this module puts on the messages it sends, besides their own
+/// count. It is made up anew at every start: a file that came back from a backup, or that a
+/// second computer got a copy of, looks to itself like the newest one. If its epoch went on,
+/// its counts would be given out a second time, and other computers drop such messages as
+/// repeats.
+pub(crate) fn new_epoch() -> u64 {
+    let mut random = OsRng.unwrap_err();
+    loop {
+        let epoch = random.next_u64();
+        // Zero isn't a valid epoch on the wire.
+        if epoch != 0 {
+            return epoch;
+        }
+    }
 }
 
 /// The one owner of the store in a running mover. Each commit waits for the disk, so the
@@ -66,7 +82,8 @@ impl Source {
 }
 
 impl Store {
-    pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
+    /// `epoch` is the one of this start of the module, from [`new_epoch`].
+    pub(super) fn open(path: &Path, epoch: u64) -> rusqlite::Result<Self> {
         let mut db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA synchronous = FULL;
@@ -112,27 +129,16 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let epoch = match saved.map(u64::from_be_bytes) {
-            Some(0) => return Err(rusqlite::Error::InvalidQuery),
-            Some(epoch) => epoch,
-            None => {
-                let epoch = loop {
-                    let n = OsRng.try_next_u64().map_err(|error| {
-                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
-                            error.to_string(),
-                        )))
-                    })?;
-                    if n != 0 {
-                        break n;
-                    }
-                };
-                tx.execute(
-                    "INSERT INTO sender_epoch VALUES (1, ?)",
-                    [epoch.to_be_bytes()],
-                )?;
-                epoch
-            }
-        };
+        if saved.map(u64::from_be_bytes) != Some(epoch) {
+            tx.execute(
+                "INSERT INTO sender_epoch VALUES (1, ?)
+                 ON CONFLICT(singleton) DO UPDATE SET epoch = excluded.epoch",
+                [epoch.to_be_bytes()],
+            )?;
+            // The rows stay, because they also name the computers for which sealed messages
+            // may still wait. A sealed message keeps the epoch and the number inside it.
+            tx.execute("UPDATE sent SET sequence = ?", [0_u64.to_be_bytes()])?;
+        }
         tx.commit()?;
         Ok(Self { db, epoch })
     }
@@ -321,12 +327,24 @@ impl Store {
         Ok(expected.filter(|expected| sequence > *expected))
     }
 
-    pub(super) fn prune(&self, now: i64) -> rusqlite::Result<()> {
-        self.db.execute(
+    pub(super) fn prune(&mut self, now: i64) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
             "DELETE FROM received WHERE stored_at < ?",
             [now.saturating_sub(RECEIPT_RETENTION_SECS)],
         )?;
-        Ok(())
+        // Every start of a sender brings a new epoch, so marks of old ones would pile up. One
+        // without receipts goes when the sender has another epoch in use. A sender that was
+        // only quiet keeps its mark, or its next message would be reported as a gap.
+        tx.execute(
+            "DELETE FROM receive_watermarks AS mark
+             WHERE EXISTS (SELECT 1 FROM received WHERE peer = mark.peer)
+               AND NOT EXISTS (
+                   SELECT 1 FROM received WHERE peer = mark.peer AND epoch = mark.epoch
+               )",
+            [],
+        )?;
+        tx.commit()
     }
 
     /// The clock was set forward by `seconds`, to `now`. Receipts are pruned by their age,

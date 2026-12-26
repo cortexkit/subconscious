@@ -2,6 +2,14 @@
 
 ## 0.13.102
 
+- After a home folder was put back from a backup, or while two computers used copies of one,
+  the other computers took new messages from there for repeats and threw them away, for up to
+  8 days or longer. Now the Message Bus counts its messages anew at every start. This helps as
+  soon as the computer that sends has this version. Messages that already wait for another
+  computer still arrive only once.
+- When a message from another computer is dropped because it came before, the log says so with
+  that computer's ID and the count (`repeats_dropped`), at most once a minute for each
+  computer. Before, nothing showed it but a number in the metrics.
 - A message from another computer that expired before this one could read it stopped the
   clean-up of this computer's inbox on the hub for good. Now the clean-up goes on once the
   message is gone.

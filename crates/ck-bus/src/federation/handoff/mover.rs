@@ -81,6 +81,8 @@ pub(crate) struct Inputs {
     pub(crate) signing: Arc<dyn VaultSigning>,
     pub(crate) opener: Arc<dyn Opener>,
     pub(crate) health: Arc<Health>,
+    /// The one [`super::new_epoch`] of this start of the module.
+    pub(crate) epoch: u64,
     pub(crate) hub: Option<HubName>,
     /// Whether the link to the hub is up.
     pub(crate) linked: watch::Receiver<bool>,
@@ -90,7 +92,7 @@ pub(crate) struct Inputs {
 
 impl Mover {
     pub(crate) fn new(input: Inputs, path: &std::path::Path) -> rusqlite::Result<Self> {
-        let journal = Store::open(path)?;
+        let journal = Store::open(path, input.epoch)?;
         journal.initialize_inbox_prefix(input.inbox_floor)?;
         let purger = Purger::new(input.sources, &journal)?;
         Ok(Self {
@@ -124,6 +126,7 @@ impl Mover {
             self.run_forwarders(),
             join_all(RECEIVE_FAMILIES.map(|family| self.run_lane(Lane::Receive(family)))),
             self.run_pruner(),
+            self.health.repeats.run(),
             self.purger.run(&self.fed_js, &self.health),
         );
     }
@@ -571,6 +574,7 @@ impl Mover {
                     .await?
                 {
                     self.health.duplicate.fetch_add(1, Ordering::Relaxed);
+                    self.health.repeats.dropped(&opened.sender);
                     return Ok(true);
                 }
                 publish(

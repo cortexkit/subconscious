@@ -185,7 +185,8 @@ final class FedSQLiteStatement {
             case .integer(let integer):
                 rc = sqlite3_bind_int64(statement, index, integer)
             case .text(let text):
-                rc = sqlite3_bind_text(statement, index, text, -1, sqliteTransient)
+                // With an explicit length, a NUL inside the text doesn't end it.
+                rc = sqlite3_bind_text(statement, index, text, Int32(text.utf8.count), sqliteTransient)
             case .blob(let data):
                 if data.isEmpty {
                     // An empty Data may have no base address, and binding a nil
@@ -236,7 +237,8 @@ final class FedSQLiteStatement {
 
     func text(_ column: Int32) -> String? {
         guard !isNull(column), let bytes = sqlite3_column_text(statement, column) else { return nil }
-        return String(cString: bytes)
+        let count = Int(sqlite3_column_bytes(statement, column))
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
     }
 
     func blob(_ column: Int32) -> Data? {

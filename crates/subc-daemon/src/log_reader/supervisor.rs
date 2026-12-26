@@ -282,7 +282,7 @@ pub(crate) fn read(
     let mut options = app_log_options(query.limit);
     options.follow = follow;
     let mut counts = LogFilterCounts::default();
-    let mut newest = BinaryHeap::new();
+    let mut newest = BinaryHeap::<Reverse<Kept>>::new();
     let mut source_order = 0;
     let mut cursors = HashMap::new();
     let mut marks = HashMap::new();
@@ -317,7 +317,7 @@ pub(crate) fn read(
             newest.len() > query.limit
                 && newest
                     .peek()
-                    .is_some_and(|oldest: &Reverse<Kept>| times.newest < oldest.0.position.time())
+                    .is_some_and(|oldest| times.newest < oldest.0.position.time())
         };
         if !followed && known.is_some_and(|times| too_new(times) || too_old(times)) {
             continue;

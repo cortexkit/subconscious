@@ -1,5 +1,5 @@
-// A timing measurement of connection teardown and drain polling beside many
-// routes of others. It prints figures and asserts nothing about speed, so it is
+// A timing measurement of connection teardown and drain polling while many
+// routes of other connections are there. It prints figures and asserts nothing about speed, so it is
 // ignored and runs on demand:
 // `cargo test --release -p subc-daemon --lib --features test-support audit_measurements -- --ignored --nocapture --test-threads=1`
 

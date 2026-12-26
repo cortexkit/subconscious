@@ -82,6 +82,8 @@ is_private_staging_directory() {
 }
 
 select_profile() {
+  # Whether new terminals open bash as a login shell.
+  login_bash=0
   if [[ -n "${CK_PROFILE_PATH:-}" ]]; then
     profile_path="$CK_PROFILE_PATH"
     profile_kind="posix"
@@ -100,6 +102,19 @@ select_profile() {
     *)
       # Bash is the portable fallback for curl|sh, where $SHELL may be unset.
       profile_path="$HOME/.bashrc"
+      if [[ "$os" == darwin ]]; then
+        # Terminal on macOS opens login shells. Of these files, bash then reads only
+        # the first one that is there, so a new .bash_profile must not hide another.
+        profile_path="$HOME/.bash_profile"
+        local name
+        for name in .bash_profile .bash_login .profile; do
+          if [[ -e "$HOME/$name" ]]; then
+            profile_path="$HOME/$name"
+            break
+          fi
+        done
+        login_bash=1
+      fi
       profile_kind="posix"
       ;;
   esac
@@ -126,6 +141,13 @@ verify_cli_resolution() {
     winner=$("$SHELL" --no-config --interactive -c 'source "$argv[1]" >&2; command --search ck' "$profile_path" 9>&-) || winner='<not found>'
   elif [[ "${SHELL##*/}" == zsh ]]; then
     winner=$("$SHELL" -f -i -c '. "$1" >&2; whence -p ck' _ "$profile_path" 9>&-) || winner='<not found>'
+  elif (( login_bash )); then
+    # Ask as a new window of Terminal does, so that a file that bash doesn't read is
+    # noticed. What the person's own files print isn't the answer. Without
+    # TERM_PROGRAM, Terminal's own script leaves the history of this window alone.
+    local shell=bash
+    if [[ "${SHELL##*/}" == bash ]]; then shell="$SHELL"; fi
+    winner=$(TERM_PROGRAM='' "$shell" --login -i -c 'type -P ck >&3' 3>&1 >&2 </dev/null 9>&-) || winner='<not found>'
   else
     winner=$(bash --noprofile --norc -i -c '. "$1" >&2; type -P ck' _ "$profile_path" 9>&-) || winner='<not found>'
   fi

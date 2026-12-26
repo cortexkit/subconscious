@@ -29,7 +29,7 @@ installation (`scripts/install/install.sh`, `scripts/install/install.ps1`):
 
 | Platform | `ck` goes to | PATH change |
 | --- | --- | --- |
-| macOS, Linux | `<data home>/cortexkit/cmd/ck` | A block between `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in `~/.zshrc` (or `.zshrc` in the startup-file directory selected by zsh's `ZDOTDIR`), `~/.bashrc` or Fish `config.fish`. |
+| macOS, Linux | `<data home>/cortexkit/cmd/ck` | A block between `# cortexkit-managed PATH begin` and `# cortexkit-managed PATH end` in `~/.zshrc` (or `.zshrc` in the startup-file directory selected by zsh's `ZDOTDIR`), `~/.bashrc` or Fish `config.fish`. For bash on macOS it is `~/.bash_profile`, or an existing `~/.bash_login` or `~/.profile` if there is no `~/.bash_profile`, because Terminal opens login shells. |
 | Windows | `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` | The user `PATH` in `HKCU\Environment`. |
 
 On macOS and Linux, `<data home>` is `$XDG_DATA_HOME`, else `~/.local/share`.

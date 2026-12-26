@@ -356,7 +356,7 @@ Fresh installer destinations separate the operator command from managed daemon a
 
 | Platform | `ck` command destination | Managed binary home | PATH mechanism |
 | --- | --- | --- | --- |
-| macOS and Linux | `<data home>/cortexkit/cmd/ck` | `<data home>/cortexkit/bin` | Append a marker-delimited `# cortexkit-managed PATH begin` / `# cortexkit-managed PATH end` block to the appropriate user shell profile (`~/.zshrc`, `~/.bashrc`, or Fish `config.fish`), with only `cmd/` on PATH. |
+| macOS and Linux | `<data home>/cortexkit/cmd/ck` | `<data home>/cortexkit/bin` | Append a marker-delimited `# cortexkit-managed PATH begin` / `# cortexkit-managed PATH end` block to the appropriate user shell profile (`~/.zshrc`, `~/.bashrc`, or Fish `config.fish`; for bash on macOS `~/.bash_profile`, or an existing `~/.bash_login` or `~/.profile` if there is no `~/.bash_profile`), with only `cmd/` on PATH. |
 | Windows | `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` | `%LOCALAPPDATA%\cortexkit\bin` | Add only `%LOCALAPPDATA%\cortexkit\cmd` to the user-scope `PATH` through the `HKCU` `Environment` registry value. |
 
 Existing installations are not moved by `ck setup` or `ck upgrade`; their owners move their PATH entry by hand if they want only `ck` on PATH. No automatic migration is attempted.

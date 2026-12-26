@@ -64,6 +64,7 @@
 - `ck setup` saves the fixed proxy from the network settings of macOS or Windows for CortexKit's parts, with its exceptions, when your terminal has none. Some parts didn't find it by themselves. If a script chooses the proxy, setup says that CortexKit can't use that yet.
 - `ck setup join` asks less. On a computer that has nothing of its own yet, the pairing is the last thing you confirm: it then joins the other computer's message hub without a question about the hub and without "Verify it's you" once more.
 - Removing CortexKit's permission on a Linux computer leaves the setting for saved keys and Alfonso in place while another account there uses CortexKit, and says so. That account lost its saved keys after the next restart.
+- The install script on a Mac makes `ck` available in Terminal also when your shell is bash. It wrote to a file that Terminal doesn't read, and said that new terminals find `ck`.
 
 ## 0.25.46
 

@@ -358,13 +358,28 @@ temp_home="$test_root/foreign-temp"
 mkdir -p "$temp_home" "$test_root/system temp" "$test_root/shell-temp"
 run_installer "$temp_home" "$temp_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
   CK_TEST_SYSTEM_TEMP="$test_root/system temp" TMPDIR="$test_root/shell-temp" || fail 'a TMPDIR that mktemp leaves aside stopped the install'
-grep -Fxq "setup $darwin_home/.bashrc posix" "$darwin_home/setup-called" || fail 'Darwin setup did not run'
+grep -Fxq "setup $darwin_home/.bash_profile posix" "$darwin_home/setup-called" || fail 'Darwin setup did not run'
+
+# Terminal opens login shells, and bash then reads only the first of these files.
+for present in .bash_profile .bash_login .profile '.bash_login .profile' '.bash_profile .profile'; do
+  login_home=$(mktemp -d "$test_root/macos-login.XXXXXX")
+  for name in $present .bashrc; do printf 'echo a line of my own\n' >"$login_home/$name"; done
+  run_installer "$login_home" "$login_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 || fail "bash with $present did not find ck in a login shell"
+  grep -Fxq "setup $login_home/${present%% *} posix" "$login_home/setup-called" || fail "the wrong file was changed beside $present"
+  [[ "$(cat "$login_home/.bashrc")" == 'echo a line of my own' ]] || fail "a file that Terminal doesn't read was changed"
+done
+# A file that keeps bash from seeing the block is noticed.
+hidden_home="$test_root/macos-hidden"
+mkdir -p "$hidden_home"
+printf 'return 0\n' >"$hidden_home/.bash_profile"
+if run_installer "$hidden_home" "$hidden_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 2>/dev/null; then fail 'a login shell without ck was not noticed'; fi
+grep -Fq 'refusal: cli-shadowed' "$hidden_home/output" || fail 'a login shell without ck was not named'
 
 # An empty or odd answer, or none, must never keep a Mac out.
 for version in 15 15.0 15.7.1 16.0 26.1 27.0 100.2 '' fails Sequoia '14.x' '14.7 beta' '-14' '14,7'; do
   supported_home=$(mktemp -d "$test_root/macos-supported.XXXXXX")
   run_installer "$supported_home" "$supported_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 CK_TEST_MACOS="$version" || fail "macOS '$version' was refused"
-  grep -Fxq "setup $supported_home/.bashrc posix" "$supported_home/setup-called" || fail "setup did not run on macOS '$version'"
+  grep -Fxq "setup $supported_home/.bash_profile posix" "$supported_home/setup-called" || fail "setup did not run on macOS '$version'"
 done
 for version in 14.7 14.7.8 13 11.6 10.16 10.15.7 9.0 08.1; do
   old_home="$test_root/macos-old-$version"
@@ -377,7 +392,7 @@ for version in 14.7 14.7.8 13 11.6 10.16 10.15.7 9.0 08.1; do
     fail "macOS $version got another answer"
   }
   [[ ! -e "$old_home/requests.log" ]] || fail "macOS $version was refused after a download"
-  [[ ! -e "$old_home/.local" && ! -e "$old_home/.bashrc" ]] || fail "a refused macOS $version was changed"
+  [[ ! -e "$old_home/.local" && ! -e "$old_home/.bash_profile" && ! -e "$old_home/.bashrc" ]] || fail "a refused macOS $version was changed"
 done
 # Nobody asks another system for its macOS version.
 linux_with_old_answer="$test_root/linux-with-old-answer"

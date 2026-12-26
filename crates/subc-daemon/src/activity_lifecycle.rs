@@ -14,6 +14,8 @@ pub(super) struct PendingLifecycle {
     evidence: Option<RunningImageEvidence>,
     observation: Option<Arc<RegistrationImage>>,
     pub(super) completed: bool,
+    /// The writer has logged the failure, or counts it with others of the same cause.
+    pub(super) reported: bool,
 }
 
 #[derive(Debug)]
@@ -152,7 +154,9 @@ impl Drop for PendingLifecycle {
     fn drop(&mut self) {
         if !self.completed {
             self.counters.failed.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(kind = %self.kind, "lifecycle activity append failed or dropped");
+            if !self.reported {
+                tracing::warn!(kind = %self.kind, "lifecycle activity append failed or dropped");
+            }
         }
     }
 }
@@ -423,6 +427,7 @@ impl ActivityLedger {
                 evidence,
                 observation: None,
                 completed: false,
+                reported: false,
             }),
         }
     }
@@ -457,14 +462,16 @@ impl Writer {
         };
         let evidence = serde_json::to_value(evidence).map_err(|_| ACTIVITY_UNAVAILABLE)?;
         let id = &append.request.subject.as_ref().unwrap().id;
-        if self.sink.is_none() {
-            return Err(ACTIVITY_UNAVAILABLE);
-        }
         // Retention can remove the file with the previous start while the
         // service runs. That start then counts as none.
-        self.history
-            .refresh(&self.path, self.config.retention().keep, errors)
-            .map_err(|_| ACTIVITY_UNAVAILABLE)?;
+        let known = self.ready(errors).and_then(|()| {
+            self.history
+                .refresh(&self.path, self.config.retention().keep, errors)
+        });
+        if let Err(error) = known {
+            self.file.lose(&append.request.kind, &error);
+            return Err(ACTIVITY_UNAVAILABLE);
+        }
         let old = self.history.last_build(id);
         if old == Some(&evidence) {
             return Ok(false);

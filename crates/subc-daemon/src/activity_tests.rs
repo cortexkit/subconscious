@@ -165,6 +165,108 @@ async fn activity_open_and_write_failures_are_unavailable() {
     }
 }
 
+fn numbers(reply: &ActivityQueryResponse) -> Vec<u64> {
+    reply.entries.iter().map(|entry| entry.seq).collect()
+}
+
+#[tokio::test]
+async fn activity_goes_on_after_a_full_disk_and_stays_readable_meanwhile() {
+    use crate::line_file::full_disk;
+    let scratch = ScratchDir::new("activity-full-disk");
+    let path = scratch.path().join("activity.jsonl");
+    let clock = Arc::new(AtomicU64::new(0));
+    let controlled = clock.clone();
+    let ledger = ActivityLedger::start(
+        path.clone(),
+        "full".into(),
+        2,
+        WriterHooks {
+            clock: Some(Arc::new(move || controlled.load(Ordering::SeqCst))),
+            ..Default::default()
+        },
+    );
+    let mut feed = ledger.subscribe(None).await.unwrap();
+    record(&ledger).await.unwrap();
+
+    full_disk::fill(&path);
+    for _ in 0..3 {
+        assert_eq!(record(&ledger).await, Err(ACTIVITY_UNAVAILABLE));
+    }
+    let reply = ledger.query(query_request()).await.unwrap();
+    assert_eq!((numbers(&reply), reply.head.seq), (vec![1], 1));
+    full_disk::free(&path);
+
+    // The second entry tried to open the file in vain, so the next try is due later.
+    assert_eq!(record(&ledger).await, Err(ACTIVITY_UNAVAILABLE));
+    clock.store(5_000, Ordering::SeqCst);
+    assert_eq!(record(&ledger).await.unwrap().seq, 2);
+    let reply = ledger.query(query_request()).await.unwrap();
+    assert_eq!((numbers(&reply), reply.head.seq), (vec![2, 1], 2));
+    assert_eq!(feed.receiver.recv().await.unwrap().seq, 1);
+    assert_eq!(feed.receiver.recv().await.unwrap().seq, 2);
+}
+
+#[tokio::test]
+async fn activity_numbers_never_go_back_when_the_file_is_opened_again() {
+    use crate::line_file::full_disk;
+    let scratch = ScratchDir::new("activity-reopen-numbers");
+    let path = scratch.path().join("activity.jsonl");
+    let clock = Arc::new(AtomicU64::new(0));
+    let controlled = clock.clone();
+    let ledger = ActivityLedger::start(
+        path.clone(),
+        "numbers".into(),
+        2,
+        WriterHooks {
+            clock: Some(Arc::new(move || controlled.load(Ordering::SeqCst))),
+            ..Default::default()
+        },
+    );
+    let mut second = record(&ledger).await.unwrap();
+    let first = std::fs::read_to_string(&path).unwrap();
+    second.seq = 2;
+
+    // Only the end of the line is missing, so the entry that failed can be read.
+    full_disk::fill(&path);
+    assert_eq!(record(&ledger).await, Err(ACTIVITY_UNAVAILABLE));
+    full_disk::free(&path);
+    std::fs::write(&path, first + &serde_json::to_string(&second).unwrap()).unwrap();
+    assert_eq!(record(&ledger).await.unwrap().seq, 3);
+    let reply = ledger.query(query_request()).await.unwrap();
+    assert_eq!(numbers(&reply), [3, 2, 1]);
+
+    // Retention, or a person, removed the entries with the highest numbers.
+    clock.store(5_000, Ordering::SeqCst);
+    full_disk::fill(&path);
+    assert_eq!(record(&ledger).await, Err(ACTIVITY_UNAVAILABLE));
+    full_disk::free(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(record(&ledger).await.unwrap().seq, 4);
+}
+
+#[tokio::test]
+async fn activity_from_before_the_start_is_readable_while_nothing_can_be_written() {
+    let scratch = ScratchDir::new("activity-read-only");
+    let path = scratch.path().join("activity.jsonl");
+    let before = ActivityLedger::open(path.clone(), "before".into());
+    for _ in 0..2 {
+        record(&before).await.unwrap();
+    }
+    drop(before);
+    let ledger = ActivityLedger::start(
+        path,
+        "now".into(),
+        2,
+        WriterHooks {
+            open_failure: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(record(&ledger).await, Err(ACTIVITY_UNAVAILABLE));
+    let reply = ledger.query(query_request()).await.unwrap();
+    assert_eq!((numbers(&reply), reply.head.seq), (vec![2, 1], 2));
+}
+
 #[tokio::test]
 async fn activity_paused_full_queue_refuses_without_acknowledging_unwritten_entries() {
     let scratch = ScratchDir::new("activity-paused");

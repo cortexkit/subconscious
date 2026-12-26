@@ -101,8 +101,10 @@ module.
   request caused; the spawn feed and the terminal journal already hold them.
 - **Supervision never waits.** Lifecycle appends are queued without waiting for
   storage and are exempt from the rate limit. There is no requester to refuse when one
-  fails, so a failed or dropped lifecycle append is logged at warn with its kind and
-  counted in `activity_lifecycle_append_failures` in `server.describe`.
+  fails, so each failed or dropped lifecycle append is counted in
+  `activity_lifecycle_append_failures` in `server.describe`. The log names a dropped one
+  with its kind. While the ledger can't be written, it names only the first entry (see
+  "Failure handling").
 
 ## Any-device confirmation outcomes
 
@@ -188,7 +190,7 @@ every other module's entries out of that limit within minutes.
 | `activity_read_forbidden` | the reader's principal may not read |
 | `activity_too_large` | a size bound was exceeded |
 | `activity_malformed` | a wrong shape |
-| `activity_unavailable` | the sink can't open, a write failed, or the append queue is full |
+| `activity_unavailable` | an entry can't be written at the moment, the files can't be read, or the append queue is full |
 | `activity_cursor_incarnation_mismatch` | a subscribe cursor names another daemon incarnation |
 | `activity_cursor_too_old` | a subscribe cursor is older than the replay ring |
 | `activity_subscriber_lagged` | a subscriber fell behind and its feed was ended |
@@ -332,9 +334,16 @@ The ledger never blocks or fails the daemon's routing, supervision or shutdown.
   scans run off the connection readers, and no lock is held across I/O on any
   connection's reader path.
 - `activity.record` refuses `activity_unavailable` when the sink can't open, a write
-  fails, or the queue is full. After a failed write the writer accepts no further
-  appends until the sink is reopened, so a partial line is never joined to the next
-  entry. Nothing panics.
+  fails, or the queue is full. Nothing panics.
+- After a failed write the next entry opens the file again. That ends a half line, so it
+  is never joined to the next entry. If the file still can't be written, for example on a
+  full disk, the writer tries again at most every five seconds, and refuses the entries in
+  between. The log names the first entry that is lost, and says how many there were once
+  an entry is written again.
+- When the file is opened again, the next `seq` is above every number in the files and
+  every number given out before, so `seq` never goes back.
+- Queries need only the files. They answer while no entry can be written, also when the
+  file couldn't be opened at the start of the daemon.
 - Shutdown never waits for the writer.
 
 ## Bus mirror

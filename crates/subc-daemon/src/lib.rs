@@ -47,6 +47,7 @@ pub mod forwarding;
 mod group_recovery;
 mod health_summary;
 pub mod identity;
+mod line_file;
 mod live_children;
 pub mod local_listener;
 #[doc(hidden)]

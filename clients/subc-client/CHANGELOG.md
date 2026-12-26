@@ -14,6 +14,9 @@
   keep one registry for the calls that belong together and close its route with
   `closeManagedRoute` when you're done with it. Calls without handlers share a
   route as before.
+- A call's `timeoutMs` also covers the time to open its route, for the first send
+  and for the resend after a refusal. Until now the request could get that time
+  back and end later than the caller had asked for.
 
 ## 0.30.3
 

@@ -179,6 +179,10 @@ close it. When you're done with a registry, close its route with
 `closeManagedRoute()`. If you pass a registry that no call has carried, all
 routes with the same method families and otherwise matching options are closed.
 
+A call's `timeoutMs` covers opening the route and the one resend after a refusal
+too. When the time has run out before the request is sent, the call ends with
+kind `not_sent` and code `request_deadline`.
+
 ### Tool provider calls
 
 Managed `call()` always sends a management envelope (`{ method, params }`).

@@ -1330,18 +1330,16 @@ export class SubcClient {
       signal: opts.signal,
       callDeadline: opts.timeoutMs === undefined ? undefined : this.opts.now() + opts.timeoutMs,
     };
-    let attemptOpts = opts;
     for (;;) {
-      const routeHandle = await this.cachedRouteHandle(moduleId, attemptOpts, reconnect);
-      let requestOpts = attemptOpts;
-      if (reconnect.waited) {
-        if (opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
-        if (reconnect.callDeadline !== undefined) {
-          const remaining = reconnect.callDeadline - this.opts.now();
-          if (remaining <= 0) throw this.notSentCallError("the call deadline passed before the request was sent",
-            new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
-          requestOpts = { ...attemptOpts, timeoutMs: remaining };
-        }
+      const routeHandle = await this.cachedRouteHandle(moduleId, opts, reconnect);
+      if (reconnect.waited && opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
+      // Opening the route spends the call's time too. The request gets what is left.
+      let requestOpts = opts;
+      if (reconnect.callDeadline !== undefined) {
+        const remaining = reconnect.callDeadline - this.opts.now();
+        if (remaining < MIN_REQUEST_BUDGET_MS) throw this.notSentCallError("the call deadline passed before the request was sent",
+          new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
+        requestOpts = { ...opts, timeoutMs: remaining };
       }
       try {
         return await this.managedRequest(routeHandle, body, requestOpts);
@@ -1371,18 +1369,14 @@ export class SubcClient {
         // daemon's drain refusal: see isDataPlaneDrainRefusal. It shares the
         // single resend above, so a call resends at most once whichever code
         // arrives. Unlike a dead bind, the reopen waits out route.open refusals
-        // while the old process drains and the new one starts, so the resend
-        // runs on what is left of the call's own timeoutMs, and a call whose
-        // signal was aborted is not resent.
-        if (isDataPlaneDrainRefusal(err.code) && !retriedUnknownChannel && !this.closeStarted && !opts.signal?.aborted) {
-          const remainingMs = reconnect.callDeadline === undefined ? undefined : reconnect.callDeadline - this.opts.now();
-          if (remainingMs === undefined || remainingMs > 0) {
-            reconnect.sent = true;
-            retriedUnknownChannel = true;
-            this.evictRouteHandle(routeHandle);
-            attemptOpts = remainingMs === undefined ? opts : { ...opts, timeoutMs: remainingMs };
-            continue;
-          }
+        // while the old process drains and the new one starts, so a call whose
+        // time has run out or whose signal was aborted is not resent.
+        if (isDataPlaneDrainRefusal(err.code) && !retriedUnknownChannel && !this.closeStarted && !opts.signal?.aborted
+          && (reconnect.callDeadline === undefined || reconnect.callDeadline > this.opts.now())) {
+          reconnect.sent = true;
+          retriedUnknownChannel = true;
+          this.evictRouteHandle(routeHandle);
+          continue;
         }
         if (deadBindCode && retriedUnknownChannel) {
           this.evictRouteHandle(routeHandle);

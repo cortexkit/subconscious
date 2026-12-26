@@ -1652,6 +1652,69 @@ describe("tool provider calls", () => {
     }
   });
 
+  for (const dataMode of ["unknown-channel-once", "module-reloading-once"] as const) {
+    test(`each send after ${dataMode} gets only what is left of the call's time`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const clock = fakeClock();
+      const openTimes = [100, 800];
+      const daemon = await startFakeDaemon({
+        stats,
+        dataMode,
+        onRouteOpen: (_moduleId, answer) => {
+          void clock.sleep(openTimes.shift()!).then(() => answer());
+        },
+      });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({
+        connectionFile: connFile, identity: IDENTITY, reconnectBackoff: BACKOFF, now: clock.now, sleep: clock.sleep,
+      });
+      const arm = client["armRequestTimeout"].bind(client);
+      const budgets: number[] = [];
+      client["armRequestTimeout"] = (...args) => {
+        const [, , channel, , ms] = args;
+        if (channel !== 0) {
+          budgets.push(ms);
+          expect(ms).toBe(1_000 - clock.now());
+        }
+        arm(...args);
+      };
+      try {
+        expect(await client.call<unknown>("m", "echo", {}, { timeoutMs: 1_000 })).toEqual({ method: "echo", params: {} });
+        expect(budgets).toHaveLength(2);
+        expect(budgets[0]).toBe(900);
+        expect(budgets[1]).toBeLessThanOrEqual(100);
+      } finally {
+        client.close();
+      }
+    });
+  }
+
+  test("a resend whose time ran out while its route opened is not sent", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const clock = fakeClock();
+    const daemon = await startFakeDaemon({
+      stats,
+      dataMode: "unknown-channel-once",
+      onRouteOpen: (_moduleId, answer) => {
+        void clock.sleep(stats.routeOpens === 1 ? 100 : 900).then(() => answer());
+      },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+    try {
+      expect(await rejectionOf(client.call("m", "echo", {}, { timeoutMs: 1_000 }))).toMatchObject({
+        kind: "not_sent",
+        code: "request_deadline",
+      });
+      expect(stats.routeOpens).toBe(2);
+      expect(stats.dataRequests).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
   test("throws a second module_reloading instead of resending again", async () => {
     const { connFile } = tempConnectionFile();
     const stats = newStats();

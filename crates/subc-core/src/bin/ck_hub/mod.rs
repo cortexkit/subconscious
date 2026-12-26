@@ -31,6 +31,9 @@ mod tests;
 
 pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
+/// How `ck setup join` starts the join after a pairing that it has just made. It is in
+/// no help text, because Connected Devices leaves its question out only right then.
+pub(super) const AFTER_PAIRING: &str = "--after-pairing";
 const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
 const ADMIT: &str = "hub.admit_move";
@@ -41,8 +44,16 @@ const TIMEOUT_EXIT_CODE: i32 = 2;
 const HOSTED_UNAVAILABLE: &str = "The hosted hub isn't available yet.";
 
 pub(super) enum Action {
-    Move { computer: String, wait: Duration },
-    Join { computer: String },
+    Move {
+        computer: String,
+        wait: Duration,
+    },
+    Join {
+        computer: String,
+        /// A person has just confirmed the pairing, so don't ask again if this
+        /// computer has nothing of its own.
+        after_pairing: bool,
+    },
     CancelJoin,
     Status,
 }
@@ -75,6 +86,11 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         }
         [verb, target] if verb == "join" => Action::Join {
             computer: computer(target)?,
+            after_pairing: false,
+        },
+        [verb, target, flag] if verb == "join" && flag == AFTER_PAIRING => Action::Join {
+            computer: computer(target)?,
+            after_pairing: true,
         },
         [verb, target, rest @ ..] if verb == "move" => {
             let computer = computer(target)?;
@@ -276,6 +292,17 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
     message(format!("{action}: {reason}"))
 }
 
+/// Whether this computer has no projects, workspaces or Fonsos of its own, so that a
+/// join changes nothing for anybody. Not knowing it counts as no.
+async fn is_empty(calls: &mut impl ModuleCalls) -> bool {
+    before::read(calls).await.is_some_and(|before| before.empty)
+}
+
+/// The same for `ck setup join`, which leaves its own question out then.
+pub(super) async fn has_nothing(calls: &mut CkClient) -> bool {
+    is_empty(calls).await
+}
+
 async fn switch_hub(calls: &mut impl ModuleCalls, params: Value) -> Result<(), CallFailure> {
     let reply = calls.call(callosum::MODULE, HUB_SET, params).await?;
     if reply.as_object().is_some_and(|body| body.is_empty()) {
@@ -324,13 +351,17 @@ async fn run_with(
     }
     let roster = status::read_roster(calls).await?;
     let action = match action {
-        Action::Join { computer } => {
+        Action::Join {
+            computer,
+            after_pairing,
+        } => {
+            let unasked = after_pairing && is_empty(calls).await;
             let output = Output {
                 json_output,
                 out,
                 err,
             };
-            return join::run(calls, roster, &computer, output).await;
+            return join::run(calls, roster, &computer, unasked, output).await;
         }
         action => action,
     };

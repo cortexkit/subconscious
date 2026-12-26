@@ -58,6 +58,8 @@ fn candidates(reply: Value) -> Option<Vec<Candidate>> {
 trait Join {
     async fn read(&mut self, method: &str) -> Option<Value>;
     async fn hub(&mut self, devices: &Value) -> ck_hub::SetupHub;
+    /// Whether this computer has no projects or Fonsos of its own.
+    async fn has_nothing(&mut self) -> bool;
     fn ask(&mut self, question: Question) -> Option<usize>;
     fn run(&mut self, lead_in: &str, args: &[&str]) -> Option<i32>;
     fn notice(&mut self, line: &str);
@@ -88,6 +90,13 @@ impl Join for Session<'_> {
         match self.calls.as_mut() {
             Some(calls) => ck_hub::setup_hub(calls, devices).await,
             None => ck_hub::SetupHub::default(),
+        }
+    }
+
+    async fn has_nothing(&mut self) -> bool {
+        match self.calls.as_mut() {
+            Some(calls) => ck_hub::has_nothing(calls).await,
+            None => false,
         }
     }
 
@@ -312,8 +321,8 @@ fn login_feedback(code: Option<i32>) -> &'static str {
 }
 
 /// `pairing` names the computers whose pairing failed. It's `None` when this
-/// computer isn't paired with any and nobody tried. `hub` is the name of the
-/// computer whose message hub this one is on.
+/// computer isn't paired with any and nobody tried. `hub` says which message hub
+/// this computer is on.
 fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&str>) -> String {
     let mut left = Vec::new();
     if sign_in {
@@ -324,7 +333,7 @@ fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&
         Some(names) => left.extend(names.iter().map(|name| format!("pair with {name}"))),
     }
     let on_hub = match hub {
-        Some(name) => format!("This computer is on {name}'s message hub."),
+        Some(hub) => hub.to_owned(),
         None => {
             left.push("join the hub".to_owned());
             String::new()
@@ -343,6 +352,10 @@ fn summary(sign_in: bool, pairing: Option<&[String]>, empty: bool, hub: Option<&
         left.join(" / ")
     );
     format!("{on_hub} {open}").trim_start().to_owned()
+}
+
+fn on_hub_of(name: &str) -> String {
+    format!("This computer is on {name}'s message hub.")
 }
 
 async fn join(flow: &mut impl Join) -> String {
@@ -430,9 +443,26 @@ async fn join(flow: &mut impl Join) -> String {
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
     let on_hub = if hub.joined {
         let name = known.and_then(|(id, _)| paired.get(id));
-        Some(name.map_or("another computer", String::as_str))
+        Some(on_hub_of(name.map_or("another computer", String::as_str)))
     } else {
-        join_hub(flow, &paired, known)
+        // The pairing was the person's yes. Where nothing of this computer changes, a
+        // question about the hub would only ask for the same once more.
+        let unasked = paired_now && flow.has_nothing().await;
+        let joined = join_hub(flow, &paired, known, unasked);
+        let stays = joined.is_some()
+            && unasked
+            && flow
+                .read(callosum::DEVICES_READ)
+                .await
+                .is_some_and(|devices| callosum::hub(&devices) == Ok(callosum::Hub::ThisComputer));
+        joined.map(|name| {
+            if stays {
+                // Two new computers settle between themselves which one is the hub.
+                format!("{name} joins this computer's message hub.")
+            } else {
+                on_hub_of(name)
+            }
+        })
     };
     let nobody_tried = available && left.is_empty() && paired.is_empty();
     summary(
@@ -441,7 +471,7 @@ async fn join(flow: &mut impl Join) -> String {
             .filter(|_| !nobody_tried)
             .map(|_| left.as_slice()),
         rows.is_some() && !available && paired.is_empty(),
-        on_hub,
+        on_hub.as_deref(),
     )
 }
 
@@ -552,11 +582,14 @@ async fn pair(
     (left, paired_now)
 }
 
-/// Joins the hub if the person agrees, and returns the name of its computer.
+/// Joins the hub if the person agrees, and returns the name of its computer. With
+/// `unasked`, the pairing that this run made was the agreement, also for Connected
+/// Devices.
 fn join_hub<'a>(
     flow: &mut impl Join,
     paired: &'a BTreeMap<String, String>,
     known: Option<(&str, &'a str)>,
+    unasked: bool,
 ) -> Option<&'a str> {
     let target = match known {
         Some((id, via)) => paired.get(id).map(|name| (via, name)),
@@ -569,11 +602,10 @@ fn join_hub<'a>(
             .map(|(id, name)| (id.as_str(), name)),
     };
     let (id, name) = target?;
-    let joined = flow.ask(hub_question(name)) == Some(0)
-        && flow.run(
-            &format!("Joining {name}'s message hub…"),
-            &["hub", "join", id],
-        ) == Some(0);
+    let args = ["hub", "join", id, ck_hub::AFTER_PAIRING];
+    let args = if unasked { &args[..] } else { &args[..3] };
+    let joined = (unasked || flow.ask(hub_question(name)) == Some(0))
+        && flow.run(&format!("Joining {name}'s message hub…"), args) == Some(0);
     joined.then_some(name)
 }
 

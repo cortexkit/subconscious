@@ -893,6 +893,53 @@ async fn join_stream_of_two_empty_computers_lets_the_later_one_join() {
     assert_eq!(run.outcome()["changed"], false);
 }
 
+/// `ck setup join` starts the join by itself after a pairing, as the app does.
+#[tokio::test(start_paused = true)]
+async fn join_in_a_terminal_asks_the_system_nothing_on_an_empty_computer() {
+    use super::join::{join_target, join_target_after_pairing};
+    let arrived =
+        "Joined the hub on Studio. The projects and Fonsos of your other computers are here now.\n";
+    let (result, out, err) = empty_computer(true)
+        .run(join_target_after_pairing("Studio"), false)
+        .await;
+    result.unwrap();
+    assert_eq!(out, arrived);
+    assert_eq!(err, "Waiting for Studio to join this computer…\n");
+
+    // The other new computer was quicker.
+    let mut calls = Calls::default();
+    calls.inventory(two_hubs());
+    calls.holds_nothing();
+    calls.inventory(two_hubs());
+    calls.roster(self_hub(), "established");
+    let (result, out, _) = calls.run(join_target_after_pairing("Studio"), false).await;
+    result.unwrap();
+    assert_eq!(
+        out,
+        "The other computer joins this one, so this computer is the hub.\n"
+    );
+
+    // Without the option, or with something of its own, the system asks.
+    for something in [false, true] {
+        let mut calls = Calls::default();
+        calls.inventory(two_hubs());
+        let action = if something {
+            calls.holds_something();
+            join_target_after_pairing("Studio")
+        } else {
+            join_target("Studio")
+        };
+        calls.join_bus(bus(Some(OLD), "ok"));
+        calls.choose(json!({"fingerprint":PEER}), Ok(json!({})));
+        calls.join_bus(bus(Some(NEW), "ok"));
+        calls.join_report(Ok(json!({"state":"none"})));
+        calls.join_records(Some(NEW));
+        let (result, out, _) = calls.run(action, false).await;
+        result.unwrap();
+        assert_eq!(out, arrived);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn join_stream_steps_back_when_both_computers_chose_each_other() {
     for asks in [false, true] {

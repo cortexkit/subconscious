@@ -11,9 +11,17 @@ pub(super) const FIRST_DIGEST: &str =
 pub(super) const SECOND_DIGEST: &str =
     "2222222222222222222222222222222222222222222222222222222222222222";
 
-fn join_target(computer: &str) -> Action {
+pub(super) fn join_target(computer: &str) -> Action {
     Action::Join {
         computer: computer.into(),
+        after_pairing: false,
+    }
+}
+
+pub(super) fn join_target_after_pairing(computer: &str) -> Action {
+    Action::Join {
+        computer: computer.into(),
+        after_pairing: true,
     }
 }
 

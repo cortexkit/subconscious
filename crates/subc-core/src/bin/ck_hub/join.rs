@@ -152,8 +152,9 @@ impl Stop {
             Self::Refused { terminal, .. } => *terminal,
             Self::Output(error) => error,
             Self::AlreadyJoined => message(SAME_HUB),
-            // Only the app is asked, and only there two computers settle it alone.
-            Self::Stays | Self::NotNow => message("Not joined."),
+            Self::Stays => message("Not joined: the other computer joins this one."),
+            // Only the app is asked.
+            Self::NotNow => message("Not joined."),
             Self::Continues => CkError::RenderedExit {
                 exit_code: TIMEOUT_EXIT_CODE,
             },
@@ -196,9 +197,9 @@ pub(super) enum Step<'a> {
 /// What a terminal doesn't do is the default.
 pub(super) trait Front {
     fn step(&mut self, step: Step<'_>) -> Result<(), Stop>;
-    /// Whether this is the app, which starts the join by itself after a pairing
-    /// and can start it twice.
-    fn is_app(&self) -> bool {
+    /// Whether a program starts this join by itself right after a pairing, as the app
+    /// does, which can also start it twice.
+    fn starts_by_itself(&self) -> bool {
         false
     }
     /// Whether nobody is asked, because this computer has nothing of its own.
@@ -231,18 +232,22 @@ pub(super) trait Front {
     }
 }
 
-struct Terminal<'a, O, E>(Output<'a, O, E>);
+struct Terminal<'a, O, E> {
+    output: Output<'a, O, E>,
+    /// See [`Front::joins_unasked`].
+    unasked: bool,
+}
 
 impl<O: Write, E: Write> Terminal<'_, O, E> {
     fn print(&mut self, write: impl FnOnce(&mut O) -> Result<(), CkError>) -> Result<(), Stop> {
-        if self.0.json_output.enabled {
+        if self.output.json_output.enabled {
             return Ok(());
         }
-        write(self.0.out).map_err(Stop::Output)
+        write(self.output.out).map_err(Stop::Output)
     }
 
     fn note(&mut self, text: std::fmt::Arguments<'_>) -> Result<(), Stop> {
-        output_line(self.0.err, text).map_err(Stop::Output)
+        output_line(self.output.err, text).map_err(Stop::Output)
     }
 }
 
@@ -255,14 +260,25 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
             Step::StillConnecting(name) => {
                 self.note(format_args!("Connecting to the hub on {}…", name.terminal))
             }
-            Step::WaitingToBeJoined(_)
-            | Step::ChoosingHub { .. }
+            Step::WaitingToBeJoined(name) => self.note(format_args!(
+                "Waiting for {} to join this computer…",
+                name.terminal
+            )),
+            Step::ChoosingHub { .. }
             | Step::SteppingBack { .. }
             | Step::Connecting(_)
             | Step::ReadingReport
             | Step::Applying(_)
             | Step::Finishing => Ok(()),
         }
+    }
+
+    fn starts_by_itself(&self) -> bool {
+        self.unasked
+    }
+
+    fn joins_unasked(&self) -> bool {
+        self.unasked
     }
 
     fn report(&mut self, name: &Name, report: &Report, _: &Value) -> Result<(), Stop> {
@@ -342,15 +358,25 @@ pub(super) async fn run(
     calls: &mut impl ModuleCalls,
     roster: status::Roster,
     computer: &str,
+    unasked: bool,
     output: Output<'_, impl Write, impl Write>,
 ) -> Result<(), CkError> {
-    let mut front = Terminal(output);
+    let mut front = Terminal { output, unasked };
     let mut snapshot = None;
     let result = follow(calls, roster, computer, &mut front, &mut snapshot).await;
-    let output = front.0;
+    let output = front.output;
     if let Some(snapshot) = snapshot.filter(|_| output.json_output.enabled) {
         let value = output.json_output.value(&serde_json::to_value(&snapshot)?);
         output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
+    }
+    // Nobody asked for one of the two computers in particular, so these are fine, too.
+    let fine = match &result {
+        Err(Stop::Stays) => "The other computer joins this one, so this computer is the hub.",
+        Err(Stop::AlreadyJoined) => "Both computers use the same hub already.",
+        _ => "",
+    };
+    if unasked && !fine.is_empty() && !output.json_output.enabled {
+        return output_line(output.out, format_args!("{fine}"));
     }
     result.map_err(Stop::into_terminal)
 }
@@ -376,7 +402,7 @@ pub(super) async fn follow(
             roster = read;
         }
     }
-    if front.is_app() {
+    if front.starts_by_itself() {
         wait_for_first_claim(calls, &mut roster, computer, front).await?;
     }
     let Some(fleet) = fleet_hub(&roster, computer)?.map(str::to_owned) else {
@@ -470,7 +496,7 @@ pub(super) async fn follow(
     let choice = json!({"fingerprint": fleet});
     let step = |asks| Step::ChoosingHub { name: &name, asks };
     if let Err(error) = choose_hub(calls, choice, step, front).await? {
-        if front.is_app()
+        if front.starts_by_itself()
             && matches!(&error, CallFailure::Refused(refusal) if is_busy(refusal))
             && other_start_chose(calls, &fleet).await
         {
@@ -981,7 +1007,7 @@ async fn join(
                 continue
             }
             Err(error) => {
-                if front.is_app()
+                if front.starts_by_itself()
                     && matches!(&error, CallFailure::Refused(refusal) if is_busy(refusal))
                     && other_start_applied(calls, hub_id).await
                 {

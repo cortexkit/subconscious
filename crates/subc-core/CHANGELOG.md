@@ -62,6 +62,7 @@
 - The help of `ck setup` and the Linux page no longer explain how to keep the vault's key in a plain text file. `--key-path` still works if you have such a file.
 - `ck doctor` names a setting in a project's settings file that this computer doesn't use, and says why. It only counted it, and you had to know `--verbose`.
 - `ck setup` saves the fixed proxy from the network settings of macOS or Windows for CortexKit's parts, with its exceptions, when your terminal has none. Some parts didn't find it by themselves. If a script chooses the proxy, setup says that CortexKit can't use that yet.
+- `ck setup join` asks less. On a computer that has nothing of its own yet, the pairing is the last thing you confirm: it then joins the other computer's message hub without a question about the hub and without "Verify it's you" once more.
 
 ## 0.25.46
 

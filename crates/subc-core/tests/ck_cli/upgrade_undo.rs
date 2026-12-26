@@ -6,7 +6,7 @@ use subc_core::window::update::{ChangeAction, ChangeState, UpdateMetadata};
 #[cfg(unix)]
 pub(super) const STORE_PROGRAM: &str = "ck-mc";
 #[cfg(windows)]
-pub(super) const STORE_PROGRAM: &str = "ck-claustrum";
+pub(super) const STORE_PROGRAM: &str = "ck-auth";
 #[cfg(unix)]
 pub(super) const STORE_MODULE: &str = "magic-context";
 #[cfg(windows)]
@@ -93,25 +93,25 @@ pub(super) fn release(
     }
     #[cfg(windows)]
     {
-        // The other fixture is a shell script, so on Windows this replaces the
-        // installed vault's main program. A companion alone wouldn't do: it
-        // touches no database, so no copy of one is armed for it.
-        let vault_program = tagged_vault_fixture("undo-vault-upgrade");
+        // Setup does not offer magic-context on Windows. Replace a companion
+        // of the installed vault instead so the test still exercises a signed
+        // artifact and its owning module's store format change.
+        let auth = tagged_vault_fixture("undo-auth-upgrade");
         let program = platform_binary(STORE_PROGRAM);
-        let mut files = vec![(program.as_str(), vault_program.as_slice())];
+        let mut files = vec![(program.as_str(), auth.as_slice())];
         if with_notice {
             files.push((NOTICES, notice.as_bytes()));
         }
         let archive = stored_zip(&files);
         let vault = &mut release.0["components"][STORE_MODULE];
         vault["assets"][host_target()][STORE_PROGRAM] = fixture_asset(
-            format!("{base}/vault-upgrade.zip"),
+            format!("{base}/auth.zip"),
             sha256_hex(&archive),
             archive.len() as u64,
             Some(VAULT_VERSION),
         );
         vault["stores"] = stores;
-        release.1.insert("/vault-upgrade.zip".into(), archive);
+        release.1.insert("/auth.zip".into(), archive);
     }
     let core = release.0["components"]["core"]["assets"][host_target()]
         .as_object_mut()
@@ -667,28 +667,39 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .find_map(|change| match change.action {
             ChangeAction::Snapshot { index, .. } => Some(index),
             _ => None,
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "no copy of the store: {:#?}\n{}\n{}",
-                metadata.changes,
-                text(&upgrade.stdout),
-                text(&upgrade.stderr)
-            )
         });
-    let saved = directory
-        .join("saved")
-        .join(index.to_string())
-        .join("snapshot");
-    let snapshot = Connection::open_with_flags(&saved, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    // On Windows, only a companion of the module changes, which opens no database.
+    // So the update keeps no copy, and undo leaves the database alone.
     assert_eq!(
-        contents(&snapshot),
-        expected,
-        "the snapshot includes the WAL transaction"
+        index.is_some(),
+        cfg!(unix),
+        "copy of the store: {:#?}\n{}\n{}",
+        metadata.changes,
+        text(&upgrade.stdout),
+        text(&upgrade.stderr)
     );
-    drop(snapshot);
-    let saved_sha256 = sha256_hex(&fs::read(&saved).unwrap());
+    let saved = index.map(|index| {
+        let saved = directory
+            .join("saved")
+            .join(index.to_string())
+            .join("snapshot");
+        let snapshot =
+            Connection::open_with_flags(&saved, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            contents(&snapshot),
+            expected,
+            "the snapshot includes the WAL transaction"
+        );
+        drop(snapshot);
+        let sha256 = sha256_hex(&fs::read(&saved).unwrap());
+        (saved, sha256)
+    });
     writer.execute_batch("ALTER TABLE notes ADD COLUMN upgraded INTEGER; INSERT INTO notes VALUES (3, 'lost on undo', 1);").unwrap();
+    let expected = if saved.is_some() {
+        expected
+    } else {
+        contents(&writer)
+    };
     drop(writer);
 
     keep();
@@ -696,10 +707,12 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .output()
         .unwrap();
     assert_exit(&list, 0);
-    assert_eq!(
-        report(&list, "list")["updates"][0]["stores"][0],
-        json!({"path":db.canonicalize().unwrap(), "snapshot_time":NOW})
-    );
+    let stores = if saved.is_some() {
+        json!([{"path":db.canonicalize().unwrap(), "snapshot_time":NOW}])
+    } else {
+        json!([])
+    };
+    assert_eq!(report(&list, "list")["updates"][0]["stores"], stores);
     assert!(kept.join("pair/app.zip").is_file());
     let forget = command(&fixture, &new, &["--json", "upgrade", "--undo", "--forget"])
         .stdin(std::process::Stdio::null())
@@ -731,7 +744,9 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
             report(&list, "list")["updates"][0]["state"],
             "revert-interrupted"
         );
-        assert!(saved.is_file(), "the next try needs it");
+        if let Some((saved, _)) = &saved {
+            assert!(saved.is_file(), "the next try needs it");
+        }
     }
 
     let undone = command(&fixture, &new, &["upgrade", "--undo"])
@@ -770,25 +785,24 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .with_timezone(&chrono::Local)
         .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string();
+    let path = db
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string()
+        .escape_debug()
+        .to_string();
     for output in [&undone.stderr, &undone.stdout] {
         let output = text(output);
-        assert!(
-            output.contains(
-                &db.canonicalize()
-                    .unwrap()
-                    .display()
-                    .to_string()
-                    .escape_debug()
-                    .to_string()
-            ),
-            "{output}"
-        );
-        assert!(output.contains(&timestamp), "{output}");
+        assert_eq!(output.contains(&path), saved.is_some(), "{output}");
+        assert!(saved.is_none() || output.contains(&timestamp), "{output}");
     }
     let after = installation(&fixture, &root, Some(&db));
     assert_same_install(&expected_after_undo, &after);
     assert!(!companion.exists());
-    assert_eq!(sha256_hex(&fs::read(&db).unwrap()), saved_sha256);
+    if let Some((_, sha256)) = &saved {
+        assert_eq!(&sha256_hex(&fs::read(&db).unwrap()), sha256);
+    }
     assert!(
         !directory.join("saved").exists(),
         "nobody needs it any more"

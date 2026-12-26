@@ -21,6 +21,8 @@ This page lists what the current version can't do yet or gets wrong, and what he
 
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
+**Approving changed settings on a server.** Without Alfonso and without a paired phone, the terminal can approve only one changed setting at a time. If a file has more changes, change them one after the other, or run `ck config protect off`, change them, and turn protection on again.
+
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
 Then remove the lost computer from your account. Alfonso can't do this yet. Do all of these steps in a terminal on one of your other computers:
@@ -59,6 +61,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **`ck doctor` advises undoing a good update.** After an update, `ck doctor` may say that something was unhealthy and advise you to undo the update, although it's fine. That happens when a login in your vault needs signing in again, or when the vault waits for its password after a restart. An undo doesn't help there, and you lose what was saved since the update. Sign in again in Alfonso or with `ck auth login`, or unlock the vault with `ck auth unlock`, then run `ck doctor` once more. Undo only if a problem is left.
 
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
+
+**Work that runs during an update on Windows.** An update or restart of the CortexKit service ends the tool calls that are running at that moment. The Fonso notices and can try again.
+
+**Updating on Linux from cron, or after `su` or `sudo -u`.** `ck upgrade` can say there that the new version runs at the next start, although CortexKit is running. Run `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 

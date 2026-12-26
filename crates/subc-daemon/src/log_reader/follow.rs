@@ -1,8 +1,8 @@
 //! Following a module's active log files, for `ck module logs -f` and the
 //! app's log view.
 //!
-//! Each file has a cursor: the bytes of it already read, its creation time
-//! and first bytes (which tell a rotation from an append), and any trailing
+//! Each file has a cursor: the bytes of it already read, its number, creation
+//! time and first bytes (which tell a rotation from an append), and any trailing
 //! partial line held back until its newline arrives. `ck module logs -f`
 //! takes its cursors from the very reads that produced the initial tail, so a
 //! line appended between that tail and the first poll is not lost, and each
@@ -31,9 +31,9 @@ const PREFIX_BYTES: u64 = 64;
 
 /// Follows a module's active log files: each poll reads what was appended
 /// since the last, plus each file's first few bytes to notice a rotation,
-/// and when a file was rotated (it shrank, was recreated, or its first bytes
-/// changed) drains the rotated file's unseen tail before starting the new one
-/// from its beginning.
+/// and when a file was rotated (it shrank, is another file, or its first bytes
+/// changed) drains the rotated file's unseen tail, and any files between the
+/// two, before starting the new one from its beginning.
 pub struct LogFollower {
     pub module_id: String,
     dirs: LogDirs,
@@ -99,9 +99,12 @@ impl FileMark {
         };
         #[cfg(windows)]
         let number = subc_os::retained_file_index(file)?.file_index;
+        let created = metadata.created().ok();
+        #[cfg(test)]
+        let created = created.filter(|_| !NO_CREATION_TIMES.with(std::cell::Cell::get));
         Ok(FileMark {
             file: number,
-            created: metadata.created().ok(),
+            created,
         })
     }
 
@@ -126,9 +129,70 @@ struct Polled<'a> {
     file: fs::File,
     length: u64,
     cursor: &'a mut LogCursor,
-    /// If the file was rotated since the last poll: the name that the file
-    /// before it has now, and how far that one was read.
-    rotated: Option<(PathBuf, LogCursor)>,
+    /// If the file was rotated since the last poll: what to read before it.
+    rotated: Vec<Unread>,
+}
+
+/// What nobody has read yet of a file that is no longer the active one.
+struct Unread {
+    path: PathBuf,
+    /// `None` when the file is gone. Only the line that was held back is left
+    /// of it then.
+    file: Option<fs::File>,
+    from: u64,
+    /// The beginning of the first line, from an earlier poll.
+    line: Vec<u8>,
+}
+
+/// What is unread of the files before the active one, the oldest first: the end
+/// of the file that `before` was in, and every file that was the active one
+/// after it. A reader can be slow and miss more than one rotation.
+fn unread_before(path: &Path, now: &FileMark, before: LogCursor) -> io::Result<Vec<Unread>> {
+    let mut unread = Vec::new();
+    let mut newer = now.clone();
+    let (mut generation, mut missing) = (0, 0);
+    // A rotation renames the oldest file first, so one name can be missing for
+    // a moment before the names of older files.
+    while missing < 2 {
+        generation += 1;
+        let mut path = path.as_os_str().to_os_string();
+        path.push(format!(".{generation}"));
+        let path = PathBuf::from(path);
+        let Ok(file) = fs::File::open(&path) else {
+            missing += 1;
+            continue;
+        };
+        missing = 0;
+        let mark = FileMark::of(&file, &file.metadata()?)?;
+        // The log was rotated again just now, which gave the file that was
+        // looked at last this name.
+        if mark == newer {
+            continue;
+        }
+        let is_old = mark == before.mark;
+        newer = mark;
+        unread.push(Unread {
+            path,
+            file: Some(file),
+            from: 0,
+            line: Vec::new(),
+        });
+        if is_old {
+            if let Some(old) = unread.last_mut() {
+                old.from = before.offset;
+                old.line = before.pending;
+            }
+            unread.reverse();
+            return Ok(unread);
+        }
+    }
+    // Without the old file, nothing says which of the others are newer than it.
+    Ok(vec![Unread {
+        path: path.to_path_buf(),
+        file: None,
+        from: before.offset,
+        line: before.pending,
+    }])
 }
 
 /// The part of a file that a poll reads.
@@ -219,6 +283,9 @@ thread_local! {
     pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The longest text that this thread held to find the lines in it.
     pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether this thread sees its files as on a file system that doesn't keep
+    /// when a file was made.
+    static NO_CREATION_TIMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -312,11 +379,11 @@ impl LogFollower {
                 rotated,
                 ..
             } = polled;
-            if let Some((path, before)) = rotated {
-                let mut tail = before.pending;
-                if let Ok(mut file) = fs::File::open(&path) {
-                    read_from(&mut file, before.offset, &mut tail)
-                        .map_err(|error| read_error(&path, error))?;
+            for unread in rotated {
+                let mut tail = unread.line;
+                if let Some(mut file) = unread.file {
+                    read_from(&mut file, unread.from, &mut tail)
+                        .map_err(|error| read_error(&unread.path, error))?;
                 }
                 if !tail.is_empty() {
                     out.push((source.clone(), String::from_utf8_lossy(&tail).into_owned()));
@@ -373,23 +440,23 @@ impl LogFollower {
                     .read_into(lines, &mut counts, output, &mut order)
                     .map_err(|error| read_error(path, error))
             };
-            if let Some((path, before)) = rotated {
-                let old = fs::File::open(&path).ok();
-                let (old, to) = match &old {
+            for unread in rotated {
+                let (old, to) = match &unread.file {
                     Some(old) => {
-                        let metadata = old.metadata().map_err(|error| read_error(&path, error))?;
+                        let metadata = old
+                            .metadata()
+                            .map_err(|error| read_error(&unread.path, error))?;
                         (old, metadata.len())
                     }
-                    // Only the line that was held back is left of it.
-                    None => (&file, before.offset),
+                    None => (&file, unread.from),
                 };
                 read(
-                    &path,
+                    &unread.path,
                     Appended {
                         file: old,
-                        from: before.offset,
+                        from: unread.from,
                         to,
-                        line: before.pending,
+                        line: unread.line,
                         finished: true,
                     },
                 )?;
@@ -413,8 +480,9 @@ impl LogFollower {
 
     /// Opens each active file and finds out whether it was rotated since the
     /// last poll. A rotation may move bytes appended after that poll into `.1`,
-    /// so `read` drains the rotated file's unseen tail first, partial last line
-    /// included since nothing more is written there.
+    /// and the next one into `.2`, so `read` drains the rotated files' unseen
+    /// text first, partial last lines included since nothing more is written
+    /// there.
     fn poll_files(
         &mut self,
         mut read: impl FnMut(Polled<'_>) -> Result<(), LogError>,
@@ -440,15 +508,14 @@ impl LogFollower {
                 .or_insert_with(|| LogCursor::new(mark.clone(), 0));
             let current_prefix =
                 read_prefix(&mut file, cursor.prefix.len() as u64).map_err(failed)?;
-            let rotated = (length < cursor.offset
-                || mark.created != cursor.mark.created
-                || current_prefix != cursor.prefix)
-                .then(|| {
-                    let mut path = source.path.as_os_str().to_os_string();
-                    path.push(".1");
-                    let before = std::mem::replace(cursor, LogCursor::new(mark, 0));
-                    (PathBuf::from(path), before)
-                });
+            let rotated =
+                if length < cursor.offset || mark != cursor.mark || current_prefix != cursor.prefix
+                {
+                    let before = std::mem::replace(cursor, LogCursor::new(mark.clone(), 0));
+                    unread_before(&source.path, &mark, before).map_err(failed)?
+                } else {
+                    Vec::new()
+                };
             if cursor.prefix.is_empty() && length != 0 {
                 cursor.prefix = read_prefix(&mut file, length.min(PREFIX_BYTES)).map_err(failed)?;
             }
@@ -580,6 +647,57 @@ mod tests {
         let mut options = fs::File::options();
         let mut file = options.create(true).append(true).open(path).unwrap();
         file.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// Two files of a log can begin with the same lines, and the newer one can
+    /// already be as long as the other was at the last poll. The log can also
+    /// have been rotated more than once since then.
+    #[test]
+    fn a_new_file_is_followed_from_its_start_though_it_begins_like_the_old_one() {
+        NO_CREATION_TIMES.with(|none| none.set(true));
+        let banner = format!("{}\n", "the module starts ".repeat(5));
+        let between = format!("{banner}{}", "between ".repeat(9));
+        let query = LogQuery::new("example", SupervisorLogOptions::default(), None).unwrap();
+        // Shorter, exactly as long, and longer than what was read of the old file.
+        for restarted in [
+            "up\n",
+            "ready 1\npart",
+            "ready 1\nand much more than before\n",
+        ] {
+            // Without number 2, the third file is found in the middle of a rotation.
+            for old_is_now in [Some(1), Some(2), Some(3), None] {
+                let root = ScratchDir::new("log-follow-same-start");
+                let log = root.join("example.log");
+                let name = |generation: u32| root.join(format!("example.log.{generation}"));
+                append(&log, &format!("{banner}ready 0\npart"));
+                let follower = || read("example", dirs(&root), &query, true).unwrap().1;
+                let (mut by_line, mut whole) = (follower(), follower());
+                assert!(poll(&mut by_line, &query).unwrap().is_empty());
+                assert!(whole.poll().unwrap().is_empty());
+
+                append(&log, " of a line\nlast");
+                // Moved away, not deleted: its number could go to a new file.
+                fs::rename(&log, old_is_now.map_or(root.join("gone"), name)).unwrap();
+                if old_is_now != Some(1) {
+                    append(&name(1), &between);
+                }
+                append(&log, &format!("{banner}{restarted}"));
+
+                let complete = restarted.strip_suffix("part").unwrap_or(restarted);
+                let active = format!("{banner}{complete}");
+                let expected = match old_is_now {
+                    Some(1) => vec!["part of a line\nlast", &active],
+                    Some(_) => vec!["part of a line\nlast", &between, &active],
+                    None => vec!["part", &active],
+                };
+                let texts = whole.poll().unwrap().into_iter().map(|(_, text)| text);
+                assert_eq!(texts.collect::<Vec<_>>(), expected, "{old_is_now:?}");
+                let lines = poll(&mut by_line, &query).unwrap();
+                let lines: Vec<_> = lines.into_iter().map(|line| line.text).collect();
+                let expected: Vec<_> = expected.iter().flat_map(|text| text.lines()).collect();
+                assert_eq!(lines, expected, "{old_is_now:?}");
+            }
+        }
     }
 
     /// A follower lives as long as somebody looks at the log, so it must not

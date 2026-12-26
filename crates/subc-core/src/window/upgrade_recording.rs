@@ -744,6 +744,7 @@ impl Recording {
                 &self.root,
                 self.locked.directory(),
                 self.locked.snapshot(),
+                at + 1,
                 &change.action,
             )?;
             // The update has changed nothing about this database any more.
@@ -846,6 +847,23 @@ impl Recording {
             .any(|item| item.state == ChangeState::Done)
         {
             let directory = self.locked.directory().to_owned();
+            let aside = directory.join("aside");
+            if paths::info(&aside)?.is_some() {
+                // Data that a rollback took out of the way can be the only copy
+                // of what somebody saved during the update. The record closes
+                // and stays with it.
+                warn(self.locked.append(Record::Kept)?);
+                self.metadata.finished_ms = Some(now);
+                self.metadata.closed_ms = Some(now);
+                self.metadata.close_reason = Some("put-back".into());
+                self.save()?;
+                durable::remove_artifact(&saved)?;
+                crate::setup::presentation::log(format!(
+                    "the data from before the rollback is kept in {}",
+                    aside.display()
+                ));
+                return Ok(None);
+            }
             let retired =
                 directory.with_file_name(format!(".tmp-update-{}", self.locked.snapshot().id));
             drop(self.locked);

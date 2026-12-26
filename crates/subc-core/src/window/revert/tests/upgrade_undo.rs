@@ -538,8 +538,12 @@ fn upgrade_undo_preserves_other_rows_and_resumes_after_each_native_step() {
         }
         assert_eq!(fs::read(&ck).unwrap(), b"ck N");
         assert_eq!(fs::read(&worker).unwrap(), b"worker N");
+        // The database is out of the way and still there.
+        let aside = rig.dir.join("aside/new-1/1");
         for suffix in ["", "-wal", "-shm", "-journal"] {
-            assert!(!rig.work.join(format!("new.db{suffix}")).exists());
+            let name = format!("new.db{suffix}");
+            assert!(!rig.work.join(&name).exists());
+            assert_eq!(fs::read(aside.join(&name)).unwrap(), b"new store");
         }
         let disk: Value = serde_json::from_slice(
             &fs::read(rig.windows.root().join("installer-manifest.json")).unwrap(),

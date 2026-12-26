@@ -682,11 +682,12 @@ fn check_restored(
 
 /// Put one database of the update in `dir` back as it was before that update.
 /// Nothing may use it meanwhile. `change` is a copy, or the note that the
-/// database didn't exist.
+/// database didn't exist, and `number` its one-based place in the update.
 pub(super) fn restore_store(
     root: &Path,
     dir: &Path,
     snapshot: &Snapshot,
+    number: usize,
     change: &super::update::ChangeAction,
 ) -> Result<(), String> {
     use super::update::ChangeAction;
@@ -701,7 +702,7 @@ pub(super) fn restore_store(
             relative,
             anchor: Some(anchor),
             ..
-        } => update::remove_new_store(root, data_folder, relative, anchor),
+        } => update::set_new_store_aside(root, dir, number, data_folder, relative, anchor),
         _ => Err("this change is no database".into()),
     }
 }

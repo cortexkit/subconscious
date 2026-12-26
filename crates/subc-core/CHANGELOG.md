@@ -7,6 +7,7 @@
 - The service keeps its data and settings folders when somebody has added spaces to its systemd unit. The next update dropped them, and the service started without its data.
 - The log view of `ck` takes less memory and time when a module writes a lot at once. It keeps the newest 2,000 lines and no longer collects all the others first.
 - The Cargo feature `loom` is gone. It only checked a prototype in the tests of `subc-daemon`.
+- When an update goes back to the old version, a database that the backup didn't find is moved to the update's folder and kept. It was deleted, although the old version could have made it after the backup.
 
 ## 0.25.44
 

@@ -617,7 +617,7 @@ impl<'a> Restore<'a> {
                 append(locked, Record::Undone { index }, result)?;
             }
             Step::Sidecar(index, sidecar) => {
-                sidecar.apply(self.root)?;
+                sidecar.apply(self.root, self.dir, index)?;
                 env.checkpoint("before-undo-mark")?;
                 self.completed.insert(index);
                 self.persist()?;
@@ -732,7 +732,8 @@ impl Program {
 }
 
 impl Sidecar {
-    fn apply(self, root: &Path) -> Result<(), String> {
+    /// Undo the one-based `change` of the update in `dir`.
+    fn apply(self, root: &Path, dir: &Path, change: usize) -> Result<(), String> {
         match self {
             Self::File(path, expected, prior, parent) => {
                 files::require_parent(&path, &parent)?;
@@ -754,20 +755,20 @@ impl Sidecar {
             Self::AbsentStore(data_folder, relative, anchor) => {
                 let paths = absent_store_paths(root, &data_folder, &relative, &anchor)?;
                 let _lease = super::store::owner_lease(&anchor.target, None)?;
+                let aside = new_store_aside(dir, change, &paths)?;
                 for path in paths {
                     if paths::info(&path)?.is_some() {
                         let actual = Kind::File.snapshot(&path)?;
-                        #[cfg(unix)]
-                        files::remove_checked(Kind::File, &path, &actual)?;
-                        #[cfg(windows)]
-                        {
-                            // A write-through rename makes absence durable on the store volume
-                            // before the undo mark is written on the update volume.
-                            let quarantine = files::scratch_directory(files::check_parent(&path)?)?;
-                            files::require_reading(Kind::File, &path, &actual)?;
-                            files::move_new(&path, &quarantine.join("store"))?;
-                            durable::remove_artifact(&quarantine)?;
-                        }
+                        durable::ensure_dir(dir, &aside)?;
+                        files::set_aside(
+                            Kind::File,
+                            &path,
+                            &in_folder(&aside, &path)?,
+                            actual
+                                .digest
+                                .as_deref()
+                                .ok_or_else(|| paths::error_at(&path, "disappeared"))?,
+                        )?;
                     } else if path
                         .parent()
                         .map(paths::plain_dir)
@@ -783,9 +784,12 @@ impl Sidecar {
     }
 }
 
-/// Remove a database that didn't exist before the update.
-pub(super) fn remove_new_store(
+/// Take a database out of the way that wasn't there when the update in `dir`
+/// looked for it. `change` is the one-based change with that note.
+pub(super) fn set_new_store_aside(
     root: &Path,
+    dir: &Path,
+    change: usize,
     data_folder: &Path,
     relative: &str,
     anchor: &StoreAnchor,
@@ -795,7 +799,37 @@ pub(super) fn remove_new_store(
         relative.into(),
         Box::new(anchor.clone()),
     )
-    .apply(root)
+    .apply(root, dir, change)
+}
+
+/// The folder of the update that takes a database which was missing in its
+/// backup. The old version may have made it after the backup was taken, so what
+/// is in it can be the person's only copy, and an undo never deletes it.
+///
+/// An undo that was cut off goes on in the folder it began. Once other files
+/// have the same names there, they get a folder of their own.
+fn new_store_aside(dir: &Path, change: usize, live: &[PathBuf]) -> Result<PathBuf, String> {
+    let stores = dir.join("aside").join(format!("new-{change}"));
+    'attempts: for attempt in 1..=u32::MAX {
+        let folder = stores.join(attempt.to_string());
+        for path in live {
+            let kept = in_folder(&folder, path)?;
+            if paths::info(&kept)?.is_some()
+                && paths::info(path)?.is_some()
+                && Kind::File.digest(&kept)? != Kind::File.digest(path)?
+            {
+                continue 'attempts;
+            }
+        }
+        return Ok(folder);
+    }
+    Err(paths::error_at(&stores, "no free name for the database"))
+}
+
+fn in_folder(folder: &Path, path: &Path) -> Result<PathBuf, String> {
+    path.file_name()
+        .map(|name| folder.join(name))
+        .ok_or_else(|| paths::error_at(path, "no file name"))
 }
 
 fn absent_store_paths(

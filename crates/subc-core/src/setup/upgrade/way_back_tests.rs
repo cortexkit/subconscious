@@ -371,3 +371,22 @@ fn a_command_that_was_cut_off_starts_no_old_version_on_new_data() {
         );
     }
 }
+
+/// A new program that never answers `--version` ends the update of its part, and
+/// the old one is back.
+#[test]
+fn a_new_program_that_hangs_ends_the_update_instead_of_holding_it() {
+    components::PLACED_BOUND.set(Some(Duration::from_millis(300)));
+    let mut fixture = Fixture::new("running");
+    write_executable(
+        &fixture.root.join("candidate-workspace-ck-aft/candidate"),
+        b"#!/bin/sh\nexec sleep 600\n",
+    );
+    fixture.backend.set_unattended();
+    let failure = execute_upgrade(&fixture.plan(), &mut fixture.backend).unwrap_err();
+    assert_eq!(failure.stage, "warm-execution");
+    assert_eq!(failure.target, fixture.aft);
+    assert!(failure.reason.contains("timed out"), "{failure}");
+    assert_eq!(fixture.bytes(fixture.aft), switched_off_tests::OLD);
+    assert!(!fixture.root.join("restart-aft").exists());
+}

@@ -2659,12 +2659,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .into());
         }
         let destination = &self.target(target)?.destination;
-        let output = Command::new(destination)
-            .arg("--version")
-            .output()
-            .map_err(|error| {
-                format!("could not warm-execute {}: {error}", destination.display())
-            })?;
+        let output = components::run_probe_tolerating_text_busy(
+            destination,
+            "--version",
+            components::ProbeSubject::PlacedBySetup,
+        )
+        .map_err(|error| format!("could not warm-execute {}: {error}", destination.display()))?;
         if !output.status.success() {
             return Err(format!(
                 "destination inode {} exited {}: {}",
@@ -3131,10 +3131,12 @@ pub fn upgraded_line(target: UpgradeTarget, from: &str, to: &str) -> String {
 }
 
 pub fn binary_version(path: &Path) -> Result<String, String> {
-    let output = Command::new(path)
-        .arg("--version")
-        .output()
-        .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
+    let output = components::run_probe_tolerating_text_busy(
+        path,
+        "--version",
+        components::ProbeSubject::PlacedBySetup,
+    )
+    .map_err(|error| format!("could not run {} --version: {error}", path.display()))?;
     if !output.status.success() {
         return Err(super::components::version_probe_failed(path, &output));
     }

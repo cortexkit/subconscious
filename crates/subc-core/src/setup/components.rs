@@ -2177,8 +2177,19 @@ pub(super) enum ProbeSubject {
     Unowned,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A shorter time for a placed program, so that a test with one that hangs
+    /// doesn't take the whole of it.
+    pub(super) static PLACED_BOUND: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
 impl ProbeSubject {
     fn bound(self) -> std::time::Duration {
+        #[cfg(test)]
+        if let (Self::PlacedBySetup, Some(bound)) = (self, PLACED_BOUND.get()) {
+            return bound;
+        }
         match self {
             ProbeSubject::PlacedBySetup => PLACED_PROBE_BOUND,
             ProbeSubject::Unowned => UNOWNED_PROBE_BOUND,

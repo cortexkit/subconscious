@@ -13,6 +13,17 @@ struct Case {
     stamped: bool,
 }
 
+/// The service of `host` has loaded a list of CortexKit's releases.
+fn keep_a_list(host: &Fixture) {
+    let root = host.data.join("release-index");
+    let list = kept::stage_generation(&root, b"{}", "signature").unwrap();
+    let current = kept::current_path(&root);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(list, current).unwrap();
+    #[cfg(windows)]
+    fs::write(current, list.to_str().unwrap()).unwrap();
+}
+
 impl Case {
     fn new() -> Self {
         let mut row = module("insula", "running");
@@ -40,13 +51,7 @@ impl Case {
 
     fn host(self, name: &str) -> Fixture {
         let host = self.host_without_a_list(name);
-        let root = host.data.join("release-index");
-        let list = kept::stage_generation(&root, b"{}", "signature").unwrap();
-        let current = kept::current_path(&root);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(list, current).unwrap();
-        #[cfg(windows)]
-        fs::write(current, list.to_str().unwrap()).unwrap();
+        keep_a_list(&host);
         host
     }
 
@@ -266,6 +271,7 @@ fn doctor_placement_developer_computer_without_a_record_for_the_module() {
 #[test]
 fn doctor_placement_gives_one_finding_for_each_module() {
     let mut host = Fixture::new("doctor-placement-several");
+    keep_a_list(&host);
     let mut modules = Vec::new();
     let mut catalog_rows = Vec::new();
     for id in ["insula", "broca"] {

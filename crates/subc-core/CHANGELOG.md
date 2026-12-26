@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.43
+
+- With Settings protection on, a project's settings can be saved in Alfonso again. Every attempt ended with "The proposed changes don't match your edits."
+- `ck config status` names projects' settings files with a change that waits, and says how to approve it. It said "Nothing waits for an approval" although a changed file counted for nothing.
+- `ck config plan` at a terminal says in words what would change, the old and the new value, and how to approve it. A plan with programs or `subc.jsonc` in it, and one that is piped or saved, is the complete reply as before.
+- Setup and updates never overwrite a change of `subc.jsonc` that somebody saves in the same moment. They checked for one only in most places.
+- `ck hub join` says so when a Fonso archived on this computer has to be restored first (Fonsos and Projects 0.1.183). After the join, its archive couldn't be restored.
+- When Settings protection needs your look first, `ck config protect on`, `ck setup` and `ck doctor` say how many reasons there are beside the first two.
+
 ## 0.25.42
 
 - On Windows, `ck upgrade --undo` takes an update back again, and `ck stack stop` succeeds. After Third-Party Harnesses had ended, `ck` waited until its time was up for a proof that none of the programs it had started still ran, and then undid nothing. On Windows they always end with the service.

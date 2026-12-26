@@ -19,6 +19,8 @@ struct Registry {
     pool: RootIoPool,
     enumerations: AtomicUsize,
     after_snapshot_poll: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// Never answer a capture.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 impl Registry {
@@ -76,6 +78,9 @@ impl ProjectRegistry for Registry {
         scopes: &'a BTreeMap<String, RegistryScope>,
     ) -> RegistryBatchFuture<'a> {
         Box::pin(async move {
+            if self.silent.load(Ordering::Relaxed) {
+                std::future::pending::<()>().await;
+            }
             let reply = self.reply()?;
             let mut captured = BTreeMap::new();
             for (module, scope) in scopes {
@@ -257,6 +262,7 @@ impl CaptureRig {
             pool,
             enumerations: AtomicUsize::new(0),
             after_snapshot_poll: Mutex::default(),
+            silent: Default::default(),
         });
         // Keep the test archive on the same volume as the project fixtures.
         let project_scratch = cortexkit_test_support::ScratchDir::new("capture-project-roots");
@@ -475,6 +481,9 @@ async fn config_pending_settings_workspace_capture_excludes_a_sibling_newly_in_q
 
 #[path = "fleet_project_edit_tests.rs"]
 mod fleet_project_edit_tests;
+#[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
+#[path = "project_carry_tests.rs"]
+mod project_carry_tests;
 #[path = "project_edit_tests.rs"]
 mod project_edit_tests;
 #[path = "project_settings_tests.rs"]

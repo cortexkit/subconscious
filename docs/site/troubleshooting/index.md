@@ -108,6 +108,8 @@ CortexKit doesn't recognize the app, so its panes get no answers. Run `ck doctor
 
 Its Fonsos come over with `ck agents take <name>`.
 
+**Another place for your data or settings folder.** If only your shell sets `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, `ck` and the CortexKit service look in different folders, and setup doesn't finish. On Linux, set the variable for your whole session, for example in a file in `~/.config/environment.d/`, and log in again before you install. On macOS, install and use `ck` without these variables.
+
 **Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.

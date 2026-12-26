@@ -1139,6 +1139,8 @@ impl ConfigGate {
         digest: &Digest,
         approval_channel: subc_config::ApprovalChannel,
         presence_skipped: Option<&str>,
+        // The approval that covers this plan. `None` for one of its own.
+        covered_by: Option<&str>,
         store: &mut ConfigStore,
         current: &GateSnapshot,
         now_ms: u64,
@@ -1188,7 +1190,7 @@ impl ConfigGate {
             } else {
                 plan.kind.commit_kind()
             },
-            approval_id: digest.to_string(),
+            approval_id: covered_by.map_or_else(|| digest.to_string(), str::to_owned),
             outcome: "approved".into(),
             tuples,
             project_outcomes: BTreeMap::new(),

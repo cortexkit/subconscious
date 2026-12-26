@@ -433,7 +433,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
-| `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
+| `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
 
 Recorded samples are in
 [`vectors/ck-hub-join-stream-v1/`](../vectors/ck-hub-join-stream-v1/README.md).

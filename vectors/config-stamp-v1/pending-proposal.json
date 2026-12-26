@@ -3,7 +3,7 @@
     "op": "config.plan",
     "view": {
       "base_revision": 1,
-      "digest": "sha256:e092f88c5c35c5df65387e9a1ca426e02c66026e54973fa57507743f1d85a3eb",
+      "digest": "sha256:2e48cfeb167d8ea2949f70d2e8e57bf43df9fa4d201a0845df4e2560c93d44c9",
       "field_directions": [
         {
           "direction": "tightens",
@@ -11,7 +11,7 @@
           "path": "/limit"
         },
         {
-          "direction": "unknown",
+          "direction": "tightens",
           "module_id": "a",
           "path": "/limit",
           "project_id": "project-one"
@@ -587,9 +587,9 @@
               "new_source": "project",
               "old": {
                 "kind": "value",
-                "value": null
+                "value": 2
               },
-              "old_source": "default",
+              "old_source": "user",
               "path": "/limit",
               "project_id": "project-one",
               "reasons": []

@@ -655,11 +655,17 @@ pub struct ConfigStatus {
     pub revision: u64,
     pub base_revision: u64,
     /// How many changes wait for an approval: one for changed settings files,
-    /// and one for each module in `waiting_programs`.
+    /// one for those in `waiting_project_files`, and one for each module in
+    /// `waiting_programs`.
     pub pending_proposals: u64,
     /// Modules whose program file the daemon won't start as it is now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_programs: Vec<ConfigWaitingProgram>,
+    /// Projects' settings files that don't say what was approved for them. The
+    /// approved settings count until a person approves the change: the plan of a
+    /// `config.plan` without edits holds it. No card is filed for such a file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_project_files: Vec<ConfigWaitingProjectFile>,
     /// By module: values that a new version would set differently or no
     /// longer accepts, lines of settings files that wait for an approval, and
     /// pieces of projects' files that aren't used. The last have `layer` and
@@ -710,6 +716,29 @@ impl ConfigWaitingProgram {
         Self {
             module_id: module_id.into(),
             reason,
+        }
+    }
+}
+
+/// A project's settings file with a change that waits for an approval.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigWaitingProjectFile {
+    pub module_id: String,
+    pub project_id: String,
+    pub path: String,
+}
+
+impl ConfigWaitingProjectFile {
+    pub fn new(
+        module_id: impl Into<String>,
+        project_id: impl Into<String>,
+        path: impl Into<String>,
+    ) -> Self {
+        Self {
+            module_id: module_id.into(),
+            project_id: project_id.into(),
+            path: path.into(),
         }
     }
 }

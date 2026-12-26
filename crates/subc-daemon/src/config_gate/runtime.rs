@@ -29,6 +29,8 @@ pub(super) mod edits;
 mod pending_settings;
 #[path = "policy_root.rs"]
 pub(super) mod policy_root;
+#[path = "project_carry.rs"]
+mod project_carry;
 #[path = "runtime_project_edits.rs"]
 pub(super) mod project_edits;
 #[path = "unwritten.rs"]
@@ -113,6 +115,8 @@ pub struct RuntimeOwner {
     recovery_probe_hook: Mutex<Option<RecoveryProbeHook>>,
     #[cfg(test)]
     after_settings_decline_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    pub(crate) project_carry_test: Mutex<ProjectCarryTest>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
     /// What the log said last about the proxy that modules get.
     logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
@@ -1272,6 +1276,11 @@ mod runtime_capture;
 #[path = "runtime_fleet.rs"]
 mod runtime_fleet;
 pub(crate) use approval_request::{ApprovalRequest, ApprovalRequestGuard, CancelApprovalRequest};
+#[cfg(test)]
+pub(crate) use project_carry::ProjectCarryTest;
+pub(crate) use project_carry::{
+    reasons as carry_reasons, CarryLook, CarryReport, NotedFiles, ProjectFile,
+};
 pub(crate) use runtime_capture::CaptureApply;
 pub(crate) use settings_observation::{
     ChangeTimes, SettingsCardResult, SettingsEvent, SettingsFiles, SettingsHistory,
@@ -1497,6 +1506,8 @@ impl RuntimeOwner {
             recovery_probe_hook: Mutex::new(None),
             #[cfg(test)]
             after_settings_decline_hook: Mutex::new(None),
+            #[cfg(test)]
+            project_carry_test: Default::default(),
             capturer,
             policy_root_ledger: None,
             policy_root_unstamped: Mutex::new(Ok(None)),
@@ -2654,7 +2665,9 @@ impl RuntimeOwner {
                         let crate::config_store::ProjectFileLayer::Workspace { workspace_id } =
                             &target.layer
                         else {
-                            unreachable!("automatic settings plans have no project-layer files")
+                            // This summary is for a card. No card shows files of projects: they are
+                            // only in the plan right after protection went on, which asks nobody.
+                            continue;
                         };
                         let path = target.path().expect("captured workspace path");
                         let readers = context.authority[&target.module].readers_of(&path);

@@ -133,6 +133,9 @@ impl VectorRig {
         handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
         handler.record_config_desktop_for_test(CLIENT, desktop);
         capture.owner.set_os_prompt_policy_for_tests();
+        // The samples show each approval by itself. With this step, the service
+        // would add a generation of its own after the one of `config.stamp`.
+        capture.owner.project_carry_test.lock().unwrap().off = true;
         let presence = Arc::new(Presence(AtomicBool::new(true)));
         handler
             .forwarding()
@@ -486,7 +489,11 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     main.activate_all(1);
     let status = main.response(json!({"op":"config.status"})).await;
     assert_clean_status(&status, "stamped");
-    assert_eq!(status["status"]["pending_proposals"], 0, "{status}");
+    // This plan doesn't hold the project's file, so that one waits.
+    assert_eq!(status["status"]["pending_proposals"], 1, "{status}");
+    let waiting = &status["status"]["waiting_project_files"];
+    assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{status}");
+    assert_eq!(waiting[0]["project_id"], PROJECT, "{status}");
     samples.insert(
         "status-stamped.json".into(),
         status_exchange(&main.capture, &without_approval(status)),
@@ -495,7 +502,8 @@ async fn config_stamp_vectors_match_real_handler_bytes() {
     std::fs::write(main.user_file("a"), br#"{"limit":5}"#).unwrap();
     let status = main.response(json!({"op":"config.status"})).await;
     assert_clean_status(&status, "stamped");
-    assert_eq!(status["status"]["pending_proposals"], 1, "{status}");
+    // The person's own file and the project's.
+    assert_eq!(status["status"]["pending_proposals"], 2, "{status}");
     samples.insert(
         "status-hand-edited.json".into(),
         status_exchange(&main.capture, &without_approval(status)),

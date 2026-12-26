@@ -1293,6 +1293,8 @@ async fn join_stream_texts_never_send_the_person_to_a_terminal() {
     for code in [
         "join_residence_unknown",
         "join_agent_retired_in_fleet",
+        "join_archived_agents_present",
+        "join_agent_archived_in_fleet",
         "join_agent_conflict",
         "join_agent_held_in_fleet",
         "join_agent_name_unavailable",

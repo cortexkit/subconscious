@@ -28,7 +28,7 @@
       "missing_approval_surfaces": [
         "phone"
       ],
-      "pending_proposals": 0,
+      "pending_proposals": 1,
       "revision": 9,
       "state": "stamped",
       "ungated_inputs": [],
@@ -36,6 +36,13 @@
         "aft",
         "basal",
         "notes"
+      ],
+      "waiting_project_files": [
+        {
+          "module_id": "a",
+          "path": "/home/example/repos/project/.cortexkit/a.jsonc",
+          "project_id": "project-one"
+        }
       ],
       "warnings": [
         "Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",

@@ -202,7 +202,18 @@ pub(super) enum Surface {
         request: Box<ConsentRequest>,
         correlation: Option<u64>,
     },
+    /// The files of projects that counted when Settings protection went on. The
+    /// yes to that covers them, so nobody is asked again.
+    ProjectCarry(SwitchApproval),
 }
+
+/// How the generation that turned Settings protection on was approved.
+pub(super) struct SwitchApproval {
+    pub channel: subc_config::ApprovalChannel,
+    pub presence_skipped: Option<String>,
+    pub approval_id: String,
+}
+
 pub(super) struct Attempt {
     digest: Digest,
     caller: u64,
@@ -224,6 +235,26 @@ impl PendingPlan {
     /// installation. In recovery nobody knows what was approved before.
     pub(super) fn is_standard(&self) -> bool {
         self.kind == PlanKind::Stamp && !self.recovery && self.view.standard == Some(true)
+    }
+
+    /// Whether this plan changes nothing but files of projects and workspaces.
+    fn only_project_files(&self) -> bool {
+        let changes = &self.view.plan.changeset;
+        self.kind == PlanKind::Change
+            && !self.recovery
+            && !self.view.unstamped
+            && self.edits.is_none()
+            && self
+                .settings_users
+                .as_ref()
+                .is_some_and(|users| users.is_empty())
+            && changes.policy_changes.is_empty()
+            && changes.launch_manifests.is_empty()
+            && changes
+                .fields
+                .iter()
+                .all(|field| field.project_id.is_some())
+            && self.changed.iter().all(InputKey::is_project)
     }
 
     fn governed(&self) -> bool {
@@ -677,6 +708,44 @@ impl ConfigGate {
         Ok(challenge)
     }
 
+    /// Reserve the approval of a plan that the service made itself, for the
+    /// files of projects right after Settings protection went on. Only
+    /// `RuntimeOwner::begin_project_carry` calls this, never a control request.
+    pub(super) fn begin_project_carry(
+        &mut self,
+        digest: &Digest,
+        store: &mut ConfigStore,
+        current: &GateSnapshot,
+        facts: &ApprovalFacts,
+        approval: SwitchApproval,
+    ) -> Result<ApplyChallenge> {
+        let plan = self
+            .plans
+            .get(digest)
+            .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
+        if !plan.view.refusals.is_empty() || !plan.only_project_files() {
+            return Err(GateError::new(
+                "plan_refused",
+                "the plan changes more than the files of projects",
+            ));
+        }
+        Self::fresh(plan, store, current)?;
+        if self.attempts.len() >= 4 {
+            return Err(GateError::new("config_busy", "approval queue is full"));
+        }
+        self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
+        let attempt = self.next_attempt;
+        self.attempts.insert(
+            attempt,
+            Attempt {
+                digest: digest.clone(),
+                caller: facts.connection,
+                surface: Surface::ProjectCarry(approval),
+            },
+        );
+        Ok(ApplyChallenge::WithoutPresence { attempt })
+    }
+
     pub(super) fn settings_declined(
         &self,
         attempt: u64,
@@ -777,6 +846,9 @@ impl ConfigGate {
                 subc_config::ApprovalChannel::NoCheckBySetting,
                 Some("settings_no_prompt"),
             ),
+            (Surface::ProjectCarry(switch), ApplyReply::WithoutPresence) => {
+                (switch.channel, switch.presence_skipped.as_deref())
+            }
             (
                 Surface::Desktop { channel },
                 ApplyReply::Interactive(ApprovalReply::Presence(decision)),
@@ -831,7 +903,16 @@ impl ConfigGate {
             .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
         Self::fresh(plan, store, current)?;
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
+        let covered_by = match &pending.surface {
+            Surface::ProjectCarry(switch) => Some(switch.approval_id.as_str()),
+            _ => None,
+        };
         match (channel, presence_skipped) {
+            _ if covered_by.is_some() => {
+                if !plan.only_project_files() {
+                    return Err(GateError::stale());
+                }
+            }
             (subc_config::ApprovalChannel::AttestedDesktop, Some("tightening_only"))
                 if plan.allows_tightening_skip(settings) && plan.tightening_only(store) => {}
             (subc_config::ApprovalChannel::AttestedDesktop, Some("ordinary_settings"))
@@ -850,6 +931,7 @@ impl ConfigGate {
             &pending.digest,
             channel,
             presence_skipped,
+            covered_by,
             store,
             current,
             now_ms,

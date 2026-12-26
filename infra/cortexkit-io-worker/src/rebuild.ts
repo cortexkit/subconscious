@@ -254,7 +254,16 @@ interface ManifestFile {
   requires_core?: string | null;
   stores?: unknown;
   formats?: unknown;
-  binaries?: Record<string, { reports?: string | null }>;
+  binaries?: unknown;
+}
+
+type BinaryReports = Record<string, { reports?: string | null }>;
+
+function validBinaries(value: unknown): value is BinaryReports {
+  const isObject = (item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item);
+  return isObject(value) && Object.values(value as object).every((binary) =>
+    isObject(binary) && (binary.reports == null || typeof binary.reports === "string")
+  );
 }
 
 async function buildEntry(
@@ -332,6 +341,16 @@ async function buildEntry(
       return null;
     }
     formats = manifest.formats;
+  }
+
+  // A value of another type would make the whole list unreadable for `ck`.
+  let binaries: BinaryReports = {};
+  if (manifest?.binaries != null) {
+    if (!validBinaries(manifest.binaries)) {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "binaries_malformed");
+      return null;
+    }
+    binaries = manifest.binaries;
   }
 
   const zipAssets = (release.assets ?? []).flatMap((asset) => {
@@ -428,8 +447,8 @@ async function buildEntry(
     }
 
     let reports = derivedReports(spec.id, parsed.binary, fields);
-    const override = manifest?.binaries?.[parsed.binary];
-    if (override && Object.prototype.hasOwnProperty.call(override, "reports")) {
+    const override = Object.hasOwn(binaries, parsed.binary) ? binaries[parsed.binary] : undefined;
+    if (override && Object.hasOwn(override, "reports")) {
       reports = override.reports ?? null;
     }
     // These assets have no --version probe.

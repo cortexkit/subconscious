@@ -213,22 +213,22 @@ impl RootIoPool {
     }
 
     /// Try to submit now so other roots in the same batch can run in parallel.
-    /// An interactive read can retry a busy root without occupying the queue or
-    /// a worker. All retries use the original deadline.
+    /// With `wait_when_busy`, a read can retry a busy root without occupying the
+    /// queue or a worker. All retries use the original deadline.
     pub(super) fn start_read<T: Send + 'static>(
         &self,
         root: PathBuf,
-        wait_until: Option<Instant>,
+        deadline: Instant,
+        wait_when_busy: bool,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> impl Future<Output = Result<T, RootIoError>> + Send + '_ {
-        let deadline = wait_until.unwrap_or_else(|| self.deadline());
         let (queued, job) = self.prepare(root, deadline, work);
         let mut admission = self.enqueue(queued);
         async move {
             loop {
                 match admission {
                     Ok(()) => return job.wait().await,
-                    Err((RootIoError::RootBusy, queued)) if wait_until.is_some() => {
+                    Err((RootIoError::RootBusy, queued)) if wait_when_busy => {
                         self.wait_for_release(&queued.root, deadline).await;
                         admission = self.enqueue(queued);
                     }

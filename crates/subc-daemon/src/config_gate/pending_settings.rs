@@ -1549,7 +1549,7 @@ impl RuntimeOwner {
                 return Err(GateError::stale());
             }
             let approved = GateSnapshot::from_store(&body.approved)?;
-            let (mut candidate, users, mut settled) =
+            let (candidate, users, mut settled) =
                 owner.capture_settings_users(&state, None, confirmed.as_ref())?;
             let revision_batch = match batch {
                 Some(Ok((_, revisions))) => revisions,
@@ -1588,68 +1588,78 @@ impl RuntimeOwner {
                     settled,
                 });
             }
-            let mut touched = users.clone();
-            touched.extend(projects.reviews.keys().map(|tuple| tuple.module.clone()));
-            touched.extend(
-                projects
-                    .files
-                    .iter()
-                    .map(|file| file.target().module.clone()),
-            );
-            let mut bases = BTreeMap::new();
-            let mut base_schemas = BTreeMap::new();
-            for module in &users {
-                if module == super::super::daemon_settings::DAEMON_SETTINGS_MODULE {
-                    let view = super::super::daemon_settings::approved_view(&owner.capturer, body)
-                        .unwrap_or_else(|_| super::super::daemon_settings::default_view());
-                    bases.insert(module.clone(), view);
-                } else if let Some(view) = approved_user(body, module) {
-                    let mut view = view.clone();
-                    view.generation = crate::config_gate::module_base_generation(body, module);
-                    bases.insert(module.clone(), view);
-                }
-                base_schemas.insert(module.clone(), candidate.modules[module].schema.clone());
-            }
-            let active_generations = body
-                .versions
-                .iter()
-                .filter(|(tuple, _)| touched.contains(&tuple.module))
-                .map(|(tuple, versions)| (tuple.clone(), versions.active))
-                .collect();
-            let read_set = candidate.diagnostic.read_set(&touched)?;
-            let observed_handles = candidate.take_handles();
             Ok(SettingsPreparation {
                 settled,
-                plan: Some(PreparedPlan {
-                    edits: None,
-                    projects: None,
-                    project_capture: (!projects.context.authority.is_empty()).then_some(projects),
-                    settings_users: Some(users.clone()),
-                    programs: Default::default(),
-                    module_names: Default::default(),
-                    standard: None,
-                    evidence: None,
-                    candidate,
-                    bases,
-                    base_schemas,
-                    kind: PlanKind::Change,
-                    review_modules: users
-                        .into_iter()
-                        .filter(|module| {
-                            module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE
-                        })
-                        .collect(),
-                    rereview_modules: BTreeSet::new(),
-                    base_revision: base,
-                    active_generations,
-                    touched_modules: touched,
-                    read_set,
-                    program_keys: Vec::new(),
-                    observed_handles,
-                }),
+                plan: Some(owner.plan_of_files(body, candidate, users, projects)?),
             })
         })
         .await
+    }
+
+    /// A plan of changed files alone. `candidate` holds what is approved, and
+    /// beside it only the files of `users` as they are now.
+    pub(super) fn plan_of_files(
+        &self,
+        body: &crate::config_store::StoreBody,
+        mut candidate: CapturedConfiguration,
+        users: BTreeSet<String>,
+        projects: CapturePlan,
+    ) -> Result<PreparedPlan> {
+        let mut touched = users.clone();
+        touched.extend(projects.reviews.keys().map(|tuple| tuple.module.clone()));
+        touched.extend(
+            projects
+                .files
+                .iter()
+                .map(|file| file.target().module.clone()),
+        );
+        let mut bases = BTreeMap::new();
+        let mut base_schemas = BTreeMap::new();
+        for module in &users {
+            if module == super::super::daemon_settings::DAEMON_SETTINGS_MODULE {
+                let view = super::super::daemon_settings::approved_view(&self.capturer, body)
+                    .unwrap_or_else(|_| super::super::daemon_settings::default_view());
+                bases.insert(module.clone(), view);
+            } else if let Some(view) = approved_user(body, module) {
+                let mut view = view.clone();
+                view.generation = crate::config_gate::module_base_generation(body, module);
+                bases.insert(module.clone(), view);
+            }
+            base_schemas.insert(module.clone(), candidate.modules[module].schema.clone());
+        }
+        let active_generations = body
+            .versions
+            .iter()
+            .filter(|(tuple, _)| touched.contains(&tuple.module))
+            .map(|(tuple, versions)| (tuple.clone(), versions.active))
+            .collect();
+        let read_set = candidate.diagnostic.read_set(&touched)?;
+        let observed_handles = candidate.take_handles();
+        Ok(PreparedPlan {
+            edits: None,
+            projects: None,
+            project_capture: (!projects.context.authority.is_empty()).then_some(projects),
+            settings_users: Some(users.clone()),
+            programs: Default::default(),
+            module_names: Default::default(),
+            standard: None,
+            evidence: None,
+            candidate,
+            bases,
+            base_schemas,
+            kind: PlanKind::Change,
+            review_modules: users
+                .into_iter()
+                .filter(|module| module != super::super::daemon_settings::DAEMON_SETTINGS_MODULE)
+                .collect(),
+            rereview_modules: BTreeSet::new(),
+            base_revision: body.base_revision,
+            active_generations,
+            touched_modules: touched,
+            read_set,
+            program_keys: Vec::new(),
+            observed_handles,
+        })
     }
 }
 

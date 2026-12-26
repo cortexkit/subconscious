@@ -4,7 +4,7 @@
 use super::*;
 use crate::config_gate::{
     capture::{parse_layer, CapturedFile, CapturedModule, SettingsCapture},
-    capture_plan::tuple_layers,
+    capture_plan::{approved_files, tuple_layers},
     left_out,
     project_layers::ProjectLayerSchema,
     project_registry::{
@@ -25,7 +25,7 @@ use std::{
 };
 use subc_control::config::{
     ConfigFileError, ConfigFileErrorsIncomplete, ConfigSettingNote, ConfigStatus,
-    ConfigStatusFileError,
+    ConfigStatusFileError, ConfigWaitingProjectFile,
 };
 use subc_protocol::config::{
     ConfigDeclarationPending, ConfigViewProblem, ConfigViewProblems, ConfigViewScope,
@@ -339,6 +339,7 @@ pub(in crate::config_gate::runtime) struct ProjectObservations {
     cached: Mutex<Option<ProjectObservationsSnapshot>>,
     users: Mutex<[Option<CachedUsers>; 3]>,
     schemas: Mutex<BTreeMap<Digest, Arc<ProjectLayerSchema>>>,
+    approved: Mutex<Option<KnownApprovedFiles>>,
     watches: Arc<AtomicUsize>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -448,6 +449,8 @@ struct ProjectFileScan {
 struct ProjectFiles {
     workspace: Option<String>,
     paths: BTreeSet<PathBuf>,
+    /// Those of `paths` that belong to the project and not to its workspace.
+    own_paths: BTreeSet<PathBuf>,
     present: bool,
     read_failed: bool,
     // An invalid read is not evidence of a deletion. Keep the last complete
@@ -460,8 +463,19 @@ struct ProjectFiles {
     user_basis: Option<Digest>,
 }
 
+/// The approved project files of a store at this base revision and newest
+/// generation.
+struct KnownApprovedFiles {
+    version: (u64, u64),
+    files: Arc<ApprovedProjectFiles>,
+}
+
+/// The approved files of projects and workspaces by module and path.
+pub(in crate::config_gate::runtime) type ApprovedProjectFiles =
+    BTreeMap<(String, PathBuf), LayerDigest>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct LayerDigest {
+pub(in crate::config_gate::runtime) struct LayerDigest {
     raw: Digest,
     parsed: Option<Digest>,
 }
@@ -474,6 +488,16 @@ impl LayerDigest {
                 .ok()
                 .and_then(|value| subc_config::digest(subc_config::PURPOSE_SNAPSHOT, &value).ok()),
         }
+    }
+
+    /// No file is the same as a file without any setting.
+    fn of(bytes: Option<&[u8]>) -> Self {
+        Self::new(bytes.unwrap_or(b"{}"))
+    }
+
+    /// Whether both have the same settings, whatever their layout and remarks.
+    fn says_the_same(&self, other: &Self) -> bool {
+        self.raw == other.raw || (self.parsed.is_some() && self.parsed == other.parsed)
     }
 }
 
@@ -1046,6 +1070,146 @@ impl RuntimeOwner {
         status.file_errors_incomplete = Some(ConfigFileErrorsIncomplete::new(reason));
     }
 
+    /// The approved files that the status compares projects' files with.
+    pub(in crate::config_gate::runtime) fn approved_project_files(
+        &self,
+        body: &crate::config_store::StoreBody,
+        approved: &crate::config_gate::GateSnapshot,
+    ) -> Arc<ApprovedProjectFiles> {
+        let mut cached = self
+            .settings_projects
+            .approved
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let version = (body.base_revision, body.last_generation);
+        if let Some(known) = cached.as_ref().filter(|known| known.version == version) {
+            return known.files.clone();
+        }
+        let modules: BTreeSet<_> = body
+            .versions
+            .iter()
+            .filter(|(tuple, _)| tuple.project.is_some())
+            .map(|(tuple, _)| tuple.module.as_str())
+            .collect();
+        let files = Arc::new(
+            modules
+                .into_iter()
+                .flat_map(|module| {
+                    approved_files(body, approved, module)
+                        .into_iter()
+                        .filter_map(move |(path, layer)| {
+                            let bytes = layer.bytes.as_deref()?;
+                            Some(((module.to_owned(), path), LayerDigest::new(bytes)))
+                        })
+                })
+                .collect::<ApprovedProjectFiles>(),
+        );
+        *cached = Some(KnownApprovedFiles {
+            version,
+            files: files.clone(),
+        });
+        files
+    }
+
+    /// Projects' settings files that say something else than what was approved
+    /// for them. The last scan of the projects finds them; each is then read
+    /// once more, so a change that was taken back stops waiting at once.
+    ///
+    /// `recorded` holds files that differed when a plan last read them. Those
+    /// of projects are looked at here, too, and taken out of it.
+    pub(in crate::config_gate::runtime) async fn waiting_project_files(
+        self: &Arc<Self>,
+        view: &polled::Projection,
+        recorded: &mut BTreeMap<PathBuf, subc_config::InputState>,
+    ) -> Vec<ConfigWaitingProjectFile> {
+        let deadline = tokio::time::Instant::now() + STATUS_PROJECT_SCAN_BUDGET;
+        let mut waiting = Vec::new();
+        for (file, root, approved) in self.changed_project_files(view, recorded) {
+            let path = PathBuf::from(&file.path);
+            let read = move || {
+                CapturedFile::open(&path)
+                    .ok()
+                    .map(|file| LayerDigest::of(file.bytes.as_deref()))
+            };
+            let now = match self.capturer.projects.root_io() {
+                Some(pool) => match pool.submit(root, read) {
+                    Ok(job) => tokio::time::timeout_at(deadline, job.wait())
+                        .await
+                        .ok()
+                        .and_then(std::result::Result::ok)
+                        .flatten(),
+                    Err(_) => None,
+                },
+                None => self.on_blocking(move |_| Ok(read())).await.ok().flatten(),
+            };
+            // A file that can't be read now is as the scan saw it.
+            if now.is_none_or(|now| !now.says_the_same(&approved)) {
+                waiting.push(file);
+            }
+        }
+        waiting.sort();
+        waiting
+    }
+
+    /// Such files as the last scan or `recorded` saw them, each with its root
+    /// and what was approved for it.
+    fn changed_project_files(
+        &self,
+        view: &polled::Projection,
+        recorded: &mut BTreeMap<PathBuf, subc_config::InputState>,
+    ) -> Vec<(ConfigWaitingProjectFile, PathBuf, LayerDigest)> {
+        let rows = self
+            .settings_projects
+            .cached
+            .lock()
+            .ok()
+            .and_then(|cached| {
+                cached
+                    .as_ref()
+                    .filter(|snapshot| {
+                        Arc::ptr_eq(&snapshot.incarnation, &view.authority_incarnation)
+                    })
+                    .map(|snapshot| snapshot.rows.clone())
+            })
+            .unwrap_or_default();
+        let empty = LayerDigest::of(None);
+        let mut changed = Vec::new();
+        for (tuple, files) in rows.iter() {
+            // A file with an error of its own is in `file_errors`.
+            let (Some(project), Some(layers), None) = (&tuple.project, &files.layers, &files.error)
+            else {
+                continue;
+            };
+            if !view.config_declarations.contains_key(&tuple.module) {
+                continue;
+            }
+            for path in &files.own_paths {
+                // `<root>/.cortexkit/<module>.jsonc`
+                let (Some(name), Some(root)) = (
+                    path.to_str(),
+                    path.parent().and_then(std::path::Path::parent),
+                ) else {
+                    continue;
+                };
+                let approved = view
+                    .approved_project_files
+                    .get(&(tuple.module.clone(), path.clone()))
+                    .unwrap_or(&empty);
+                let recorded = recorded.remove(path).is_some();
+                if !view.unwritten_project_files.contains(path)
+                    && (recorded || !layers.get(name).unwrap_or(&empty).says_the_same(approved))
+                {
+                    changed.push((
+                        ConfigWaitingProjectFile::new(tuple.module.clone(), project.clone(), name),
+                        root.to_path_buf(),
+                        approved.clone(),
+                    ));
+                }
+            }
+        }
+        changed
+    }
+
     fn project_settings_observations(
         &self,
         state: &OwnerState,
@@ -1100,6 +1264,11 @@ fn observe_project_files(
         files.workspace.clone_from(&entry.workspace_id);
         files.paths = entry
             .roots()
+            .map(|root| layer_path(&root.path, module))
+            .collect();
+        files.own_paths = entry
+            .project_roots
+            .iter()
             .map(|root| layer_path(&root.path, module))
             .collect();
         let layers = read_layers(module, project, &revision)?;

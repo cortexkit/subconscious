@@ -424,14 +424,16 @@ impl RuntimeOwner {
         Ok(false)
     }
 
-    pub(super) fn project_outcome(
+    /// `answered` is when the module's answer arrived, or `None` when its time
+    /// ran out without one.
+    pub(in crate::config_gate::runtime) fn project_outcome(
         &self,
         state: &mut OwnerState,
         connection: ConnectionId,
         module: &str,
         project: &str,
         request: &ConfigAppliedRequest,
-        timed_out: bool,
+        answered: Option<tokio::time::Instant>,
     ) -> Result<AppliedDisposition> {
         if !self.project_capture_enabled {
             return Err(GateError::new(
@@ -447,7 +449,7 @@ impl RuntimeOwner {
                 bound.module == module
                     && bound.generation == request.generation
                     && bound.id == request.attempt
-                    && (bound.delivered || timed_out)
+                    && (bound.delivered || answered.is_none())
             });
         let Some(bound) = bound else {
             let body = state.store.loaded_admission_state().1;
@@ -472,9 +474,8 @@ impl RuntimeOwner {
             ));
         }
         let ack = request.result.is_ack()
-            && bound
-                .deadline
-                .is_none_or(|deadline| tokio::time::Instant::now() < deadline);
+            && answered
+                .is_some_and(|answered| bound.deadline.is_none_or(|deadline| answered < deadline));
         let body = state.store.body()?;
         let versions = body.project_versions(&key);
         let restore = versions.and_then(|v| v.active);

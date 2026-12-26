@@ -4,7 +4,7 @@
     "message": "reviewed configuration changed; plan again"
   },
   "request": {
-    "digest": "sha256:e092f88c5c35c5df65387e9a1ca426e02c66026e54973fa57507743f1d85a3eb",
+    "digest": "sha256:2e48cfeb167d8ea2949f70d2e8e57bf43df9fa4d201a0845df4e2560c93d44c9",
     "op": "config.apply"
   }
 }

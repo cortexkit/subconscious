@@ -2,6 +2,7 @@ use super::*;
 use subc_control::config::ConfigControlRequest as Request;
 
 mod fleet;
+mod plan;
 mod protect;
 mod show;
 mod status;
@@ -167,6 +168,8 @@ pub(super) async fn run(
     let words: Option<fn(&Value) -> Option<String>> = match request {
         Request::Status {} => Some(status::text),
         Request::Show { .. } => Some(show::text),
+        // A plan that is piped or saved stays what it always was.
+        Request::Plan { .. } if std::io::stdout().is_terminal() => Some(plan::text),
         _ => None,
     };
     let timeout = if applies {

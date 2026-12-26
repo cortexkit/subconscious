@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::setup::settings_protection::{where_to_turn_on, Standing};
+use crate::setup::settings_protection::{first_two, where_to_turn_on, Standing};
 
 use super::report::{Finding, Layer, Severity};
 
@@ -45,11 +45,10 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
             Vec::new(),
         ),
         Standing::NotStandard(reasons) => {
-            let why = reasons
-                .iter()
-                .take(2)
-                .map(|reason| format!(" {reason}"))
-                .collect::<String>();
+            let why = match reasons.as_slice() {
+                [] => String::new(),
+                reasons => format!(" {}", first_two(reasons)),
+            };
             (
                 OFF,
                 Severity::Info,
@@ -94,7 +93,7 @@ mod tests {
                 "Second.".into(),
                 "Third.".into()
             ])),
-            "Settings protection is off. First. Second. Turn it on in Alfonso: Settings, Settings protection."
+            "Settings protection is off. First. Second. There is 1 more. Turn it on in Alfonso: Settings, Settings protection."
         );
         let proxy = subc_daemon::proxy_setting::UNCONFIRMED;
         assert_eq!(

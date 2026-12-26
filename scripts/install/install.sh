@@ -295,7 +295,9 @@ if ! chmod 755 "$candidate"; then
 fi
 select_profile
 check_profile "$profile_path"
-if ! "$candidate" __install-bootstrap "$expected_digest" "$release_version"; then
+# ck places itself only from inside the temporary folder that TMPDIR names. On
+# macOS, mktemp may have made this one elsewhere, so TMPDIR has to follow it.
+if ! TMPDIR=$(dirname "$temp_dir") "$candidate" __install-bootstrap "$expected_digest" "$release_version"; then
   refuse "placement-failed" "verified ck could not complete journaled placement"
 fi
 if ! (

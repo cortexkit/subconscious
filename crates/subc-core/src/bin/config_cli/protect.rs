@@ -2,7 +2,7 @@
 //! `unstamp` only prepare a plan, for scripts and for a review.
 
 use subc_control::operator_prompt;
-use subc_core::setup::settings_protection::{waits_for_approval, WHERE};
+use subc_core::setup::settings_protection::{first_two, waits_for_approval, WHERE};
 
 use super::*;
 
@@ -110,11 +110,15 @@ fn refusal(error: CkError, on: bool, view: &Value) -> CkError {
         "person_only" | "waiting_for_approval" => only_a_person(on),
         "approval_surface_unavailable" | "stamp_needs_review" if on => {
             let mut text = String::from("Something here needs your look before settings protection can be turned on.");
-            for row in view["not_standard"].as_array().into_iter().flatten().take(2) {
-                if let Some(reason) = row["message"].as_str() {
-                    text.push(' ');
-                    text.push_str(&terminal_safe_string(reason));
-                }
+            let reasons: Vec<_> = view["not_standard"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["message"].as_str())
+                .map(terminal_safe_string)
+                .collect();
+            if !reasons.is_empty() {
+                text = format!("{text} {}", first_two(&reasons));
             }
             format!("{text} {WHERE}")
         }
@@ -165,7 +169,7 @@ mod tests {
             json!({"not_standard": [{"message": "First."}, {"message": "Second."}, {"message": "Third."}]}),
         );
         assert!(
-            review.contains("First. Second. Turn it on in Alfonso"),
+            review.contains("First. Second. There is 1 more. Turn it on in Alfonso"),
             "{review}"
         );
         assert!(text("person_only", false, Value::Null).starts_with("Only a person"));

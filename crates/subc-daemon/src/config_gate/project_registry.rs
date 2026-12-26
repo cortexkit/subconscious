@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 pub use super::root_io::RootIoPool;
@@ -30,6 +31,10 @@ pub(in crate::config_gate) use write_back::FileWritten;
 pub const ENUMERATE_OP: &str = "projects.enumerate";
 /// Says whether the list of [`ENUMERATE_OP`] has changed, without making it.
 pub const GENERATION_OP: &str = "projects.generation";
+
+/// How long a capture with an end of its own waits for one folder. A folder on
+/// a disk that doesn't answer must not take the time of all the others.
+const ONE_ROOT: Duration = Duration::from_secs(1);
 
 fn unavailable(detail: impl std::fmt::Display) -> GateError {
     GateError::new("project_registry_unavailable", detail)
@@ -194,6 +199,7 @@ pub struct RegistryScope {
     all_registered: bool,
     capture: CaptureLayers,
     wait_for_root: bool,
+    until: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -211,6 +217,13 @@ impl RegistryScope {
 
     pub(super) fn waiting_for_root(mut self) -> Self {
         self.wait_for_root = true;
+        self
+    }
+
+    /// Stop reading folders at `until`, and before that give each of them only a
+    /// moment. A folder that doesn't answer in time counts as unreadable.
+    pub(super) fn ending_at(mut self, until: Instant) -> Self {
+        self.until = Some(until);
         self
     }
 
@@ -464,9 +477,13 @@ impl RegistryRevision {
                     let leaf = (matches!(scope.capture, CaptureLayers::All)
                         || scope.paths.contains(&layer_path(&path, &self.module)))
                     .then(|| leaf.clone());
+                    let deadline = match scope.until {
+                        Some(until) => until.min(Instant::now() + ONE_ROOT),
+                        None => deadline.unwrap_or_else(|| pool.deadline()),
+                    };
                     (
                         root,
-                        pool.start_read(path.clone(), deadline, move || {
+                        pool.start_read(path.clone(), deadline, scope.wait_for_root, move || {
                             open_root(&path, leaf.as_deref(), &allowed)
                         }),
                     )
@@ -540,6 +557,23 @@ impl RegistryRevision {
             }
         }
         found
+    }
+
+    /// By settings file of a project or workspace: what it holds, `None` for a
+    /// file that isn't there. A file that couldn't be read is missing here.
+    pub(super) fn layer_digests(&self) -> BTreeMap<PathBuf, Option<Digest>> {
+        let mut digests = BTreeMap::new();
+        for project in &self.projects {
+            for root in project.roots() {
+                if let Ok((_, location)) = self.layer_location(&project.project_id, &root.path) {
+                    digests.insert(
+                        layer_path(&root.path, &self.module),
+                        location.file.as_ref().map(|file| file.digest.clone()),
+                    );
+                }
+            }
+        }
+        digests
     }
 
     fn settings_in(&self, root: &RegistryRoot) -> RootSettings {

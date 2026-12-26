@@ -1,5 +1,6 @@
 use super::*;
 use std::time::Duration;
+use subc_config::RecordedValue;
 use subc_control::config::ConfigEdit;
 
 fn edit(layer: &str, project: Option<&str>, workspace: Option<&str>, value: u64) -> ConfigEdit {
@@ -129,6 +130,113 @@ async fn project_edit_first_layer_reviews_shared_root_readers_and_checks_joiners
         9
     );
     assert!(state.store.body().unwrap().project_write_back.is_empty());
+}
+
+/// With protection on, a project without approved settings of its own uses those
+/// of the whole computer. A first change there names what it changes, and not
+/// every setting of the module.
+#[tokio::test]
+async fn a_projects_first_change_names_only_what_it_changes() {
+    for waiting in [false, true] {
+        let rig =
+            CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+                declaration.schema["properties"]["untouched"] =
+                    json!({"type":"string","description":"Another setting","default":"as before"});
+            });
+        let project = root(&rig.project_scratch, "first-change");
+        rig.set_projects(vec![member("P", None, &[&project])]);
+        // Somebody wrote this into the project's file. Nobody has approved it.
+        if waiting {
+            write_layer(&project, 77);
+        }
+        let plan = prepare(&rig, vec![edit("project", Some("P"), None, 9)])
+            .await
+            .unwrap();
+        for (_, review) in plan.project_reviews() {
+            assert!(review.base.is_none(), "the module hears it is the first");
+        }
+        let view = finish(&rig.owner, plan);
+        let rows: Vec<_> = view
+            .plan
+            .changeset
+            .fields
+            .iter()
+            .map(|row| {
+                (
+                    row.project_id.as_deref(),
+                    row.path.as_str(),
+                    row.old.clone(),
+                    row.new.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [(
+                Some("P"),
+                "/limit",
+                RecordedValue::new(json!(1)),
+                RecordedValue::new(json!(9))
+            )],
+            "a change waits in the file: {waiting}"
+        );
+
+        // The person's value wins over the one that waited for the same setting.
+        let (generation, witness) = publish(&rig, &view).await;
+        rig.owner
+            .write_approved_project_files(generation, witness, None)
+            .await;
+        let file = std::fs::read(project.join(".cortexkit/a.jsonc")).unwrap();
+        let file = crate::config_gate::capture::parse_layer(&file).unwrap();
+        assert_eq!(file, json!({"limit": 9}), "waited: {waiting}");
+    }
+}
+
+/// Nobody files a card for a project's file, so the status has to name it, also
+/// when nobody has asked for a plan.
+#[tokio::test]
+async fn the_status_names_a_projects_file_that_waits() {
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "waits");
+    rig.set_projects(vec![member("P", None, &[&project])]);
+    let waiting = || async {
+        // Two scans within one poll interval count as one.
+        rig.owner.reset_settings_project_poll().await;
+        let snapshot = rig.owner.polled_snapshot().unwrap();
+        let status = rig.owner.polled_status_from(snapshot).await.unwrap();
+        assert_eq!(status.file_errors, []);
+        (
+            status.pending_proposals,
+            status
+                .waiting_project_files
+                .into_iter()
+                .map(|file| (file.module_id, file.project_id, PathBuf::from(file.path)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let nothing = (0, Vec::new());
+    assert_eq!(waiting().await, nothing);
+
+    let path = write_layer(&project, 4);
+    let names_it = (1, vec![("a".to_owned(), "P".to_owned(), path.clone())]);
+    assert_eq!(waiting().await, names_it, "a new file");
+
+    let view = finish(&rig.owner, rig.prepare().await.unwrap());
+    rig.apply(&view).await.unwrap();
+    assert_eq!(waiting().await, nothing, "approved");
+
+    std::fs::write(&path, "{\n  // a remark\n  \"limit\": 4\n}\n").unwrap();
+    assert_eq!(waiting().await, nothing, "only the layout changed");
+
+    write_layer(&project, 5);
+    assert_eq!(waiting().await, names_it, "another value");
+
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(waiting().await, names_it, "the file is gone");
+
+    std::fs::write(&path, "{}").unwrap();
+    write_layer(&project, 4);
+    assert_eq!(waiting().await, nothing, "it says again what was approved");
 }
 
 #[tokio::test]

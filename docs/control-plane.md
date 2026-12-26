@@ -1003,7 +1003,7 @@ not new variants of the legacy exhaustive client control enums:
 | `config.safety_levels` | Compute which safety preset matches the current user settings. |
 | `config.safety_question` | Read the safety question's answer state and card copy; listed in `subc_ops`. |
 | `config.safety_asked` | Record that the safety question has been answered on this computer; listed in `subc_ops`. |
-| `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
+| `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. The service then takes over [the settings files of projects](#the-settings-files-of-projects-when-protection-goes-on). See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
 | `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). For a module's process the change can [wait for a card](#changes-from-a-modules-process) instead. |
@@ -1209,6 +1209,42 @@ The table of standard entries is in `crates/subc-daemon/src/config_gate/standard
 
 Samples are `stamp-plan.standard.json` and `stamp-plan.not-standard.json` in
 [`vectors/config-stamp-v1/`](../vectors/config-stamp-v1/README.md).
+
+#### The settings files of projects when protection goes on
+
+Without Settings protection, the settings files of projects and workspaces count as
+they stand (`.cortexkit/<module>.jsonc` in their folders). The plan of `config.stamp`
+holds none of them. So that their values don't stop counting, the service takes the
+files over by itself right after the approval (from daemon 0.75.3):
+
+- Just before it turns protection on, it notes the SHA-256 of each such file. Then it
+  asks the modules about the files and approves exactly those contents. Nobody is asked
+  again, because the yes was given while the files counted.
+- That is a second generation in `config.history`, usually within seconds. Its
+  approval channel is the one of the `config.stamp` generation before it. Its plan
+  changes nothing but files of projects and workspaces.
+- `config.apply` of the stamp answers without waiting for it. Until it's done,
+  `config.status` can still name the files in `waiting_project_files`, and a project
+  uses the settings of the whole computer.
+
+A file stays out and [waits for its own approval](#a-projects-file-that-waits) if:
+
+- it doesn't hold what it held when protection went on, or wasn't there then;
+- its module refuses it, or it can't be read or used;
+- its module doesn't run. The service tries again every five seconds and when a
+  module registers, for at most five minutes.
+
+A file that stays out doesn't hold up the others. A change of the person's own
+files, of `subc.jsonc` or of a program is never part of this and waits as always.
+Reading the folders delays the switch by a few seconds at most: a folder that
+doesn't answer in a second is left out. If the list of projects doesn't come in
+time, protection goes on without this step.
+
+There is no operation for it. It runs only after an approval that turned protection
+on, not when it was on already, and a service that starts again doesn't go on with
+it. When protection goes off, it ends. One line in the log says at the end how many
+files of how many projects were taken, and names module, project and reason of each
+one that stayed out.
 
 #### What happens to running modules
 
@@ -1518,7 +1554,8 @@ While settings approval is on, the service watches the settings files. A change
 that nobody approved has no effect until a person approves it on a card on a
 paired device. The files it watches are the service's own (`daemon.jsonc`), those
 of the modules, and those of workspaces. A project's own file and `subc.jsonc`
-never get such a card.
+never get such a card. `config.status` names a project's file that waits, see
+[below](#a-projects-file-that-waits).
 
 - **One quiet time for all files.** The card comes 30 seconds after the last
   change in any of them, and at the latest 5 minutes after the first change that
@@ -1616,6 +1653,39 @@ alone has no effect and doesn't count.
 which the service saw the first and the last change on the card. It leaves out a
 time that it can't know, for example of a change made before it started. A plan that a new card replaced is gone:
 `config.apply` of its digest is refused with `plan_unknown`.
+
+#### A project's file that waits
+
+While settings protection is on, a project's settings file counts as it was last
+approved. When somebody changes it, for example by pulling a commit, nothing comes
+into effect, and no card is filed. A project without any approved settings of its
+own uses those of the whole computer.
+
+From service 0.75.3, `config.status` lists such files without anybody asking for a
+plan first:
+
+```json
+{"pending_proposals": 1,
+ "waiting_project_files": [
+   {"module_id": "prefrontal", "project_id": "pj-1",
+    "path": "/home/me/app/.cortexkit/prefrontal.jsonc"}]}
+```
+
+- The member is absent when nothing waits. A removed file is listed when settings
+  were approved for it. A change of comments or layout alone isn't. A file that
+  can't be used is in `file_errors` instead.
+- `pending_proposals` counts all of them as one change, beside the one for the
+  files that a card can hold and the one for each program.
+- `config.modules` and `config.watch` with projects show the same per row: `status`
+  is `pending_proposal`.
+- To approve them, ask for `config.plan` without `edits`. It holds every changed
+  file, those of the computer and its workspaces too.
+
+A changed file doesn't stand in the way of the person's own edits. An edit starts
+from the approved settings, so its plan names only the edited settings, and a yes
+brings nothing else of the file into effect. The service writes the new values into
+the file as it is, and the rest of the change goes on waiting. Where the file has
+another value for an edited setting, the person's value replaces it.
 
 #### Changes from a module's process
 
@@ -1785,6 +1855,9 @@ module's `config.review` reply decides only whether to refuse: any entry in
 may send an empty list (from daemon 0.68.24; an older daemon refuses the plan as
 `module_review_invalid` unless `fields` equals its own list). Project review snapshots carry `project_id`, including during the first
 review when `base` is `null`; the workspace snapshot also carries `workspace_id`.
+In that first plan the daemon's list compares with the approved settings of the whole
+computer, because they are what the module uses in the project until then (from daemon
+0.75.3; before it, the list named every setting of the module).
 The plan binds exactly the changed tuples, including ones whose layer bytes or
 cutoffs change without an effective field delta.
 

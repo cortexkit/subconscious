@@ -598,6 +598,7 @@ fn plan_module<'a>(
         }
         match review {
             Ok(Some(mut review)) if !unstamped => {
+                review.counts_now = capture_plan::counts_without_own(body, module, id)?;
                 review.approval.registry_identity = Some(revision.digest_for_project(id)?);
                 plan.witnesses.inputs.insert(
                     InputKey::ProjectTuple {

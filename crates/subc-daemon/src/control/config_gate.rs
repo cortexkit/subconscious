@@ -16,6 +16,7 @@ mod fleet;
 mod pending_settings;
 mod phone;
 mod plan_names;
+mod project_carry;
 pub(crate) mod project_work;
 use project_work::ModuleProjectWork;
 mod recovery;
@@ -1658,6 +1659,8 @@ impl ControlHandler {
             ))
         });
         attempt_guard.commit_window = window.clone();
+        // Files of projects that count until protection goes on count after it, too.
+        let (carry, _apply_ended) = self.note_projects_before_switch(&runtime, attempt).await;
         let checked_phone = self.config_phone_surface().await;
         let locks = async {
             // A registry root can keep its worker busy until the I/O
@@ -1695,6 +1698,9 @@ impl ControlHandler {
                 publication_request,
                 project_apply,
             )?;
+            if let Some(carry) = carry {
+                carry.start(generation);
+            }
             if let Some(authority) = write_authority {
                 // The publication job can finish after the control
                 // request disconnects. It still owns this write-back.

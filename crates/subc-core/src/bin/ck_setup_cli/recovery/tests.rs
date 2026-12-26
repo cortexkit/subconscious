@@ -236,6 +236,34 @@ fn an_open_vault_with_a_problem_is_back_and_a_locked_one_is_not() {
     assert!(!back(json!({"error": "not running"})));
 }
 
+/// A vault with one login that must be renewed says "degraded" for good. Setup
+/// ended there after the recovery key, with most parts not installed.
+#[test]
+fn a_vault_whose_problem_stays_lets_setup_go_on_and_a_locked_one_does_not() {
+    let seconds = |answers: &[serde_json::Value]| {
+        let (clock, looks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let works = works_again(
+            || {
+                let look = looks.replace(looks.get() + 1).min(answers.len() - 1);
+                open_vault_health(&answers[look])
+            },
+            || Duration::from_secs(clock.get()),
+            || clock.set(clock.get() + 1),
+        );
+        (works, clock.get())
+    };
+    let [ok, degraded, starting] =
+        ["ok", "degraded", "unknown"].map(|word| json!({"status": word}));
+    let locked = json!({"status": "degraded", "metrics": {"locked": "password_needed"}});
+    assert_eq!(
+        seconds(&[starting.clone(), degraded.clone(), ok]),
+        (true, 2)
+    );
+    assert_eq!(seconds(&[degraded]), (true, PROBLEM_STAYS.as_secs()));
+    assert_eq!(seconds(&[locked]), (false, HEALTH_TIMEOUT.as_secs()));
+    assert_eq!(seconds(&[starting]), (false, HEALTH_TIMEOUT.as_secs()));
+}
+
 fn nobody_has_a_key() -> Status {
     Status {
         fleet_recovery_key_known: true,

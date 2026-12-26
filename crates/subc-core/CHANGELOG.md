@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.45
+## 0.25.46
 
 - `ck config protect on` no longer turns Settings protection on where CortexKit can't ask whether it's you and no phone is paired, for example on a Linux server before `ck setup operator-prompt`. Nobody could have approved a change there, or turned protection off again. It now says what is missing. `ck config protect off` says the same if it was turned on like that before.
 - When CortexKit doesn't answer, `ck` says what helps: right after the computer started, to try again in a moment; if it isn't running, `ck stack start`. Before, it gave a command that is meant for the service itself.
@@ -31,12 +31,16 @@
 - With settings protection on, an update keeps one copy of its release list instead of two.
 - An older folder that somebody left commented out in the service's file on macOS no longer counts. The backup before an update could look for the data there, and the update could move the service to that folder. When the file has two folders for the same variable and it isn't certain which one the service uses, `ck` says so and changes nothing.
 - `ck module logs -f` shows the first lines after a restart also when the new log file begins like the old one and is already as long. When the log was rotated more than once between two looks, it shows the files in between, too.
-- `ck setup` goes on after the recovery key when the Credential Vault works but has something to report, for example a login that needs signing in again. Setup waited 60 seconds and then stopped, with one part installed.
 - `ck doctor` advises you to undo an update only when a part has stopped working since then. It also did so for a part that still works and only has something to report, for one that is well again, and for one that didn't work before the update either.
 - The page about the recovery key says what the key does today: it opens your vault again on this computer when its own key is lost or you forget the password. It also promised that for a backup on a new computer, which isn't possible yet.
 - You can close the terminal window while Setup shows the recovery words. The Credential Vault is running again by then. It stayed off until CortexKit was started again.
 - After `ck setup` starts from the beginning because the vault's password and the recovery key are gone, `ck account login` works. What it had noted about the old sign-in now moves aside, too, for example to `account.before-20261225-182233`, and Setup says where.
 - `ck setup --uninstall` names the folders in which your data, the Credential Vault and its key stay. It named one in which the vault isn't. Before it begins, it reminds you to sign in to your services on another computer, and to remove this computer from your account.
+
+## 0.25.45
+
+- On a Mac, Alfonso can really set up the permissions for Computer Use, Calendar, Reminders, Contacts, Mail and Messages now. The repair in 0.25.44 was only half of it.
+- Setup goes on after the recovery key when a login in the Credential Vault has to be renewed. It stopped there, with most parts not installed.
 
 ## 0.25.44
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.75.5
+## 0.75.6
 
 - An Alfonso that isn't a released one, such as a build that you trusted with `ck app trust`, now hears why it can't turn Settings protection on or off, and what can: a released Alfonso, or `ck config protect` in a terminal. Before, it said that only a person can do that.
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.
@@ -31,6 +31,10 @@
 - Following a module's log shows the first lines after a restart also when the new log file begins like the old one and is already as long. On some file systems they were left out. When the log was rotated more than once between two looks, the files in between are shown, too, and an unfinished line is no longer joined with text of another file.
 - A page of a module's log neither repeats lines nor leaves some out when the log is rotated while the page is read. The service reads the page again, and when the log doesn't keep still, or somebody cut the log file short, an older page answers `log_cursor_stale`.
 - An approval of changed settings can say who changed them. Agent Foundational Toolkit tells the service with the new operation `config.edit_note` which agent wrote a settings file, and the plan and the card on the phone name it (`authors` and `field_authors`; for `subc.jsonc` also `service_file_authors`, in the plan only). When a change came about without such a message, `others` says so. The names are for display: what a person approves is as before. A name says who wrote these bytes, as far as the service was told, and isn't a proof: who undoes an agent's change by hand and makes the same one again gets the agent's name. Once a change is approved or put back, its names are forgotten. The service keeps the last 64 notes for each file and about 1 MB for all together in memory, and knows no name after a restart.
+
+## 0.75.5
+
+- On a Mac, the service can check the programs that need permissions. It asked macOS' `codesign` in a form that `codesign` takes for a file name, so every check failed, for every program, and Alfonso said "Can't be checked".
 
 ## 0.75.4
 

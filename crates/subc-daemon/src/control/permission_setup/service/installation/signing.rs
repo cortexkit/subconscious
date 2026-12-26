@@ -71,15 +71,16 @@ mod macos {
             .flatten()
     }
 
-    fn verify(path: &Path, program: Option<&str>, team: &str, hashes: &[[u8; 20]]) -> bool {
-        let mut command = codesign();
+    /// The requirement in codesign's own language. The equals sign says that this
+    /// is the text itself; without it, codesign looks for a file of that name.
+    fn requirement(program: Option<&str>, team: &str, hashes: &[[u8; 20]]) -> String {
         let hashes = hashes
             .iter()
             .map(|hash| format!("cdhash H\"{}\"", super::hex(hash)))
             .collect::<Vec<_>>()
             .join(" or ");
         let mut requirement = format!(
-            "anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and ({hashes})"
+            "=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and ({hashes})"
         );
         if let Some(program) = program {
             let [file, app] = super::signing_names(program);
@@ -87,6 +88,12 @@ mod macos {
                 " and (identifier \"{file}\" or identifier \"{app}\")"
             ));
         }
+        requirement
+    }
+
+    fn verify(path: &Path, program: Option<&str>, team: &str, hashes: &[[u8; 20]]) -> bool {
+        let mut command = codesign();
+        let requirement = requirement(program, team, hashes);
         // Check the signer, identifier and retained CodeDirectory hashes in the
         // static validation itself, not just in a separate description of the path.
         command.args(["--verify", "--strict", "-R", &requirement]);
@@ -115,6 +122,29 @@ mod macos {
         detail(path)
             .is_some_and(|output| super::matches_installation(&output, program, team, hashes))
             && verify(path, Some(program), team, hashes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// codesign answers 3 when it understood the requirement and the program,
+        /// whose signature is fine, doesn't meet it. Anything else it doesn't
+        /// understand ends with another number.
+        #[test]
+        fn codesign_understands_our_requirements() {
+            for program in [None, Some("ck-cerebellum")] {
+                let requirement = super::requirement(program, "5R5846NBPW", &[[1; 20], [2; 20]]);
+                let output = std::process::Command::new("/usr/bin/codesign")
+                    .args(["--verify", "--strict", "-R", &requirement, "--", "/bin/ls"])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    output.status.code(),
+                    Some(3),
+                    "{requirement}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
     }
 }
 

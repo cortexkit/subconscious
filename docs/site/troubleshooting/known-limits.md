@@ -125,6 +125,8 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 **Fonsos that run on Pi, and Windows.** You can't bring such a Fonso to a Windows computer yet. CortexKit refuses the move, and nothing is lost.
 
+**A Fonso in Claude Code or Pi whose program is newer than CortexKit knows.** It can't move to another computer, even if both have the same version. This version knows Claude Code up to 2.1.358 and Pi up to 1.11.0, and Claude Code updates itself. Update CortexKit first.
+
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
@@ -148,6 +150,14 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 **Chats that you began in OpenCode 1 after you had opened OpenCode 2 once.** They can't be brought in yet.
 
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
+
+**Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
+
+**Updating Claude Code, Antigravity and OpenCode that CortexKit installed for you.** They don't update by themselves yet. Run `ck harness install claude-code` again, or the same with `antigravity` or `opencode`.
+
+**An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
+
+**A Pi chat doesn't start on a very busy computer.** It has ten seconds to do so. Try again when the computer has less to do.
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is asleep or off comes when you open it again. If the computer stays off for many hours after that time, the reminder can be lost without a message. For an important one, tell your Fonso: "Keep this reminder for a week after its time." Automations that run regularly aren't affected.
 

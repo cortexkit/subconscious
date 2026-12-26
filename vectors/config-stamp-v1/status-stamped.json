@@ -23,11 +23,18 @@
       "missing_approval_surfaces": [
         "phone"
       ],
-      "pending_proposals": 0,
+      "pending_proposals": 1,
       "revision": 5,
       "state": "stamped",
       "ungated_inputs": [],
       "ungated_modules": [],
+      "waiting_project_files": [
+        {
+          "module_id": "a",
+          "path": "/home/example/repos/project/.cortexkit/a.jsonc",
+          "project_id": "project-one"
+        }
+      ],
       "warnings": [
         "Digest-only: while the service is stopped, rewriting the store into another well-formed store, replay, deletion and data-home relocation are not detected",
         "Deleting the sealed key and rewriting the store as digest-only bypasses sealing; pre-gate binaries ignore the store"

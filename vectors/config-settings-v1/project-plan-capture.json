@@ -3,7 +3,7 @@
     "op": "config.plan",
     "view": {
       "base_revision": 5,
-      "digest": "sha256:bac125695eb8f07a5ab52430ec22266d15c4503baa2ba75e26d3345af6924cea",
+      "digest": "sha256:27b85b4eb3a09da287c08811239366f548ac392d5e7c6da2301df20747ee7af7",
       "plan": {
         "active_generations": {
           "{\"module\":\"a\",\"project\":null}": 2
@@ -344,9 +344,9 @@
               "new_source": "project",
               "old": {
                 "kind": "value",
-                "value": null
+                "value": 2
               },
-              "old_source": "default",
+              "old_source": "user",
               "path": "/limit",
               "project_id": "A",
               "reasons": []

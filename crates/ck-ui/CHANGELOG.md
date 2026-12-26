@@ -4,6 +4,7 @@
 
 - No change in behaviour: `live::LOG_KEEP` says how many lines the log view keeps, so a program doesn't have to hand over more.
 - A command to Connected Devices, for example confirming a pairing or turning on a switch for another computer, is sent only once. When its answer gets lost, the app says that the outcome isn't known and reads the state again. A restart or start whose answer gets lost is no longer called refused.
+- After the service restarted twice while the app was away, the Activity list could leave out an entry whose number another entry has too. When reading the list again failed halfway, it could leave out the entries it hadn't read yet. It now shows them.
 
 ## 0.9.57
 

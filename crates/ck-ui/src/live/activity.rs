@@ -75,10 +75,15 @@ pub struct ActivityLedger {
     /// The view reached the oldest loaded row and wants the next older
     /// page.
     pub want_older: bool,
+    /// A refill that hasn't read all it has to: the feed was closed, a page
+    /// failed or the person's row had to stay. The next one takes it up, or
+    /// what it left out would never be asked for.
+    unfinished: Option<Refill>,
 }
 
 /// A refill from the top in progress: the newest pages, read until they
-/// reach an entry already loaded.
+/// reach an entry already loaded, or through all of those when another daemon
+/// incarnation answers.
 #[derive(Clone, Debug, Default)]
 pub struct Refill {
     /// The newest seq loaded when the refill began; `None` when nothing was
@@ -91,6 +96,12 @@ pub struct Refill {
     take_head: bool,
     /// Whether a page has been applied.
     started: bool,
+    /// Whether a page has reached an entry already loaded.
+    joined: bool,
+    /// Whether the refill goes on through all that is loaded. Between the
+    /// incarnation that wrote it and the one that answers now, another can
+    /// have given loaded seqs out again, and only reading them again shows it.
+    recheck: bool,
 }
 
 impl ActivityLedger {
@@ -126,29 +137,46 @@ impl ActivityLedger {
         self.entries.binary_search_by(|e| seq.cmp(&e.seq)).is_ok()
     }
 
+    /// Whether the feed has to start with a refill: nothing says where it
+    /// resumes, or the last refill didn't finish.
+    pub fn refill_due(&self) -> bool {
+        self.head.is_none() || self.unfinished.is_some()
+    }
+
     /// Starts a refill from the top: the newest page, then older ones until
-    /// they reach what is loaded.
+    /// they reach what is loaded. After an unfinished refill that is what was
+    /// loaded before it, as far as it still is.
     pub fn begin_refill(&self, take_head: bool) -> Refill {
+        let unfinished = self.unfinished.clone().unwrap_or_default();
         Refill {
-            stop_at: self.top_seq(),
-            lowest: None,
+            stop_at: match unfinished.stop_at {
+                Some(stop) => self.top_seq().map(|top| top.min(stop)),
+                None => self.top_seq(),
+            },
+            lowest: unfinished.lowest,
             take_head: take_head || self.head.is_none(),
             started: false,
+            joined: false,
+            recheck: unfinished.recheck,
         }
     }
 
     /// Merges one page of a refill. Returns the cursor of the next page to
-    /// read, or `None` when the refill is done: it reached a loaded entry,
-    /// or history ended first (and a gap label now separates the ranges).
+    /// read, or `None` when the refill is done: it reached a loaded entry
+    /// (the oldest one when it rechecks them all), or history ended first
+    /// (and a gap label now separates the ranges).
     fn refill_page(&mut self, refill: &mut Refill, page: ActivityQueryResponse) -> Option<u64> {
         if refill.take_head && !refill.started {
-            self.head = Some(page.head.clone());
+            let before = self.head.replace(page.head.clone());
+            refill.recheck |= before
+                .is_some_and(|before| before.daemon_incarnation != page.head.daemon_incarnation);
         }
         refill.started = true;
-        let reached = match refill.stop_at {
+        refill.joined |= match refill.stop_at {
             None => true,
             Some(stop) => page.entries.iter().any(|e| e.seq <= stop),
         };
+        let page_lowest = page.entries.iter().map(|e| e.seq).min();
         for e in page.entries {
             // Below the loaded top the loaded range already says what is
             // kept; adding there could fill a gap the label marks. Only
@@ -166,17 +194,34 @@ impl ActivityLedger {
             self.older = page.cursor.map_or(Older::Exhausted, Older::From);
         }
         let ended = page.cursor.is_none();
-        if !reached && ended {
+        if !refill.joined && ended {
             if let Some(lowest) = refill.lowest {
                 self.gaps.insert(lowest);
             }
         }
-        if reached || ended {
-            self.newest_dropped = false;
-            None
+        let oldest = self.oldest_seq();
+        let done = if refill.recheck {
+            // The next page starts below the cursor, so below all of these.
+            page.cursor <= oldest
         } else {
-            page.cursor
+            refill.joined
+        };
+        if !done && !ended {
+            self.unfinished = Some(refill.clone());
+            return page.cursor;
         }
+        if refill.recheck && self.older == Older::Exhausted {
+            // Another incarnation can also have recorded entries below what
+            // was the start of history. The older pages bring those.
+            if let Some(oldest) = oldest {
+                if !ended || page_lowest.is_some_and(|lowest| lowest < oldest) {
+                    self.older = Older::From(oldest);
+                }
+            }
+        }
+        self.unfinished = None;
+        self.newest_dropped = false;
+        None
     }
 
     /// Merges an older page, read with the previous reply's cursor.

@@ -1108,8 +1108,9 @@ pub(super) fn on_spawn_event(s: &mut State, ev: &subc_control::SpawnEvent, at: T
 /// reached, so entries recorded while no screen showed the ledger replay in
 /// order. When the daemon refuses that head (another daemon incarnation, or
 /// entries after it have left the replay ring), it reads the newest pages
-/// down to what is loaded, then subscribes from the newest page's head. A
-/// lag resubscribes from the last head. While subscribed it also reads what
+/// down to what is loaded, and through it after another incarnation, then
+/// subscribes from the newest page's head. A session that ended in the middle
+/// of that begins with it again. A lag resubscribes from the last head. While subscribed it also reads what
 /// the Activity view asks for: an older page, or the newest entries again
 /// once the view is back at the top.
 async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
@@ -1118,7 +1119,7 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
         source: Source::Activity,
         close: |s| s.ledger.open = false,
     };
-    let mut refill = shared.read(|s| s.ledger.head.is_none());
+    let mut refill = shared.read(|s| s.ledger.refill_due());
     loop {
         if refill {
             if let Err(e) = refill_top(&shared, &*ledger, true).await {
@@ -1178,8 +1179,9 @@ async fn activity_session(shared: Arc<Shared>, ledger: Arc<dyn LedgerSource>) {
     }
 }
 
-/// Reads the newest pages until they reach an entry already loaded, or
-/// history ends (a label then marks the entries no longer kept). With
+/// Reads the newest pages until they reach an entry already loaded (the
+/// oldest one after another daemon incarnation answered), or history ends (a
+/// label then marks the entries no longer kept). With
 /// nothing loaded that is one page. `take_head` makes the newest page's head
 /// the feed's head, for a feed that must subscribe again from it.
 async fn refill_top(

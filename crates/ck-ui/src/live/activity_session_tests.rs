@@ -19,6 +19,11 @@ const BASE_MS: u64 = 1_700_000_000_000;
 struct Inner {
     /// Every entry recorded, oldest first.
     entries: Vec<WireActivity>,
+    /// The daemon incarnation that answers and records, [`INC`] at first. It
+    /// refuses the head of any other.
+    incarnation: Option<String>,
+    /// The query after this many more fails.
+    fail_after: Option<usize>,
     /// A subscription from a head below this seq is refused as too old, as
     /// the daemon refuses one whose following entries are no longer all in
     /// its replay ring.
@@ -42,6 +47,12 @@ struct Inner {
 struct ScriptedLedger {
     inner: Arc<Mutex<Inner>>,
     latest: Arc<watch::Sender<u64>>,
+}
+
+impl Inner {
+    fn incarnation(&self) -> &str {
+        self.incarnation.as_deref().unwrap_or(INC)
+    }
 }
 
 fn entry(seq: u64) -> WireActivity {
@@ -77,10 +88,32 @@ impl ScriptedLedger {
         let top = {
             let mut inner = self.lock();
             let next = inner.entries.last().map_or(1, |e| e.seq + 1);
-            inner.entries.extend((next..next + n).map(entry));
+            let incarnation = inner.incarnation().to_string();
+            inner
+                .entries
+                .extend((next..next + n).map(|seq| WireActivity {
+                    daemon_incarnation: incarnation.clone(),
+                    ..entry(seq)
+                }));
             next + n - 1
         };
         self.latest.send_replace(top);
+    }
+
+    /// Another incarnation takes over. It recorded `seqs`, which entries of
+    /// an earlier one have already.
+    fn restart_as(&self, incarnation: &str, seqs: &[u64]) {
+        let mut inner = self.lock();
+        inner.incarnation = Some(incarnation.into());
+        inner.entries.extend(seqs.iter().map(|&seq| WireActivity {
+            daemon_incarnation: incarnation.into(),
+            ..entry(seq)
+        }));
+        inner.entries.sort_by_key(|e| e.seq);
+    }
+
+    fn fail_after(&self, queries: usize) {
+        self.lock().fail_after = Some(queries);
     }
 
     fn refuse_heads_below(&self, seq: u64) {
@@ -115,15 +148,25 @@ impl LedgerSource for ScriptedLedger {
         let reply = {
             let mut inner = self.lock();
             inner.queries.push(cursor);
+            match inner.fail_after.take() {
+                Some(0) => return Box::pin(async { Err(Fault::sentence("no answer")) }),
+                Some(n) => inner.fail_after = Some(n - 1),
+                None => {}
+            }
             let below: Vec<&WireActivity> = inner
                 .entries
                 .iter()
                 .rev()
                 .filter(|e| cursor.is_none_or(|c| e.seq < c))
                 .collect();
+            // Entries with one seq stay on one page, as the daemon keeps them.
+            let last = below
+                .get(activity::PAGE as usize - 1)
+                .or(below.last())
+                .map(|e| e.seq);
             let page: Vec<WireActivity> = below
                 .iter()
-                .take(activity::PAGE as usize)
+                .take_while(|e| last.is_some_and(|last| e.seq >= last))
                 .map(|e| (*e).clone())
                 .collect();
             let more = below.len() > page.len();
@@ -134,7 +177,7 @@ impl LedgerSource for ScriptedLedger {
                     None
                 },
                 head: ActivityCursor {
-                    daemon_incarnation: INC.into(),
+                    daemon_incarnation: inner.incarnation().into(),
                     seq: inner.entries.last().map_or(0, |e| e.seq),
                 },
                 entries: page,
@@ -150,7 +193,9 @@ impl LedgerSource for ScriptedLedger {
         let refused = {
             let mut inner = self.lock();
             inner.subscribes.push(since.as_ref().map(|c| c.seq));
-            since.as_ref().is_some_and(|c| c.seq < inner.ring_floor)
+            since.as_ref().is_some_and(|c| {
+                c.seq < inner.ring_floor || c.daemon_incarnation != inner.incarnation()
+            })
         };
         let feed = ScriptedFeed {
             ledger: self.clone(),
@@ -472,4 +517,56 @@ async fn dropped_newest_entries_are_read_again_when_the_view_returns_to_the_top(
     assert_eq!(run.seqs(), newest_first(308..=2_307), "each entry once");
     assert!(log.position(&top).is_some());
     assert_eq!(ledger.subscribes(), [Some(2_300)], "the feed stayed open");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_entry_with_a_loaded_number_shows_after_two_daemon_restarts() {
+    let ledger = ScriptedLedger::new();
+    ledger.record(300);
+    let run = Run::start(&ledger, Showing::tab(Tab::Activity));
+    settle().await;
+    run.page_down().await;
+    run.page_down().await;
+    assert_eq!(run.seqs(), newest_first(1..=300));
+
+    // While the app was away, a second daemon gave the number 100 out again
+    // and a third one went on after 300.
+    run.show(Tab::Usage);
+    settle().await;
+    ledger.restart_as("inc-2", &[100]);
+    ledger.restart_as("inc-3", &[]);
+    ledger.record(1);
+    let asked = ledger.queries().len();
+    run.show(Tab::Activity);
+    settle().await;
+
+    let mut expected = newest_first(1..=301);
+    expected.insert(expected.iter().position(|s| *s == 100).unwrap(), 100);
+    assert_eq!(run.seqs(), expected);
+    assert_eq!(
+        ledger.queries()[asked..],
+        [None, Some(202), Some(102), Some(3)],
+        "through the oldest loaded entry"
+    );
+    assert_eq!(ledger.subscribes().last(), Some(&Some(301)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refill_that_fails_between_two_pages_is_done_again() {
+    let ledger = ScriptedLedger::new();
+    ledger.record(100);
+    let run = Run::start(&ledger, Showing::tab(Tab::Activity));
+    settle().await;
+    run.show(Tab::Usage);
+    settle().await;
+    ledger.record(350);
+    ledger.refuse_heads_below(200);
+    ledger.fail_after(1);
+    run.show(Tab::Activity);
+    // Past the wait after a failed read.
+    tokio::time::sleep(secs(10.0)).await;
+
+    assert_eq!(run.seqs(), newest_first(1..=450));
+    let log = run.log();
+    assert!(log.rows.iter().all(|r| r.row == ActivityRowKind::Entry));
 }

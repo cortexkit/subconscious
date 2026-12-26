@@ -6,7 +6,9 @@ compatibility_date = "2026-08-01"
 # The apex carried no records before this; when a real site takes the apex,
 # convert this back to a zone route on cortexkit.io/install*.
 routes = [
-  { pattern = "cortexkit.io", custom_domain = true }
+  { pattern = "cortexkit.io", custom_domain = true },
+  # Only leads to the apex, see `src/worker.ts`.
+  { pattern = "www.cortexkit.io", custom_domain = true }
 ]
 
 # Secrets (never valued here; set with `wrangler secret put <NAME>`):

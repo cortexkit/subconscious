@@ -40,6 +40,10 @@ const ANDROID_ASSET_LINKS =
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.hostname === "www.cortexkit.io") {
+      url.hostname = "cortexkit.io";
+      return Response.redirect(url.href, 301);
+    }
     const path = url.pathname.replace(/\/$/, "");
 
     if (path === "/releases/v1/index.json" && request.method === "GET") {

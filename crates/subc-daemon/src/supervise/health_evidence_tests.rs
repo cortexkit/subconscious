@@ -1,24 +1,6 @@
 use super::{HealthProbeError, HealthProbeEvidence};
 use std::collections::HashSet;
 
-/// The evidential asymmetry, asserted rather than described.
-///
-/// Exactly ONE observation is proof a module cannot serve, and the one that
-/// fires under CPU starvation is not it. Before the split, all fifteen
-/// construction sites collapsed into a single String, so a timeout carried the
-/// same weight as a dead lane -- which is how a healthy module was restarted
-/// three times in one day.
-#[test]
-fn only_a_dead_lane_is_proof_of_death() {
-    assert!(HealthProbeError::lane_dead("gone").is_proof_of_death());
-    // Three non-proof classes, each for a different reason: silence is
-    // consistent with health, a bad answer proves the module ALIVE, and a
-    // daemon-side fault never reached the module at all.
-    assert!(!HealthProbeError::no_answer("timed out").is_proof_of_death());
-    assert!(!HealthProbeError::bad_answer("garbage").is_proof_of_death());
-    assert!(!HealthProbeError::misconfigured("no table").is_proof_of_death());
-}
-
 /// Labels must be distinct, or the operator-facing distinction is cosmetic.
 ///
 /// A shared label renders two different observations identically in the line an

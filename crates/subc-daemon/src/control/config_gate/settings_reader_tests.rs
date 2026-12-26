@@ -72,15 +72,27 @@ async fn close(
 }
 
 #[tokio::test]
-async fn a_settings_watch_that_waits_for_a_broken_file_lets_other_frames_pass() {
+async fn a_settings_watch_that_reads_its_first_state_lets_other_frames_pass() {
     let rig = SettingsRig::new();
-    rig.write(b"{");
     let handler = handler(&rig);
     let (mut socket, server) = connect(&handler);
     let watch = json!({"op":"config.watch","modules":["sample-reader"]});
 
-    // The first state comes after a second look at the file, two seconds later.
+    // Hold the first look at the settings until `release` is dropped.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (reached, reading) = tokio::sync::oneshot::channel();
+    let mut reached = Some(reached);
+    *rig.owner.settings_observation_hook.lock().unwrap() = Some(Box::new(move || {
+        if let Some(reached) = reached.take() {
+            let _ = reached.send(());
+        }
+        let _ = held.recv();
+    }));
     ask(&mut socket, 91, watch.clone()).await;
+    tokio::time::timeout(Duration::from_secs(10), reading)
+        .await
+        .expect("the watch reads the settings")
+        .unwrap();
     answers_a_ping(&mut socket, 92).await;
 
     // While it waits, the subscription counts: its number is taken, and a
@@ -96,16 +108,32 @@ async fn a_settings_watch_that_waits_for_a_broken_file_lets_other_frames_pass() 
     answers_a_ping(&mut socket, 93).await;
     assert!(handler.config_settings_streams.lock().unwrap().is_empty());
 
+    drop(release);
     ask(&mut socket, 94, watch).await;
     let opened = next(&mut socket).await;
     assert_eq!(
         (opened.header.ty, opened.header.corr),
         (FrameType::StreamData, 94)
     );
-    let opened: Value = serde_json::from_slice(&opened.body).unwrap();
-    assert_eq!(opened["modules"][0]["file_error"]["code"], "value_invalid");
     close(socket, server).await;
     assert!(handler.config_settings_streams.lock().unwrap().is_empty());
+}
+
+/// An editor can leave a file half written for a moment.
+#[tokio::test(start_paused = true)]
+async fn a_settings_watch_opens_with_a_broken_file_only_after_a_second_look() {
+    let rig = SettingsRig::new();
+    rig.write(b"{");
+    let handler = handler(&rig);
+    let (ctx, mut rx) = context();
+    let since = tokio::time::Instant::now();
+    let watch = request(json!({"op":"config.watch","modules":["sample-reader"]}));
+    handler.handle_control_frame(&ctx, watch).await.unwrap();
+    let opened = event(&mut rx).await;
+    assert_eq!(opened["event"], "resync");
+    assert_eq!(opened["modules"][0]["file_error"]["code"], "value_invalid");
+    assert!(since.elapsed() >= Duration::from_secs(2));
+    handler.cleanup_connection(ctx.connection_id).unwrap();
 }
 
 #[tokio::test]

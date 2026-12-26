@@ -665,9 +665,10 @@ impl Rig {
     /// answers a request.
     async fn facts(&self, module: &str) -> Value {
         let (_, _, binary) = MODULES.iter().find(|(id, ..)| *id == module).unwrap();
+        // The call waits for a module that is just starting, so the rest comes after it.
+        let answer = self.call(module, b"who").await;
         let row = self.row(module);
         let pid = self.pid(module);
-        let answer = self.call(module, b"who").await;
         #[cfg(target_os = "macos")]
         // macOS has no path to the image of a process whose file was replaced.
         // The module read its release when it started.

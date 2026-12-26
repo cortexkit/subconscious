@@ -1230,14 +1230,18 @@ impl BoxPlane for NatsBox {
         durable: &DurableConsumer,
     ) -> Result<(), PlaneError> {
         let mut config = durable_config(durable);
-        if durable.stream == account.streams().room {
+        let streams = account.streams();
+        let room = durable.stream == streams.room;
+        if room || [&streams.event, &streams.peer, &streams.wake].contains(&&durable.stream) {
             if let Some(mut reply) = self
                 .consumer_info(&durable.stream, &durable.durable)
                 .await?
             {
                 // A ROOM reader may have been created to start at a given stream sequence, so it
-                // skips room posts that were already delivered before it existed.
-                // Reuse its immutable start policy while updating the mutable settings.
+                // skips room posts that were already delivered before it existed. A later ck-bus
+                // can set the other readers back to a sequence, and `ck upgrade --undo` brings
+                // this one back afterwards.
+                // Reuse the immutable start policy while updating the mutable settings.
                 let existing: jetstream::consumer::pull::Config =
                     serde_json::from_value(reply["config"].take()).map_err(|error| {
                         PlaneError::new(format!(
@@ -1245,7 +1249,14 @@ impl BoxPlane for NatsBox {
                             durable.durable, durable.stream
                         ))
                     })?;
-                config.deliver_policy = existing.deliver_policy;
+                if room
+                    || matches!(
+                        existing.deliver_policy,
+                        jetstream::consumer::DeliverPolicy::ByStartSequence { .. }
+                    )
+                {
+                    config.deliver_policy = existing.deliver_policy;
+                }
             }
         }
         // JetStream's create-or-update is idempotent for identical settings. Mutable

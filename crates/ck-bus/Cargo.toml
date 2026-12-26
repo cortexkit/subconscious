@@ -1,6 +1,6 @@
 [package]
 name = "ck-bus"
-version = "0.13.101"
+version = "0.13.102"
 edition = "2021"
 publish = false
 description = "Supervised owner of the CortexKit NATS message plane."

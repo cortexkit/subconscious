@@ -1303,6 +1303,7 @@ fn doctor_issue_interrupted_during_gh_finishes_the_file_and_skips_the_sibling() 
 enum StartReply {
     Ack,
     Unanswered,
+    SlowStartup,
 }
 
 #[derive(Default)]
@@ -1379,6 +1380,9 @@ impl WireDaemon {
         use subc_daemon::{read_frame, write_frame, Frame};
         use subc_protocol::{FrameType, PROTOCOL_VERSION};
 
+        if matches!(start_reply, StartReply::SlowStartup) {
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+        }
         subc_transport::authenticate_server(
             &mut stream,
             &connection.key,
@@ -1403,6 +1407,11 @@ impl WireDaemon {
         while let Ok(Some(frame)) = read_frame(&mut stream).await {
             let request: Request = serde_json::from_slice(&frame.body).unwrap();
             events.calls.lock().unwrap().push(request.clone());
+            if matches!(start_reply, StartReply::SlowStartup)
+                && matches!(request, Request::ServerDescribe {})
+            {
+                tokio::time::sleep(Duration::from_millis(4300)).await;
+            }
             let reply = match request {
                 Request::ServerDescribe {} => Response::ServerDescribe {
                     protocol_ver: PROTOCOL_VERSION,
@@ -1501,6 +1510,19 @@ impl WireDaemon {
             })
             .collect()
     }
+}
+
+#[test]
+fn doctor_checks_the_roster_after_slow_authentication_and_description() {
+    let rig = Rig::new();
+    let daemon = WireDaemon::start(&rig, None, StartReply::SlowStartup);
+    let output = rig.output(&["doctor", "--json"]);
+    let calls = daemon.events.calls.lock().unwrap();
+    assert!(
+        calls.contains(&subc_control::ClientControlRequest::SupervisorList {}),
+        "requests: {calls:?}; stderr: {}",
+        text(&output.stderr)
+    );
 }
 
 fn supervisor_row(id: &str, state: &str, live: bool) -> subc_control::SupervisorEntry {

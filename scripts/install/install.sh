@@ -90,9 +90,14 @@ select_profile() {
     return
   fi
 
-  case "${SHELL##*/}" in
+  local shell="${SHELL:-}"
+  case "${shell##*/}" in
     zsh)
-      profile_path="${ZDOTDIR:-$HOME}/.zshrc"
+      # zsh reads .zshenv even when it is not interactive; ask after it has set ZDOTDIR.
+      # shellcheck disable=SC2016
+      profile_path=$("$shell" -c 'dir=${ZDOTDIR-$HOME}; printf "\nck-profile:%s/.zshrc\n" "${${dir:-.}:a}"' </dev/null 9>&- |
+        sed -n 's/^ck-profile://p' | tail -n 1) || profile_path=''
+      [[ -n "$profile_path" ]] || refuse "path-update-failed" "zsh did not report its startup file"
       profile_kind="posix"
       ;;
     fish)
@@ -135,12 +140,22 @@ check_profile() {
 }
 verify_cli_resolution() {
   local winner
+  local login_shell="${SHELL:-}"
   # The quoted programs expand their arguments in the new shell, not here.
   # shellcheck disable=SC2016
   if [[ "$profile_kind" == fish ]]; then
     winner=$("$SHELL" --no-config --interactive -c 'source "$argv[1]" >&2; command --search ck' "$profile_path" 9>&-) || winner='<not found>'
-  elif [[ "${SHELL##*/}" == zsh ]]; then
-    winner=$("$SHELL" -f -i -c '. "$1" >&2; whence -p ck' _ "$profile_path" 9>&-) || winner='<not found>'
+  elif [[ "${login_shell##*/}" == zsh ]]; then
+    if [[ -n "${CK_PROFILE_PATH:-}" ]]; then
+      winner=$("$login_shell" -f -i -c '. "$1" >&2; whence -p ck' _ "$profile_path" 9>&-) || winner='<not found>'
+    else
+      # Terminal opens a login shell on macOS, so .zlogin can also change the result.
+      local mode=-ic
+      if [[ "$os" == darwin ]]; then mode=-lic; fi
+      winner=$("$login_shell" "$mode" 'printf "\nfound-ck:%s\n" "$(whence -p ck)"' </dev/null 9>&- |
+        sed -n 's/^found-ck://p' | tail -n 1) || winner=''
+      [[ -n "$winner" ]] || winner='<not found>'
+    fi
   elif (( login_bash )); then
     # Ask as a new window of Terminal does, so that a file that bash doesn't read is
     # noticed. What the person's own files print isn't the answer, so that has a mark.
@@ -148,7 +163,7 @@ verify_cli_resolution() {
     # first three when it starts as a login shell. Without TERM_PROGRAM, Terminal's
     # own script leaves the history of this window alone.
     local shell=bash
-    if [[ "${SHELL##*/}" == bash ]]; then shell="$SHELL"; fi
+    if [[ "${login_shell##*/}" == bash ]]; then shell="$login_shell"; fi
     winner=$(TERM_PROGRAM='' "$shell" --login -i -c 'printf "\nfound-ck:%s\n" "$(type -P ck)"' </dev/null 9>&- |
       sed -n 's/^found-ck://p' | tail -n 1) || winner=''
     [[ -n "$winner" ]] || winner='<not found>'

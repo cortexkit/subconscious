@@ -15,12 +15,11 @@ ck setup
 ck upgrade
 ```
 
-The repository-canonical shell and PowerShell installers bootstrap only `ck`.
-They are mirrored at `cortexkit.io`; the mirror must not become a fork. The
-installers derive, fetch, verify, and place `ck`, then print the exact next
-`ck setup` command. They never execute setup, write configuration, register a
-runtime, or detect standalone components. All lifecycle management after
-bootstrap belongs to Rust verbs in `ck`.
+The repository-canonical shell and PowerShell installers are mirrored at
+`cortexkit.io`; the mirror must not become a fork. They derive, fetch, verify, and
+place `ck`, then run `ck setup` by its installed path. The scripts do not write
+configuration, register a runtime, or detect standalone components themselves.
+All lifecycle management after bootstrap belongs to commands in `ck`.
 
 `ck setup` and `ck upgrade` are idempotent, check-then-act commands. A refused
 operation prints its evidence and exits non-zero. Required checks must set the
@@ -1015,10 +1014,13 @@ they stay for 30 days at most, because an undo may be what helps. `ck upgrade` a
 `ck doctor` look, too.
 
 A module that runs, is `degraded` and has a `summary` for the person counts as
-healthy here, as it does for `ck upgrade`. `update.json` notes the modules that
-didn't work before the update in `down_before`. Without that field, nobody knows how
-a module was. The copies then stay as for a module that worked, and `ck doctor`
-doesn't advise an undo because of it.
+healthy here, as it does for `ck upgrade`, unless the catalog says it is no longer
+ready. Newly not-ready modules do not count toward the healthy day and can keep
+the copies for up to 30 days. `update.json` notes modules that didn't work before
+the update in `down_before` and modules that ran but were not ready in
+`not_ready_before`. If the earlier state is unknown, cleanup treats the module as
+one that may have worked. `ck doctor` doesn't advise an undo based on an unknown
+earlier state.
 
 The clean-up takes `installer.lock` without waiting. While a setup, an update or
 an undo has it, or while a transaction is unfinished, it does nothing. An update
@@ -1052,9 +1054,10 @@ anything. It also downloads and verifies everything before the first change. The
 file never contains a secret, an environment value or the query of a URL.
 
 The install journal of an update records the digest of its plan. As long as a
-journal is there and nobody holds `installer.lock`, commands that only look
-answer `recovery_needed` and change nothing. The next applying command finishes
-or undoes the transaction.
+journal is unfinished and nobody holds `installer.lock`, commands that only look
+answer `recovery_needed` and change nothing. This includes `ck upgrade --check`,
+which gives the same reason as the app and does not report available updates.
+The next applying command finishes or undoes the transaction.
 
 An update can also stop between two parts. Then no journal is open, every part is
 complete, and only the record for `ck upgrade --undo` is unfinished. The next

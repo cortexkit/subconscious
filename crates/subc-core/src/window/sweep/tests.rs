@@ -120,12 +120,52 @@ fn roster(entries: &[(&str, Health)]) -> Option<Roster> {
     let found = |health| Found {
         health,
         failing: health == Health::Unhealthy,
+        ready: None,
     };
     let rows = entries.iter();
     Some(
         rows.map(|(name, at)| ((*name).into(), found(*at)))
             .collect(),
     )
+}
+
+#[test]
+fn newly_not_ready_preserves_undo_past_a_healthy_day_and_a_week() {
+    for down_before in [None, Some(Default::default())] {
+        let f = Fixture::new();
+        let id = f.add(1, Some(START), &["a"]);
+        f.change(&id, |meta| meta.down_before = down_before);
+        let not_ready = || {
+            let mut entry = CatalogEntry::new("a", vec![], vec![]);
+            entry.ready = false;
+            let mut sample = roster(&[("a", Health::Healthy)]).unwrap();
+            sample.get_mut("a").unwrap().ready = catalog_readiness([entry]).get("a").copied();
+            Some(sample)
+        };
+        f.watch(START, START + DAY_MS + LOOK, not_ready);
+        f.assert_open(&id);
+        assert_eq!(f.healthy_ms(&id, "a"), 0);
+        f.run(START + WEEK_MS, || None, not_ready);
+        f.assert_open(&id);
+        f.run(START + MONTH_MS, || None, not_ready);
+        f.assert_kept(&id, EXPIRED, START + MONTH_MS);
+    }
+}
+
+#[test]
+fn already_not_ready_does_not_interrupt_the_healthy_day() {
+    let f = Fixture::new();
+    let id = f.add(1, Some(START), &["a"]);
+    f.change(&id, |meta| {
+        meta.not_ready_before.insert("a".into());
+        meta.health
+            .insert("a".into(), Observation::first(Health::Healthy, START));
+        meta.health.get_mut("a").unwrap().healthy_ms = DAY_MS;
+    });
+    let mut sample = roster(&[("a", Health::Healthy)]).unwrap();
+    sample.get_mut("a").unwrap().ready = Some(false);
+    f.run(START + DAY_MS, || None, || Some(sample));
+    f.assert_kept(&id, HEALTHY, START + DAY_MS);
 }
 
 fn degraded(module: &str) -> Option<Roster> {
@@ -677,13 +717,25 @@ fn module_health_classification_requires_a_serving_healthy_module() {
         for summary in [None, Some(" ")] {
             assert_eq!(
                 module_health(&row, summary),
-                Found { health, failing },
+                Found {
+                    health,
+                    failing,
+                    ready: None
+                },
                 "{row:?}"
             );
         }
         let says = module_health(&row, Some("Sign in to GitHub again."));
         let well = status == Status::Degraded;
         let health = if well { Healthy } else { health };
-        assert_eq!(says, Found { health, failing }, "{row:?}");
+        assert_eq!(
+            says,
+            Found {
+                health,
+                failing,
+                ready: None
+            },
+            "{row:?}"
+        );
     }
 }

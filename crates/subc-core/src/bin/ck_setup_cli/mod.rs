@@ -783,8 +783,13 @@ async fn run_setup(
     let joining = computer == Some(setup::SetupComputer::Additional);
     let mut recovered_before_join = false;
     let replaced = backend.vault_replaced();
+    let data_existed = backend.vault_data_existed();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
-        let existing = vault_installed && !replaced.load(Ordering::Relaxed);
+        let existing = vault_existed_for_recovery(
+            vault_installed,
+            data_existed.load(Ordering::Relaxed),
+            vault == Vault::New || replaced.load(Ordering::Relaxed),
+        );
         recovered_before_join = recovery.at_vault_boundary(existing, computer)?;
         Ok(())
     }) {
@@ -874,6 +879,11 @@ async fn run_setup(
         .check()
         .map(|()| SetupCompletion::Completed)
         .map_err(CkError::Message)
+}
+
+fn vault_existed_for_recovery(installed: bool, data_existed: bool, replaced: bool) -> bool {
+    // Uninstall can keep the vault data without keeping the program.
+    (installed || data_existed) && !replaced
 }
 
 fn start_again<'a>(

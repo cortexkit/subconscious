@@ -2219,7 +2219,8 @@ pub(super) fn restart_via_service_manager_on<R: CommandRunner>(
             if platform == RuntimePlatform::Windows
                 && runner.end_service(&paths.daemon, connection, END_LIMIT)
             {
-                details.push("the service finished its work and ended".into());
+                details
+                    .push("the service was asked to stop, had time to finish, and stopped".into());
                 continue;
             }
         }
@@ -4725,6 +4726,33 @@ mod reconciliation_tests {
             .calls
             .iter()
             .all(|s| s.contains("Export-ScheduledTask")));
+    }
+
+    #[test]
+    fn windows_restart_reports_the_stop_without_claiming_all_work_finished() {
+        struct Stopped;
+        impl CommandRunner for Stopped {
+            fn run(&mut self, _program: &str, args: &[String]) -> Result<CommandResult, String> {
+                assert!(args.iter().any(|arg| arg == "/Run"));
+                Ok(CommandResult {
+                    success: true,
+                    ..CommandResult::default()
+                })
+            }
+
+            fn end_service(&mut self, _: &Path, _: Option<&Path>, _: Duration) -> bool {
+                true
+            }
+        }
+
+        let platform = RuntimePlatform::Windows;
+        let (_root, paths, _, _) = fixture(platform, false, true);
+        let details =
+            restart_via_service_manager_on(platform, &paths, None, &mut Stopped, None).unwrap();
+        assert!(
+            details.starts_with("the service was asked to stop, had time to finish, and stopped;"),
+            "{details}"
+        );
     }
 
     #[test]

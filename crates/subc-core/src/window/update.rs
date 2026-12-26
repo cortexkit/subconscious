@@ -36,6 +36,12 @@ pub struct UpdateMetadata {
     /// didn't answer then. An empty set says that every module was well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_before: Option<BTreeSet<String>>,
+    /// The modules that ran but were already not ready in the catalog before the update.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) not_ready_before: BTreeSet<String>,
+    /// Modules the catalog says aren't ready now, which may have worked before the update.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) newly_not_ready: BTreeSet<String>,
     /// How long the service was seen running since the update.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) seen_running_ms: u64,
@@ -238,6 +244,8 @@ impl UpdateMetadata {
             modules: Vec::new(),
             health: BTreeMap::new(),
             down_before: None,
+            not_ready_before: BTreeSet::new(),
+            newly_not_ready: BTreeSet::new(),
             seen_running_ms: 0,
             last_look: None,
             native_stores: BTreeMap::new(),

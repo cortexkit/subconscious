@@ -2,6 +2,14 @@
 
 ## 0.25.48
 
+- CortexKit keeps the copies needed to undo an update while a part that may have worked before is no longer ready, even if it still reports healthy.
+- Reinstalling over a kept Credential Vault no longer offers to create a new recovery key when setup doesn't know whether this computer is paired with others.
+- `ck upgrade --check` reports an unfinished setup or update instead of planning over the files it left behind, including with `--json`.
+- `ck doctor` gives a busy CortexKit service the full diagnostic wait to accept its connection and describe itself before reporting it offline.
+- Uninstall names the paths it kept on the affected parts' completion rows instead of saying the parts were removed.
+- On Windows, the update says that the service was asked to stop and that it stopped, without claiming that every running tool call finished.
+- The macOS installer uses the zsh startup file selected by `.zshenv` and checks that a real login shell finds `ck`, even if startup files print messages.
+- The update guide clarifies that automatic rollback in a terminal applies when the installed `ck` is already at 0.25.48 or later, not when updating to it from an older version.
 - `ck` can reach the installed CortexKit service when the terminal's `XDG_DATA_HOME` points at a stopped test installation. It still uses an answering service there and never switches services after an authentication failure or an explicit connection-file choice.
 - A settings file that CortexKit doesn't accept no longer keeps the safety level from being set for the other modules, for example the file of a plugin that is older than CortexKit. `ck setup` and `ck safety set` apply the level, name the module that isn't included, its file and the setting, and say what to do. Setup then goes on to Settings protection instead of ending with "Not finished". `ck safety set --json` lists such modules in `safety_level_left_out`. If nothing at all can be changed because of the file, the level still counts as failed, and the file is named, too.
 - `ck config status`, `ck config show`, `ck safety` and `ck config protect on` say the same sentence about a settings file that CortexKit doesn't accept, such as "CortexKit doesn't accept `format_on_edits` in ~/.config/cortexkit/aft.jsonc." Before, they showed the module's id with the setting's internal path, and `ck safety` once for each setting of the module.

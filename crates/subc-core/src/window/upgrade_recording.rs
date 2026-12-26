@@ -881,9 +881,14 @@ impl Recording {
         Ok(false)
     }
 
-    /// Notes which modules didn't run before the update.
-    pub(crate) fn down_before(&mut self, modules: BTreeSet<String>) -> Result<(), String> {
-        self.metadata.down_before = Some(modules);
+    /// Notes which modules didn't run or weren't ready before the update.
+    pub(crate) fn health_before(
+        &mut self,
+        down: BTreeSet<String>,
+        not_ready: BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.metadata.down_before = Some(down);
+        self.metadata.not_ready_before = not_ready;
         self.save()
     }
 

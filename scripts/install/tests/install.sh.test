@@ -244,7 +244,12 @@ import sys
 import time
 
 # The installer's stdin carries the script, even when there is a terminal.
-command = ["bash", "-o", "pipefail", "-c", 'cat "$1" | bash', "installer", sys.argv[1]]
+shell = os.environ.get("CK_TEST_INSTALLER_BASH")
+if shell:
+    script = 'cat "$1" | "$2" -u -o pipefail'
+else:
+    script = 'cat "$1" | bash'
+command = [shell or "bash", "-o", "pipefail", "-c", script, "installer", sys.argv[1], shell or ""]
 if os.environ.get("CK_TEST_INSTALLER_TTY") != "1":
     os.setsid()
     os.execvp(command[0], command)
@@ -288,7 +293,7 @@ run_installer() {
   local home="$1"
   local output_file="$2"
   shift 2
-  if ! env \
+  if ! env -u ZDOTDIR \
     HOME="$home" \
     USERPROFILE="$home/userprofile" \
     LOCALAPPDATA="$home/localappdata" \
@@ -374,6 +379,36 @@ mkdir -p "$hidden_home"
 printf 'return 0\n' >"$hidden_home/.bash_profile"
 if run_installer "$hidden_home" "$hidden_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 2>/dev/null; then fail 'a login shell without ck was not noticed'; fi
 grep -Fq 'refusal: cli-shadowed' "$hidden_home/output" || fail 'a login shell without ck was not named'
+
+if zsh=$(command -v zsh); then
+  zsh_home="$test_root/macos-zsh"
+  zdotdir="$zsh_home/startup files"
+  mkdir -p "$zdotdir" "$zsh_home/other-bin"
+  cat >"$zsh_home/.zshenv" <<'EOF'
+ZDOTDIR="$HOME/startup files"
+printf 'a line from zshenv\n'
+EOF
+  printf 'printf "a line from zshrc without newline"\n' >"$zdotdir/.zshrc"
+  printf 'printf "a line from zlogin"\n' >"$zdotdir/.zlogin"
+  run_installer "$zsh_home" "$zsh_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
+    SHELL="$zsh" CK_TEST_INSTALLER_BASH=/bin/bash || fail 'zsh login did not find ck'
+  grep -Fxq "setup $zdotdir/.zshrc posix" "$zsh_home/setup-called" || fail 'setup did not use the zsh startup directory'
+  grep -Fq 'New terminals find ck on PATH.' "$zsh_home/output" || fail 'zsh login was not confirmed'
+  [[ ! -e "$zsh_home/.zshrc" ]] || fail 'setup wrote a zshrc where zsh does not look'
+
+  printf '#!/bin/sh\nexit 0\n' >"$zsh_home/other-bin/ck"
+  chmod +x "$zsh_home/other-bin/ck"
+  cat >>"$zdotdir/.zlogin" <<'EOF'
+export PATH="$HOME/other-bin:$PATH"
+EOF
+  if run_installer "$zsh_home" "$zsh_home/shadowed" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
+    SHELL="$zsh" CK_TEST_INSTALLER_BASH=/bin/bash 2>/dev/null; then
+    fail 'zsh login reported success after .zlogin shadowed ck'
+  fi
+  grep -Fq "refusal: cli-shadowed: ck resolves to $zsh_home/other-bin/ck" "$zsh_home/shadowed" || fail 'zsh login did not name the shadowing ck'
+elif [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
+  fail 'macOS must exercise the zsh startup tests'
+fi
 
 # An empty or odd answer, or none, must never keep a Mac out.
 for version in 15 15.0 15.7.1 16.0 26.1 27.0 100.2 '' fails Sequoia '14.x' '14.7 beta' '-14' '14,7'; do

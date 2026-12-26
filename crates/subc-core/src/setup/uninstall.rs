@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -130,6 +130,35 @@ pub(super) fn component_retention_notes(
 pub struct UninstallReport {
     pub removed: Vec<PathBuf>,
     pub retained: Vec<String>,
+    parts: BTreeMap<Component, PartRemoval>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PartRemoval {
+    removed: bool,
+    kept: BTreeSet<PathBuf>,
+}
+
+impl UninstallReport {
+    pub(super) fn part_result(&self, component: Component) -> String {
+        match self.parts.get(&component) {
+            Some(part) if !part.kept.is_empty() => {
+                let paths: Vec<_> = part
+                    .kept
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                let prefix = if part.removed {
+                    "partly removed; kept"
+                } else {
+                    "kept"
+                };
+                format!("{prefix}: {}", paths.join(", "))
+            }
+            Some(part) if part.removed => "removed".into(),
+            _ => "no managed program to remove".into(),
+        }
+    }
 }
 
 /// What the person should know before CortexKit goes. The vault stays, but nothing
@@ -302,6 +331,7 @@ pub fn uninstall<R: CommandRunner>(
         &mut report,
     )?;
 
+    let mut programs = Vec::new();
     for kind in ["managed-link", "managed-binary", "binary-placement"] {
         for path in inventory.paths_for_kind(kind) {
             let component = (kind != "managed-link")
@@ -313,6 +343,9 @@ pub fn uninstall<R: CommandRunner>(
                         .into_iter()
                         .find(|c| c.label() == label)
                 });
+            if let Some(component) = component {
+                programs.push((component, kind, path.clone()));
+            }
             #[cfg(unix)]
             if super::app_bundle::AppBundle::Desktop
                 .containing_bundle(&path)
@@ -376,6 +409,24 @@ pub fn uninstall<R: CommandRunner>(
     remove_desktop_launchers(inventory, &mut report)?;
     super::apply::app_offer::forget_all(inventory);
     super::apply::joining::forget(inventory);
+
+    // A changed program keeps its inventory record. A removed bundle is reported
+    // by its directory, which contains the program named in the record.
+    for (component, kind, path) in programs {
+        let part = report.parts.entry(component).or_default();
+        if inventory.owns_path(kind, &path) {
+            part.kept.insert(path);
+        } else if report
+            .removed
+            .iter()
+            .any(|removed| path.starts_with(removed))
+        {
+            part.removed = true;
+        }
+    }
+    if report.removed.contains(&runtime_paths.definition) {
+        report.parts.entry(Component::Core).or_default().removed = true;
+    }
 
     Ok(report)
 }
@@ -1132,6 +1183,45 @@ mod tests {
             .retained
             .iter()
             .any(|line| line.contains("modified managed destination retained")));
+    }
+
+    #[test]
+    fn uninstall_row_reports_the_kept_program_of_a_partly_removed_module() {
+        let root = fixture_dir("uninstall-partly-removed");
+        let kept = root.join("ck-basal");
+        let removed = root.join("ck-basal-worker");
+        let mut inventory =
+            Inventory::load(root.join("installer-manifest.json"), "linux-x64").unwrap();
+        for path in [&kept, &removed] {
+            fs::write(path, "original bytes").unwrap();
+            let fields = serde_json::json!({
+                "sha256": digest_file(path).unwrap(),
+                "component": Component::Basal.label(),
+            });
+            inventory.record("managed-binary", path, fields.as_object().unwrap().clone());
+        }
+        fs::write(&kept, "modified bytes").unwrap();
+        let paths = RuntimePaths {
+            definition: root.join("unit"),
+            daemon: root.join("ck-subc"),
+            config_store_root: root.join("config-store"),
+        };
+        let report = uninstall(
+            RuntimePlatform::Linux,
+            &paths,
+            None,
+            &mut SuccessfulRunner,
+            &mut inventory,
+            &root.join("subc.jsonc"),
+            &[],
+        )
+        .unwrap();
+        assert!(kept.exists());
+        assert!(!removed.exists());
+        assert_eq!(
+            report.part_result(Component::Basal),
+            format!("partly removed; kept: {}", kept.display())
+        );
     }
 
     /// A `ck` and a `ckni` symlink row as setup records them, with whatever

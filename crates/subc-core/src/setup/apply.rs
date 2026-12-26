@@ -97,6 +97,7 @@ pub struct SetupBackend {
     question_prompt: Option<QuestionPrompt>,
     /// This run replaced a vault that was never used.
     vault_replaced: Arc<AtomicBool>,
+    vault_data_existed: Arc<AtomicBool>,
     /// The person starts from the beginning, so this run ends without a failure
     /// to talk about.
     fresh_start: Option<FreshStart>,
@@ -595,6 +596,7 @@ impl SetupBackend {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -626,6 +628,11 @@ impl SetupBackend {
     /// caller can still read it while the plan is applied.
     pub fn vault_replaced(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.vault_replaced)
+    }
+
+    #[doc(hidden)]
+    pub fn vault_data_existed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.vault_data_existed)
     }
 
     /// The app this run placed, in a first install that the small Alfonso
@@ -1095,7 +1102,9 @@ impl SetupBackend {
     }
 
     fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
-        if !self.show_limit(component) {
+        if let Some(report) = &self.uninstall_report {
+            super::presentation::done(component, report.part_result(component));
+        } else if !self.show_limit(component) {
             super::presentation::done(
                 component,
                 super::presentation::done_phrase(component, operations),
@@ -2022,8 +2031,10 @@ impl SetupBackend {
                 .failed_bootstrap_directory = Some(directory);
             return Err(error);
         }
-        self.created_vault_key = self.vault_replaced.load(Ordering::Relaxed)
-            || !existing.unwrap_or(directory.existed_before);
+        let data_existed = existing.unwrap_or(directory.existed_before);
+        self.vault_data_existed
+            .store(data_existed, Ordering::Relaxed);
+        self.created_vault_key = self.vault_replaced.load(Ordering::Relaxed) || !data_existed;
         println!("  initialized claustrum credentials");
         Ok(())
     }
@@ -4184,6 +4195,7 @@ mod tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -4314,6 +4326,7 @@ mod adoption_tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,
@@ -4401,6 +4414,7 @@ mod adoption_tests {
             password_prompt: None,
             question_prompt: None,
             vault_replaced: Arc::default(),
+            vault_data_existed: Arc::default(),
             created_vault_key: false,
             unfinished: false,
             fresh_start: None,

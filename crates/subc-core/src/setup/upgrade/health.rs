@@ -202,11 +202,14 @@ impl SystemUpgradeBackend {
         // Also when every module was well: without the note, that isn't known.
         if answered {
             let down = self.health_before.down.clone();
-            let noted = crate::window::upgrade_recording::record(|update| update.down_before(down));
+            let not_ready = self.health_before.not_ready.keys().cloned().collect();
+            let noted = crate::window::upgrade_recording::record(|update| {
+                update.health_before(down, not_ready)
+            });
             if let Err(error) = noted {
-                // Only `ck doctor` reads it, so the update goes on.
+                // Without this record, cleanup errs on the side of keeping the copies.
                 crate::setup::presentation::log(format!(
-                    "could not note which modules didn't run before the update: {error}"
+                    "could not note which modules didn't run or weren't ready before the update: {error}"
                 ));
             }
         }

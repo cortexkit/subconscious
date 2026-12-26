@@ -21,7 +21,7 @@ use std::{
 };
 
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
-use subc_control::{SupervisorEntry, SupervisorHealthStatus};
+use subc_control::{CatalogEntry, SupervisorEntry, SupervisorHealthStatus};
 
 use super::{
     journal::{self, durable, id, paths, Action, Activation, Locked, Owner, Role, Snapshot, State},
@@ -76,6 +76,7 @@ struct Found {
     /// It doesn't run or reports a failure. A module that is only degraded works,
     /// and one that also says what the person can do is healthy here.
     failing: bool,
+    ready: Option<bool>,
 }
 
 /// What one look at the running service found.
@@ -261,20 +262,22 @@ impl Pending {
         self.finished?;
         let meta = self.metadata.as_ref()?;
         let ran_well = |module| {
-            meta.health.get(module).is_some_and(|sample| {
-                sample.healthy_ms >= DAY_MS && sample.status != Health::Unhealthy
-            })
+            !meta.newly_not_ready.contains(module)
+                && meta.health.get(module).is_some_and(|sample| {
+                    sample.healthy_ms >= DAY_MS && sample.status != Health::Unhealthy
+                })
         };
         if !meta.modules.is_empty() && meta.modules.iter().all(ran_well) {
             return Some(HEALTHY);
         }
         // Where nobody knows how the module was before, it may have worked.
         let troubled = meta.modules.iter().any(|module| {
-            meta.was_better(module) != Some(false)
-                && meta
-                    .health
-                    .get(module)
-                    .is_some_and(|sample| sample.failing || sample.status == Health::Unhealthy)
+            meta.newly_not_ready.contains(module)
+                || (meta.was_better(module) != Some(false)
+                    && meta
+                        .health
+                        .get(module)
+                        .is_some_and(|sample| sample.failing || sample.status == Health::Unhealthy))
         });
         let limit = if troubled { MONTH_MS } else { WEEK_MS };
         (self.age(now)? >= limit && meta.seen_running_ms >= DAY_MS).then_some(EXPIRED)
@@ -297,6 +300,18 @@ impl Pending {
                 .as_ref()
                 .and_then(|roster| roster.get(module).copied());
             let status = found.map_or(Health::Unknown, |found| found.health);
+            let was_newly_not_ready = meta.newly_not_ready.contains(module);
+            // A missing catalog entry doesn't show that a module has become ready again.
+            if let Some(ready) = found.and_then(|found| found.ready) {
+                if !ready
+                    && !meta.not_ready_before.contains(module)
+                    && meta.was_better(module) != Some(false)
+                {
+                    meta.newly_not_ready.insert(module.clone());
+                } else {
+                    meta.newly_not_ready.remove(module);
+                }
+            }
             let sample = meta
                 .health
                 .entry(module.clone())
@@ -308,7 +323,11 @@ impl Pending {
             if status == Health::Unhealthy && !seen.unasked {
                 sample.first_unhealthy_ms.get_or_insert(now);
             }
-            if status == Health::Healthy && sample.status == Health::Healthy {
+            if status == Health::Healthy
+                && sample.status == Health::Healthy
+                && !was_newly_not_ready
+                && !meta.newly_not_ready.contains(module)
+            {
                 sample.healthy_ms = sample.healthy_ms.saturating_add(passed);
             }
             sample.status = status;
@@ -522,6 +541,8 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
                 .await
                 .ok()?;
             let list = client.supervisor_list().await.ok()?;
+            let readiness = client.catalog_list().await.ok();
+            let readiness = catalog_readiness(readiness.into_iter().flat_map(|list| list.modules));
             let degraded = |row: &SupervisorEntry| row.health == SupervisorHealthStatus::Degraded;
             // The list doesn't have the sentences of the modules.
             let mut sentences = BTreeMap::new();
@@ -535,7 +556,10 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
                 .into_iter()
                 .map(|row| {
                     let sentence = sentences.get(&row.module_id).and_then(Option::as_deref);
-                    let health = module_health(&row, sentence);
+                    let mut health = module_health(&row, sentence);
+                    if row.live {
+                        health.ready = readiness.get(&row.module_id).copied();
+                    }
                     (row.module_id, health)
                 })
                 .collect();
@@ -543,6 +567,7 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
             let healthy = Found {
                 health: Health::Healthy,
                 failing: false,
+                ready: None,
             };
             roster.insert(DAEMON.into(), healthy);
             Some(roster)
@@ -551,6 +576,13 @@ fn sample_roster(connection: Option<&Path>, budget: Duration) -> Option<Roster> 
         .ok()
         .flatten()
     })
+}
+
+fn catalog_readiness(entries: impl IntoIterator<Item = CatalogEntry>) -> BTreeMap<String, bool> {
+    entries
+        .into_iter()
+        .map(|entry| (entry.module_id, entry.ready))
+        .collect()
 }
 
 /// `summary` is what the module says about its health.
@@ -572,7 +604,11 @@ fn module_health(row: &SupervisorEntry, summary: Option<&str>) -> Found {
         ("running", SupervisorHealthStatus::Ok) if row.live => (Health::Healthy, false),
         _ => (Health::Unknown, false),
     };
-    Found { health, failing }
+    Found {
+        health,
+        failing,
+        ready: None,
+    }
 }
 
 #[cfg(test)]

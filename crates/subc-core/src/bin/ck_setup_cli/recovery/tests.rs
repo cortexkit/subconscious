@@ -62,6 +62,21 @@ fn the_answer_first_computer_offers_a_new_key_over_an_older_vault() {
 }
 
 #[test]
+fn a_reinstalled_kept_vault_does_not_offer_to_create_a_key_without_membership() {
+    let no_key = status(false, false, false, false);
+    let existing = super::super::vault_existed_for_recovery(false, true, false);
+    assert_eq!(
+        decide(Some(&no_key), true, membership(None, existing)),
+        Decision::ImportLater
+    );
+    let replaced = super::super::vault_existed_for_recovery(false, true, true);
+    assert_eq!(
+        decide(Some(&no_key), true, membership(None, replaced)),
+        Decision::Create
+    );
+}
+
+#[test]
 fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
     use Membership::{First, Fleet};
 

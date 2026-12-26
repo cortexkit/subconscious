@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.1
+
+- Provider health callbacks can return `causes` alongside `summary` so readers can translate what went wrong.
+
 ## 0.31.0
 
 - `findProvider` tells an installed provider that restarts, was stopped or failed (`away`)

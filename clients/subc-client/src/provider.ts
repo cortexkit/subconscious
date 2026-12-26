@@ -107,6 +107,15 @@ export type StorageKind = "sqlite";
 export type StorageScope = "project";
 export type HealthStatus = "ok" | "degraded" | "failing";
 
+/** A fact about what went wrong, following the {@link https://github.com/cortexkit/commons/blob/master/crates/cortexkit-causes/CONTRACT.md | causes contract}. */
+export interface HealthCause {
+  code: string;
+  group: string;
+  module?: string;
+  values?: Record<string, unknown>;
+  started?: "no" | "unknown" | "yes";
+}
+
 export interface HealthReport {
   status: HealthStatus;
   /** The module's note for operators. It may hold ids, counters and JSON. */
@@ -120,6 +129,13 @@ export interface HealthReport {
    * still counts the rest of the report. Omitted from the reply when undefined.
    */
   summary?: string;
+  /** One to eight causes, most important first. Send `summary` for readers that do not use them. */
+  causes?: readonly HealthCause[];
+}
+
+function isHealthCauseList(value: unknown): value is readonly HealthCause[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 8 &&
+    Array.from(value).every((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry));
 }
 
 export interface RichUiDescriptor {
@@ -2029,6 +2045,7 @@ export class SubcProvider {
             ...(report.detail === undefined ? {} : { detail: report.detail }),
             ...(report.metrics === undefined ? {} : { metrics: report.metrics }),
             ...(report.summary === undefined ? {} : { summary: report.summary }),
+            ...(isHealthCauseList(report.causes) ? { causes: report.causes } : {}),
           }),
         ),
       );

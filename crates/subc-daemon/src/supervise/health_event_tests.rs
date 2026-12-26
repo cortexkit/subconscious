@@ -340,6 +340,94 @@ async fn a_health_answer_keeps_a_passing_summary_and_drops_a_broken_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn health_causes_clear_on_the_next_answer_without_them_and_on_stop() {
+    let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_millis(20)).await;
+    actor.hello(1, true);
+    let handle = SupervisorHandle::new();
+    handle.insert(actor.module.clone());
+    let control =
+        crate::ControlHandler::with_forwarding(actor.registry.clone(), actor.forwarding.clone())
+            .with_supervisor(handle);
+    let (egress, _rx) = mpsc::channel(8);
+    let query = crate::router::RouteCtx {
+        connection_id: ConnectionId::new(2),
+        egress: FrameSink::new(egress),
+    };
+    let cached = async || {
+        let frame = Frame::build(
+            FrameType::Request,
+            control_flags(),
+            0,
+            0,
+            5,
+            br#"{"op":"supervisor.health"}"#.to_vec(),
+        )
+        .unwrap();
+        let replies = control.handle_control_frame(&query, frame).await.unwrap();
+        let body: Value = serde_json::from_slice(&replies[0].body).unwrap();
+        body["modules"][0].as_object().unwrap().clone()
+    };
+    let mut previous = Instant::now();
+    for (sample, expected) in [("first", true), ("second", false), ("third", true)] {
+        let next = actor
+            .wait_for_select(|at| at.next_probe_at.is_some_and(|due| due > previous))
+            .await
+            .next_probe_at
+            .unwrap();
+        tokio::time::advance(next - Instant::now()).await;
+        let frame = actor.probe().await;
+        let mut body = serde_json::json!({"op":"health.check","status":"degraded","detail":sample});
+        if expected {
+            body["causes"] = serde_json::json!([{"code":"queue_growing","group":"wait"}]);
+        }
+        let (answer, received) =
+            crate::health_causes::decode(&serde_json::to_vec(&body).unwrap()).unwrap();
+        let (answer, drops) = crate::health_causes::relay(&actor.spec.module_id, answer, received);
+        assert!(drops.is_none());
+        actor
+            .forwarding
+            .complete_module_control_rpc(
+                ConnectionId::new(1),
+                frame.header.corr,
+                Some(MODULE_CONTROL_OP_HEALTH_CHECK),
+                ModuleControlRpcOutcome::Health(answer, drops),
+            )
+            .unwrap();
+        let status = wait_for("the health answer is cached", || {
+            let status = actor.module.status().unwrap();
+            (status.health.detail.as_deref() == Some(sample)).then_some(status)
+        })
+        .await;
+        assert_eq!(
+            status
+                .health_causes
+                .as_ref()
+                .map(|causes| causes.first().code.as_str()),
+            expected.then_some("queue_growing")
+        );
+        assert!(status.health.summary.is_none());
+        let row = cached().await;
+        if expected {
+            assert_eq!(
+                row["causes"],
+                serde_json::json!([
+                    {"code":"queue_growing","group":"wait","module":actor.spec.module_id}
+                ])
+            );
+        } else {
+            assert!(!row.contains_key("causes"));
+        }
+        previous = next;
+    }
+    actor.disconnect(1);
+    actor.module.stop().await.unwrap();
+    let status = actor.module.status().unwrap();
+    assert!(!status.process_alive);
+    assert!(status.health_causes.is_none());
+    assert!(!cached().await.contains_key("causes"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn readiness_retries_degraded_twice_then_records_ok() {
     let mut actor = Actor::start(ModuleProtocol::Subc, Duration::from_secs(30)).await;
     let hello = Instant::now();

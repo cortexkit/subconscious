@@ -63,7 +63,7 @@ New module-control-plane op, daemon → module on the module control channel:
 ```jsonc
 // request (ModuleControlRequest, tagged like route.bind)
 { "op": "health.check" }
-// reply (ModuleControlResponse, tagged)
+// reply (HealthAnswer, tagged)
 {
   "op": "health.check",
   "status": "ok" | "degraded" | "failing",
@@ -71,9 +71,10 @@ New module-control-plane op, daemon → module on the module control channel:
   "metrics": { /* JSON object */ },       // optional; opaque to the daemon; ≤16 KiB
                                           // serialized or the prober truncates it
                                           // from supervisor.health (status still acts)
-  "summary": "<one plain sentence>"       // optional; for people; dropped by the
+  "summary": "<one plain sentence>",      // optional; for people; dropped by the
                                           // daemon when it breaks the summary rule
                                           // (module-surface.md §5)
+  "causes": [{"code":"queue_growing","group":"wait"}] // optional; for translated readers
 }
 ```
 
@@ -84,6 +85,11 @@ Rules:
   prober, not the module.
 - `status` is the ONLY field subc acts on. `detail`/`metrics` are carried
   opaque to the daemon and surfaced via `supervisor.health` / logs.
+- `causes` follows the [published causes contract](https://github.com/cortexkit/commons/blob/master/crates/cortexkit-causes/CONTRACT.md).
+  Send 1–8 entries. The daemon keeps up to 4,096 bytes of JSON for the array,
+  dropping whole entries from the end to fit. It omits invalid entries and
+  leaves out `causes` when none remain. Send `summary` as well: readers that
+  don't know causes, and `ck` in text mode, show the summary.
 - A module that cannot answer within the deadline is L2-unresponsive — that is
   a stronger signal than any self-report and is evaluated first.
 - The op is advertised via the HELLO `control_ops` grant (§4); it is never
@@ -104,6 +110,8 @@ async fn health(&self) -> HealthReport { HealthReport::ok() }
 
 Modules override to report domain health (L3): a session runtime reports
 stuck-run counts, a model runner reports model-load states.
+To send causes, Rust modules override `health_answer()` instead of `health()`;
+TypeScript modules return `causes` from the existing health callback.
 
 The default answer is no proof that calls work. A module whose handlers can hang
 has to supply that proof: its request path stamps a sign of progress, such as the

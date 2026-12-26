@@ -3,6 +3,7 @@
 ## 0.52.35
 
 - `SubcConsumer::config_plan_level_all` prepares plans to save a safety preset, including values that already match their defaults.
+- Modules can implement `ModuleHandler::health_answer` to attach causes. Existing `health` handlers send the same replies as before.
 
 ## 0.52.34
 

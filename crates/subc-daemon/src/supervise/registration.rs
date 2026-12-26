@@ -1573,7 +1573,7 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            crate::forwarding::ModuleControlRpcOutcome::Response(response) => {
+            crate::forwarding::ModuleControlRpcOutcome::Health(response, None) => {
                 assert_eq!(serde_json::to_value(response).unwrap(), reply)
             }
             other => panic!("health reply did not traverse the channel: {other:?}"),

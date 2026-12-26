@@ -576,6 +576,7 @@ pub struct ExitReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleStatus {
     pub(crate) admission_refused: Option<String>,
+    pub(crate) health_causes: Option<subc_protocol::session::Causes>,
     #[cfg(windows)]
     pub(crate) nonce_pipe_refusal: Option<&'static str>,
     pub(crate) legacy_registration_spawn: bool,
@@ -727,6 +728,7 @@ struct SupervisorSnapshot {
     /// Diagnostic attached to the next drain's terminal record, if any.
     drain_disposition_detail: Option<String>,
     health: ModuleHealthStatus,
+    health_causes: Option<subc_protocol::session::Causes>,
     last_probe_evidence: Option<HealthProbeEvidence>,
     /// Whether the current process was started as a swap candidate and so
     /// lives in the module's alternate cgroup. The next swap's candidate takes
@@ -844,6 +846,7 @@ impl SupervisorSnapshot {
             last_exit: None,
             drain_disposition_detail: None,
             health: ModuleHealthStatus::default(),
+            health_causes: None,
             last_probe_evidence: None,
             in_alternate_slot: false,
             draining_to_replace: false,
@@ -1559,6 +1562,7 @@ impl SupervisedModule {
         Ok((
             ModuleStatus {
                 admission_refused: snapshot.admission_refused,
+                health_causes: snapshot.health_causes,
                 #[cfg(windows)]
                 nonce_pipe_refusal: snapshot.nonce_pipe_refusal,
                 legacy_registration_spawn: snapshot.legacy_registration_spawn,

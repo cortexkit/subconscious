@@ -416,6 +416,7 @@ pub(crate) struct SpawnAuthorityRecord {
     spawn: u64,
     module_id: String,
     state: Mutex<AuthorityState>,
+    warned_health_causes: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "macos")]
     setup_image: std::sync::OnceLock<crate::supervise::SetupMainImage>,
 }
@@ -492,6 +493,13 @@ impl CallerCapture {
 }
 
 impl SpawnAuthorityRecord {
+    /// Keep a bad-health-answer warning with the launch, not its connection.
+    pub(crate) fn first_health_causes_warning(&self) -> bool {
+        !self
+            .warned_health_causes
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The incarnation of the daemon that launched this spawn. A child carried
     /// across an in-place daemon upgrade keeps its launching daemon's
     /// incarnation, so `(incarnation, spawn)` stays the spawn's identity.
@@ -507,6 +515,7 @@ impl SpawnAuthorityRecord {
             module_id: module_id.to_owned(),
             #[cfg(target_os = "macos")]
             setup_image: std::sync::OnceLock::new(),
+            warned_health_causes: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(AuthorityState {
                 origin: CallerOrigin::Other,
                 launch: LaunchEvidence::default(),

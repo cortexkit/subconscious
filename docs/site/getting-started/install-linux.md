@@ -12,6 +12,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 - `bash`, `curl`, and `unzip`.
 - One of `shasum`, `sha256sum`, or `openssl`, to check the download. Most systems have `sha256sum`.
 - You don't need root. Everything installs into your home folder.
+- Google Chrome from Google's `.deb` or `.rpm` package, if your Fonsos should open websites in a browser of their own. The Snap and Flatpak versions, and other browsers, don't work for it. CortexKit runs without it.
 
 To check the systemd requirement, run:
 

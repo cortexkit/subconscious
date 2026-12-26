@@ -12,6 +12,7 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 - `bash` and `curl`. Both come with macOS.
 - `unzip` (also built in).
 - A terminal. You don't need administrator rights.
+- Google Chrome, if your Fonsos should open websites in a browser of their own. CortexKit runs without it.
 
 ## Install
 

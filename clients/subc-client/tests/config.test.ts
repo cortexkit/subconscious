@@ -425,3 +425,58 @@ test("a view names what of a project's file isn't used, and its bytes are the re
   ]);
   expect(Buffer.from(configLayerBytes(view.layers.at(-1)!)!).toString()).toBe("{}");
 });
+
+/** Runs the timers of a session at once and notes how long they would have waited. */
+async function withRecordedWaits(run: (waits: number[]) => Promise<void>): Promise<void> {
+  const real = globalThis.setTimeout;
+  const waits: number[] = [];
+  globalThis.setTimeout = ((callback: () => void, ms = 0) => {
+    waits.push(ms);
+    return real(callback, 0);
+  }) as typeof setTimeout;
+  try { await run(waits); } finally { globalThis.setTimeout = real; }
+}
+const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(1); };
+
+test("settings without an answer are asked for again, less and less often, until they come", async () => {
+  await withRecordedWaits(async (waits) => {
+    const r = rig();
+    const gets = () => r.calls.filter((call) => call.op === "config.get").length;
+    r.fail("config.get", "request_timeout");
+    await r.config.refresh();
+    await until(() => gets() >= 7);
+    r.recover();
+    await until(() => r.applied.length > 0);
+    expect(waits.slice(0, 6)).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    expect(r.applied.map((view) => view.generation)).toEqual([1]);
+    expect(r.calls.filter((call) => call.op === "config.declare")).toHaveLength(1);
+    // The next one that stays without an answer starts with the short wait again.
+    waits.length = 0;
+    r.fail("config.get", "request_timeout");
+    await r.config.refresh();
+    expect(waits[0]).toBe(5_000);
+  });
+});
+
+test("a declaration without an answer still gets its settings, without declaring again", async () => {
+  await withRecordedWaits(async (waits) => {
+    const r = rig();
+    r.fail("config.declare", "request_timeout");
+    await r.config.refresh();
+    await until(() => r.applied.length > 0);
+    expect(waits[0]).toBe(5_000);
+    expect(r.applied.map((view) => view.generation)).toEqual([1]);
+    expect(r.calls.filter((call) => call.op === "config.declare")).toHaveLength(1);
+  });
+});
+
+test("neither a refusal nor a report whose reply is late is repeated", async () => {
+  for (const [op, code] of [["config.get", "config_gated"], ["config.get", "value_invalid"], ["config.applied", "request_timeout"]] as const) {
+    await withRecordedWaits(async (waits) => {
+      const r = rig();
+      r.fail(op, code);
+      await r.config.refresh();
+      expect(waits).toEqual([]);
+    });
+  }
+});

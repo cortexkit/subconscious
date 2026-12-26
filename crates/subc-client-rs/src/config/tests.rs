@@ -1070,3 +1070,121 @@ async fn config_sdk_project_refresh_rejects_views_for_another_project() {
     rig.ping().await;
     rig.finish().await;
 }
+
+/// The clock of these tests stands still and jumps to the next moment that something
+/// waits for, so the waits cost no time and are exact.
+async fn next_get(rig: &mut Rig, since: tokio::time::Instant) -> (Frame, u64) {
+    let frame = timeout(Duration::from_secs(120), read_frame(&mut rig.wire))
+        .await
+        .expect("no further request for settings")
+        .unwrap()
+        .unwrap();
+    assert_eq!(body(&frame)["op"], CONFIG_GET_OP);
+    (frame, since.elapsed().as_secs())
+}
+
+/// The daemon sends `config.changed` only when settings change, so nothing else
+/// would ever bring the settings to a module whose first request got no answer.
+#[tokio::test(start_paused = true)]
+async fn unanswered_first_settings_are_asked_for_again_until_they_come() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    declared(&mut rig).await;
+    let _unanswered = rig.request(CONFIG_GET_OP).await;
+    // Each request has 10 seconds; then the wait before the next one doubles.
+    let mut gaps = Vec::new();
+    let mut since = tokio::time::Instant::now();
+    for _ in 0..6 {
+        let (_, gap) = next_get(&mut rig, since).await;
+        assert!(matches!(seen(&mut rx).await, Seen::Error(message)
+            if message == "config request timed out"));
+        gaps.push(gap - 10);
+        since = tokio::time::Instant::now();
+    }
+    assert_eq!(gaps, [5, 10, 20, 40, 60, 60]);
+    let (request, _) = next_get(&mut rig, since).await;
+    rig.ok(
+        request,
+        json!({"op":"config.get","active":view(3, ConfigStatus::Active, 7)}),
+    )
+    .await;
+    assert!(matches!(seen(&mut rx).await, Seen::Error(_)));
+    assert!(matches!(seen(&mut rx).await, Seen::Applied(view) if view.generation == 3));
+    assert!(matches!(
+        seen(&mut rx).await,
+        Seen::State(ConfigState::Active(_))
+    ));
+    // Nothing is asked for again once the answer is there.
+    assert!(timeout(Duration::from_secs(600), read_frame(&mut rig.wire))
+        .await
+        .is_err());
+    // The next request that gets no answer starts with the short wait again.
+    rig.hint(4).await;
+    let _unanswered = rig.request(CONFIG_GET_OP).await;
+    let since = tokio::time::Instant::now();
+    let (request, gap) = next_get(&mut rig, since).await;
+    assert_eq!(gap, 15);
+    rig.refuse(request, "config_gated").await;
+    rig.finish().await;
+}
+
+/// The daemon may have read a declaration that it answered too late. A connection
+/// declares only once, so the settings are asked for without declaring again.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_declaration_still_gets_its_settings() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    let _unanswered = rig.request(CONFIG_DECLARE_OP).await;
+    let since = tokio::time::Instant::now();
+    let (request, gap) = next_get(&mut rig, since).await;
+    assert_eq!(gap, 15);
+    rig.ok(
+        request,
+        json!({"op":"config.get","active":view(3, ConfigStatus::Active, 7)}),
+    )
+    .await;
+    assert!(matches!(seen(&mut rx).await, Seen::Error(_)));
+    assert!(matches!(seen(&mut rx).await, Seen::Applied(_)));
+    rig.finish().await;
+}
+
+/// A refusal is an answer: asking again would only repeat it. The daemon hints when
+/// something about it changes.
+#[tokio::test(start_paused = true)]
+async fn refused_settings_are_not_asked_for_again() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    declared(&mut rig).await;
+    let request = rig.request(CONFIG_GET_OP).await;
+    rig.refuse(request, "config_gated").await;
+    assert!(matches!(
+        seen(&mut rx).await,
+        Seen::State(ConfigState::ConfigGated { .. })
+    ));
+    assert!(timeout(Duration::from_secs(600), read_frame(&mut rig.wire))
+        .await
+        .is_err());
+    rig.finish().await;
+}
+
+/// Each project's settings are waited for separately.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_project_is_asked_for_again_by_its_own_name() {
+    let (handler, mut rx) = sample();
+    let (mut rig, _) = Rig::new(handler, true).await;
+    declared(&mut rig).await;
+    let request = rig.request(CONFIG_GET_OP).await;
+    rig.ok(
+        request,
+        json!({"op":"config.get","active":view(3, ConfigStatus::Active, 7)}),
+    )
+    .await;
+    assert!(matches!(seen(&mut rx).await, Seen::Applied(_)));
+    assert!(rig.handle.refresh_project_config("garden"));
+    let _unanswered = rig.request(CONFIG_GET_OP).await;
+    let since = tokio::time::Instant::now();
+    let (request, gap) = next_get(&mut rig, since).await;
+    assert_eq!((gap, &body(&request)["project_id"]), (15, &json!("garden")));
+    rig.refuse(request, "project_not_found").await;
+    rig.finish().await;
+}

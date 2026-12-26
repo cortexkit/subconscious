@@ -324,7 +324,14 @@ interface ConfigTuple {
   report?: { epoch: number; request: ConfigAppliedRequest };
   timer?: ReturnType<typeof setTimeout>;
   reapply?: boolean;
+  /** How long the last request that got no answer waited before it was repeated. */
+  unansweredWaitMs?: number;
 }
+
+/** A request for settings that got no answer in time is repeated after the first
+ * wait, then after twice as long each time, up to the longest. */
+const firstUnansweredWaitMs = 5_000;
+const longestUnansweredWaitMs = 60_000;
 
 /** Provider-owned config lifecycle. Refreshes serialize so hints cannot race an apply/ACK. */
 export class ModuleConfig {
@@ -427,6 +434,8 @@ export class ModuleConfig {
     const tuple = this.tuple(projectId);
     clearTimeout(tuple.timer);
     if (tuple.report?.epoch !== epoch) tuple.report = undefined;
+    // A report is never repeated because its reply is late, only settings are.
+    let reporting = false;
     try {
       const gated = this.transport.capabilities().includes("config.gate");
       if (!gated && projectId === undefined) {
@@ -447,12 +456,15 @@ export class ModuleConfig {
         this.declarationProblems = declarationProblems(reply);
       }
       if (tuple.report) {
+        reporting = true;
         await this.sendReport(epoch, tuple, tuple.report.request);
+        reporting = false;
         if (!this.live(epoch)) return;
       }
       const reply = record(await this.transport.request(projectId === undefined
         ? { op: "config.get" } : { op: "config.get", project_id: projectId }));
       if (!this.live(epoch)) return;
+      tuple.unansweredWaitMs = undefined;
       if (reply.op !== "config.get") throw new Error("invalid config.get reply");
       let marker: ConfigDeclarationPending | undefined;
       if (reply.declaration_pending !== undefined) {
@@ -515,10 +527,31 @@ export class ModuleConfig {
       tuple.report = { epoch, request };
       this.publish(tuple, result.result === "ack" ? { state: target.status === "active" ? "active" : "pending", view: target }
         : { state: "failed", view: tuple.lastView, reasons: result.reasons ?? [] });
+      reporting = true;
       await this.sendReport(epoch, tuple, request);
     } catch (error) {
-      if (this.live(epoch) && !this.refused(error, tuple, epoch)) this.error(error, projectId);
+      if (!this.live(epoch)) return;
+      if (!this.refused(error, tuple, epoch)) this.error(error, projectId);
+      if (reporting) return;
+      if (unanswered(error)) this.askAgain(epoch, tuple);
+      else tuple.unansweredWaitMs = undefined;
     }
+  }
+
+  /** The daemon sends config.changed only when settings change. Without this, a module
+   * that starts while the computer is busy would wait for its settings for good. */
+  private askAgain(epoch: number, tuple: ConfigTuple): void {
+    const wait = Math.min((tuple.unansweredWaitMs ?? firstUnansweredWaitMs / 2) * 2, longestUnansweredWaitMs);
+    tuple.unansweredWaitMs = wait;
+    this.refreshAfter(wait, epoch, tuple);
+  }
+
+  private refreshAfter(ms: number, epoch: number, tuple: ConfigTuple): void {
+    clearTimeout(tuple.timer);
+    tuple.timer = setTimeout(() => {
+      if (this.live(epoch)) void this.refresh(tuple.projectId).catch(() => undefined);
+    }, ms);
+    tuple.timer.unref?.();
   }
 
   private async sendReport(epoch: number, tuple: ConfigTuple, report: ConfigAppliedRequest): Promise<void> {
@@ -537,12 +570,7 @@ export class ModuleConfig {
         : { state: code, refusal, availability: "no_approved_config" });
     } else if (code === "not_delivery_target" || code === "anchor_pending") {
       this.publish(tuple, { state: code, refusal, view: tuple.lastView });
-      if (code === "anchor_pending" && tuple.report && this.live(epoch)) {
-        tuple.timer = setTimeout(() => {
-          if (this.live(epoch)) void this.refresh(tuple.projectId).catch(() => undefined);
-        }, this.retryMs);
-        tuple.timer.unref?.();
-      }
+      if (code === "anchor_pending" && tuple.report && this.live(epoch)) this.refreshAfter(this.retryMs, epoch, tuple);
     } else {
       this.publish(tuple, { state: "unknown", rawState: code, view: tuple.lastView });
       this.error(error, tuple.projectId);
@@ -563,6 +591,11 @@ export class ModuleConfig {
       else console.warn("Module config failed", error);
     } catch (callbackError) { console.warn("Module config error callback failed", callbackError); }
   }
+}
+
+/** Whether the daemon didn't answer in time, which isn't a refusal. */
+function unanswered(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "request_timeout";
 }
 
 function declarationProblems(body: unknown): Readonly<ConfigViewProblems> | undefined {

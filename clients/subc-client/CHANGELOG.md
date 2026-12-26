@@ -2,6 +2,10 @@
 
 ## 0.31.0
 
+- A module whose request for its settings gets no answer in time asks again,
+  after 5 seconds at first and after a minute at most, until the service
+  answers. Before, a module that started while the computer was busy could wait
+  for its first settings until somebody changed one.
 - A module with 64 requests open still answers its health check. Until now
   CortexKit could restart such a module in the middle of its work.
 - `onBind`, `onBound` and `onRouteGone` can wait for a request on their own

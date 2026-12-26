@@ -2605,6 +2605,11 @@ pub trait ModuleHandler: Send + Sync + 'static {
 
     /// Observe transport, malformed-reply and other config errors. These never
     /// authorize a file fallback or end the module connection.
+    ///
+    /// After [`config::ConfigError::Timeout`] the library asks for the settings
+    /// again by itself, after 5 seconds at first and after a minute at most, until
+    /// the daemon answers. A module that waits for its first settings can go on
+    /// waiting.
     async fn on_config_error(&self, error: config::ConfigError) {
         tracing::warn!(%error, "module configuration request failed");
     }

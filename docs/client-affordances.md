@@ -108,8 +108,22 @@ hasn't sent its request up to 60 seconds to reconnect. Its own deadline or
 cancellation can end that wait sooner without affecting other calls. Waiting
 calls share the attempts, and each attempt reads the connection file again. A
 custom reconnect backoff supplies its own schedule and limit. First connect
-and background-only reconnects do not get the 60-second wait. The Rust SDK's
-reconnect budget is unchanged.
+and background-only reconnects do not get the 60-second wait.
+
+The Rust SDK has the same limit for managed calls, subscriptions and
+`open_route`: up to 60 seconds without a connection, also for a request that
+already had its route when the connection was lost. In Rust the timeout is never
+absent, and it stays the deadline of the whole call. So the wait is the shorter
+of 60 seconds and `CallOptions::timeout` (`SubscribeOptions::route_open_timeout`
+for a subscription). Both are 30 seconds by default, so a caller that wants the
+full minute sets a longer one. `route_retry_deadline` still limits the whole
+route open. A request that ends this way is `NotSent`, `never_forwarded()` tells
+whether an earlier attempt may have reached the module, and the message says that
+CortexKit doesn't answer. What may be sent again is unchanged: a request whose
+outcome is unknown is never repeated. With a `reconnect_backoff` other than the
+default, the 60-second limit does not apply. Requests to the
+service itself on channel 0, such as `describe_connection`, don't get the wait
+either.
 
 ## 5. Reconnects preserve identity and treat auth failure as transient
 

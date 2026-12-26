@@ -2,6 +2,8 @@
 
 ## 0.52.33
 
+- When CortexKit restarts, a call or a subscription that hasn't been sent waits up to a minute for the service to return, also if it already had its route when the connection was lost. Before, a request that already had its route gave up after about 3 seconds, and one that still had to open a route went on for up to 90. The call's own `timeout` can still end the wait sooner. It is 30 seconds by default, so set a longer one if you want the full minute. A `reconnect_backoff` that you choose keeps its own limit, and calls that may have been received are still not repeated.
+- When CortexKit doesn't answer in that time, the error says so in plain words, that the call wasn't sent, and what to do: try again once later, or have the computer checked with `ck doctor`.
 - Use `RESTART_SELF_OS_PERMISSION_GRANTED` to ask for a new process after a person grants an OS permission.
 - A module whose request for its settings gets no answer in time asks again, after 5 seconds at first and after a minute at most, until the service answers. Before, a module that started while the computer was busy could wait for its first settings until somebody changed one. Modules that call `refresh_config` for this themselves can keep it; it does no harm.
 - Setting the computer's clock back no longer ends a healthy connection at the moment a call runs into its time limit.

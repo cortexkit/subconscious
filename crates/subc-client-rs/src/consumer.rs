@@ -109,6 +109,7 @@ use slots::*;
 mod pinned;
 mod reservation;
 mod reverse_requests;
+mod service_wait;
 pub use reservation::{
     CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
 };
@@ -643,7 +644,7 @@ pub struct CallOptions {
     /// Defaults to `None`. Methods using an already-open handle reject this option;
     /// select the scope when opening the route instead.
     pub scope: Option<ScopeSelector>,
-    /// Deadline for the whole managed call, including route-open retry and the response wait.
+    /// Deadline for the whole call: the wait for the connection (at most 60 s) and route, and the reply.
     pub timeout: Duration,
     pub priority: Priority,
     /// Admission behavior stamped into the request frame. Defaults to NORMAL.
@@ -2606,7 +2607,7 @@ impl SubcConsumer {
                         && !cancel.as_ref().is_some_and(|cancel| cancel.requested()) =>
                 {
                     self.shared.close_unsent_route(route_key, route.handle);
-                    self.shared.ensure_connected_for_call(call_deadline).await?;
+                    self.shared.reconnect_unsent_call(call_deadline).await?;
                     continue;
                 }
                 Err(err)
@@ -2717,7 +2718,7 @@ impl SubcConsumer {
                 Ok(subscription) => return Ok(subscription),
                 Err(err) if err.is_not_sent() && Instant::now() < open_deadline => {
                     self.shared.close_unsent_route(&route_key, route.handle);
-                    self.shared.ensure_connected_for_call(open_deadline).await?;
+                    self.shared.reconnect_unsent_call(open_deadline).await?;
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -3822,13 +3823,6 @@ impl Shared {
         Ok((generation, epoch))
     }
 
-    async fn ensure_connected_for_call(
-        self: &Arc<Self>,
-        deadline: Instant,
-    ) -> Result<(), CallError> {
-        self.ensure_connected_before(Some(deadline)).await
-    }
-
     async fn ensure_connected_before(
         self: &Arc<Self>,
         deadline: Option<Instant>,
@@ -4071,6 +4065,7 @@ impl Shared {
         let route_deadline = (Instant::now() + opts.route_retry_deadline).min(call_deadline);
         let mut attempt = 0usize;
         let mut last_attempt = None;
+        let mut service_wait = service_wait::ServiceWait::new(&self.opts);
         let body = serde_json::to_vec(&ClientControlRequest::RouteOpen {
             busy_refusals: Some(true),
             target: route_open.target.clone(),
@@ -4108,7 +4103,7 @@ impl Shared {
         };
         loop {
             if Instant::now() >= route_deadline {
-                return Err(expired(route_open_deadline_error(), &mut refusals));
+                return Err(expired(self.route_open_deadline_error(), &mut refusals));
             }
             attempt = attempt.saturating_add(1);
             let flight =
@@ -4124,10 +4119,11 @@ impl Shared {
                         self.spawn_liveness_probe();
                         CallError::outcome_unknown("route.open reply deadline elapsed", OutcomeUnknownCause::Deadline)
                     } else {
-                        route_open_deadline_error()
+                        self.route_open_deadline_error()
                     };
                     return Err(expired(err, &mut refusals));
                 },
+                err = service_wait.over(self) => return Err(err),
                 result = flight.result => result.map_err(SharedCallFailure::into_call_error),
             };
             match result {
@@ -4180,6 +4176,7 @@ impl Shared {
                         || err.close_reason() == Some(&RouteEndReason::ConnectionLost))
                         && Instant::now() < route_deadline =>
                 {
+                    service_wait.attempt_failed(&err);
                     let delay = self.jittered(opts.route_retry.delay_after_attempt(attempt));
                     if let Err(err) = self.sleep_until_retry(route_deadline, delay).await {
                         return Err(expired(err, &mut refusals));
@@ -7257,6 +7254,7 @@ mod tests {
     mod reverse_handler_tests;
     mod route_close_tests;
     mod route_deadline_tests;
+    mod service_wait_tests;
     mod target_pin_tests;
 
     #[derive(Clone)]

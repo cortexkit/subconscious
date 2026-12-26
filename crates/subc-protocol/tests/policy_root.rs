@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use subc_protocol::session::{ModuleControlRequestFromModule, ModuleControlResponseToModule};
 
 #[test]

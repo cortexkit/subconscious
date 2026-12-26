@@ -618,8 +618,6 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("supervisor.live_roots", true),
     ("supervisor.agent_commands", true),
     ("scope.served_by", true),
-    ("policy_root.get", true),
-    ("policy_root.rotate", true),
     ("module.drain_ready", true),
     ("module.restart_self", true),
     ("config.fleet_deliver", true),

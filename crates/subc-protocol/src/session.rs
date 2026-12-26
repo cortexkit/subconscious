@@ -759,6 +759,7 @@ pub enum ModuleControlResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op")]
 #[non_exhaustive]
+#[allow(deprecated)]
 pub enum ModuleControlRequestFromModule {
     #[serde(rename = "app.launch_suspended")]
     AppLaunchSuspended(AppLaunchSuspended),
@@ -797,8 +798,14 @@ pub enum ModuleControlRequestFromModule {
     },
     #[serde(rename = "supervisor.live_roots")]
     LiveRoots {},
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(crate::policy_root::GetPolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.rotate; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.rotate")]
     PolicyRootRotate(crate::policy_root::RotatePolicyRoot),
     /// Attribute agent-requested command roots to the declaring module.
@@ -908,6 +915,7 @@ pub struct LiveRoot {
 // ScopeDescribe carries a complete stamp. Keep its public fields inline to
 // preserve the response construction API instead of boxing a single variant.
 #[allow(clippy::large_enum_variant)]
+#[allow(deprecated)]
 pub enum ModuleControlResponseToModule {
     #[serde(rename = "catalog.update")]
     CatalogUpdate {},
@@ -919,8 +927,14 @@ pub enum ModuleControlResponseToModule {
         unknown_root_bindings: u64,
         total_bindings: u64,
     },
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(crate::policy_root::PolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.rotate; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.rotate")]
     PolicyRootRotate(crate::policy_root::PolicyRootChange),
     #[serde(rename = "scope.sync")]

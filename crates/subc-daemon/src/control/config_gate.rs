@@ -1349,14 +1349,6 @@ impl ControlHandler {
                     ));
                 self.report_daemon_configuration(&snapshot.approved_daemon, &mut status)
                     .await?;
-                if let Some(problem) = runtime
-                    .on_blocking(move |owner| {
-                        Ok(owner.policy_root_problem(&snapshot.approved_daemon))
-                    })
-                    .await?
-                {
-                    status.warnings.push(problem);
-                }
                 Ok(ConfigControlResponse::Status { status })
             }
             ConfigControlRequest::FleetStatus { module_id } => {
@@ -1384,12 +1376,6 @@ impl ControlHandler {
                     || runtime.next_settings_request_order(),
                     |attempt| attempt.token,
                 );
-                if let Some(result) = self
-                    .apply_unstamped_policy_root(ctx, frame, &runtime, &digest)
-                    .await?
-                {
-                    return Ok(result);
-                }
                 let apply_digest = digest.clone();
                 // Applying removes the plan, so ask first.
                 let waits_for_starts = runtime

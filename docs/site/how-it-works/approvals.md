@@ -58,7 +58,7 @@ Most people can't check a program's checksum or a process number, so the prompts
 "question_details": true
 ```
 
-It counts from the next question on, without a restart. It changes only what you read, here and in the review on your phone. CortexKit's log always records both. Two things are always shown, because you compare them with a second copy: the fingerprint of a policy trust root and the check code of a review.
+It counts from the next question on, without a restart. It changes only what you read, here and in the review on your phone. CortexKit's log always records both. One thing is always shown, because you compare it with a second copy: the check code of a review.
 
 ### On a Linux server
 

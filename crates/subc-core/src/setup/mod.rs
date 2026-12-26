@@ -151,8 +151,6 @@ pub use apply::joining::{joins_other_computers, remember_computer};
 pub use apply::share_keys::share_keys;
 pub(crate) use apply::user_home;
 #[doc(hidden)]
-pub use apply::vault::read_managed_vault_public_key;
-#[doc(hidden)]
 pub use apply::SetupApplyError;
 pub use apply::{
     default_claustrum_key_path, installed_service_facts, start_installed_service, SetupBackend,

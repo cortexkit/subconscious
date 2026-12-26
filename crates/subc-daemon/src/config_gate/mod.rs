@@ -598,7 +598,6 @@ impl ConfigGate {
             let configuration = store.rollback_configuration(id)?;
             let mut target = GateSnapshot::from_store(&configuration)?;
             target.strip_daemon_authority();
-            runtime::policy_root::preserve_root_on_rollback(store.body()?, id, &mut target)?;
             if target
                 .inputs
                 .iter()
@@ -661,17 +660,6 @@ impl ConfigGate {
         approved.strip_daemon_authority();
         if !recovery {
             candidate.carry_project_inputs(&approved);
-        }
-        if status.state == StoreState::Stamped
-            && kind == PlanKind::Change
-            && edits.as_ref().is_none_or(|edit| edit.policy_root.is_none())
-            && runtime::policy_root::section_value(&candidate)
-                != runtime::policy_root::section_value(&approved)
-        {
-            return Err(GateError::new(
-                "value_invalid",
-                "use a policy_root operation to change the stamped Fonso policy trust root",
-            ));
         }
         let changed: BTreeSet<InputKey> = approved
             .changed_keys(&candidate)
@@ -1086,7 +1074,6 @@ impl ConfigGate {
     ) -> Result<ConfigPlanView> {
         let configuration = store.rollback_configuration(generation)?;
         let mut target = GateSnapshot::from_store(&configuration)?;
-        runtime::policy_root::preserve_root_on_rollback(store.body()?, generation, &mut target)?;
         target.inputs.retain(|key, _| !key.is_project());
         target.strip_daemon_authority();
         target.restore_programs_from(current_programs)?;
@@ -1160,7 +1147,7 @@ impl ConfigGate {
         store: &mut ConfigStore,
         current: &GateSnapshot,
         now_ms: u64,
-        before_publication: impl FnOnce() -> Result<Option<crate::policy_root::ledger::Checkpoint>>,
+        before_publication: impl FnOnce() -> Result<()>,
     ) -> Result<u64> {
         let plan = self
             .plans
@@ -1199,7 +1186,7 @@ impl ConfigGate {
             }
         }
         let snapshot = plan.snapshot.to_store()?;
-        let mut entry = HistoryEntry {
+        let entry = HistoryEntry {
             generation,
             kind: if declarations_only {
                 CommitKind::DeclarationApproval
@@ -1270,12 +1257,7 @@ impl ConfigGate {
         }
         observed.strip_daemon_authority();
         let observed = observed.to_store()?;
-        if let Some(checkpoint) = before_publication()? {
-            // This is a publication receipt, not a change to the reviewed
-            // inputs: it describes the ledger after the durable append.
-            entry.generation.changeset.apply_plan[crate::policy_root::ledger::CHECKPOINT_FIELD] =
-                serde_json::to_value(checkpoint).map_err(GateError::invalid)?;
-        }
+        before_publication()?;
         debug_assert_classified_apply_plan(&entry.generation.changeset.apply_plan);
         let result = if plan.recovery {
             store.recovery_exit(entry, snapshot, now_ms)

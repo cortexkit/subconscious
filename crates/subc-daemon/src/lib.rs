@@ -62,7 +62,6 @@ pub mod operator_prompt;
 mod peer_identity_lane;
 #[cfg(any(test, target_os = "macos"))]
 mod permission_setup;
-mod policy_root;
 mod privileged_prompt;
 mod program_digests;
 pub(crate) mod program_origin;

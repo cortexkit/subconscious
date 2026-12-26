@@ -775,9 +775,6 @@ fn thin_core_ops() -> BTreeSet<&'static str> {
     BTreeSet::from([
         "claim.mint",
         "claim.present",
-        "policy_root.get",
-        "policy_root.set",
-        "policy_root.recover",
         "config.revert",
         "config.plan_program",
         "config.safety_question",

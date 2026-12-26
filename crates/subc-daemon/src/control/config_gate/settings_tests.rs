@@ -620,8 +620,7 @@ async fn config_settings_handler_refusals_and_capability_gate() {
 }
 
 /// On a kernel that can't give out a handle for the peer's process, the socket's
-/// credentials tell whose connection it is: for settings, the vault's policy key
-/// and app trust.
+/// credentials tell whose connection it is: for settings and app trust.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn only_the_owners_credentials_count_without_a_peer_handle() {
@@ -646,7 +645,6 @@ async fn only_the_owners_credentials_count_without_a_peer_handle() {
         handler.record_captured_peer(ctx.connection_id, peer);
         for (op, refusal) in [
             ("config.modules", "owner_required"),
-            ("policy_root.get", "policy_root_caller_not_permitted"),
             ("app.trusted", "caller_not_authorized"),
         ] {
             let reply = handler

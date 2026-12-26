@@ -100,11 +100,9 @@ fn ensure_key(
 }
 
 fn read_public_half(auth: &mut Auth<'_>, id: &str) -> Result<String, String> {
-    auth.retry_public_key(id)
-        .map(|key| key.public_key_hex)
-        .map_err(|_| {
-            format!("setup needs ck auth public-key to read {id}; run ck upgrade, then ck setup")
-        })
+    auth.retry_public_key(id).map_err(|_| {
+        format!("setup needs ck auth public-key to read {id}; run ck upgrade, then ck setup")
+    })
 }
 
 fn minted_public_half(stdout: &str) -> Option<String> {

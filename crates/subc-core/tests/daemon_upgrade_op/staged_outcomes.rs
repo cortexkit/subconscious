@@ -656,11 +656,9 @@ async fn an_open_settings_approval_refuses_a_prepare_without_a_prompt() {
     subc_transport::authenticate_client(&mut local, &record, WAIT)
         .await
         .unwrap();
-    // Any valid Ed25519 public key will do; this is the curve's base point.
-    let mut key = [0x66; 32];
-    key[0] = 0x58;
-    let request = |corr, body: Value| {
-        Frame::build(
+
+    async fn call(local: &mut UnixStream, corr: u64, body: Value) -> Value {
+        let request = Frame::build(
             FrameType::Request,
             Flags::new(false, Priority::Interactive, false),
             0,
@@ -668,37 +666,56 @@ async fn an_open_settings_approval_refuses_a_prepare_without_a_prompt() {
             corr,
             serde_json::to_vec(&body).unwrap(),
         )
-        .unwrap()
-    };
-    write_frame(
-        &mut local,
-        &request(
-            1,
-            json!({
-                "op": "policy_root.set",
-                "key_id": subc_protocol::policy_root::key_id(&key),
-                "public_key_hex": format!("58{}", "66".repeat(31)),
-            }),
-        ),
-    )
-    .await
-    .unwrap();
-    let reply = timeout(WAIT, read_frame(&mut local))
-        .await
-        .unwrap()
-        .unwrap()
         .unwrap();
-    let plan: Value = serde_json::from_slice(&reply.body).unwrap();
-    let digest = &plan["digest"];
-    assert!(digest.is_string(), "{plan}");
-    write_frame(
-        &mut local,
-        &request(2, json!({"op": "config.apply", "digest": digest})),
+        write_frame(local, &request).await.unwrap();
+        let reply = timeout(WAIT, read_frame(local))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    // Turn settings protection on first. A standard stamp applies without a
+    // question; pre-create `allow` so that a stamp question also answers at once.
+    let subc_path = rig.daemon.root.join("config/cortexkit/subc.jsonc");
+    fs::write(
+        &subc_path,
+        serde_json::to_vec(&json!({"version":1,"storage":{"backend":"sqlite"},"modules":{}}))
+            .unwrap(),
     )
-    .await
     .unwrap();
+    rig.allow();
+    let stamp = call(&mut local, 1, json!({"op": "config.stamp"})).await;
+    let stamp_digest = stamp["view"]["digest"].clone();
+    assert!(stamp_digest.is_string(), "{stamp}");
+    let applied = call(
+        &mut local,
+        2,
+        json!({"op": "config.apply", "digest": stamp_digest}),
+    )
+    .await;
+    assert!(applied["generation"].is_u64(), "{applied}");
+    fs::remove_file(rig.daemon.root.join("allow")).unwrap();
+
+    // An unstamp plan on a stamped store asks an interactive question, which
+    // ScriptProvider leaves waiting for `allow` to appear.
+    let unstamp = call(&mut local, 3, json!({"op": "config.unstamp"})).await;
+    let digest = unstamp["view"]["digest"].clone();
+    assert!(digest.is_string(), "{unstamp}");
+    let shown_before = rig.events("prompt_shown");
+    let apply_frame = Frame::build(
+        FrameType::Request,
+        Flags::new(false, Priority::Interactive, false),
+        0,
+        0,
+        4,
+        serde_json::to_vec(&json!({"op": "config.apply", "digest": digest})).unwrap(),
+    )
+    .unwrap();
+    write_frame(&mut local, &apply_frame).await.unwrap();
     timeout(WAIT, async {
-        while rig.events("prompt_shown") == 0 {
+        while rig.events("prompt_shown") <= shown_before {
             if let Ok(reply) = timeout(Duration::from_millis(20), read_frame(&mut local)).await {
                 let body = reply.unwrap().unwrap().body;
                 panic!("no settings prompt: {}", String::from_utf8_lossy(&body));

@@ -67,7 +67,7 @@ impl ControlHandler {
                 .any(|cap| cap == CALLER_ATTESTATION_CAPABILITY)
         });
         let mut caller = caller.filter(|_| declared)?.attestation(target_module)?;
-        if target_module == super::policy_root::VAULT {
+        if target_module == "claustrum" {
             if let (Principal::Reserved { module_id }, Some(runtime)) =
                 (principal, &self.config_runtime)
             {

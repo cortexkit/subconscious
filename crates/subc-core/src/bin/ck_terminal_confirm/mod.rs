@@ -9,7 +9,7 @@ use subc_client_rs::terminal_confirm::{self, TerminalConfirm};
 use subc_control::config::ConfigControlRequest;
 use subc_control::operator_prompt::{self, OperatorPrompt, OperatorPromptState};
 
-use super::{app_cli, ck_hub, ck_setup_cli, config_cli, policy_root_cli, safety_cli, stack_cli};
+use super::{app_cli, ck_hub, ck_setup_cli, config_cli, safety_cli, stack_cli};
 use super::{Command, ModuleCommand};
 
 /// Module commands (`ck <name>`) that `ck` hands its process over to with the
@@ -67,7 +67,6 @@ fn may_ask(command: &Command) -> bool {
                 | ConfigControlRequest::Unstamp {}
                 | ConfigControlRequest::PlaceProgram { .. }
         ),
-        Command::PolicyRoot(action) => !matches!(action, policy_root_cli::Action::Show),
         Command::Safety(action) => matches!(action, safety_cli::Action::Set(_)),
         Command::App(action) => matches!(
             action,
@@ -266,7 +265,6 @@ mod tests {
             "stack status",
             "app trusted",
             "config status",
-            "policy-root show",
             "setup --dry-run",
             "upgrade --check",
             "upgrade --dry-run",

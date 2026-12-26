@@ -40,9 +40,6 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     ops::SUPERVISOR_PROVENANCE,
     ops::SUPERVISOR_SPAWN_SNAPSHOT,
     ops::SUPERVISOR_SPAWN_SUBSCRIBE,
-    subc_protocol::policy_root::GET_OP,
-    subc_control::policy_root::SET_OP,
-    subc_control::policy_root::RECOVER_OP,
     "config.revert",
     "config.plan_program",
     "config.safety_question",
@@ -124,8 +121,6 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     subc_protocol::session::APP_LAUNCH_SUSPENDED_OP,
     #[cfg(windows)]
     subc_protocol::session::APP_LAUNCH_SETTLED_OP,
-    subc_protocol::policy_root::GET_OP,
-    subc_protocol::policy_root::ROTATE_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
     subc_protocol::session::CONFIG_EDIT_NOTE_OP,
     #[cfg(feature = "key-list")]

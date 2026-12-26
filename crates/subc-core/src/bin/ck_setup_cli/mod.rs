@@ -12,7 +12,7 @@ use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
-    ck_hub_setup, ck_startup, discover_connection_file, policy_root_cli,
+    ck_hub_setup, ck_startup, discover_connection_file, open_management,
     preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
     setup_unavailable_message,
     vault_lock::{self, Vault},
@@ -1479,9 +1479,7 @@ impl CommandRunner for ShareRunner {
     fn callosum_devices(&mut self) -> Result<CommandResult, String> {
         let result: Result<_, CkError> = self.0.block_on(async {
             let mut client = CkClient::connect(discover_connection_file(None::<&Path>)?).await?;
-            let route =
-                policy_root_cli::open_management(&mut client, "callosum", "setup-share-keys")
-                    .await?;
+            let route = open_management(&mut client, "callosum", "setup-share-keys").await?;
             let reply = client
                 .route_request_value(
                     route,

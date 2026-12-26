@@ -61,8 +61,6 @@ mod key_list;
 mod key_list_off;
 #[path = "fixtures/message-bus.rs"]
 mod message_bus;
-#[path = "ck_cli/policy_root.rs"]
-mod policy_root;
 #[cfg(windows)]
 #[path = "common/redirected_terminal.rs"]
 mod redirected_terminal;
@@ -1772,6 +1770,47 @@ async fn ckni_json_empty_logs_are_arrays_and_unknown_modules_are_refused() {
                 .starts_with("ckni: failed: module_id 'alpha' is not supervised\n"));
         }
     }
+}
+
+#[test]
+fn retired_policy_root_is_refused_without_searching_path_or_listing_help() {
+    let data = TempDir::new("ck-removed-policy-root");
+    let bin = data.join("cortexkit/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fixture = cortexkit_test_support::ckdev_binary(env!("CARGO_BIN_EXE_external-face-fixture"));
+    fs::copy(fixture, bin.join(platform_binary("ck-policy-root"))).unwrap();
+    let command = || {
+        let mut command = ck_command();
+        command
+            .env("XDG_DATA_HOME", data.path())
+            .env("LOCALAPPDATA", data.path())
+            .env("PATH", &bin);
+        command
+    };
+    for tail in [
+        vec!["policy-root"],
+        vec!["policy-root", "show"],
+        vec!["policy-root", "show", "--help"],
+        vec!["policy-root", "set", "--public-key", "00", "--key-id", "00"],
+    ] {
+        let output = command().args(&tail).output().unwrap();
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "{tail:?}: {output:?}");
+        assert!(
+            text(&output.stderr).contains("unknown command 'policy-root'"),
+            "{tail:?}: {output:?}"
+        );
+    }
+    let help = command().arg("--help").output().unwrap();
+    assert_exit(&help, 0);
+    assert!(!text(&help.stdout).contains("policy-root"), "{help:?}");
+
+    let topic = command().args(["help", "policy-root"]).output().unwrap();
+    assert_exit(&topic, 2);
+    assert!(
+        text(&topic.stderr).contains("unknown help topic"),
+        "{topic:?}"
+    );
 }
 
 #[test]

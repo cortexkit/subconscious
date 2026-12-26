@@ -1,8 +1,8 @@
 use super::ck_external::{external_domain_candidates, probe_external_domains, ExternalDomain};
 use super::{
-    activity, app_cli, ck_hub, config_cli, doctor_cli, policy_root_cli, safety_cli, stack_cli,
-    CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP,
-    ROUTES_HELP, SETUP_HELP, UPGRADE_HELP,
+    activity, app_cli, ck_hub, config_cli, doctor_cli, safety_cli, stack_cli, CATALOG_HELP,
+    DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
+    SETUP_HELP, UPGRADE_HELP,
 };
 
 mod early;
@@ -29,6 +29,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "hub",
     "machine",
     "module",
+    // Retired domains stay listed so they are refused locally, never run from PATH.
     "policy-root",
     "provenance",
     "quota",
@@ -41,7 +42,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "window",
 ];
 
-const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, show, plan, apply, stamp, unstamp, history, rollback, place-program\n  policy-root show, set, or recover the policy root\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)
+const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, show, plan, apply, stamp, unstamp, history, rollback, place-program\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)
   routes    live consumers for one module or the whole service\n  provenance service-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the CortexKit service in place
   doctor    diagnose the stack and modules; --issue saves or files sanitized reports
   machine   this machine's id: show it, or adopt a restored one
@@ -65,7 +66,6 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("module") => MODULE_HELP,
         Some("config") => config_cli::HELP,
         Some("safety") => safety_cli::HELP,
-        Some("policy-root") => policy_root_cli::HELP,
         Some("routes") => ROUTES_HELP,
         Some("catalog") => CATALOG_HELP,
         Some("provenance") => PROVENANCE_HELP,

@@ -199,7 +199,6 @@ mod usage;
 
 mod agent_commands;
 pub(crate) mod catalog;
-mod policy_root;
 mod rescan_checked;
 mod self_restart;
 pub(crate) mod staged_upgrade;
@@ -1081,6 +1080,35 @@ impl ControlHandler {
             .await
     }
 
+    /// Whether `connection` is the current supervised launch holding the
+    /// reserved identity of `module`.
+    pub(in crate::control) fn reserved_module_launched(
+        &self,
+        module: &str,
+        connection: ConnectionId,
+    ) -> bool {
+        let nonce = self.supervisor.spawn_launch_nonce_for(module);
+        let launched = matches!(
+            self.connection_is_current_launch(module, connection, nonce.as_deref()),
+            crate::scopes::LaunchStanding::Current
+        );
+        let reserved = if self.supervisor.registration_spawn(connection).is_some() {
+            self.rescan.as_ref().is_some_and(|rescan| {
+                rescan
+                    .module_entries
+                    .lock()
+                    .is_ok_and(|entries| entries.reserved(module))
+            })
+        } else {
+            nonce.is_some()
+                && self
+                    .supervisor
+                    .reserved_hello_verification(module, nonce.as_deref())
+                    .is_ok_and(|proof| proof.nonce_verified && proof.prefix_owner.is_none())
+        };
+        launched && reserved
+    }
+
     #[cfg(test)]
     pub(crate) async fn handle_control_frame_ingress(
         &self,
@@ -1168,7 +1196,6 @@ impl ControlHandler {
                             | "scope.describe"
                             | "scope.watch"
                             | "supervisor.live_roots"
-                            | subc_protocol::policy_root::GET_OP
                             | "activity.record"
                             | ops::OPERATOR_REVIEW_WATCH
                             | ops::OPERATOR_REVIEW_ANSWER
@@ -1419,9 +1446,6 @@ impl ControlHandler {
                     return self
                         .handle_module_app_launch(ctx.connection_id, frame)
                         .await;
-                }
-                if let Some(probe) = op.as_ref().filter(|probe| policy_root::is_op(&probe.op)) {
-                    return self.handle_policy_root(ctx, frame, &probe.op).await;
                 }
                 if op.as_ref().is_some_and(|probe| {
                     probe.op == subc_protocol::fleet_settings::FLEET_DELIVER_OP
@@ -2398,10 +2422,18 @@ impl ControlHandler {
                 readiness.refresh().await;
                 self.handle_server_describe(frame)
             }
+            // These variants stay in the wire enum for decoding, but the daemon
+            // no longer serves their operations: answer as for an unknown client op.
+            #[allow(deprecated)]
             ClientControlRequest::PolicyRoot(_)
             | ClientControlRequest::PolicyRootSet(_)
             | ClientControlRequest::PolicyRootRecover(_) => {
-                unreachable!("policy root ops dispatch before the client-only path")
+                let op = client_control_request_op(&request);
+                Ok(vec![control_error_frame(
+                    &frame,
+                    "unknown_control_op",
+                    format!("unknown client control op: {op}"),
+                )?])
             }
             ClientControlRequest::CatalogList { module_id } => {
                 self.handle_catalog_list(frame, module_id)
@@ -2750,6 +2782,7 @@ trait PrivilegedRequest {
 }
 
 impl PrivilegedRequest for ClientControlRequest {
+    #[allow(deprecated)]
     fn privileged_operation(&self) -> Option<PrivilegedOperation<'_>> {
         let request = self;
         match request {
@@ -2811,11 +2844,12 @@ impl PrivilegedRequest for ClientControlRequest {
     }
 }
 
+#[allow(deprecated)]
 fn client_control_request_op(request: &ClientControlRequest) -> &'static str {
     match request {
-        ClientControlRequest::PolicyRoot(_) => subc_protocol::policy_root::GET_OP,
-        ClientControlRequest::PolicyRootSet(_) => subc_control::policy_root::SET_OP,
-        ClientControlRequest::PolicyRootRecover(_) => subc_control::policy_root::RECOVER_OP,
+        ClientControlRequest::PolicyRoot(_) => "policy_root.get",
+        ClientControlRequest::PolicyRootSet(_) => "policy_root.set",
+        ClientControlRequest::PolicyRootRecover(_) => "policy_root.recover",
         ClientControlRequest::DaemonShutdownIntent { .. } => ops::DAEMON_SHUTDOWN_INTENT,
         ClientControlRequest::DaemonUpgradeInPlace { .. } => ops::DAEMON_UPGRADE_IN_PLACE,
         ClientControlRequest::ServerDescribe {} => ops::SERVER_DESCRIBE,

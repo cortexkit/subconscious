@@ -110,15 +110,4 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--dry-run", "preview reconciliation without applying changes"),
     ]),
     command!("module release", "<id>", "release a removed module's reserved ID", true, []),
-
-    command!("policy-root", "<command>", "inspect or prepare changes to the Fonso policy root", false, [], hidden = true),
-    command!("policy-root show", "", "show the active policy root", true, []),
-    command!("policy-root set", "", "prepare a plan to set the policy root", true, [
-        value("--vault-key", "name", "select a key stored in the vault"),
-        value("--public-key", "hex", "use a 64-digit lowercase hexadecimal public key"),
-        value("--key-id", "hex", "give the matching 16-digit lowercase hexadecimal key ID"),
-    ], detail = "Use either --vault-key or both --public-key and --key-id. Apply the plan digest with ck config apply."),
-    command!("policy-root recover", "", "prepare a plan to recover the policy root", true, [
-        value("--body", "file", "read the signed recovery body from this file (required)"),
-    ], detail = "Apply the plan digest with ck config apply."),
 ];

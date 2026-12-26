@@ -274,10 +274,7 @@ impl PendingPlan {
         let changes = &self.view.plan.changeset;
         self.kind == PlanKind::Change
             && !self.view.unstamped
-            && self
-                .edits
-                .as_ref()
-                .is_some_and(|edit| edit.policy_root.is_none())
+            && self.edits.is_some()
             && changes.policy_changes.is_empty()
             && changes.launch_manifests.is_empty()
             && changes.apply_plan["review"].is_null()
@@ -593,24 +590,14 @@ impl ConfigGate {
                 if !facts.os_prompt_available {
                     return Err(unavailable());
                 }
-                let question = if let Some(change) = plan
-                    .edits
-                    .as_ref()
-                    .and_then(|edit| edit.policy_root.as_ref())
-                {
-                    // The key's fingerprint stays in either case: the person
-                    // compares it with the one in the plan.
-                    change.review.clone().into()
-                } else {
-                    gate_question(
-                        &format!("Approve config plan {digest}"),
-                        Some("Approve the settings change"),
-                        &[],
-                        &facts.caller,
-                        details,
-                    )
-                    .ok_or_else(unavailable)?
-                };
+                let question = gate_question(
+                    &format!("Approve config plan {digest}"),
+                    Some("Approve the settings change"),
+                    &[],
+                    &facts.caller,
+                    details,
+                )
+                .ok_or_else(unavailable)?;
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
@@ -837,7 +824,7 @@ impl ConfigGate {
             current,
             facts,
             now_ms,
-            || Ok(None),
+            || Ok(()),
         )
     }
 
@@ -850,7 +837,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
         now_ms: u64,
-        before_commit: impl FnOnce() -> Result<Option<crate::policy_root::ledger::Checkpoint>>,
+        before_commit: impl FnOnce() -> Result<()>,
     ) -> Result<u64> {
         let pending = self.attempts.remove(&attempt).ok_or_else(unavailable)?;
         if !facts.owner_uid || facts.connection != pending.caller {

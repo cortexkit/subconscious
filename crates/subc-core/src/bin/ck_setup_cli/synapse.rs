@@ -13,7 +13,7 @@ use subc_core::setup::{
 use tokio::time;
 
 use super::super::{
-    discover_connection_file, policy_root_cli, terminal_safe_string, CkClient, CkError,
+    discover_connection_file, open_management, terminal_safe_string, CkClient, CkError,
 };
 
 mod models;
@@ -312,8 +312,7 @@ trait ModelCalls {
 
 impl ModelCalls for CkClient {
     async fn model_call(&mut self, method: &str, params: Value) -> Result<Value, CkError> {
-        let route =
-            policy_root_cli::open_management(self, COMPONENT.label(), "setup-model").await?;
+        let route = open_management(self, COMPONENT.label(), "setup-model").await?;
         let reply = self
             .route_request_value(route, json!({"method": method, "params": params}))
             .await;

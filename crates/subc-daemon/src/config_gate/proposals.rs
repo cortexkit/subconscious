@@ -94,7 +94,7 @@ fn covered_but_for_its_size(plan: &PendingPlan) -> Option<Proposal> {
             captured: super::pending_settings::plan_file_paths(plan),
         });
     };
-    if edit.unstamped || edit.policy_root.is_some() {
+    if edit.unstamped {
         return None;
     }
     Some(Proposal {

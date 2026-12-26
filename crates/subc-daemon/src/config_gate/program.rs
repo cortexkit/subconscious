@@ -524,6 +524,10 @@ fn capture_with(
 mod windows_tests {
     use super::*;
 
+    fn cmd_exe() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe")
+    }
+
     #[test]
     fn config_admission_windows_retains_every_covered_file_without_delete_sharing() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -535,8 +539,7 @@ mod windows_tests {
         let spec = ModuleSpec {
             script: None,
             module_id: "native-binding".into(),
-            program: std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-                .join("System32/cmd.exe"),
+            program: cmd_exe(),
             args: vec!["/C".into(), "exit 0".into()],
             env: vec![],
             reserved: false,
@@ -566,8 +569,7 @@ mod windows_tests {
 
         let folder = cortexkit_test_support::ScratchDir::new("running-program-read-once");
         let program = folder.join("module.exe");
-        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        std::fs::copy(system.join("System32/cmd.exe"), &program).unwrap();
+        std::fs::copy(cmd_exe(), &program).unwrap();
         let covered = folder.join("module.cjs");
         std::fs::write(&covered, "approved code").unwrap();
         settle(&program);

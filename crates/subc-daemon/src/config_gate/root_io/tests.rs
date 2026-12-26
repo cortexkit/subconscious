@@ -78,7 +78,7 @@ async fn root_io_busy_read_times_out_without_queuing_work() {
     let pool = RootIoPool::new().unwrap();
     let (holder, release) = park(&pool, "/busy").await;
     let deadline = Instant::now() + Duration::from_millis(300);
-    let read = pool.start_read("/busy".into(), Some(deadline), || {
+    let read = pool.start_read("/busy".into(), deadline, true, || {
         panic!("a second read started while its root was busy");
     });
     let mut read = std::pin::pin!(read);
@@ -107,7 +107,7 @@ async fn root_io_busy_read_keeps_original_deadline_after_release() {
     let (holder, release) = park(&pool, "/busy").await;
     let deadline = Instant::now() + TEST_LIMIT;
     let shared = pool.shared.clone();
-    let read = pool.start_read("/busy".into(), Some(deadline), move || {
+    let read = pool.start_read("/busy".into(), deadline, true, move || {
         shared.state.lock().unwrap().running[Path::new("/busy")].deadline
     });
 

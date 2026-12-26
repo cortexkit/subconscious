@@ -465,6 +465,7 @@ fn stored_policy_root_ledger_entry_is_classified_after_commit() {
             &digest,
             ApprovalChannel::AttestedDesktop,
             None,
+            None,
             &mut store,
             &current,
             10,

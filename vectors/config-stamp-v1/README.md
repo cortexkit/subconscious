@@ -32,9 +32,9 @@ reply.
 | `apply-declined.json` | `config.apply` when the person declines. Show `approval_declined`; the plan remains pending and can be read again. |
 | `apply-terminal.json` | `config.apply` for a stamp from an owner-local caller without the trusted desktop mark or another way to approve it. Show `approval_surface_unavailable`. |
 | `apply-non-owner.json` | `config.apply` from a connection without kernel-observed owner credentials. It is refused as `owner_required` before plan admission. |
-| `status-stamped.json` | `config.status` after the approved stamp and settings activation. Approval is on. The one change that waits is the project's settings file, which `waiting_project_files` names. |
+| `status-stamped.json` | `config.status` after the approved stamp and settings activation. Approval is on. The one change that waits is the project's settings file, which `waiting_project_files` names. This is the moment before the service takes that file over, see below. |
 | `status-hand-edited.json` | `config.status` after `a`'s user file is edited directly. Two changes wait now: that file and the project's. Until its own approval commits, reads still serve the approved value. |
-| `pending-proposal.json` | `config.plan` with no edits, capturing that hand edit for review. It also carries the separate project-file approval; initial stamping does not approve project tuples. |
+| `pending-proposal.json` | `config.plan` with no edits, capturing that hand edit for review. It also carries the separate project-file approval, because the plan of `config.stamp` itself approves no project's file. |
 | `unstamp.json` | `config.unstamp`, planning a return to file authority. This plan reviews the files as they exist now. |
 | `plan-get-unstamp.json` | `config.plan_get` for the unstamp digest, returning the same stored review. |
 | `apply-unstamp-approved.json` | `config.apply` after the trusted desktop's approval. Generation 2 turns approval off; no daemon restart is required. |
@@ -46,6 +46,15 @@ reply.
 | `status.approval-on.json` | `config.status` after that stamp. `approval` says since when approval is on, and that a person confirmed it in the desktop app. |
 | `status.approval-unknown-since.json` | The same after an older service has rewritten the store. Approval is on; say nothing about since when. |
 | `status.approval-off-by-terminal.json` | `config.status` after somebody turned approval off in a terminal and confirmed it with "Verify it's you". An app shows that approval was turned off elsewhere. |
+
+From daemon 0.75.3, the service takes over the settings files of projects by itself
+right after an approved stamp, in a generation of its own. The recording leaves
+that step out, so the samples from `status-stamped.json` to
+`status-after-unstamp.json` and the `status.approval-*.json` ones show the store
+without it: the project's file waits, and the unstamp is generation 2. A service
+with a running module answers without that waiting file a moment later.
+[The control plane reference](../../docs/control-plane.md#the-settings-files-of-projects-when-protection-goes-on)
+describes the step.
 
 The refusal names above are the current handler's exact behavior. In particular,
 an idle plan's one-hour lifetime has a separate `plan_expired` refusal, while the

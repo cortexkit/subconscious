@@ -133,6 +133,9 @@ impl VectorRig {
         handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
         handler.record_config_desktop_for_test(CLIENT, desktop);
         capture.owner.set_os_prompt_policy_for_tests();
+        // The samples show each approval by itself. With this step, the service
+        // would add a generation of its own after the one of `config.stamp`.
+        capture.owner.project_carry_test.lock().unwrap().off = true;
         let presence = Arc::new(Presence(AtomicBool::new(true)));
         handler
             .forwarding()

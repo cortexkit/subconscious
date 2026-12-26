@@ -28,6 +28,8 @@ pub(super) struct ModuleRoots {
     held: BTreeSet<PathBuf>,
     physical: BTreeMap<PathBuf, Option<Digest>>,
     settings_only: bool,
+    /// Set for a plan that takes only these files. Every other one is held.
+    only: Option<BTreeSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -190,8 +192,41 @@ impl ModuleRoots {
         approved: &GateSnapshot,
         notices: &mut Vec<ConfigPlanRefusal>,
     ) -> Result<Self> {
+        Self::holding(revision, approved, BTreeSet::new(), notices)
+    }
+
+    /// Take only the files in `only`; all others count as they were approved
+    /// last. A file of `only` can still be held because a project that reads it
+    /// can't be read. [`Self::takes`] says what is left.
+    pub(super) fn only(
+        revision: RegistryRevision,
+        approved: &GateSnapshot,
+        only: &BTreeSet<PathBuf>,
+        notices: &mut Vec<ConfigPlanRefusal>,
+    ) -> Result<Self> {
+        let held = revision
+            .projects
+            .iter()
+            .flat_map(RegistryProject::roots)
+            .map(|root| layer_path(&root.path, &revision.module))
+            .filter(|path| !only.contains(path))
+            .collect();
+        let mut roots = Self::holding(revision, approved, held, notices)?;
+        roots.only = Some(only.difference(&roots.held).cloned().collect());
+        Ok(roots)
+    }
+
+    pub(super) fn takes(&self) -> impl Iterator<Item = &PathBuf> {
+        self.only.iter().flatten()
+    }
+
+    fn holding(
+        revision: RegistryRevision,
+        approved: &GateSnapshot,
+        mut held: BTreeSet<PathBuf>,
+        notices: &mut Vec<ConfigPlanRefusal>,
+    ) -> Result<Self> {
         let mut skipped = BTreeSet::new();
-        let mut held = BTreeSet::new();
         for project in &revision.projects {
             if let Err(error) = revision.project_layers(&project.project_id) {
                 if error.code != "config_unavailable" && !error.code.starts_with("layer_") {
@@ -258,24 +293,14 @@ impl ModuleRoots {
                 );
             }
         }
-        let mut physical = BTreeMap::new();
-        for project in &revision.projects {
-            for root in project.roots() {
-                if let Ok((_, location)) = revision.layer_location(&project.project_id, &root.path)
-                {
-                    physical.insert(
-                        layer_path(&root.path, &revision.module),
-                        location.file.as_ref().map(|file| file.digest.clone()),
-                    );
-                }
-            }
-        }
+        let physical = revision.layer_digests();
         Ok(Self {
             revision,
             skipped,
             held,
             physical,
             settings_only: false,
+            only: None,
             settled_settings: BTreeSet::new(),
         })
     }
@@ -368,6 +393,7 @@ impl ModuleRoots {
             held,
             physical,
             settings_only: true,
+            only: None,
             settled_settings,
         }
     }
@@ -522,7 +548,13 @@ impl ModuleRoots {
         }
         for project in &self.revision.projects {
             let id = &project.project_id;
+            let reads = |only: &BTreeSet<PathBuf>| {
+                project
+                    .roots()
+                    .any(|root| only.contains(&layer_path(&root.path, module)))
+            };
             if self.skipped.contains(id)
+                || self.only.as_ref().is_some_and(|only| !reads(only))
                 || (self.settings_only
                     && !user_changed
                     && !project.workspace_root.as_ref().is_some_and(|root| {

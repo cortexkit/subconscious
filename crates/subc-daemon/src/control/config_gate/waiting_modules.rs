@@ -49,7 +49,7 @@ impl ControlHandler {
     }
 
     /// The modules that can be asked. `None` if every one can.
-    fn running_modules(&self) -> Result<Option<BTreeSet<String>>, GateError> {
+    pub(super) fn running_modules(&self) -> Result<Option<BTreeSet<String>>, GateError> {
         #[cfg(test)]
         if self.config_review_test_reply.is_some() {
             return Ok(None);

@@ -63,7 +63,7 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 
 - a part of the setup or the update didn't finish;
 - nobody can confirm anything on this computer yet (see [Verify it's you](./approvals.md#verify-its-you));
-- something isn't as CortexKit sets it up, such as a module of your own, a saved proxy, or the safety level Open;
+- something isn't as CortexKit sets it up, such as a module of your own, a settings file with an entry that CortexKit doesn't accept, a saved proxy, or the safety level Open. The settings file of a plugin doesn't count if the plugin's module takes no settings from CortexKit;
 - somebody turned it off before.
 
 ### What happens when something changes

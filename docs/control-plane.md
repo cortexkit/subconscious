@@ -1197,7 +1197,7 @@ the sentence of a code that it doesn't know.
 | `setting_changed` | A setting has a value that is neither the built-in one, nor one that Setup writes, nor one of a safety level. |
 | `looser_than_balanced` | A setting has a value that only the safety level Open has, also when it's the built-in one. Without this, a program could set the value that asks nobody and then turn protection on. A computer that was set up at Open therefore needs the review. |
 | `settings_file_refused` | A setting in the module's settings file isn't accepted, or the file can't be read. `message` names the file, and the setting if one is at fault. |
-| `settings_not_declared` | There is a settings file of a module that hasn't run yet, and it isn't the one that Setup writes. |
+| `settings_not_declared` | There is a settings file of a module that hasn't run yet, and it isn't the one that Setup writes. The file doesn't count if the module's process is proven to run its genuine program, is ready (its registration doesn't say `ready: false`, and it has answered a health check) and has declared no settings: then it has no effect in CortexKit. When the module declares settings later, the file waits for an approval. |
 | `process_not_checked` | The service hasn't confirmed that the running process, which said what settings the module has, runs the module's program file. After a start this takes a moment, so ask again after a few seconds. If it stays, restart the module. |
 | `project_settings`, `projects_unknown` | A project or workspace has settings of its own, or the service can't tell. |
 

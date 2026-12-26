@@ -1687,7 +1687,9 @@ impl ControlHandler {
             // returns. Do not hold supervisor or module gates while
             // waiting for that registry check.
             let project_apply = runtime.recheck_capture_apply(attempt).await?;
-            runtime.recheck_standard(attempt).await?;
+            runtime
+                .recheck_standard(attempt, self.ready_modules()?)
+                .await?;
             let operation = self.supervisor.operation_lock().lock_owned().await;
             let module_gates = runtime.approval_commit_gates(attempt).await?;
             let current_phone = self.config_phone_surface_snapshot().await;
@@ -1816,7 +1818,9 @@ impl ControlHandler {
                 runtime.notify_delivery_changed();
                 if kind == PlanKind::Stamp {
                     let prepared = self.describe_plan_programs(&runtime, prepared).await?;
-                    runtime.judge_installation(prepared).await?
+                    runtime
+                        .judge_installation(prepared, self.ready_modules()?)
+                        .await?
                 } else {
                     prepared
                 }

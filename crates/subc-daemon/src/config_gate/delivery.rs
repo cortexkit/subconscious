@@ -496,12 +496,21 @@ impl DeliveryState {
     /// The SHA-256 of the program that the process on `connection` was proven
     /// to run, as release lists write it.
     pub(super) fn proven_program_of(&self, connection: ConnectionId) -> Option<String> {
-        let spawn = self
-            .children
-            .get(&connection)
-            .or_else(|| self.earlier_children.get(&connection))?;
-        let record = spawn.authority()?;
+        let record = self.child_on(connection)?.authority()?;
         Some(record.proven_program()?.hex_digest())
+    }
+    fn child_on(&self, connection: ConnectionId) -> Option<&DeliverySpawn> {
+        self.children
+            .get(&connection)
+            .or_else(|| self.earlier_children.get(&connection))
+    }
+    /// Whether the process on `connection` is one of `module` and has answered a
+    /// health check as a working one.
+    pub(super) fn has_reported_ready(&self, connection: ConnectionId, module: &str) -> bool {
+        self.child_on(connection)
+            .filter(|spawn| spawn.module == module)
+            .and_then(DeliverySpawn::authority)
+            .is_some_and(|record| record.mark_facts().ready)
     }
     /// Whether the process on `connection` was launched from a release.
     pub(super) fn is_release(&self, connection: ConnectionId) -> bool {

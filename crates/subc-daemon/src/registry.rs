@@ -914,6 +914,24 @@ impl Registry {
         Ok(self.lock_inner()?.modules.keys().cloned().collect())
     }
 
+    /// The connection of each active, published module that doesn't say that it
+    /// is still starting.
+    pub(crate) fn ready_connections(
+        &self,
+    ) -> Result<BTreeMap<String, ConnectionId>, RegistryError> {
+        let inner = self.lock_inner()?;
+        Ok(inner
+            .modules
+            .iter()
+            .filter(|(_, entry)| {
+                entry.ready
+                    && entry.state == ChannelState::Active
+                    && !inner.unpublished.contains(&entry.connection_id)
+            })
+            .map(|(module, entry)| (module.clone(), entry.connection_id))
+            .collect())
+    }
+
     /// Active config reviewers, even if their catalog entries are not published yet.
     pub(crate) fn config_review_registrations(
         &self,

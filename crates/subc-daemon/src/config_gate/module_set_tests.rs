@@ -1,4 +1,6 @@
-use super::super::standard_judge::tests::{begin, computer, finish, person, plan, Computer};
+use super::super::standard_judge::tests::{
+    answers_health, begin, computer, finish, finish_with, person, plan, plan_with, Computer, Ready,
+};
 use super::*;
 use crate::config_gate::approval::PhoneSurface;
 use crate::config_gate::{ApprovalFacts, PresenceDecision};
@@ -589,6 +591,41 @@ fn an_old_line_in_the_file_of_a_new_module_waits() {
         let key = format!("module:{module:?}");
         assert!(waits.plan.input_vector.inputs.contains_key(&key), "{key}");
     }
+}
+
+/// Settings protection went on beside the file of a module that declared no
+/// settings. Nobody has seen that file, so nothing of it counts when a later
+/// version of the module, or the same process, declares settings after all.
+#[test]
+fn a_file_waits_when_its_module_declares_settings_only_later() {
+    let computer = computer!(a_file_waits_when_its_module_declares_settings_only_later);
+    let module = "magic-context";
+    computer.write_settings(module, r#"{"reach": 9}"#);
+    let owner = computer.owner();
+    computer.run_without_settings(&owner, 20, module);
+    answers_health(&owner, 20);
+    let ready = Ready::from([(module.to_owned(), ConnectionId::new(20))]);
+    let view = plan_with(&owner, PlanKind::Stamp, &ready);
+    let facts = person(false);
+    let challenge = begin(&owner, &view, &facts).unwrap();
+    finish_with(&owner, &challenge, &facts, &ready, || {}).unwrap();
+    owner.lock().unwrap().authority_exit = None;
+    assert_eq!(owner.status().unwrap().pending_proposals, 0);
+
+    let declaration = computer.declaration(module, REACH);
+    owner
+        .declare(ConnectionId::new(20), module, declaration, true)
+        .unwrap();
+    assert_eq!(in_force(&owner, 20, module), None);
+    owner.disconnected(ConnectionId::new(20));
+
+    computer.start(&owner, 30, module, REACH, true);
+    assert_eq!(in_force(&owner, 30, module).unwrap(), json!({"reach": 1}));
+    assert_eq!(owner.status().unwrap().pending_proposals, 1);
+    // The waiting file is in the next plan.
+    let waits = plan(&owner, PlanKind::Change);
+    let key = format!("module:{module:?}");
+    assert!(waits.plan.input_vector.inputs.contains_key(&key), "{key}");
 }
 
 #[test]

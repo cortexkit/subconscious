@@ -50,6 +50,8 @@ pub(super) struct Evidence {
     /// Programs that modules start themselves and that aren't genuine, and
     /// projects with settings of their own.
     pub(super) differences: Vec<ConfigDifference>,
+    /// The connection of each module that is ready, as the registry has it.
+    pub(super) ready: BTreeMap<String, ConnectionId>,
 }
 
 /// Name and place of something that differs.
@@ -101,13 +103,22 @@ impl RuntimeOwner {
     /// project has settings. None of it is approved with the plan. A project's
     /// settings file still waits for its own approval when the project is
     /// opened, so a file that appears after this look isn't approved by it.
-    async fn standard_evidence(self: &std::sync::Arc<Self>, projects: bool) -> Result<Evidence> {
+    async fn standard_evidence(
+        self: &std::sync::Arc<Self>,
+        projects: bool,
+        ready: BTreeMap<String, ConnectionId>,
+    ) -> Result<Evidence> {
         let (modules, mut evidence) = self
-            .on_blocking(|owner| {
+            .on_blocking(move |owner| {
                 let modules = owner.modules_in_file()?;
                 let lists = kept_lists();
                 let differences = owner.changed_companions(&modules, &lists);
-                Ok((modules, Evidence { lists, differences }))
+                let evidence = Evidence {
+                    lists,
+                    differences,
+                    ready,
+                };
+                Ok((modules, evidence))
             })
             .await?;
         if projects {
@@ -258,7 +269,7 @@ impl RuntimeOwner {
             judge_settings(module, settings, installation, &mut levels, &mut rows);
         }
         self.judge_refused_files(captured, &mut rows);
-        self.judge_undeclared_files(&document, captured, &mut rows);
+        self.judge_undeclared_files(state, &document, captured, evidence, &mut rows);
         rows.extend(evidence.differences.iter().cloned());
         rows.sort_by(|a, b| {
             (&a.module_id, &a.file, &a.setting).cmp(&(&b.module_id, &b.file, &b.setting))
@@ -359,11 +370,15 @@ impl RuntimeOwner {
     }
 
     /// Settings files of modules that never said which settings they have, for
-    /// example because they never ran. Nobody can say what such a file does.
+    /// example because they never ran. Nobody can say what such a file does,
+    /// unless the module works without having said it: then it takes no settings
+    /// from CortexKit, and its file belongs to somebody else, such as a plugin.
     fn judge_undeclared_files(
         &self,
+        state: &OwnerState,
         document: &Value,
         captured: &CapturedConfiguration,
+        evidence: &Evidence,
         rows: &mut Vec<ConfigDifference>,
     ) {
         let refused = |module: &str| {
@@ -374,7 +389,10 @@ impl RuntimeOwner {
         };
         for module in document["modules"].as_object().into_iter().flatten() {
             let module = module.0;
-            if captured.modules.contains_key(module) || refused(module) {
+            if captured.modules.contains_key(module)
+                || refused(module)
+                || takes_no_settings(state, captured, evidence, module)
+            {
                 continue;
             }
             if !self.has_only_setup_settings(module) {
@@ -490,6 +508,44 @@ fn judge_programs(
     }
 }
 
+/// Whether the approved program of `module` runs, is ready and has declared no
+/// settings. If it declares some later, for example after an update, its file
+/// waits for an approval like any change: nothing of it is approved now.
+fn takes_no_settings(
+    state: &OwnerState,
+    captured: &CapturedConfiguration,
+    evidence: &Evidence,
+    module: &str,
+) -> bool {
+    // A process that is about to replace the running one counts, too.
+    let declared = state.declarations.values().any(|(id, _)| id == module);
+    !declared
+        && evidence.ready.get(module).is_some_and(|connection| {
+            state.delivery.has_reported_ready(*connection, module)
+                && runs_approved_program(state, captured, module, *connection)
+        })
+}
+
+/// Whether the process on `connection` was proven to run the file that would be
+/// approved as the program of `module`.
+fn runs_approved_program(
+    state: &OwnerState,
+    captured: &CapturedConfiguration,
+    module: &str,
+    connection: ConnectionId,
+) -> bool {
+    let Some(running) = state.delivery.proven_program_of(connection) else {
+        return false;
+    };
+    captured.diagnostic.inputs.iter().any(|(key, input)| {
+        matches!(key, InputKey::Program { module: id, .. } if id == module)
+            && input
+                .program_member("raw")
+                .and_then(|raw| raw.strip_prefix("sha256:"))
+                == Some(running.as_str())
+    })
+}
+
 /// A module's settings are judged by what its process declared: which values
 /// are built in, and which belong to a safety level. So that process must run
 /// the very file that is approved. Without this look, somebody could start
@@ -504,18 +560,10 @@ fn judge_processes(
         if module == DAEMON_SETTINGS_MODULE {
             continue;
         }
-        let running = state
+        let approved = state
             .active_declarations
             .get(module)
-            .and_then(|connection| state.delivery.proven_program_of(*connection));
-        let approved = captured.diagnostic.inputs.iter().any(|(key, input)| {
-            matches!(key, InputKey::Program { module: id, .. } if id == module)
-                && running.is_some()
-                && input
-                    .program_member("raw")
-                    .and_then(|raw| raw.strip_prefix("sha256:"))
-                    == running.as_deref()
-        });
+            .is_some_and(|connection| runs_approved_program(state, captured, module, *connection));
         if !approved {
             rows.push(differs(
                 codes::PROCESS_NOT_CHECKED,
@@ -725,13 +773,15 @@ fn changed_settings(first: &Value, second: &Value, side: Side) -> Vec<String> {
 
 impl RuntimeOwner {
     /// Look at what a plan without edits needs to know about a standard
-    /// installation: whether this is one, or which modules the plan adds.
+    /// installation: whether this is one, or which modules the plan adds. `ready`
+    /// has the connection of each module that is ready.
     pub(crate) async fn judge_installation(
         self: &std::sync::Arc<Self>,
         mut prepared: PreparedPlan,
+        ready: BTreeMap<String, ConnectionId>,
     ) -> Result<PreparedPlan> {
         let turns_on = prepared.kind == PlanKind::Stamp;
-        let evidence = self.standard_evidence(turns_on).await?;
+        let evidence = self.standard_evidence(turns_on, ready).await?;
         if !turns_on {
             prepared.evidence = Some(evidence);
             return Ok(prepared);
@@ -747,7 +797,11 @@ impl RuntimeOwner {
 
     /// Look at everything again before the locks of an approval are taken.
     /// The owner keeps the evidence for [`Self::still_standard`].
-    pub(crate) async fn recheck_standard(self: &std::sync::Arc<Self>, attempt: u64) -> Result<()> {
+    pub(crate) async fn recheck_standard(
+        self: &std::sync::Arc<Self>,
+        attempt: u64,
+        ready: BTreeMap<String, ConnectionId>,
+    ) -> Result<()> {
         let applies = self
             .on_blocking(move |owner| {
                 let state = owner.lock()?;
@@ -761,7 +815,7 @@ impl RuntimeOwner {
         let Some((digest, turns_on)) = applies else {
             return Ok(());
         };
-        let evidence = self.standard_evidence(turns_on).await?;
+        let evidence = self.standard_evidence(turns_on, ready).await?;
         self.on_blocking(move |owner| {
             owner.lock()?.standard_evidence = Some((digest, evidence));
             Ok(())

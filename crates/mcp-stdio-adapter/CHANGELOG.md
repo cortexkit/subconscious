@@ -3,6 +3,7 @@
 ## Unreleased
 
 - With `cache_tools_list` off, the adapter no longer keeps the pages of a server's tools list. Before, a server that names new pages on each listing made it use more and more memory.
+- Large answers of a local server cost less processor time, and small answers behind them come sooner.
 
 ## 0.12.1
 

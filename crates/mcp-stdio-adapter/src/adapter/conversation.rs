@@ -11,7 +11,7 @@ use std::{
 
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout},
     sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit},
     time::timeout,
@@ -498,24 +498,30 @@ async fn write_json_line(stdin: &mut ChildStdin, value: &Value) -> std::io::Resu
     stdin.flush().await
 }
 
+/// Reads one line without its end, and nothing of the next one.
 async fn read_frame(
-    stdout: &mut BufReader<ChildStdout>,
+    stdout: &mut (impl AsyncBufRead + Unpin),
     ceiling_bytes: u64,
 ) -> Result<Vec<u8>, OutputEnd> {
     let mut frame = Vec::new();
-    let mut byte = [0_u8; 1];
     loop {
-        match stdout.read(&mut byte).await {
-            Ok(0) | Err(_) => return Err(OutputEnd::Closed),
-            Ok(_) if byte[0] == b'\n' => return Ok(frame),
-            Ok(_) => {
-                frame.push(byte[0]);
-                if frame.len() as u64 > ceiling_bytes {
-                    return Err(OutputEnd::Framing {
-                        observed_bytes: frame.len() as u64,
-                    });
-                }
-            }
+        let read = match stdout.fill_buf().await {
+            Ok([]) | Err(_) => return Err(OutputEnd::Closed),
+            Ok(read) => read,
+        };
+        let end = read.iter().position(|byte| *byte == b'\n');
+        let part = &read[..end.unwrap_or(read.len())];
+        if (frame.len() + part.len()) as u64 > ceiling_bytes {
+            // The first byte too many ends the line, however many came with it.
+            return Err(OutputEnd::Framing {
+                observed_bytes: ceiling_bytes + 1,
+            });
+        }
+        frame.extend_from_slice(part);
+        let used = part.len() + usize::from(end.is_some());
+        stdout.consume(used);
+        if end.is_some() {
+            return Ok(frame);
         }
     }
 }
@@ -529,3 +535,6 @@ fn child_request(payload: &Value, id: u64) -> Value {
     object.insert("id".to_string(), Value::from(id));
     request
 }
+
+#[cfg(test)]
+mod tests;

@@ -10,8 +10,11 @@ pub const DEFAULT_DEADLINE_MS: u64 = 120_000;
 pub const DEFAULT_FRAME_CEILING_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_IDLE_TTL_MS: u64 = 300_000;
 pub const DEFAULT_MAX_CHILDREN: u64 = 8;
-/// Most bytes of cached `tools/list` pages, as JSON, for one server and for all
-/// servers together. A server with 600 tools of 2 KiB each needs 1.2 MiB.
+/// Most bytes of cached `tools/list` pages, counted as JSON text with an
+/// allowance for each page, for one server and for all servers together. This
+/// isn't a limit of memory: a page is kept as a decoded value, which takes more
+/// than its text, most of all with many small entries. A server with 600 tools
+/// of 2 KiB each has 1.2 MiB of text.
 pub const SERVER_TOOLS_CACHE_BYTES: usize = 8 * 1024 * 1024;
 pub const TOOLS_CACHE_BYTES: usize = 32 * 1024 * 1024;
 

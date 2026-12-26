@@ -1,7 +1,7 @@
-//! The answers to `tools/list` that a server is not asked for again. They take
-//! a limited number of bytes for each server and for all servers together. A
-//! page that doesn't fit is not kept, and the next request for it goes to the
-//! server.
+//! The answers to `tools/list` that a server is not asked for again. Their JSON
+//! text has a limited size for each server and for all servers together. A page
+//! that doesn't fit is not kept, and the next request for it goes to the server.
+//! The pages are kept as decoded values, so they take more memory than that.
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +21,7 @@ use crate::constants::{SERVER_TOOLS_CACHE_BYTES, TOOLS_CACHE_BYTES};
 /// have a limit too.
 const PAGE_OVERHEAD: usize = 512;
 
-/// The bytes that the pages of all servers take at the moment.
+/// The JSON text that the pages of all servers have at the moment, in bytes.
 #[derive(Clone, Default)]
 pub(super) struct CacheBytes(Arc<AtomicUsize>);
 

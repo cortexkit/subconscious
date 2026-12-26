@@ -20,6 +20,8 @@ struct ServiceState {
     refuses_watch: bool,
     /// How many `route.open` requests get no answer.
     unanswered_opens: usize,
+    /// How long a module takes to accept a route.
+    slow_modules: HashMap<String, Duration>,
     /// Whether the module closes the next route as soon as it is open.
     closes_next_route: bool,
     /// Whether it leaves everything unread from the next frame on.
@@ -239,7 +241,17 @@ impl FakeService {
                     route_epoch: 1,
                 })
                 .unwrap();
-                let _ = tx.send(control_frame(FrameType::Response, corr, body));
+                let opened = control_frame(FrameType::Response, corr, body);
+                let module_id = request["target"]["module_id"].as_str().unwrap();
+                if let Some(delay) = state.slow_modules.get(module_id).copied() {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        time::sleep(delay).await;
+                        let _ = tx.send(opened);
+                    });
+                    return;
+                }
+                let _ = tx.send(opened);
                 if std::mem::take(&mut state.closes_next_route) {
                     let channel = state.next_channel;
                     let goodbye =
@@ -744,10 +756,35 @@ async fn a_session_that_could_not_take_a_catalog_tries_again() {
     let before = service.lists();
     service.state().unanswered_opens = 1;
     service.change(&[("aft", "read"), ("mc", "note")]);
-    time::sleep(SUBC_RESPONSE_TIMEOUT + RETRY_PAUSE_INITIAL).await;
+    time::sleep(PROVIDER_OPEN_WAIT + RETRY_PAUSE_INITIAL).await;
     settle().await;
     assert_eq!(session.tools().await, ["aft_read", "mc_note"]);
-    assert_eq!(service.lists(), before + 1);
+    // One for the change and one for the route that came late.
+    assert_eq!(service.lists(), before + 2);
+}
+
+/// A module may take longer than the session waits for it, and still connect
+/// within the service's own limit.
+#[tokio::test(start_paused = true)]
+async fn a_slow_module_costs_no_other_its_tools_and_brings_its_own_later() {
+    for launch in [Some("launch"), None] {
+        let service = FakeService::with_tools(&[("aft", "read"), ("mc", "note")]);
+        let slow = ("mc".to_owned(), Duration::from_secs(11));
+        service.state().slow_modules.extend([slow]);
+        let (subc, _connection) = connect(&service);
+        let started = time::Instant::now();
+        let session = HostSession::open_for(&subc, "{}", launch).await;
+        assert_eq!(session.tools().await, ["aft_read"]);
+        assert!(started.elapsed() < Duration::from_secs(11));
+        session.call("aft_read", "toolu", false).await;
+
+        time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(session.tool_changes(), 1);
+        assert_eq!(session.tools().await, ["aft_read", "mc_note"]);
+        session.call("mc_note", "toolu", false).await;
+        assert_eq!(service.state().opens, 2, "the open went on");
+        assert!(service.state().closed.is_empty());
+    }
 }
 
 #[tokio::test(start_paused = true)]

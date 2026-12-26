@@ -31,7 +31,10 @@ use meta_tools::{
     TOOLS_SEARCH_NAME,
 };
 use open_questions::CALL_ENDED;
-use provider_routes::{open_provider_routes, provider_open_slots, ProviderSlot, RouteOpening};
+use provider_routes::{
+    open_provider_routes, provider_open_slots, LateOpens, ProviderSlot, RouteOpening,
+    PROVIDER_OPEN_WAIT,
+};
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
@@ -393,6 +396,7 @@ struct RelaySession {
     /// and older). Such a session is never offered MCP tasks, so what it is
     /// told and answered stays exactly what it was before tasks existed.
     initialize_host: OnceLock<()>,
+    late_opens: LateOpens,
     input_waiters: std::sync::Mutex<Vec<InputWaiter>>,
     next_input_waiter: AtomicU64,
     /// Tool and prompt list changes for a host that started without
@@ -420,6 +424,7 @@ impl RelaySession {
             unscoped_warning_logged: AtomicBool::new(false),
             inline_host: OnceLock::new(),
             initialize_host: OnceLock::new(),
+            late_opens: LateOpens::default(),
             input_waiters: std::sync::Mutex::new(Vec::new()),
             next_input_waiter: AtomicU64::new(1),
             list_changes: broadcast::channel(SUBC_EVENT_BUFFER).0,
@@ -2214,6 +2219,7 @@ async fn handle_shim_connection(
         .await;
     let mut routes = attached.state.route_handles();
     routes.extend(conversation.close());
+    routes.extend(attached.relay_session.late_opens.end());
     let goodbye_result = send_route_goodbyes(&subc, routes).await;
     if let Some(local) = &attached.relay_session.local_scope {
         local.end(&subc).await;
@@ -2284,7 +2290,7 @@ async fn attach_session(
         .map(|provider| provider.module_id.clone())
         .collect();
     let capabilities = relay_session.consumer_capabilities();
-    for (module_id, opened) in open_provider_routes(
+    let opened = open_provider_routes(
         subc,
         module_ids,
         &identity,
@@ -2292,8 +2298,16 @@ async fn attach_session(
         &relay_session,
         None,
     )
-    .await?
-    {
+    .await;
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            subc.relay().unregister_session_routes(&relay_session).await;
+            let _ = send_route_goodbyes(subc, relay_session.late_opens.end()).await;
+            return Err(error);
+        }
+    };
+    for (module_id, opened) in opened {
         match opened {
             Ok(route) => {
                 routes.insert(module_id, route);
@@ -2318,6 +2332,8 @@ async fn attach_session(
         Ok(inner) => inner,
         Err(error) => {
             subc.relay().unregister_session_routes(&relay_session).await;
+            let mut opened_routes = opened_routes;
+            opened_routes.extend(relay_session.late_opens.end());
             let _ = send_route_goodbyes(subc, opened_routes).await;
             return Err(error);
         }
@@ -2474,8 +2490,13 @@ async fn open_scoped_route(
         let body = serde_json::to_vec(&request)?;
         build_frame(FrameType::Request, control_flags(), 0, 0, corr, body)
     };
+    let wait = if slot.is_some() {
+        PROVIDER_OPEN_WAIT
+    } else {
+        SUBC_RESPONSE_TIMEOUT
+    };
     let (response, connection_token) = subc
-        .request_route_open(frame, SUBC_RESPONSE_TIMEOUT, route_session, slot)
+        .request_route_open(frame, wait, route_session, slot)
         .await?;
 
     match response.header.ty {
@@ -2955,7 +2976,9 @@ async fn reconcile_session_reporting_refusals(
     let live_token = subc.connection_token();
     let relay = subc.relay();
     let mut existing_routes = HashMap::new();
-    for (module_id, handle) in state.route_snapshot() {
+    let late_routes = relay_session.late_opens.opened();
+    let known_routes = state.route_snapshot().into_iter();
+    for (module_id, handle) in known_routes.chain(late_routes.iter().cloned()) {
         // The relay forgets a route when the daemon closes it, which this
         // session may hear only after the catalog of the module's next run.
         if handle.connection_token == live_token && relay.route_session(handle).await.is_some() {
@@ -3033,6 +3056,7 @@ async fn reconcile_session_reporting_refusals(
         }
     };
     let mut changed = state.replace_inner(inner);
+    relay_session.late_opens.hand_over(&late_routes);
     // A module can close its route while the others are opening. That event finds
     // nothing to remove if it comes before the route is part of the session.
     for route in closed_routes(subc, state).await {
@@ -3273,6 +3297,7 @@ async fn session_lifecycle(
             }
             _ = settings.changed() => settings_due = true,
             catalog = catalogs.changed() => catalog_due = Some(catalog),
+            () = relay_session.late_opens.changed() => routes_due = true,
             () = time::sleep_until(retry_at.unwrap_or_else(time::Instant::now)), if retry_at.is_some() => {}
         }
     }
@@ -6260,7 +6285,10 @@ mod tests {
         assert_eq!(metrics["pending_reverse_requests"], 0);
         assert_eq!(rx.recv().await.unwrap().header.corr, 0);
         let answer = rx.recv().await.unwrap();
-        assert_eq!((answer.header.ty, answer.header.corr), (FrameType::Error, 905));
+        assert_eq!(
+            (answer.header.ty, answer.header.corr),
+            (FrameType::Error, 905)
+        );
     }
 
     /// The end of a session answers its open questions before it closes its

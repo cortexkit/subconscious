@@ -1,6 +1,8 @@
-//! Opens the routes from a session to its providers, several at a time.
+//! Opens the routes from a session to its providers, several at a time. A
+//! provider that takes long gets its route later, and the others don't wait.
 
 use super::*;
+use std::sync::{Mutex as StdMutex, MutexGuard};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
@@ -16,6 +18,10 @@ const MAX_PROVIDER_OPENS: usize = 4;
 /// seconds at the latest, unless it is configured otherwise, so this passes only
 /// if many slow modules are waited for or the service lost an open.
 const PROVIDER_SLOT_WAIT: Duration = Duration::from_secs(30);
+
+/// Longest wait for the answer to one provider's open. A session waits only
+/// `SUBC_RESPONSE_TIMEOUT` of it before it starts without the provider.
+pub(super) const PROVIDER_OPEN_WAIT: Duration = Duration::from_secs(30);
 
 /// A provider's id with its open route or the service's refusal.
 type ProviderRoute = (String, std::result::Result<RouteHandle, RouteOpenRefused>);
@@ -39,6 +45,179 @@ pub(super) struct RouteOpening {
     pub(super) session: Arc<RelaySession>,
     /// The place it occupies among the provider opens, if it is one.
     pub(super) _permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+/// A session's provider routes that the service took long to open.
+#[derive(Debug, Default)]
+pub(super) struct LateOpens {
+    state: StdMutex<LateState>,
+    /// Wakes the session when it should look at its routes again.
+    changed: Notify,
+}
+
+#[derive(Debug, Default)]
+struct LateState {
+    /// By provider: `None` while the open is under way, then the route until
+    /// the session has taken it over.
+    routes: HashMap<String, Option<RouteHandle>>,
+    /// Nobody takes a route over any more.
+    session_ended: bool,
+}
+
+impl LateOpens {
+    fn state(&self) -> MutexGuard<'_, LateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn begin(&self, module_id: &str) {
+        self.state().routes.insert(module_id.to_owned(), None);
+    }
+
+    fn is_under_way(&self, module_id: &str) -> bool {
+        matches!(self.state().routes.get(module_id), Some(None))
+    }
+
+    /// Records how the open for `module_id` ended. Returns the route if nobody
+    /// is left to take it over.
+    fn finish(&self, module_id: &str, route: Option<RouteHandle>) -> Option<RouteHandle> {
+        let mut state = self.state();
+        if state.session_ended || route.is_none() {
+            state.routes.remove(module_id);
+            return route;
+        }
+        state.routes.insert(module_id.to_owned(), route);
+        self.changed.notify_one();
+        None
+    }
+
+    /// The routes that are open and wait to be taken over.
+    pub(super) fn opened(&self) -> Vec<(String, RouteHandle)> {
+        let state = self.state();
+        let opened = state.routes.iter();
+        opened
+            .filter_map(|(module_id, route)| Some((module_id.clone(), (*route)?)))
+            .collect()
+    }
+
+    /// Forgets `taken`, which now belong to the session's other routes.
+    pub(super) fn hand_over(&self, taken: &[(String, RouteHandle)]) {
+        let mut state = self.state();
+        for (module_id, route) in taken {
+            if state.routes.get(module_id) == Some(&Some(*route)) {
+                state.routes.remove(module_id);
+            }
+        }
+    }
+
+    /// Returns the routes to close at the session's end. The ones that open
+    /// later close by themselves.
+    pub(super) fn end(&self) -> Vec<RouteHandle> {
+        let mut state = self.state();
+        state.session_ended = true;
+        state
+            .routes
+            .drain()
+            .filter_map(|(_, route)| route)
+            .collect()
+    }
+
+    pub(super) async fn changed(&self) {
+        self.changed.notified().await;
+    }
+}
+
+/// One session's open of a route to one provider.
+#[derive(Clone)]
+struct ProviderOpen {
+    subc: SubcClient,
+    module_id: String,
+    identity: BindIdentity,
+    consumer_capabilities: Option<Vec<String>>,
+    session: Arc<RelaySession>,
+    scope: Option<ScopeSelector>,
+}
+
+impl ProviderOpen {
+    async fn send(self, slot: ProviderSlot) -> Result<RouteHandle> {
+        let target = RouteTarget::ToolProvider {
+            module_id: self.module_id.clone(),
+        };
+        open_scoped_route(
+            &self.subc,
+            target,
+            &self.module_id,
+            &self.identity,
+            self.consumer_capabilities,
+            self.session,
+            self.scope,
+            Some(slot),
+        )
+        .await
+    }
+
+    /// The outcome, or `None` if it takes long. Then the open goes on, and the
+    /// session finds the route in its `late_opens`.
+    async fn run(self, slot: ProviderSlot) -> Option<Result<RouteHandle>> {
+        let connection = Arc::clone(&slot.connection);
+        let mut opening = Box::pin(self.clone().send(slot));
+        if let Ok(outcome) = time::timeout(SUBC_RESPONSE_TIMEOUT, &mut opening).await {
+            return Some(outcome);
+        }
+        connection.probe();
+        tracing::warn!(
+            "provider '{}' takes long to connect; the session goes on without its tools",
+            self.module_id
+        );
+        self.session.late_opens.begin(&self.module_id);
+        tokio::spawn(async move {
+            let outcome = opening.await;
+            self.finish_late(outcome).await;
+        });
+        None
+    }
+
+    /// Hands a late route over to the session. If the service refused it for a
+    /// reason that can go away, this opens it again after a pause: nothing else
+    /// would ask for this provider before the catalog changes.
+    async fn finish_late(self, mut outcome: Result<RouteHandle>) {
+        let late_opens = &self.session.late_opens;
+        let mut pause = RetryPause::new();
+        let mut lost_connection = false;
+        let route = loop {
+            let error = match outcome {
+                Ok(route) => break Some(route),
+                Err(error) => error,
+            };
+            tracing::warn!(
+                "provider '{}' could not be connected: {error}",
+                self.module_id
+            );
+            if let Some(refused) = error.downcast_ref::<RouteOpenRefused>() {
+                lost_connection = refused.body.code == SUBC_CONNECTION_LOST_CODE;
+                if !subc_protocol::error_codes::is_retryable_route_open_refusal(&refused.body) {
+                    break None;
+                }
+            }
+            time::sleep(pause.next()).await;
+            if late_opens.state().session_ended {
+                break None;
+            }
+            outcome = match provider_slot(&self.subc).await {
+                Ok(slot) => self.clone().send(slot).await,
+                Err(error) => Err(error),
+            };
+        };
+        if let Some(unwanted) = late_opens.finish(&self.module_id, route) {
+            self.subc.relay().drop_route(unwanted).await;
+            let _ = send_route_goodbye(&self.subc, unwanted).await;
+        }
+        if lost_connection && route.is_none() {
+            // The session's routes may be open again already, without this one.
+            late_opens.changed.notify_one();
+        }
+    }
 }
 
 impl SubcClient {
@@ -94,17 +273,20 @@ async fn provider_slot(subc: &SubcClient) -> Result<ProviderSlot> {
 }
 
 /// Opens a route to each of `module_ids` and returns the outcomes in the same
-/// order. A refusal concerns one provider only. Any other failure is likely to
-/// meet the others as well: it ends the whole attempt, no further route is
-/// opened, and the ones already opened are closed again.
+/// order. A refusal concerns one provider only. So does an answer that takes
+/// long: that provider is left out, and its route goes to the session's
+/// `late_opens`. Any other failure is likely to meet the others as well: it ends
+/// the whole attempt, no further route is opened, and the ones already opened
+/// are closed again.
 pub(super) async fn open_provider_routes(
     subc: &SubcClient,
-    module_ids: Vec<String>,
+    mut module_ids: Vec<String>,
     identity: &BindIdentity,
     consumer_capabilities: Option<Vec<String>>,
     session: &Arc<RelaySession>,
     scope: Option<ScopeSelector>,
 ) -> Result<Vec<ProviderRoute>> {
+    module_ids.retain(|module_id| !session.late_opens.is_under_way(module_id));
     let mut outcomes = BTreeMap::new();
     let mut opens = JoinSet::new();
     for (index, module_id) in module_ids.iter().cloned().enumerate() {
@@ -115,6 +297,9 @@ pub(super) async fn open_provider_routes(
                 biased;
                 Some(finished) = opens.join_next() => {
                     let (index, outcome) = finished.expect("opening a provider route panicked");
+                    let Some(outcome) = outcome else {
+                        continue;
+                    };
                     let failed = is_failure(&outcome);
                     outcomes.insert(index, outcome);
                     if failed {
@@ -132,33 +317,20 @@ pub(super) async fn open_provider_routes(
             }
             None => break,
         };
-        let subc = subc.clone();
-        let identity = identity.clone();
-        let consumer_capabilities = consumer_capabilities.clone();
-        let session = Arc::clone(session);
-        let scope = scope.clone();
-        opens.spawn(async move {
-            let target = RouteTarget::ToolProvider {
-                module_id: module_id.clone(),
-            };
-            let outcome = open_scoped_route(
-                &subc,
-                target,
-                &module_id,
-                &identity,
-                consumer_capabilities,
-                session,
-                scope,
-                Some(slot),
-            )
-            .await;
-            (index, outcome)
-        });
+        let open = ProviderOpen {
+            subc: subc.clone(),
+            module_id,
+            identity: identity.clone(),
+            consumer_capabilities: consumer_capabilities.clone(),
+            session: Arc::clone(session),
+            scope: scope.clone(),
+        };
+        opens.spawn(async move { (index, open.run(slot).await) });
     }
     // Also after a failure: a route that opens meanwhile has to be closed.
     while let Some(finished) = opens.join_next().await {
         let (index, outcome) = finished.expect("opening a provider route panicked");
-        outcomes.insert(index, outcome);
+        outcomes.extend(outcome.map(|outcome| (index, outcome)));
     }
 
     let mut results = Vec::new();
@@ -198,7 +370,6 @@ fn is_failure(outcome: &Result<RouteHandle>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
     use tokio::io::DuplexStream;
 
     #[derive(Default)]
@@ -266,12 +437,21 @@ mod tests {
     }
 
     async fn open(subc: &SubcClient, module_ids: &[&str]) -> Result<Vec<ProviderRoute>> {
+        let session = Arc::new(RelaySession::new("session".to_owned()));
+        open_for(subc, &session, module_ids).await
+    }
+
+    async fn open_for(
+        subc: &SubcClient,
+        session: &Arc<RelaySession>,
+        module_ids: &[&str],
+    ) -> Result<Vec<ProviderRoute>> {
         open_provider_routes(
             subc,
             module_ids.iter().map(|id| (*id).to_owned()).collect(),
             &BindIdentity::new(DEFAULT_HARNESS.to_owned(), "session".to_owned()),
             None,
-            &Arc::new(RelaySession::new("session".to_owned())),
+            session,
             None,
         )
         .await
@@ -339,15 +519,17 @@ mod tests {
         }
     }
 
-    /// The gateway gives an open up after ten seconds. The service goes on with
-    /// it, and it takes one of the service's places until then.
+    /// A session goes on without a provider after ten seconds. The service goes
+    /// on with the open, and it takes one of the service's places until then. If
+    /// the session has ended by then, its route closes.
     #[tokio::test(start_paused = true)]
     async fn an_open_keeps_its_place_until_the_service_has_answered_it() {
         let (subc, mut service) = test_support::connect();
         let seen = Arc::new(StdMutex::new(Seen::default()));
+        let session = Arc::new(RelaySession::new("session".to_owned()));
         let slow = tokio::spawn({
-            let subc = subc.clone();
-            async move { open(&subc, &["a", "b", "c", "d", "e"]).await }
+            let (subc, session) = (subc.clone(), Arc::clone(&session));
+            async move { open_for(&subc, &session, &["a", "b", "c", "d"]).await }
         });
         let mut pending = Vec::new();
         for _ in 0..MAX_PROVIDER_OPENS {
@@ -360,7 +542,9 @@ mod tests {
 
         let extra = time::timeout(Duration::from_secs(11), next_frame(&mut service)).await;
         assert!(extra.is_err(), "a fifth open while four are pending");
-        assert!(slow.is_finished(), "it gave up after ten seconds");
+        assert!(slow.is_finished(), "it went on after ten seconds");
+        assert!(slow.await.unwrap().unwrap().is_empty());
+        assert!(session.late_opens.end().is_empty());
         assert!(!next.is_finished());
         assert!(!subc.connection().is_closed());
 
@@ -378,7 +562,6 @@ mod tests {
         seen_types.sort_by_key(|ty| *ty == FrameType::Goodbye);
         assert_eq!(seen_types, [FrameType::Request, FrameType::Goodbye]);
         assert!(next.await.unwrap().is_ok());
-        assert!(slow.await.unwrap().is_err());
     }
 
     #[tokio::test(start_paused = true)]

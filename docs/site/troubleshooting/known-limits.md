@@ -46,6 +46,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **When your own spending limit stops the history summary.** If the model for summaries costs money and your limit is reached, a chat says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
+**Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
+
 **A spending limit for one key.** It doesn't stop web searches, voice messages, dictation, transcripts, pictures, video or speech that use this key, and it ends a voice call only after the call's first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
 
 **The part of a plan that you keep for your own chats.** It counts for all your accounts of that plan together, not for each one. Background work can still use it on one account while another has room. If one of the accounts has bought credit, nothing is kept.

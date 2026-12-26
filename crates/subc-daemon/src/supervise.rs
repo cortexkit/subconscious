@@ -123,9 +123,9 @@ use restart::finish_reload_child;
 use restart::reload_child;
 use restart::restart_child_with_budget_policy;
 use restart::set_child_enabled;
-use restart::{set_child_enabled_with_budget_policy, stop_child_for_update};
 #[cfg(test)]
 use restart::ReloadExitRecordGate;
+use restart::{set_child_enabled_with_budget_policy, stop_child_for_update};
 
 mod health_probe;
 #[cfg(test)]

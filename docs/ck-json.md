@@ -1784,8 +1784,9 @@ null: the last update stopped between two parts, and this one completes it first
 
 When nothing can be planned, `plan` is null, `error` says why, and the exit
 status is 1. The codes are those of the check report. For `recovery_needed`, an
-update or a setup was cut off, and nothing can be planned until that is finished
-or undone:
+update or a setup was cut off, or an update ended by itself with a part left
+undecided, and nothing can be planned until that is finished or undone. After an
+update that ended by itself, the `sentence` is the one with which that run ended:
 
 - `plan_digest` is the plan of the update that was cut off. Starting
   `ck upgrade --stream` with it finishes that update: the run first finishes or

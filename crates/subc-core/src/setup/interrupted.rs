@@ -30,6 +30,8 @@ pub enum CutOff {
         plan_digest: String,
         /// How many parts were done, and how many there were.
         progress: Option<(usize, usize)>,
+        /// What the update said when it ended by itself with parts left.
+        end: Option<String>,
     },
     /// An update whose plan isn't known.
     UnknownUpdate,
@@ -44,12 +46,13 @@ impl Unfinished {
         }
     }
 
-    pub fn sentence(&self) -> &'static str {
+    pub fn sentence(&self) -> &str {
         match self {
             Self::Busy => {
                 "CortexKit is being installed or changed right now. Try again when that is done."
             }
-            Self::CutOff(CutOff::Update { .. }) => {
+            Self::CutOff(CutOff::Update { end: Some(end), .. }) => end,
+            Self::CutOff(CutOff::Update { end: None, .. }) => {
                 "The last update was cut off before it was finished. Start it again to finish it."
             }
             Self::CutOff(CutOff::UnknownUpdate) => {
@@ -119,6 +122,7 @@ pub fn unfinished(root: &Path) -> Result<Option<Unfinished>, String> {
         let what = match digest {
             Some(plan_digest) => CutOff::Update {
                 progress: update_runs::progress(root, &plan_digest),
+                end: update_runs::end_sentence(root, &plan_digest),
                 plan_digest,
             },
             None if records_an_update(root, before.id.as_deref())? => CutOff::UnknownUpdate,

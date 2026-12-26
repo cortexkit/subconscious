@@ -69,6 +69,7 @@
 - `ck doctor` gives the CortexKit service ten seconds to answer instead of five. On a slow computer that has just started, or right after an install, it called a healthy service unreachable and sent you to look for an approval prompt.
 - `ck setup --uninstall` says for each part that it was removed. It ended with "Done. 1 of 23 parts were removed", although all were gone, and it said that no recovery key was set up.
 - When `ck setup` stops before it has finished, its last page no longer shows parts as "downloading" or "waiting".
+- `ck upgrade --check` no longer says that the last update was cut off when it ended by itself and some parts still have their old version. It repeats what that update said at its end.
 - On Windows, `ck doctor` no longer says "Checking the background service took too long" right after a start of the computer.
 - `ck` without arguments checks for updates again if the last check has a date in the future, because the computer's clock was ahead then. It said for up to eight days that everything is up to date.
 - Windows: after `ck upgrade --undo`, the older `ck` can update again also if a program of a part still ran while its update ended. The note about that program's old copy, which waits in `installer.retired`, was written in a way that only the newer `ck` can read, and the older one refused each `ck upgrade` and `ck setup`. The undo now deletes such leftovers first, and what is still in use stays with a note that `ck` 0.25.45 to 0.25.47 can read.

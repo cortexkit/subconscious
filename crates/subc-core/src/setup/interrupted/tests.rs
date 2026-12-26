@@ -40,6 +40,20 @@ fn a_cut_off_update_names_its_plan_and_a_setup_does_not() {
 
     // Looking changed nothing, so it says the same again.
     assert_eq!(unfinished(&root), Ok(Some(left)));
+
+    // The update ended by itself, with a part left as it was.
+    let sentence = "Automations still has the old version. Start the update again to finish it.";
+    let run = [
+        json!({"type": "start", "plan_digest": digest, "at_ms": 5}),
+        json!({"type": "error", "code": "partly_updated", "sentence": sentence}),
+        json!({"type": "end", "exit_code": 1, "at_ms": 9, "upgrade": {"result": "partly"}}),
+    ];
+    let file = update_runs::file(&root, "20261222T160000Z-4f9a");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, run.map(|line| format!("{line}\n")).concat()).unwrap();
+    let left = unfinished(&root).unwrap().unwrap();
+    assert_eq!(left.sentence(), sentence);
+    assert_eq!(left.code(), "recovery_needed");
 }
 
 #[test]

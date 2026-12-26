@@ -266,13 +266,13 @@ async fn a_module_reads_settings_state_on_the_channel_it_registered_on() {
         assert_eq!(refusal["code"], "owner_required", "{body}: {refusal}");
     }
 
-    // Once the module's program has ended, its channel stands for nobody.
+    // Once the module's program has ended, its channel stands for nobody, and the
+    // service closes it without an answer.
     rig.spawn.retire_registration_channel();
     let reply = rig
         .handler
         .handle_control_frame(&rig.primary.ctx, asked(7, json!({"op":"config.modules"})))
         .await
         .unwrap();
-    let refusal: Value = serde_json::from_slice(&reply[0].body).unwrap();
-    assert_eq!(refusal["code"], "owner_required", "{refusal}");
+    assert!(reply.is_empty(), "{reply:?}");
 }

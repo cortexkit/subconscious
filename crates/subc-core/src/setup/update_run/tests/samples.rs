@@ -584,6 +584,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
         Unfinished::CutOff(CutOff::Update {
             plan_digest: DIGEST.into(),
             progress,
+            end: None,
         })
     };
     let mut samples = BTreeMap::new();

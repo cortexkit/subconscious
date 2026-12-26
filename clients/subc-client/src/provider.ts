@@ -900,6 +900,8 @@ export class SubcProvider {
   private readonly inflight = new Map<string, AbortController>();
   private readonly pending = new Map<string, PendingProviderRequest>();
   private readonly liveRoutes = new Map<number, RouteHandle>();
+  /** Belongs to the current connection's frame reader. */
+  private control = newControlState();
   private connectionToken = newConnectionToken();
   private nextCorr = HELLO_CORR + 1n;
   private subcOps: string[];
@@ -1392,7 +1394,7 @@ export class SubcProvider {
   }
 
   private async readLoop(sock: SubcSocket, generation: number): Promise<void> {
-    const control = newControlState();
+    const control = this.control = newControlState();
     try {
       for (;;) {
         const frame = await sock.readFrame(Number.POSITIVE_INFINITY, {
@@ -1671,10 +1673,13 @@ export class SubcProvider {
     }
   }
 
-  private abortGeneration(_generation: number): void {
+  private abortGeneration(): void {
     this.abortAllInflight();
     this.rejectPendingRequests(new SubcProviderError("provider connection dropped", "connection_dropped"));
+    const routes = [...this.liveRoutes.values()];
     this.liveRoutes.clear();
+    // In the lost connection's own order, because an `onBound` can still be running.
+    for (const route of routes) this.queueRouteGone(route, this.control);
   }
 
   private rejectPendingRequests(error: Error): void {
@@ -2218,7 +2223,7 @@ export class SubcProvider {
       return;
     }
     this.cancelRestoredDebounce();
-    this.abortGeneration(generation);
+    this.abortGeneration();
     this.generation += 1;
     sock.close();
     this.scheduleReconnectAfterDrop(cause, this.generation, sock);

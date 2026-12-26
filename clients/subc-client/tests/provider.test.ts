@@ -2657,6 +2657,33 @@ describe("route callbacks run beside the frame reader", () => {
     }).finally(finish);
   });
 
+  test("a lost connection ends its routes, each after its own onBound, and the provider reconnects", async () => {
+    const { events, options, release } = recorder("onBound 8.1");
+    const daemon = await ScriptedProviderDaemon.start();
+    const provider = await SubcProvider.connect({
+      connectionFile: writeConnectionFile(trackedTempDir("subc-provider-lost-"), daemon.port),
+      manifest: managementSurfaceManifest({ moduleId: "lost-provider", operations: ["echo"] }),
+      handler: (_handle, body) => body, launchNonce: "", reconnectOnDrop: true, reconnectBackoff: RECONNECT_BACKOFF,
+      ...options,
+    });
+    try {
+      const [socket] = daemon.sockets;
+      await writeFrame(socket!, bindRequest(8, 1, 20n), Date.now() + 2_000);
+      await writeFrame(socket!, bindRequest(9, 1, 21n), Date.now() + 2_000);
+      await waitForCondition(() => events.length === 4, "both routes to be bound");
+      daemon.dropLatest();
+      await daemon.waitForHelloCount(2);
+      await waitForCondition(() => events.length === 5, "the route with a finished onBound to end");
+      expect(events[4]).toBe("onRouteGone 9.1");
+      release();
+      await waitForCondition(() => events.length === 6, "the other route to end");
+      expect(events[5]).toBe("onRouteGone 8.1");
+    } finally {
+      release();
+      await provider.close();
+    }
+  });
+
   test("binds that the service gave up before their turn never reach the module", async () => {
     const started: string[] = [];
     const gone: string[] = [];

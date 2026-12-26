@@ -34,6 +34,9 @@
 - The same now holds for the last step before sending, which takes time when a
   body is large. This also applies to `request`. Before, the call got that time
   back and could still be carried out after its `timeoutMs`.
+- `onRouteGone` is also called for the routes of a connection that is lost, before
+  or while the provider connects again. Before, what `onBound` had set up for such
+  a route could go on running after every lost connection.
 - A cancelled request is answered at once, even while its route is still being set
   up or 64 other requests are running, and nothing of it stays in memory.
 - Routes that CortexKit has given up in the meantime no longer hold up new ones in

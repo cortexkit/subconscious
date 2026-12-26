@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The marker for older lines of a module's log (`before`) no longer holds the beginning of the log file. Somebody who passed on a filtered page passed that text on, too. When the service can't tell anymore where a page ended, for example with a marker from before the update, it answers `log_cursor_stale`, and the reader starts at the newest lines again.
+
 ## 0.75.4
 
 - After an older version ran for a while, two entries of the activity history can have the same number. A page of the history could then end between them, and the second one never appeared. Both now come on the same page, and the service logs when its history has such numbers.

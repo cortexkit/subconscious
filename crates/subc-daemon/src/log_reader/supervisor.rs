@@ -15,15 +15,33 @@ use subc_protocol::MAX_DELIVERED_FRAME_LEN;
 use super::{
     app_log_options, collect_log_text, compare_log_entries, discover_log_sources_in,
     follow::FileMark,
-    rotation_generation, stream_log_source,
+    name_before_rotation, rotation_generation, stream_log_source,
     times::{self, FileState, FileTimes, LineTime},
     LogDirs, LogEntry, LogError, LogFilterCounts, LogFollower, LogSink, LogSource,
 };
 
 const MAX_LINE_BYTES: usize = 4 * 1024;
 const MAX_CURSOR_BYTES: usize = 4096;
+/// Goes up when a cursor's content changes.
+const CURSOR_VERSION: &str = "2";
 // Leave space for the frame header, both reply envelopes and an opaque cursor.
 const PAGE_BODY_BYTES: usize = MAX_DELIVERED_FRAME_LEN - 8192;
+
+/// Why there is no page.
+#[derive(Debug)]
+pub(crate) enum PageError {
+    Invalid(&'static str),
+    /// It's no longer certain where the page before ended, so the reader has to
+    /// start at the newest lines again.
+    StaleCursor,
+    Failed(LogError),
+}
+
+impl From<LogError> for PageError {
+    fn from(error: LogError) -> Self {
+        Self::Failed(error)
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct LogQuery {
@@ -38,20 +56,20 @@ impl LogQuery {
         module_id: &str,
         options: SupervisorLogOptions,
         before: Option<&str>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, PageError> {
         let limit = options.limit.unwrap_or(200) as usize;
         if !(1..=1000).contains(&limit) {
-            return Err("limit must be between 1 and 1000");
+            return Err(PageError::Invalid("limit must be between 1 and 1000"));
         }
         if options
             .text
             .as_ref()
             .is_some_and(|text| text.chars().count() > 200)
         {
-            return Err("text must be at most 200 characters");
+            return Err(PageError::Invalid("text must be at most 200 characters"));
         }
         let before = before
-            .map(|token| Cursor::decode(token, module_id).ok_or("invalid before cursor"))
+            .map(|token| Cursor::decode(token, module_id))
             .transpose()?;
         Ok(Self {
             levels: options.levels,
@@ -130,30 +148,41 @@ impl Position {
 struct Cursor {
     module_id: String,
     position: Position,
-    /// Absent in a cursor from an earlier version.
-    #[serde(default)]
-    mark: Option<FileMark>,
+    /// Of the file of the position.
+    mark: FileMark,
 }
 
 impl Cursor {
-    fn decode(token: &str, module_id: &str) -> Option<Self> {
-        let token = token.strip_prefix("1.")?;
-        if token.len() > MAX_CURSOR_BYTES {
-            return None;
+    fn decode(token: &str, module_id: &str) -> Result<Self, PageError> {
+        const INVALID: PageError = PageError::Invalid("invalid before cursor");
+        let (version, token) = token.split_once('.').ok_or(INVALID)?;
+        if version != CURSOR_VERSION {
+            // Another version of the service gave it to a reader that is
+            // still open.
+            return Err(match version.parse::<u32>() {
+                Ok(_) => PageError::StaleCursor,
+                Err(_) => INVALID,
+            });
         }
-        let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
-        let cursor: Self = serde_json::from_slice(&bytes).ok()?;
-        (cursor.module_id == module_id).then_some(cursor)
+        if token.len() > MAX_CURSOR_BYTES {
+            return Err(INVALID);
+        }
+        let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| INVALID)?;
+        let cursor: Self = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if cursor.module_id != module_id {
+            return Err(INVALID);
+        }
+        Ok(cursor)
     }
 
-    fn encode(module_id: &str, position: Position, mark: Option<FileMark>) -> String {
+    fn encode(module_id: &str, position: Position, mark: FileMark) -> String {
         let cursor = Self {
             module_id: module_id.to_owned(),
             position,
             mark,
         };
         format!(
-            "1.{}",
+            "{CURSOR_VERSION}.{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("serialize log cursor"))
         )
     }
@@ -161,15 +190,25 @@ impl Cursor {
     /// The position among the files as they are named now. A rotation since the
     /// last page renamed the file of the position, and with its old name the
     /// lines that were already returned would count as older.
-    fn position_in(&self, sources: &[LogSource]) -> Position {
+    fn position_in(&self, sources: &[LogSource]) -> Result<Position, PageError> {
         let mut position = self.position.clone();
-        let Some(mark) = &self.mark else {
-            return position;
-        };
-        let file = sources
-            .iter()
-            .filter(|source| !source.daemon && source.lane == position.lane)
-            .find(|source| mark.is_of(&source.path));
+        let Reverse(generation) = position.generation;
+        let name = name_before_rotation(&position.file, generation);
+        let mut files = sources.iter().filter(|source| {
+            let now = rotation_generation(&source.path);
+            // A rotation changes nothing in a file's name but this number, and
+            // only upwards. Any other file isn't the one, also where the file
+            // system gave it the number of a deleted file.
+            !source.daemon
+                && source.lane == position.lane
+                && now >= generation
+                && name_before_rotation(&file_name(source), now) == name
+                && self.mark.is_of(&source.path, position.offset)
+        });
+        let file = files.next();
+        if files.next().is_some() {
+            return Err(PageError::StaleCursor);
+        }
         match file {
             Some(source) => {
                 position.generation = Reverse(rotation_generation(&source.path));
@@ -183,7 +222,7 @@ impl Cursor {
                 position.offset = 0;
             }
         }
-        position
+        Ok(position)
     }
 }
 
@@ -277,7 +316,7 @@ pub(crate) fn read(
     dirs: LogDirs,
     query: &LogQuery,
     follow: bool,
-) -> Result<(SupervisorLogPage, LogFollower), LogError> {
+) -> Result<(SupervisorLogPage, LogFollower), PageError> {
     let sources = discover_log_sources_in(&dirs, module_id, true)?;
     let mut options = app_log_options(query.limit);
     options.follow = follow;
@@ -289,7 +328,8 @@ pub(crate) fn read(
     let before = query
         .before
         .as_ref()
-        .map(|cursor| cursor.position_in(&sources));
+        .map(|cursor| cursor.position_in(&sources))
+        .transpose()?;
     let mut files: Vec<_> = sources
         .iter()
         .enumerate()
@@ -352,7 +392,9 @@ pub(crate) fn read(
             }
             // A rollover can remove a listed file before it is opened.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(LogError(format!("{}: {error}", source.path.display()))),
+            Err(error) => {
+                return Err(LogError(format!("{}: {error}", source.path.display())).into())
+            }
         }
     }
     let page = page(module_id, newest, query.limit, marks);
@@ -385,9 +427,9 @@ fn page(
     lines.reverse();
     SupervisorLogPage {
         lines,
-        before: oldest
-            .filter(|_| has_older)
-            .map(|(position, source)| Cursor::encode(module_id, position, marks.remove(&source))),
+        before: oldest.filter(|_| has_older).and_then(|(position, source)| {
+            Some(Cursor::encode(module_id, position, marks.remove(&source)?))
+        }),
     }
 }
 

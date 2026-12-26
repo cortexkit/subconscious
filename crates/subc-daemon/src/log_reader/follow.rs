@@ -44,7 +44,7 @@ pub struct LogFollower {
 pub struct LogCursor {
     /// Bytes of the file already read.
     offset: u64,
-    created: Option<SystemTime>,
+    mark: FileMark,
     /// The file's first bytes when the cursor was taken.
     prefix: Vec<u8>,
     /// Bytes read after the file's last newline, printed once the line ends.
@@ -55,43 +55,63 @@ impl LogCursor {
     /// A cursor after the first `offset` bytes of `file`, as read through
     /// this same handle.
     pub fn after(file: &mut fs::File, offset: u64) -> io::Result<LogCursor> {
-        let created = file.metadata()?.created().ok();
-        let prefix = read_prefix(file, offset.min(PREFIX_BYTES))?;
+        let mark = FileMark::of(file, &file.metadata()?)?;
         Ok(LogCursor {
-            offset,
-            created,
-            prefix,
-            pending: Vec::new(),
+            prefix: read_prefix(file, offset.min(PREFIX_BYTES))?,
+            ..LogCursor::new(mark, offset)
         })
     }
 
-    pub(super) fn into_mark(self) -> FileMark {
-        FileMark {
-            created: self.created,
-            prefix: self.prefix,
+    fn new(mark: FileMark, offset: u64) -> LogCursor {
+        LogCursor {
+            offset,
+            mark,
+            prefix: Vec::new(),
+            pending: Vec::new(),
         }
+    }
+
+    pub(super) fn into_mark(self) -> FileMark {
+        self.mark
     }
 }
 
 /// What tells a log file from the others of its lane after a rotation has given
-/// it another name: its creation time and its first bytes.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// it another name. A page's cursor carries this to clients, which may pass it
+/// on, so nothing in it comes from the file's content, not even a checksum: the
+/// first line of a log is short enough to be guessed from one.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) struct FileMark {
+    /// The file system's own number for the file.
+    file: u64,
+    /// A file system can give the number of a deleted file to a new one.
     created: Option<SystemTime>,
-    prefix: Vec<u8>,
 }
 
 impl FileMark {
-    pub(super) fn is_of(&self, path: &Path) -> bool {
-        fs::File::open(path).is_ok_and(|mut file| {
-            let created = file
-                .metadata()
-                .ok()
-                .and_then(|metadata| metadata.created().ok());
-            created == self.created
-                && read_prefix(&mut file, self.prefix.len() as u64)
-                    .is_ok_and(|prefix| prefix == self.prefix)
+    fn of(file: &fs::File, metadata: &fs::Metadata) -> io::Result<FileMark> {
+        #[cfg(unix)]
+        let number = {
+            let _ = file;
+            std::os::unix::fs::MetadataExt::ino(metadata)
+        };
+        #[cfg(windows)]
+        let number = subc_os::retained_file_index(file)?.file_index;
+        Ok(FileMark {
+            file: number,
+            created: metadata.created().ok(),
         })
+    }
+
+    /// Whether `path` is this file and still has the byte at `offset`: a log
+    /// file only ever grows.
+    pub(super) fn is_of(&self, path: &Path, offset: u64) -> bool {
+        fs::File::open(path)
+            .and_then(|file| {
+                let metadata = file.metadata()?;
+                Ok(metadata.len() > offset && FileMark::of(&file, &metadata)? == *self)
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -171,20 +191,16 @@ impl LogFollower {
                 .metadata()
                 .map_err(|error| read_error(&source.path, error))?;
             let length = metadata.len();
-            let created = metadata.created().ok();
+            let mark = FileMark::of(&file, &metadata)
+                .map_err(|error| read_error(&source.path, error))?;
             let cursor = self
                 .cursors
                 .entry(source.path.clone())
-                .or_insert(LogCursor {
-                    offset: 0,
-                    created,
-                    prefix: Vec::new(),
-                    pending: Vec::new(),
-                });
+                .or_insert_with(|| LogCursor::new(mark.clone(), 0));
             let current_prefix = read_prefix(&mut file, cursor.prefix.len() as u64)
                 .map_err(|error| read_error(&source.path, error))?;
             let rotated = length < cursor.offset
-                || created != cursor.created
+                || mark.created != cursor.mark.created
                 || current_prefix != cursor.prefix;
             if rotated {
                 // A rotation may move bytes appended after the previous poll into
@@ -203,7 +219,7 @@ impl LogFollower {
                     out.push((source.clone(), String::from_utf8_lossy(&tail).into_owned()));
                 }
                 cursor.offset = 0;
-                cursor.created = created;
+                cursor.mark = mark;
                 cursor.prefix = read_prefix(&mut file, length.min(PREFIX_BYTES))
                     .map_err(|error| read_error(&source.path, error))?;
             } else if cursor.prefix.is_empty() && length != 0 {

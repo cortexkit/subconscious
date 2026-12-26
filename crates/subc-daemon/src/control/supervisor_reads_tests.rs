@@ -416,6 +416,90 @@ mod live {
         module.stop().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn supervisor_reads_live_logs_cursor_reveals_nothing_and_never_guesses() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let Some(root) =
+            child_root("supervisor_reads_live_logs_cursor_reveals_nothing_and_never_guesses")
+        else {
+            return;
+        };
+        let rig = Rig::start(&root).await;
+        let module = rig.launch(MODULE, "sleep 60 & wait", true);
+        let path = write_logs(&module);
+        fs::write(
+            &path,
+            "marigold is a private word\n\
+             2026-11-02T00:00:01Z WARN reed-reader timeout one\n\
+             2026-11-02T00:00:02Z WARN reed-reader timeout two\n",
+        )
+        .unwrap();
+        let mut client = rig.connect().await;
+        let mut body =
+            json!({"op":"supervisor.logs","module_id":MODULE,"levels":["warn"],"limit":1});
+        let page = decoded(
+            &call(
+                &mut client,
+                body_frame(1, body.clone()),
+                FrameType::Response,
+            )
+            .await,
+        );
+        assert_eq!(page["lines"][0]["text"], "timeout two");
+
+        let before = page["before"].as_str().unwrap();
+        let (_, content) = before.split_once('.').unwrap();
+        let cursor = String::from_utf8(URL_SAFE_NO_PAD.decode(content).unwrap()).unwrap();
+        let as_numbers = serde_json::to_string(b"marigold".as_slice()).unwrap();
+        assert!(!cursor.contains("marigold"), "{cursor}");
+        assert!(
+            !cursor.contains(as_numbers.trim_matches(['[', ']'])),
+            "{cursor}"
+        );
+        let cursor: Value = serde_json::from_str(&cursor).unwrap();
+        let mut facts: Vec<_> = cursor["mark"].as_object().unwrap().keys().collect();
+        facts.sort();
+        assert_eq!(facts, ["created", "file"], "facts of the file system only");
+
+        body["before"] = json!(before);
+        let older = decoded(
+            &call(
+                &mut client,
+                body_frame(2, body.clone()),
+                FrameType::Response,
+            )
+            .await,
+        );
+        assert_eq!(older["lines"][0]["text"], "timeout one");
+
+        // Two names for one file: nothing says which of them the page ended in.
+        let second = path.with_extension("log.1");
+        fs::hard_link(&path, &second).unwrap();
+        let refused =
+            decoded(&call(&mut client, body_frame(3, body.clone()), FrameType::Error).await);
+        assert_eq!(refused["code"], "log_cursor_stale", "{refused}");
+        fs::remove_file(&second).unwrap();
+
+        for (corr, cursor, code) in [
+            (4, format!("1.{content}"), "log_cursor_stale"),
+            (5, format!("2.{content}x"), "invalid_request"),
+            (6, "no cursor".to_owned(), "invalid_request"),
+        ] {
+            body["before"] = json!(cursor);
+            let refused = decoded(
+                &call(
+                    &mut client,
+                    body_frame(corr, body.clone()),
+                    FrameType::Error,
+                )
+                .await,
+            );
+            assert_eq!(refused["code"], code, "{cursor}: {refused}");
+        }
+        module.stop().await.unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     mod vectors {
         include!("supervisor_reads_vectors.rs");

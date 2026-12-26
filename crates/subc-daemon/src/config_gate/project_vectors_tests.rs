@@ -8,6 +8,8 @@ use subc_protocol::config::ConfigGetReply;
 mod plan_authors_vectors_tests;
 #[path = "plan_texts_vectors_tests.rs"]
 mod plan_texts_vectors;
+#[path = "project_card_vectors_tests.rs"]
+mod project_card_vectors_tests;
 
 type Sample = (&'static str, Value);
 

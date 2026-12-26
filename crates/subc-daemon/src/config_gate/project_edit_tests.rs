@@ -192,8 +192,8 @@ async fn a_projects_first_change_names_only_what_it_changes() {
     }
 }
 
-/// Nobody files a card for a project's file, so the status has to name it, also
-/// when nobody has asked for a plan.
+/// Only a Fonso's change of a project's file gets a card, so the status has to
+/// name every one, also when nobody has asked for a plan.
 #[tokio::test]
 async fn the_status_names_a_projects_file_that_waits() {
     let rig = CaptureRig::new();
@@ -595,7 +595,7 @@ async fn project_edit_of_a_module_waits_in_the_workspace_file_but_not_in_a_proje
     let view = finish(&rig.owner, plan);
     assert!(
         rig.owner.proposal(&view.digest).await.unwrap().is_none(),
-        "no card comes for a project's own file"
+        "what a module applies to a project's own file is asked about here"
     );
 }
 

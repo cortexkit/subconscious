@@ -2714,8 +2714,10 @@ impl RuntimeOwner {
                         let crate::config_store::ProjectFileLayer::Workspace { workspace_id } =
                             &target.layer
                         else {
-                            // This summary is for a card. No card shows files of projects: they are
-                            // only in the plan right after protection went on, which asks nobody.
+                            // This summary is for the card for personal and workspace files.
+                            // Files of projects are in the plan right after protection went on,
+                            // which asks nobody, and on their project's own card, which gets its
+                            // summary when it's filed.
                             continue;
                         };
                         let path = target.path().expect("captured workspace path");

@@ -102,4 +102,6 @@ With [settings protection](./settings.md#settings-protection) on, changes that a
 
 If the files change again while the card is open, a new card with everything replaces it, about two minutes after the last change.
 
+When a Fonso changes a project's own settings file, you get a card for that project. There you choose between **Use the new settings** and **Keep the approved ones**. If you keep the approved ones, CortexKit doesn't touch the file. Its new values just have no effect.
+
 Some decisions need Alfonso on this computer, such as turning settings protection on where something isn't as CortexKit sets it up. If no app that can show the request is there, the command says so and nothing changes. To set up the apps, see [Use Alfonso on your computer](../getting-started/alfonso.md) and [Add a phone](../getting-started/phone.md).

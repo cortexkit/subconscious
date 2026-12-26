@@ -221,6 +221,7 @@ impl Rig {
             (frame.header.ty, frame.header.corr),
             (FrameType::Cancel, correlation)
         );
+        assert!(frame.header.channel == 0 && frame.body.is_empty());
     }
 
     async fn nothing_comes(&mut self, why: &str) {

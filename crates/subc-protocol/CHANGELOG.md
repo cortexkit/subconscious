@@ -3,6 +3,7 @@
 ## 0.40.16
 
 - `FleetRecordState` reads a state that it doesn't know as `Unknown`, so one new word no longer makes a whole `config.fleet_deliver` reply unreadable. Treat such a record as unanswered.
+- `ConsentRequest` has the optional members `answers` (`ConsentAnswer`, with the ids `ANSWER_APPROVE` and `ANSWER_DECLINE`) and `note`: what a card's two answers do, in words, where the surface's usual words would mislead. Read them with `answer_words`, which returns nothing unless both are as the contract says. The digest doesn't cover them, the replies stay the same, and older readers ignore them.
 - Add the `os_permission_granted` reason for `module.restart_self`, for a permission that only a new process can use.
 - Add `session::ConfigEditNote` and `ConfigEditNoteReply` for the new operation `config.edit_note` (`CONFIG_EDIT_NOTE_OP`): Agent Foundational Toolkit tells the service which agent changed a settings file, and with a file tool or while a command ran.
 - `ConsentRequest` has the optional members `authors` (`ConfigPlanAuthor`) and `field_authors` (`ConfigAuthorRow`): who changed the settings files on an approval card, with one row for every change in the plan's order. Set them with `with_authors`. The digest doesn't cover them, and older readers ignore them.

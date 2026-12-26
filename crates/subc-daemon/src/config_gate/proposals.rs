@@ -53,8 +53,8 @@ fn too_many_for_a_card(plan: &PendingPlan) -> Option<usize> {
         .then_some(changes)
 }
 
-/// What a plan changes, if a card for changed settings files would cover all of
-/// it. A card never covers `subc.jsonc`, a project's own file, or what only the
+/// What a plan changes, if the card for personal and workspace files would cover
+/// all of it. It never covers `subc.jsonc`, a project's own file, or what only the
 /// computer itself may approve.
 fn covered_by_a_card(plan: &PendingPlan) -> Option<Proposal> {
     (plan.view.plan.changeset.fields.len() <= CARD_MAX_CHANGES)

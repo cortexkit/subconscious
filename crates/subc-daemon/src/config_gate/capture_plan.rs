@@ -315,7 +315,7 @@ impl ModuleRoots {
         let module = &revision.module;
         let approved = approved_files(body, approved, module);
         let schema = ProjectLayerSchema::new(captured.schema.clone());
-        // Project-layer proposals stay visible as pending badges by design.
+        // Projects' own files get another card, if any. Here they stay out.
         let mut held: BTreeSet<_> = revision
             .projects
             .iter()

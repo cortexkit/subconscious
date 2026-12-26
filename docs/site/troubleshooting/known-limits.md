@@ -77,6 +77,10 @@ If you've set `XDG_STATE_HOME`, the folder is there instead. Afterwards, remove 
 
 ## More than one computer
 
+**Moving to a new Mac with Migration Assistant.** It copies CortexKit with everything in it, so the new Mac takes itself for the old one, and the two must never run at the same time: sign-ins could end, and messages could get lost. Before you start the copy, run `ck setup --uninstall` on the old Mac. Your settings and data stay. Then run the install line on the new Mac. Don't use CortexKit on the old Mac again.
+
+**Joining two computers that were each used on their own.** Joining keeps the plugins and personas of your main computer. Those that you had installed only on the other one go away, together with their connections and rules, even when Alfonso says that nothing is deleted. Before you join, install on your main computer what you want to keep.
+
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run these on that computer: `ck account devices list`, then `ck account devices remove` with the ID of its own key, then `ck account login --pair`. Without the first two, the last one says that this machine is already enrolled, and changes nothing. Then pair the computer with your other computers again.
 
 **Adding a computer whose clock is wrong.** If `ck account login --pair` ends with "… does not match this computer's request; nothing was saved for it", look at that computer's clock. It mustn't be more than five minutes ahead. Set it right, and run `ck account login --pair` again.

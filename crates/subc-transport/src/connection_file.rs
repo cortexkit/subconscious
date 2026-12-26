@@ -15,6 +15,8 @@ use std::fs::OpenOptions;
 use serde::{Deserialize, Serialize};
 use subc_protocol::PROTOCOL_VERSION;
 
+use crate::service_homes::{ServiceHomes, DATA_HOME};
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MIN_KEY_LEN: usize = 32;
 pub const KEY_LEN: usize = 32;
@@ -24,8 +26,12 @@ pub const DAEMON_ID_LEN: usize = 16;
 /// every reader spell it once; three private copies of this literal used to
 /// exist and nothing asserted they agreed.
 pub const CONNECTION_FILE_NAME: &str = "subc-connection.json";
-const PROD_CONNECTION_RELATIVE_PATH: &[&str] =
-    &[".local", "share", "cortexkit", "run", CONNECTION_FILE_NAME];
+
+/// The run directory of the service that keeps its data in `data_home`. The
+/// service and every reader ask here, so that both mean the same place.
+pub fn run_dir(data_home: &Path) -> PathBuf {
+    data_home.join("cortexkit").join("run")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
@@ -591,14 +597,26 @@ pub fn read_for_client(path: impl AsRef<Path>) -> Result<ConnectionInfo, Connect
 /// `SUBC_CONNECTION_FILE` read by the caller. Either, when present, is the
 /// ONLY candidate.
 pub fn discovery_candidates(explicit: Option<&Path>, env_named: Option<&OsStr>) -> Vec<PathBuf> {
+    let installed = if explicit.is_none() && env_named.is_none_or(OsStr::is_empty) {
+        installed_connection_files()
+    } else {
+        Vec::new()
+    };
+    candidates_with_installed(explicit, env_named, &installed)
+}
+
+fn candidates_with_installed(
+    explicit: Option<&Path>,
+    env_named: Option<&OsStr>,
+    installed: &[PathBuf],
+) -> Vec<PathBuf> {
     let runtime_dir = non_empty_os_var("XDG_RUNTIME_DIR");
-    let home = non_empty_os_var("HOME");
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut candidates = discovery_candidates_with_environment(
         explicit,
         env_named,
         runtime_dir.as_deref(),
-        home.as_deref(),
+        installed,
         &env::temp_dir(),
     );
     // `su` and `sudo -u` don't set XDG_RUNTIME_DIR, although this user's service
@@ -608,7 +626,8 @@ pub fn discovery_candidates(explicit: Option<&Path>, env_named: Option<&OsStr>) 
     if explicit.is_none()
         && env_named.is_none_or(OsStr::is_empty)
         && runtime_dir.is_none()
-        && home.is_some_and(|home| subc_os::real_user_home_dir().is_ok_and(|real| real == home))
+        && non_empty_os_var("HOME")
+            .is_some_and(|home| subc_os::real_user_home_dir().is_ok_and(|real| real == home))
     {
         let usual = format!("/run/user/{}", rustix::process::geteuid().as_raw());
         push_unique(
@@ -631,7 +650,7 @@ fn discovery_candidates_with_environment(
     explicit: Option<&Path>,
     env_named: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
-    home: Option<&OsStr>,
+    installed: &[PathBuf],
     temp_dir: &Path,
 ) -> Vec<PathBuf> {
     if let Some(path) = explicit {
@@ -664,8 +683,8 @@ fn discovery_candidates_with_environment(
             PathBuf::from(runtime_dir).join(CONNECTION_FILE_NAME),
         );
     }
-    if let Some(home) = home {
-        push_unique(&mut candidates, installed_connection_file(home));
+    for path in installed {
+        push_unique(&mut candidates, path.clone());
     }
     push_unique(
         &mut candidates,
@@ -674,12 +693,30 @@ fn discovery_candidates_with_environment(
     candidates
 }
 
-fn installed_connection_file(home: &OsStr) -> PathBuf {
-    let mut path = PathBuf::from(home);
-    for part in PROD_CONNECTION_RELATIVE_PATH {
-        path.push(part);
+/// Where an installed service without a runtime directory publishes its file.
+fn installed_connection_files() -> Vec<PathBuf> {
+    // On Windows, the service never publishes in the data home it is given.
+    let data_home = if cfg!(unix) {
+        non_empty_os_var(DATA_HOME)
+            .map(PathBuf::from)
+            .or_else(|| ServiceHomes::missing_in_environment().data)
+    } else {
+        None
+    };
+    installed_connection_files_in(data_home.as_deref(), non_empty_os_var("HOME").as_deref())
+}
+
+/// The usual data home stays a candidate after a chosen one: a service whose
+/// definition doesn't name the chosen one publishes there.
+fn installed_connection_files_in(data_home: Option<&Path>, home: Option<&OsStr>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    // The service refuses a relative data home, too.
+    let data_home = data_home.filter(|path| path.is_absolute());
+    let usual = home.map(|home| Path::new(home).join(".local").join("share"));
+    for data_home in data_home.into_iter().chain(usual.as_deref()) {
+        push_unique(&mut files, run_dir(data_home).join(CONNECTION_FILE_NAME));
     }
-    path
+    files
 }
 
 fn discover_candidates(candidates: Vec<PathBuf>) -> Result<Discovered, DiscoveryError> {
@@ -723,7 +760,12 @@ pub struct ReachableDiscovery {
 pub fn discover_reachable(explicit: Option<&Path>) -> Result<ReachableDiscovery, DiscoveryError> {
     let env_named = non_empty_os_var("SUBC_CONNECTION_FILE");
     let named = explicit.is_some() || env_named.is_some();
-    let candidates = discovery_candidates(explicit, env_named.as_deref());
+    let installed = if named {
+        Vec::new()
+    } else {
+        installed_connection_files()
+    };
+    let candidates = candidates_with_installed(explicit, env_named.as_deref(), &installed);
     if named {
         return discover_candidates(candidates).map(|discovered| ReachableDiscovery {
             discovered,
@@ -731,10 +773,7 @@ pub fn discover_reachable(explicit: Option<&Path>) -> Result<ReachableDiscovery,
             others: Vec::new(),
         });
     }
-    let installed = non_empty_os_var("HOME")
-        .as_deref()
-        .map(installed_connection_file);
-    discover_reachable_candidates(candidates, installed.as_deref(), nothing_listening)
+    discover_reachable_candidates(candidates, &installed, nothing_listening)
 }
 
 /// How long the listener check waits for a connection before treating the
@@ -766,14 +805,14 @@ fn listener_probe(address: std::net::SocketAddr) -> io::Result<std::net::TcpStre
 
 /// Reads candidates in priority order and stops at the first one to use: a
 /// lower-priority file is never opened while a higher one serves. A readable
-/// file other than the installed one is checked for a listener only when a
+/// file other than an installed one is checked for a listener only when a
 /// later candidate exists on disk (a `stat`, which cannot block on a special
 /// file); a refusal there makes it stale and the search goes on. When every
 /// readable file proved stale, the first is returned so the caller's own
 /// connection reports it.
 fn discover_reachable_candidates(
     candidates: Vec<PathBuf>,
-    installed: Option<&Path>,
+    installed: &[PathBuf],
     mut nothing_listening: impl FnMut(&ConnectionInfo) -> bool,
 ) -> Result<ReachableDiscovery, DiscoveryError> {
     let present = |paths: &[PathBuf]| -> Vec<PathBuf> {
@@ -789,10 +828,7 @@ fn discover_reachable_candidates(
         match read_for_client(path) {
             Ok(info) => {
                 let later = present(&candidates[index + 1..]);
-                if Some(path.as_path()) == installed
-                    || later.is_empty()
-                    || !nothing_listening(&info)
-                {
+                if installed.contains(path) || later.is_empty() || !nothing_listening(&info) {
                     return Ok(ReachableDiscovery {
                         discovered: Discovered {
                             path: path.clone(),
@@ -1363,11 +1399,8 @@ mod tests {
     }
 
     fn prod_connection_file(home: &Path) -> PathBuf {
-        let mut path = home.to_path_buf();
-        for part in PROD_CONNECTION_RELATIVE_PATH {
-            path.push(part);
-        }
-        path
+        home.join(".local/share/cortexkit/run")
+            .join(CONNECTION_FILE_NAME)
     }
 
     #[test]
@@ -1405,7 +1438,7 @@ mod tests {
         // probe runs, which made the stale file look live.
         let found = discover_reachable_candidates(
             vec![stale_path.clone(), live_path.clone()],
-            None,
+            &[],
             |info: &ConnectionInfo| info.endpoints[0].port == gone_port,
         )
         .unwrap();
@@ -1420,14 +1453,16 @@ mod tests {
     #[test]
     fn implicit_discovery_keeps_the_installed_file_even_before_it_listens() {
         let root = unique_temp_dir("reachable-installed");
-        let installed = installed_connection_file(root.as_os_str());
+        let installed = prod_connection_file(root.path());
         let temp = root.join("subc-user.connection.json");
         let candidates = || vec![installed.clone(), temp.clone()];
         fs::create_dir_all(installed.parent().unwrap()).unwrap();
         write_atomic(&installed, &sample_info()).unwrap();
         write_atomic(&temp, &sample_info()).unwrap();
 
-        let discover = || discover_reachable_candidates(candidates(), Some(&installed), |_| true);
+        let discover = || {
+            discover_reachable_candidates(candidates(), std::slice::from_ref(&installed), |_| true)
+        };
         let found = discover().unwrap();
         assert_eq!(found.discovered.path, installed);
         assert!(found.stale.is_empty());
@@ -1449,12 +1484,11 @@ mod tests {
             write_atomic(path, &sample_info()).unwrap();
         }
         let mut checked = 0;
-        let found =
-            discover_reachable_candidates(vec![first.clone(), second.clone()], None, |_| {
-                checked += 1;
-                false
-            })
-            .unwrap();
+        let found = discover_reachable_candidates(vec![first.clone(), second.clone()], &[], |_| {
+            checked += 1;
+            false
+        })
+        .unwrap();
         assert_eq!(found.discovered.path, first);
         assert!(found.stale.is_empty());
         assert_eq!(found.others, vec![second]);
@@ -1468,7 +1502,7 @@ mod tests {
         let mut checked = 0;
         let found = discover_reachable_candidates(
             vec![first.clone(), root.join("absent.json")],
-            None,
+            &[],
             |_| {
                 checked += 1;
                 true
@@ -1498,7 +1532,7 @@ mod tests {
         let within = |candidates: Vec<PathBuf>| {
             let (done, finished) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _ = done.send(discover_reachable_candidates(candidates, None, |_| false));
+                let _ = done.send(discover_reachable_candidates(candidates, &[], |_| false));
             });
             finished
                 .recv_timeout(Duration::from_secs(5))
@@ -1552,7 +1586,7 @@ mod tests {
             None,
             Some(named.as_os_str()),
             Some(runtime.as_os_str()),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         let error = discover_candidates(candidates)
@@ -1585,25 +1619,30 @@ mod tests {
             None,
             None,
             Some(runtime.as_os_str()),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         let with_empty_named_override = discovery_candidates_with_environment(
             None,
             Some(empty),
             Some(runtime.as_os_str()),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         assert_eq!(with_empty_named_override, without_named_override);
 
-        let without_runtime =
-            discovery_candidates_with_environment(None, None, None, Some(home.as_os_str()), &temp);
+        let without_runtime = discovery_candidates_with_environment(
+            None,
+            None,
+            None,
+            &[prod_connection_file(&home)],
+            &temp,
+        );
         let with_empty_runtime = discovery_candidates_with_environment(
             None,
             None,
             Some(empty),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         assert_eq!(with_empty_runtime, without_runtime);
@@ -1627,7 +1666,7 @@ mod tests {
             None,
             None,
             Some(runtime.as_os_str()),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         assert_eq!(
@@ -1646,7 +1685,7 @@ mod tests {
             None,
             None,
             Some(production_dir.as_os_str()),
-            Some(home.as_os_str()),
+            &[prod_connection_file(&home)],
             &temp,
         );
         assert_eq!(
@@ -1691,6 +1730,8 @@ mod tests {
             .env(CHILD_MARKER, &production)
             .env_remove("SUBC_CONNECTION_FILE")
             .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
             .env("HOME", &home)
             .env("TMPDIR", &temp)
             .env("TMP", &temp)
@@ -1704,6 +1745,90 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         drop(root);
+    }
+
+    /// The service publishes in the run directory of its data home. A reader
+    /// finds it there with the same variable, and also without it, through the
+    /// definition of the service that names the folder.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn discovery_follows_the_service_to_another_data_home() {
+        const TEST: &str =
+            "connection_file::tests::discovery_follows_the_service_to_another_data_home";
+        const CHILD: &str = "SUBC_TRANSPORT_OTHER_DATA_HOME_CHILD";
+        if let Some(expected) = env::var_os(CHILD) {
+            let expected = PathBuf::from(expected);
+            assert_eq!(discover(None).unwrap().path, expected);
+            // Nothing listens there yet, and a file in the temporary directory follows.
+            let found = discover_reachable(None).unwrap();
+            assert_eq!(found.discovered.path, expected);
+            assert!(found.stale.is_empty());
+            return;
+        }
+
+        let root = unique_temp_dir("discover-data-home");
+        let (home, data, temp) = (root.join("home"), root.join("data"), root.join("temp"));
+        fs::create_dir_all(&temp).unwrap();
+        let published = run_dir(&data).join(CONNECTION_FILE_NAME);
+        let leftover = temp.join(format!("subc-{}.connection.json", user_connection_token()));
+        write_atomic(&published, &sample_info()).unwrap();
+        write_atomic(&leftover, &sample_info()).unwrap();
+        let run = |with_variable: bool| {
+            let mut child = process::Command::new(env::current_exe().unwrap());
+            child
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, &published)
+                .env_remove("SUBC_CONNECTION_FILE")
+                .env_remove("XDG_RUNTIME_DIR")
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("XDG_DATA_HOME")
+                .env("HOME", &home)
+                .env("TMPDIR", &temp);
+            if with_variable {
+                child.env("XDG_DATA_HOME", &data);
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(true);
+
+        let (definition, text) = if cfg!(target_os = "macos") {
+            (
+                home.join("Library/LaunchAgents/cortexkit.subc.plist"),
+                format!("<plist><dict><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{}</string></dict></dict></plist>", data.display()),
+            )
+        } else {
+            (
+                home.join(".config/systemd/user/cortexkit-subc.service"),
+                format!(
+                    "[Service]\nEnvironment=\"XDG_DATA_HOME={}\"\n",
+                    data.display()
+                ),
+            )
+        };
+        fs::create_dir_all(definition.parent().unwrap()).unwrap();
+        fs::write(definition, text).unwrap();
+        run(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_data_home_names_no_connection_file() {
+        let home = Path::new("/home/ada");
+        assert_eq!(
+            installed_connection_files_in(Some(Path::new("relative")), Some(home.as_os_str())),
+            vec![prod_connection_file(home)]
+        );
+        assert_eq!(
+            installed_connection_files_in(Some(&home.join(".local/share")), Some(home.as_os_str())),
+            vec![prod_connection_file(home)],
+            "the usual folder is named once"
+        );
     }
 
     #[cfg(target_os = "linux")]

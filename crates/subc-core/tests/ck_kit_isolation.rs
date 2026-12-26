@@ -3,8 +3,8 @@
 //! The private-daemon kit (`common::kit`) keeps `ck` away from every daemon
 //! but its own, on every platform.
 //!
-//! Connection-file discovery's second and third rungs are built from HOME and
-//! the temp directory, not from the XDG folders, so a `ck` given only private
+//! Connection-file discovery's last rungs are built from HOME and the temp
+//! directory, not from the XDG folders, so a `ck` given only private
 //! XDG folders can still reach the operator's daemon. The kit gives each `ck`
 //! its own HOME and temp directory too; these tests prove that with no
 //! `--subc` it finds no daemon anywhere outside the test, that with `--subc`
@@ -95,8 +95,8 @@ fn ck_in_the_kit_reaches_only_the_kit_daemon() {
     let tried = tried_paths(&stderr);
     assert_eq!(
         tried.len(),
-        3,
-        "expected the runtime, home and temp candidates: {tried:?}"
+        if cfg!(windows) { 3 } else { 4 },
+        "expected the runtime, home and temp candidates, and outside Windows the data home: {tried:?}"
     );
     let client_root = kit.client_root();
     let outside: Vec<&String> = tried

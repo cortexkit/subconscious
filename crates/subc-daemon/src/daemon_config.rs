@@ -917,7 +917,7 @@ pub(crate) fn daemon_run_dir_from(data_home: PathBuf) -> Result<PathBuf, DaemonR
     if !data_home.is_absolute() {
         return Err(DaemonRunDirError::RelativeDataHome { data_home });
     }
-    Ok(data_home.join("cortexkit").join("run"))
+    Ok(subc_transport::connection_file::run_dir(&data_home))
 }
 
 /// Why the daemon run directory could not be resolved.

@@ -34,8 +34,9 @@ fn path_error(reason: impl Into<String>) -> OperatorAppPathError {
 /// This is its own discovery policy, separate from
 /// [`subc_transport::connection_file::discovery_candidates`]: it builds
 /// candidates from account information and OS APIs and reads no environment
-/// variable, so custom daemon locations set through the environment aren't
-/// searched.
+/// variable. On macOS and Linux it also looks where the definition of the
+/// installed service says that the service keeps its data, before the usual
+/// folder.
 ///
 /// - macOS: the home directory from the password database, joined with
 ///   `.local/share/cortexkit/run/subc-connection.json`, then Darwin's per-user
@@ -106,20 +107,41 @@ fn owned_candidate_with(
 fn platform_candidates() -> Result<Vec<PathBuf>, OperatorAppPathError> {
     let home = subc_os::real_user_home_dir().map_err(|error| path_error(error.to_string()))?;
     let temp = subc_os::darwin_user_temp_dir().map_err(|error| path_error(error.to_string()))?;
-    Ok(macos_candidates(
+    Ok(with_other_data_home(
         &home,
-        &temp,
-        &subc_transport::connection_file::user_connection_token(),
+        macos_candidates(
+            &home,
+            &temp,
+            &subc_transport::connection_file::user_connection_token(),
+        ),
     ))
 }
 
 #[cfg(target_os = "linux")]
 fn platform_candidates() -> Result<Vec<PathBuf>, OperatorAppPathError> {
     let home = subc_os::real_user_home_dir().map_err(|error| path_error(error.to_string()))?;
-    Ok(linux_candidates(
+    Ok(with_other_data_home(
         &home,
-        &subc_transport::connection_file::user_connection_token(),
+        linux_candidates(
+            &home,
+            &subc_transport::connection_file::user_connection_token(),
+        ),
     ))
+}
+
+/// Adds the file of a service that `ck setup` installed with another data home,
+/// before the one in the usual data home.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn with_other_data_home(home: &std::path::Path, mut candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    if let Some(data) = subc_transport::ServiceHomes::installed(home, None).data {
+        let usual = candidates.iter().position(|path| path.starts_with(home));
+        candidates.insert(
+            usual.unwrap_or(candidates.len()),
+            subc_transport::connection_file::run_dir(&data)
+                .join(subc_transport::CONNECTION_FILE_NAME),
+        );
+    }
+    candidates
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -208,6 +230,45 @@ mod tests {
                 "C:/Users/operator/AppData/Local/cortexkit/run/subc-connection.json"
             )]
         );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn candidates_include_the_data_home_in_the_service_definition() {
+        let home = cortexkit_test_support::ScratchDir::new("operator-data-home");
+        let candidates = || {
+            if cfg!(target_os = "macos") {
+                macos_candidates(home.path(), std::path::Path::new("/darwin/temp"), "501")
+            } else {
+                linux_candidates(home.path(), "1001")
+            }
+        };
+        assert_eq!(
+            with_other_data_home(home.path(), candidates()),
+            candidates()
+        );
+
+        let (definition, text) = if cfg!(target_os = "macos") {
+            (
+                "Library/LaunchAgents/cortexkit.subc.plist",
+                "<plist><dict><key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>/other/data</string></dict></dict></plist>",
+            )
+        } else {
+            (
+                ".config/systemd/user/cortexkit-subc.service",
+                "[Service]\nEnvironment=\"XDG_DATA_HOME=/other/data\"\n",
+            )
+        };
+        let definition = home.join(definition);
+        std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
+        std::fs::write(definition, text).unwrap();
+
+        let mut expected = candidates();
+        expected.insert(
+            usize::from(cfg!(target_os = "linux")),
+            PathBuf::from("/other/data/cortexkit/run/subc-connection.json"),
+        );
+        assert_eq!(with_other_data_home(home.path(), candidates()), expected);
     }
 
     #[test]

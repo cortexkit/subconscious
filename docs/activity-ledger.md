@@ -365,6 +365,12 @@ only delays the mirror.
   `head`, publishes them in ascending `seq` order, checkpoints `head`, then subscribes
   from `head`. Entries already pruned from the ledger are logged as lost to the mirror
   (`ckbus.activity.entries_lost`).
+- **Repeated numbers.** If a number up to the checkpoint's was given out twice, it doesn't
+  tell which of the entries were published. Recovery then publishes them all except the
+  checkpoint's own incarnation's, reads on until the repeats end, and logs
+  `ckbus.activity.numbers_repeated`. Some of them can be duplicates. It finds the running
+  daemon's entries wherever they are, and others if the repeats reach the page with the
+  checkpoint. Nothing in a reply points to repeats that lie further down.
 
 ## Reading from the desktop
 

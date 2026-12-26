@@ -42,6 +42,8 @@ struct Ledger {
     subscriptions: Mutex<Vec<ActivityCursor>>,
     ends: Mutex<VecDeque<FeedEnd>>,
     handoff_append: Mutex<Option<ActivityEntry>>,
+    /// The number of the head, if it isn't the highest one.
+    head_seq: Mutex<Option<u64>>,
 }
 impl Ledger {
     fn new(entries: Vec<ActivityEntry>) -> Arc<Self> {
@@ -52,16 +54,9 @@ impl Ledger {
         })
     }
     fn head(&self) -> ActivityCursor {
-        cursor(
-            &self.incarnation.lock().unwrap(),
-            self.entries
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|e| e.seq)
-                .max()
-                .unwrap_or(0),
-        )
+        let highest = self.entries.lock().unwrap().iter().map(|e| e.seq).max();
+        let seq = self.head_seq.lock().unwrap().or(highest).unwrap_or(0);
+        cursor(&self.incarnation.lock().unwrap(), seq)
     }
 }
 struct Replay {
@@ -98,7 +93,11 @@ impl Source for Ledger {
             .cloned()
             .collect();
         all.sort_by_key(|e| std::cmp::Reverse(e.seq));
-        let size = (limit as usize).min(2);
+        // Like the daemon, never end a page between two entries with one number.
+        let mut size = (limit as usize).min(2);
+        while size < all.len() && all[size].seq == all[size - 1].seq {
+            size += 1;
+        }
         let more = all.len() > size;
         all.truncate(size);
         let continuation = if more {
@@ -512,6 +511,96 @@ async fn pruned_activity_entries_are_logged_as_lost_not_backfilled() {
             lost[2].1["last_seq"].as_u64()
         ),
         (Some(7), Some(9))
+    );
+}
+
+/// Both entries with a repeated number are published, also when the mirror stopped between
+/// them.
+#[tokio::test]
+async fn activity_recovery_publishes_every_entry_with_a_repeated_number() {
+    let ledger = Ledger::new(vec![
+        entry("oldest", 8),
+        entry("newer", 9),
+        entry("newer", 10),
+        entry("older", 10),
+        entry("older", 11),
+        entry("current", 12),
+    ]);
+    for (checkpoint, missing) in [
+        (
+            cursor("newer", 9),
+            vec![("newer", 10), ("older", 10), ("older", 11), ("current", 12)],
+        ),
+        (
+            cursor("newer", 10),
+            vec![("older", 10), ("older", 11), ("current", 12)],
+        ),
+        (
+            cursor("older", 10),
+            vec![("newer", 10), ("older", 11), ("current", 12)],
+        ),
+    ] {
+        let root = ScratchDir::new("activity-repeated");
+        let bus = Arc::new(Bus::default());
+        let head = mirror(ledger.clone(), bus.clone(), &root)
+            .recover(checkpoint)
+            .await
+            .unwrap();
+        assert_eq!(head, cursor("current", 12));
+        let mut published: Vec<_> = bus
+            .accepted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|entry| (entry.seq, entry.daemon_incarnation.clone()))
+            .collect();
+        published.sort();
+        let mut missing: Vec<_> = missing
+            .into_iter()
+            .map(|(incarnation, seq)| (seq, incarnation.to_owned()))
+            .collect();
+        missing.sort();
+        assert_eq!(published, missing);
+    }
+}
+
+/// An older version that can't read the newest entries numbers on from the last one it can
+/// read. Its entries are new to the mirror although their numbers lie below the checkpoint.
+#[tokio::test]
+async fn activity_recovery_publishes_numbers_given_out_again_below_the_checkpoint() {
+    let root = ScratchDir::new("activity-numbered-again");
+    let mut entries: Vec<_> = (1..=8).map(|seq| entry("newer", seq)).collect();
+    entries.extend([entry("current", 3), entry("current", 4)]);
+    let ledger = Ledger::new(entries);
+    *ledger.head_seq.lock().unwrap() = Some(4);
+    let bus = Arc::new(Bus::default());
+    let events = Arc::new(Events::default());
+    let mut mirror = mirror(ledger.clone(), bus.clone(), &root);
+    mirror.journal = events.clone();
+    assert_eq!(
+        mirror.recover(cursor("newer", 6)).await.unwrap(),
+        cursor("current", 4)
+    );
+    assert_eq!(
+        *bus.accepted.lock().unwrap(),
+        [
+            entry("newer", 7),
+            entry("newer", 8),
+            entry("current", 3),
+            entry("current", 4)
+        ]
+    );
+    // It reads on until the repeated numbers end, and no further.
+    assert_eq!(
+        *ledger.queries.lock().unwrap(),
+        [None, Some(7), Some(5), Some(4), Some(3)]
+    );
+    let events = events.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "ckbus.activity.numbers_repeated");
+    assert_eq!(
+        (&events[0].1["first_seq"], &events[0].1["last_seq"]),
+        (&json!(3), &json!(4))
     );
 }
 

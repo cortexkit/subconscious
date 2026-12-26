@@ -7,6 +7,9 @@
   message is gone.
 - A slow disk no longer holds up all messages between your computers while one of them is
   written down.
+- After an older version of the service ran for a while, some entries of the activity history
+  could be missing on the bus, because they have the same numbers as others. They are now sent,
+  and a few entries can come twice.
 
 ## 0.13.101
 

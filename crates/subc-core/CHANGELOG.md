@@ -11,6 +11,7 @@
 - When a module that you added yourself keeps Settings protection off, setup and `ck doctor` name it and say what helps. An update wrote that only to its log.
 - On a computer without CortexKit, `ck stack`, `ck safety` and `ck app open` say so and name `ck setup`. They named files that don't exist, or a setup step that doesn't help there.
 - When an earlier "Verify it's you" question is still open on the screen, `ck` says that it has to be cancelled there first. It only said that an earlier one is stuck.
+- `ck setup` over an installation of an earlier version turns Settings protection on, too. Until now it named a missing line in the settings file and left protection off until the next `ck upgrade`.
 - On a slow Mac, `ck upgrade --undo` and `ck stack stop` no longer say that CortexKit didn't stop when it did. macOS can name the service for a moment after it has ended.
 - `ck upgrade` can update Context and Memory Manager. It compared the name of the release with the version that the program prints, stopped there, and left the parts after it at their old version. An update now checks a new program as a first install does: by what the release list says that it prints.
 - `ck upgrade` in a terminal shows how much of the new versions it has downloaded. On a slow connection it said nothing for minutes. What it says about the Chrome extension now stands at the end and in plain words.

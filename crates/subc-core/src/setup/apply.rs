@@ -1467,6 +1467,48 @@ impl SetupBackend {
         applied.map_err(SetupApplyError::Step)
     }
 
+    /// Setup leaves a module alone that is current already. An earlier version wrote
+    /// its entry without the lines that keep other programs out, and Settings
+    /// protection doesn't go on by itself before every module has them.
+    /// Returns whether anything was missing.
+    fn complete_module_entries(&mut self) -> Result<bool, String> {
+        let mut incomplete = Vec::new();
+        let Some((_, document)) = config::read_registration_config(&self.paths.config_path)? else {
+            return Ok(false);
+        };
+        for component in Component::ALL {
+            let Some((module, program)) = component
+                .module_id()
+                .zip(components::module_program(component))
+            else {
+                continue;
+            };
+            let program = components::desired_binary_path(&self.paths.binary_home, program);
+            if config::missing_registration_channel(&document, module, &program)
+                && components::is_installed(component, &self.paths.binary_home, &self.inventory)
+            {
+                incomplete.push((module, program));
+            }
+        }
+        // A line that is written while protection is on waits for the person's approval.
+        if incomplete.is_empty()
+            || self.module_control.as_ref().is_some_and(|control| {
+                control.protection() == Some(super::settings_protection::Protection::On)
+            })
+        {
+            return Ok(false);
+        }
+        for (module, program) in incomplete {
+            if let Some(change) =
+                config::plan_registration_channel(&self.paths.config_path, module, &program)?
+            {
+                config::apply_recorded(&change, &mut self.inventory)?;
+                println!("  {}", config::only_our_program(module));
+            }
+        }
+        Ok(true)
+    }
+
     fn finish_apply(&mut self, plan: &SetupPlan, request: &SetupRequest) -> Result<(), String> {
         if request.uninstall {
             let report = match self.uninstall_report.take() {
@@ -1501,6 +1543,11 @@ impl SetupBackend {
             }
             return Ok(());
         }
+        let completed = self.complete_module_entries().unwrap_or_else(|error| {
+            // The modules work without these lines, and `ck upgrade` adds them, too.
+            super::presentation::log(&error);
+            false
+        });
         for operation in &plan.operations {
             if let SetupOperation::EnableComponent { component } = operation {
                 if *component == Component::Synapse && self.synapse_backend_skipped() {
@@ -1530,7 +1577,7 @@ impl SetupBackend {
                 || steps.message_bus_changed
                 || steps.plexus_maintenance_changed
         });
-        let changed = !maintenance_only || maintenance_changed;
+        let changed = !maintenance_only || maintenance_changed || completed;
         println!("{}", if changed { "Done." } else { "Nothing changed." });
         let removal_only = plan
             .operations
@@ -3844,6 +3891,51 @@ mod tests {
             &backend.paths.binary_home,
             &backend.inventory
         ));
+    }
+
+    /// Setup over an installation that an earlier version made leaves its current
+    /// modules alone, and Settings protection needs these lines.
+    #[test]
+    fn a_finished_setup_completes_the_entries_of_an_earlier_version() {
+        let root = ScratchDir::new("setup-completes-entries");
+        let mut backend = backend_without_user_manager(&root);
+        for component in [Component::Core, Component::Aft, Component::Insula] {
+            for path in components::installation_binary_paths(component, &backend.paths.binary_home)
+            {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, "a program").unwrap();
+                backend
+                    .inventory
+                    .record("managed-binary", &path, Map::new());
+            }
+        }
+        let program = |name| components::desired_binary_path(&backend.paths.binary_home, name);
+        let entry = |path: PathBuf| serde_json::json!({"program": path});
+        let before = format!(
+            "// my own words\n{}\n",
+            serde_json::json!({"modules": {
+                "aft": entry(program("ck-aft")),
+                // Another program than the one that setup installed.
+                "insula": entry(root.join("my-insula")),
+                // Setup didn't install this one.
+                "fusiform": entry(program("ck-fusiform")),
+            }})
+        );
+        let read = |path: &Path| {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(text.starts_with("// my own words\n"), "{text}");
+            serde_json::from_str::<Value>(&subc_jsonc::jsonc_to_json(&text).unwrap()).unwrap()
+        };
+        fs::write(&backend.paths.config_path, &before).unwrap();
+        let mut expected = read(&backend.paths.config_path);
+        for line in ["registration_channel", "reserved"] {
+            expected["modules"]["aft"][line] = Value::Bool(true);
+        }
+
+        assert!(backend.complete_module_entries().unwrap());
+        assert_eq!(read(&backend.paths.config_path), expected);
+        assert!(!backend.complete_module_entries().unwrap());
+        assert_eq!(read(&backend.paths.config_path), expected);
     }
 
     #[test]

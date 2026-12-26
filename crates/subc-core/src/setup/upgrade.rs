@@ -2409,10 +2409,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         if independent {
             self.close_upgrade_journal(true)?;
         }
-        let detail = format!(
-            "Only the program that CortexKit starts can register as {} now",
-            super::Component::module_name(None, module_id)
-        );
+        let detail = super::config::only_our_program(module_id);
         self.lines.completed(detail.clone());
         Ok((true, detail))
     }

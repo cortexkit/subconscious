@@ -3,7 +3,7 @@ import XCTest
 @testable import SubcFed
 
 final class FedHelloMachineIDTests: XCTestCase {
-    private let validID = "853ecdb6e1681c3dc8c1c578d14c23a2"
+    private let validID = "0123456789abcdef0123456789abcdef"
 
     func testMachineIDIsOptionalAndValidNamesReadBack() throws {
         let absent = try FedHelloCodec.parseRemoteHello(hello(machineID: nil))

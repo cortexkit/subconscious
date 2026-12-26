@@ -534,14 +534,14 @@ describe("bound fields", () => {
     const clock = () => new Date(FIXED_MS);
     const logger = createLogger({ ...forPlugin("magic-context", "pi"), logsDir, clock });
 
-    logger.withSession("opencode", "ses_0758f6ce7ffeJ0A9sV8Qvema7d").info("with session");
+    logger.withSession("opencode", "ses_0000000000000000000000001a").info("with session");
     logger.withSession("", "ses_orphan").info("without issuer");
     logger.withSession("opencode", "").info("without id");
     await logger.close();
 
     const lines = readLines(segmentPath(logsDir, "magic-context"));
     expect(lines[0]).toContain(
-      "[harness=pi session=opencode:ses_0758f6ce7ffeJ0A9sV8Qvema7d] with session",
+      "[harness=pi session=opencode:ses_0000000000000000000000001a] with session",
     );
     expect(lines[1]).toContain("[harness=pi] without issuer");
     expect(lines[2]).toContain("[harness=pi] without id");

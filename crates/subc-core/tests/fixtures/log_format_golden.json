@@ -11,9 +11,9 @@
     },
     {
       "name": "component-logger-and-bound-session",
-      "event": { "at_ms": 1788604863130, "level": "warn", "logger": "magic-context.perf", "bound": [["harness", "opencode"], ["session", "opencode:ses_0758f6ce7ffeJ0A9sV8Qvema7d"]],
+      "event": { "at_ms": 1788604863130, "level": "warn", "logger": "magic-context.perf", "bound": [["harness", "opencode"], ["session", "opencode:ses_0000000000000000000000001a"]],
                  "message": "transform stage folded", "fields": [["ms", "412"], ["retry", "2"]] },
-      "line": "2026-09-05T10:41:03.130Z WARN  magic-context.perf: [harness=opencode session=opencode:ses_0758f6ce7ffeJ0A9sV8Qvema7d] transform stage folded ms=412 retry=2",
+      "line": "2026-09-05T10:41:03.130Z WARN  magic-context.perf: [harness=opencode session=opencode:ses_0000000000000000000000001a] transform stage folded ms=412 retry=2",
       "note": "what r1 expressed as tag=perf is now the logger's component; the session id is whole, never truncated"
     },
     {
@@ -64,9 +64,9 @@
     },
     {
       "name": "agent-and-session-both-bound",
-      "event": { "at_ms": 1788604869000, "level": "info", "logger": "prefrontal-core.wake", "bound": [["agent", "agent_ab64ea0873bbee0c"], ["session", "opencode:ses_abc"]],
+      "event": { "at_ms": 1788604869000, "level": "info", "logger": "prefrontal-core.wake", "bound": [["agent", "agent_0123456789abcdef"], ["session", "opencode:ses_abc"]],
                  "message": "delivered", "fields": [["lane", "notice"], ["ms", "22"]] },
-      "line": "2026-09-05T10:41:09.000Z INFO  prefrontal-core.wake: [agent=agent_ab64ea0873bbee0c session=opencode:ses_abc] delivered lane=notice ms=22",
+      "line": "2026-09-05T10:41:09.000Z INFO  prefrontal-core.wake: [agent=agent_0123456789abcdef session=opencode:ses_abc] delivered lane=notice ms=22",
       "note": "bound fields render in the order they were bound, never sorted"
     },
     {

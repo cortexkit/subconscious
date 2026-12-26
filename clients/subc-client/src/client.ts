@@ -983,6 +983,13 @@ export class SubcClient {
 
   private get gates(): Map<RouteHandle, RequestGate> { return (this.requestGates ??= new Map()); }
   private get slots(): Map<string, { handle: RouteHandle; slot: RequestSlot }> { return (this.wireSlots ??= new Map()); }
+  /**
+   * Questions of modules that a handler is answering, by route and the module's
+   * number. The numbers are the module's own, so an equal one in `pending` is
+   * another request.
+   */
+  private openQuestions?: Map<string, { handle: RouteHandle; withdrawn: AbortController }>;
+  private get questions(): Map<string, { handle: RouteHandle; withdrawn: AbortController }> { return (this.openQuestions ??= new Map()); }
   // True while the read loop is actively reading/dispatching a frame off the
   // current socket (between reading a header and finishing its dispatch). The
   // timeout arbitration reads it to decide whether a just-fired timeout should
@@ -1331,6 +1338,7 @@ export class SubcClient {
     // One resend per call after a refusal that proves the module never
     // received the request (route dead, or the module draining).
     let retriedUnknownChannel = false;
+    let bytes: Uint8Array | undefined;
     const reconnect: ManagedReconnect = {
       signal: opts.signal,
       callDeadline: opts.timeoutMs === undefined ? undefined : this.opts.now() + opts.timeoutMs,
@@ -1338,14 +1346,6 @@ export class SubcClient {
     for (;;) {
       const routeHandle = await this.cachedRouteHandle(moduleId, opts, reconnect);
       if (reconnect.waited && opts.signal?.aborted) throw this.reconnectAborted(opts.signal);
-    let bytes: Uint8Array | undefined;
-      // Opening the route spends the call's time too. The request gets what is left.
-      let requestOpts = opts;
-      if (reconnect.callDeadline !== undefined) {
-        const remaining = reconnect.callDeadline - this.opts.now();
-        if (remaining < MIN_REQUEST_BUDGET_MS) throw this.notSentCallError("the call deadline passed before the request was sent",
-          new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
-        requestOpts = { ...opts, timeoutMs: remaining };
       // Before the remaining time is measured, because a large body takes time too.
       // A resend uses the same bytes.
       try {
@@ -1353,6 +1353,13 @@ export class SubcClient {
       } catch (error) {
         throw this.terminalCallError("managed call failed", error);
       }
+      // Opening the route spends the call's time too. The request gets what is left.
+      let requestOpts = opts;
+      if (reconnect.callDeadline !== undefined) {
+        const remaining = reconnect.callDeadline - this.opts.now();
+        if (remaining < MIN_REQUEST_BUDGET_MS) throw this.notSentCallError("the call deadline passed before the request was sent",
+          new SubcError("call deadline exceeded", REQUEST_DEADLINE_MARKER));
+        requestOpts = { ...opts, timeoutMs: remaining };
       }
       try {
         return await this.managedRequest(routeHandle, bytes, requestOpts);
@@ -2689,6 +2696,10 @@ export class SubcClient {
       this.dispatchReverseRequest(frame, handle);
       return;
     }
+    if (frame.header.ty === FrameType.Cancel && handle) {
+      this.withdrawQuestion(frame, handle);
+      return;
+    }
 
     const key = pendingKey(handle, frame.header.corr);
     const pending = this.pending.get(key);
@@ -2841,13 +2852,19 @@ export class SubcClient {
         return;
       }
 
+      const key = pendingKey(handle, frame.header.corr);
+      const question = { handle, withdrawn: new AbortController() };
+      this.questions.set(key, question);
+      // False when the module took the question back or the route has ended.
+      const stillOpen = (): boolean => this.questions.get(key) === question && this.questions.delete(key);
       let body: Uint8Array;
       try {
-        body = await handler(frame.body, { corr: frame.header.corr, method });
+        body = await handler(frame.body, { corr: frame.header.corr, method, signal: question.withdrawn.signal });
         if (!(body instanceof Uint8Array)) {
           throw new TypeError("reverse-request handler must return a Uint8Array");
         }
       } catch (error) {
+        if (!stillOpen()) return;
         await this.sendReverseError(
           frame,
           handle,
@@ -2859,6 +2876,7 @@ export class SubcClient {
         return;
       }
 
+      if (!stillOpen()) return;
       await this.sendReverseReply(frame, handle, FrameType.Response, body, sock, generation);
     };
 
@@ -2867,6 +2885,26 @@ export class SubcClient {
         debug("failed to answer reverse request: %s", causeMessage(error));
       }
     });
+  }
+
+  /** The module no longer waits for its question. Its Cancel never means a request of this client. */
+  private withdrawQuestion(cancel: Frame, handle: RouteHandle): void {
+    const key = pendingKey(handle, cancel.header.corr);
+    const question = this.questions.get(key);
+    if (!question) return;
+    this.questions.delete(key);
+    question.withdrawn.abort();
+    void this.sendReverseError(cancel, handle, "cancelled", "the question was withdrawn", this.sock, this.generation)
+      .catch((error) => debug("failed to answer a withdrawn reverse request: %s", causeMessage(error)));
+  }
+
+  /** Tell the handlers that nobody waits for their answers: the route has ended, or all have. */
+  private dropQuestions(handle?: RouteHandle): void {
+    for (const [key, question] of this.questions) {
+      if (handle && question.handle !== handle) continue;
+      this.questions.delete(key);
+      question.withdrawn.abort();
+    }
   }
 
   private async sendReverseError(
@@ -2986,6 +3024,7 @@ export class SubcClient {
     for (const [key, pending] of this.pending) {
       if (pending.handle && sameRouteHandle(pending.handle, handle)) this.rejectPending(key, pending, error);
     }
+    this.dropQuestions(handle);
   }
 
   private fail(err: Error): void {
@@ -3012,6 +3051,7 @@ export class SubcClient {
     for (const [key, pending] of this.pending) {
       this.rejectPending(key, pending, pending.handle ? routeError : err);
     }
+    this.dropQuestions();
   }
 
   private notSentCallError(message: string, cause?: unknown): SubcCallError {

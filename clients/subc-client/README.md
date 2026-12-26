@@ -166,10 +166,14 @@ a `ReverseRequestRegistry` and pass it with the call:
 import { ReverseRequestRegistry } from "@cortexkit/subc-client";
 
 const reverseRequests = new ReverseRequestRegistry();
-reverseRequests.onRequest("elicitation", (body) => askThePerson(body));
+reverseRequests.onRequest("elicitation", (body, { signal }) => askThePerson(body, signal));
 await client.call("provider", "deploy", {}, { reverseRequests });
 await client.closeManagedRoute(target, identity, { reverseRequests });
 ```
+
+`signal` aborts when the module takes its question back, for example because it
+waited too long, or when the route ends. Close the question on the screen then:
+the module no longer gets the answer.
 
 Managed calls share a route only when they carry the same registry object, so a
 question always reaches the handlers of its own call. Calls without handlers go
@@ -294,22 +298,22 @@ of them can wait for a request on the same provider, such as a settings read:
   `onRouteGone`, and only then the `onBind` of the channel's next route. Different
   channels don't wait for each other, so callbacks of different routes can
   overlap at every `await`. At most 16 `onBind` calls run at a time.
+- A route that the daemon gives up before its `onBind` has started never reaches
+  the module.
 - A route's requests reach `handler` once its `onBound` has finished, so prepare
   in `onBound` what they need. Start work that lasts as long as the route without
   returning its promise.
 - When a route ends, its requests are aborted at once. `onRouteGone` follows when
-- A route that the daemon gives up before its `onBind` has started never reaches
-  the module.
   the route's earlier callbacks have finished. At the end of the connection, the
   SDK waits up to two seconds for `onRouteGone` calls that are still running.
-
-The provider runs at most 64 requests at a time; more wait for a free slot.
-`health` doesn't wait for one, so a busy module still answers its health check.
-Keep `health` quick: the daemon restarts a module that doesn't answer in time.
 - After a reconnect or a live upgrade, the new connection doesn't wait for the old
   one's callbacks. They can overlap with new ones, also for the same channel
   number, so keep a route's state under its handle. `onRouteGone` of an old route
   still comes after its `onBind` and `onBound`.
+
+The provider runs at most 64 requests at a time; more wait for a free slot.
+`health` doesn't wait for one, so a busy module still answers its health check.
+Keep `health` quick: the daemon restarts a module that doesn't answer in time.
 
 Declare a capability only when the module does what it promises. Some of them
 make the daemon send more on a bind: `scope-workdir/v1` adds `scope.workdir` and

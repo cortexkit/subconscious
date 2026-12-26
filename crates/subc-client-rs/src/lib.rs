@@ -248,7 +248,8 @@ impl RouteHandle {
     /// [`SubcConsumer::request`], [`SubcConsumer::subscribe_route`],
     /// [`SubcConsumer::poll_route`], [`SubcConsumer::push_events`] and
     /// [`SubcConsumer::close_handle`] return [`CallError::StaleRouteHandle`];
-    /// [`Self::on_request`] and [`Self::on_request_fallible`] return
+    /// [`Self::on_request`], [`Self::on_request_fallible`] and
+    /// [`Self::on_request_cancellable`] return
     /// [`ReverseRequestRegistrationError::NotConsumerRoute`].
     pub fn detached(channel: u16, epoch: u32) -> Self {
         Self::new(channel, epoch, DETACHED_CONNECTION_TOKEN)
@@ -308,6 +309,20 @@ impl RouteHandle {
     {
         consumer::route_reverse_request_registry(self.reverse_request_registry_id)?
             .on_request_fallible(method_family, handler)
+    }
+
+    /// See [`ReverseRequestRegistry::on_request_cancellable`].
+    pub fn on_request_cancellable<F, Fut>(
+        &self,
+        method_family: impl Into<String>,
+        handler: F,
+    ) -> Result<(), ReverseRequestRegistrationError>
+    where
+        F: Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
+    {
+        consumer::route_reverse_request_registry(self.reverse_request_registry_id)?
+            .on_request_cancellable(method_family, handler)
     }
 
     pub(crate) fn reverse_request_registry_id(self) -> u64 {

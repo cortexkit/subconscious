@@ -108,9 +108,11 @@ mod slots;
 use slots::*;
 mod pinned;
 mod reservation;
+mod reverse_requests;
 pub use reservation::{
     CorrelationId, PendingCallReply, PendingReply, RequestBody, RequestReservation,
 };
+use reverse_requests::{dispatch_reverse_request, withdraw_reverse_request, RouteQuestions};
 mod app_ops;
 mod operator_review;
 pub use operator_review::*;
@@ -158,8 +160,12 @@ pub const SPAWN_SUBSCRIBER_LAGGED: &str = "spawn_subscriber_lagged";
 
 type ReverseRequestFuture =
     Pin<Box<dyn Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static>>;
-type ReverseRequestHandler =
-    Arc<dyn Fn(Vec<u8>, ReverseRequestContext) -> ReverseRequestFuture + Send + Sync + 'static>;
+type ReverseRequestHandler = Arc<
+    dyn Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> ReverseRequestFuture
+        + Send
+        + Sync
+        + 'static,
+>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseRequestContext {
@@ -251,6 +257,23 @@ impl ReverseRequestRegistry {
         F: Fn(Vec<u8>, ReverseRequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
     {
+        self.on_request_cancellable(method_family, move |body, ctx, _withdrawn| {
+            handler(body, ctx)
+        })
+    }
+
+    /// Like [`Self::on_request_fallible`], for a handler that asks a person. The
+    /// token is cancelled when the module takes its question back or the route
+    /// ends. Stop asking then: the module no longer gets the answer.
+    pub fn on_request_cancellable<F, Fut>(
+        &self,
+        method_family: impl Into<String>,
+        handler: F,
+    ) -> Result<(), ReverseRequestRegistrationError>
+    where
+        F: Fn(Vec<u8>, ReverseRequestContext, CancellationToken) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<u8>, ReverseRequestError>> + Send + 'static,
+    {
         let method_family = method_family.into();
         if !is_valid_method_family(&method_family) {
             return Err(ReverseRequestRegistrationError::InvalidFamily(
@@ -270,7 +293,7 @@ impl ReverseRequestRegistry {
         }
         state.handlers.insert(
             method_family,
-            Arc::new(move |body, ctx| Box::pin(handler(body, ctx))),
+            Arc::new(move |body, ctx, withdrawn| Box::pin(handler(body, ctx, withdrawn))),
         );
         Ok(())
     }
@@ -378,7 +401,7 @@ fn is_valid_method_family(value: &str) -> bool {
     })
 }
 
-/// Reverse-request handlers live in a process-global map keyed by an id the
+/// Reverse-request handlers and open questions live in a process-global map keyed by an id the
 /// `RouteHandle` carries, rather than inside the handle itself.
 ///
 /// WHY, so nobody "simplifies" this into the handle later: `RouteHandle` is
@@ -400,10 +423,9 @@ fn is_valid_method_family(value: &str) -> bool {
 /// the handle and delete the map — the indirection exists only to preserve that
 /// property.
 static NEXT_REVERSE_REQUEST_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
-static REVERSE_REQUEST_REGISTRIES: OnceLock<Mutex<HashMap<u64, ReverseRequestRegistry>>> =
-    OnceLock::new();
+static REVERSE_REQUEST_REGISTRIES: OnceLock<Mutex<HashMap<u64, RouteQuestions>>> = OnceLock::new();
 
-fn reverse_request_registries() -> &'static Mutex<HashMap<u64, ReverseRequestRegistry>> {
+fn reverse_request_registries() -> &'static Mutex<HashMap<u64, RouteQuestions>> {
     REVERSE_REQUEST_REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -413,7 +435,7 @@ pub(crate) fn install_reverse_request_registry(registry: ReverseRequestRegistry)
     reverse_request_registries()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(id, registry);
+        .insert(id, RouteQuestions::new(registry));
     id
 }
 
@@ -427,17 +449,20 @@ pub(crate) fn route_reverse_request_registry(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .cloned()
+        .map(|questions| questions.registry.clone())
         .ok_or(ReverseRequestRegistrationError::NotConsumerRoute)
 }
 
 fn release_reverse_request_registry(handle: RouteHandle) {
     let id = handle.reverse_request_registry_id();
     if id != 0 {
-        reverse_request_registries()
+        let ended = reverse_request_registries()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&id);
+        for withdrawn in ended.iter().flat_map(|questions| questions.open.values()) {
+            withdrawn.cancel();
+        }
     }
 }
 
@@ -6421,100 +6446,6 @@ async fn open_connection_with_info(
     })
 }
 
-fn dispatch_reverse_request(shared: &Arc<Shared>, frame: Frame, handle: RouteHandle) {
-    let method = serde_json::from_slice::<serde_json::Value>(&frame.body)
-        .ok()
-        .and_then(|body| body.get("method")?.as_str().map(str::to_string));
-    let method_family = method
-        .as_deref()
-        .and_then(|method| method.split('/').next())
-        .filter(|family| !family.is_empty())
-        .map(str::to_string);
-    let handler = method_family.as_deref().and_then(|family| {
-        route_reverse_request_registry(handle.reverse_request_registry_id())
-            .ok()?
-            .handler(family)
-    });
-    let generation = handle.connection_token();
-    let shared = Arc::clone(shared);
-
-    tokio::spawn(async move {
-        let (frame_type, body) = if let (Some(handler), Some(method)) = (handler, method) {
-            let request_body = frame.body.clone();
-            let corr = frame.header.corr;
-            match tokio::spawn(async move {
-                handler(request_body, ReverseRequestContext { corr, method }).await
-            })
-            .await
-            {
-                Ok(Ok(body)) => (FrameType::Response, body),
-                Ok(Err(err)) => (
-                    FrameType::Error,
-                    serde_json::to_vec(&ErrorBody::new(REVERSE_REQUEST_UNHANDLED, err.to_string()))
-                        .unwrap_or_default(),
-                ),
-                Err(err) => (
-                    FrameType::Error,
-                    serde_json::to_vec(&ErrorBody::new(
-                        REVERSE_REQUEST_UNHANDLED,
-                        join_error_message(err),
-                    ))
-                    .unwrap_or_default(),
-                ),
-            }
-        } else {
-            let message = method_family.map_or_else(
-                || "reverse request has no valid method".to_string(),
-                |family| format!("no reverse-request handler is registered for {family}"),
-            );
-            (
-                FrameType::Error,
-                serde_json::to_vec(&ErrorBody::new(REVERSE_REQUEST_UNHANDLED, message))
-                    .unwrap_or_default(),
-            )
-        };
-
-        if shared.ingress_handle(generation, handle.channel, handle.epoch) != Some(handle) {
-            return;
-        }
-        let reply = match Frame::build_with_version(
-            frame.header.ver,
-            frame_type,
-            Flags::new(false, Priority::Interactive, false),
-            handle.channel,
-            handle.epoch,
-            frame.header.corr,
-            body,
-        ) {
-            Ok(reply) => reply,
-            Err(_) => return,
-        };
-        let writer = shared.lock_inner().writer.clone();
-        if let Some(writer) = writer {
-            let _ = writer
-                .send(WriteCommand {
-                    frame: reply,
-                    pending: None,
-                })
-                .await;
-        }
-    });
-}
-
-fn join_error_message(error: tokio::task::JoinError) -> String {
-    if !error.is_panic() {
-        return error.to_string();
-    }
-    let payload = error.into_panic();
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    "reverse-request handler panicked".to_string()
-}
-
 async fn reader_loop<R: AsyncRead + Unpin>(shared: Arc<Shared>, reader: R, generation: u64) {
     // The only reader from here to the end of the connection, so what it reads
     // ahead of the current frame is never lost.
@@ -6548,11 +6479,18 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         return true;
     }
 
-    if frame.header.ty == FrameType::Request && frame.header.channel != 0 {
+    // Both are about a question of the module, never about a request of this consumer.
+    if matches!(frame.header.ty, FrameType::Request | FrameType::Cancel)
+        && frame.header.channel != 0
+    {
         if let Some(handle) =
             shared.ingress_handle(generation, frame.header.channel, frame.header.epoch)
         {
-            dispatch_reverse_request(shared, frame, handle);
+            if frame.header.ty == FrameType::Cancel {
+                withdraw_reverse_request(handle, frame.header.corr);
+            } else {
+                dispatch_reverse_request(shared, frame, handle);
+            }
         }
         return true;
     }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a module stops waiting for an answer from you, its question goes away
+  instead of staying on the screen. For developers: a provider's `request` sends a
+  `Cancel` when its time is over, and handlers of `ReverseRequestRegistry` get
+  `signal`, which aborts when the module takes its question back or the route ends.
 - Setting the computer's clock no longer ends a healthy connection at the moment
   a call runs into its time limit.
 - A call whose time runs out while its content is being prepared is no longer

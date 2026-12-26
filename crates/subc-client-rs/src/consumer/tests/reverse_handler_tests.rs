@@ -108,3 +108,100 @@ async fn a_shared_registry_shares_its_route_and_closes_no_other() {
     assert_eq!(closed_channel(&mut receiver), Some(42));
     shared.close_sync("test complete");
 }
+
+/// A handler that answers only when its question no longer counts, and says that it heard of it.
+fn waits_for_withdrawal() -> (ReverseRequestRegistry, mpsc::UnboundedReceiver<u64>) {
+    let registry = ReverseRequestRegistry::new();
+    let (tell, heard) = mpsc::unbounded_channel();
+    registry
+        .on_request_cancellable("elicitation", move |_body, ctx, withdrawn| {
+            let tell = tell.clone();
+            async move {
+                withdrawn.cancelled().await;
+                let _ = tell.send(ctx.corr);
+                Ok(b"too late".to_vec())
+            }
+        })
+        .unwrap();
+    (registry, heard)
+}
+
+async fn next_heard(heard: &mut mpsc::UnboundedReceiver<u64>) -> u64 {
+    tokio::time::timeout(Duration::from_secs(1), heard.recv())
+        .await
+        .expect("the handler hears that its question is over")
+        .unwrap()
+}
+
+fn header_only(ty: FrameType, handle: RouteHandle, corr: u64) -> Frame {
+    let flags = Flags::new(false, Priority::Interactive, false);
+    Frame::build(ty, flags, handle.channel, handle.epoch, corr, Vec::new()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_withdrawn_question_ends_its_handler_and_not_the_call_with_the_same_number() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let (registry, mut heard) = waits_for_withdrawal();
+    let mut call = Box::pin(consumer.call(
+        restart_target("plexus"),
+        restart_identity(),
+        b"work".to_vec(),
+        call_options(&registry),
+    ));
+    assert_pending(call.as_mut()).await;
+    let (corr, _) = next_route_open(&mut receiver, "the call opens its route").await;
+    assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 41, None)).await);
+    assert_pending(call.as_mut()).await;
+    let request = receiver.recv().await.unwrap().frame;
+    let number = request.header.corr;
+    let handle = shared
+        .ingress_handle(1, request.header.channel, request.header.epoch)
+        .unwrap();
+
+    let question = br#"{"method":"elicitation/create"}"#.to_vec();
+    assert!(dispatch_frame(&shared, 1, reverse_request_frame(handle, number, question)).await);
+    let cancel = header_only(FrameType::Cancel, handle, number);
+    assert!(dispatch_frame(&shared, 1, cancel).await);
+    let reply = receiver.recv().await.unwrap().frame;
+    assert_eq!(reply.header.ty, FrameType::Error);
+    assert_eq!(reply.header.corr, number);
+    let error: ErrorBody = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(error.code, "cancelled");
+    assert_eq!(next_heard(&mut heard).await, number);
+    tokio::task::yield_now().await;
+    assert!(
+        receiver.try_recv().is_err(),
+        "the late answer isn't sent as a second one"
+    );
+
+    reply_to_drain_call(&shared, request).await;
+    assert_eq!(call.await.unwrap(), b"work");
+    shared.close_sync("test complete");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_route_ends_a_handler_that_is_still_answering() {
+    let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+    let (registry, mut heard) = waits_for_withdrawal();
+    let (_, handle) = open_answered_with(
+        &shared,
+        &consumer,
+        &mut receiver,
+        call_options(&registry),
+        41,
+        "the route is opened",
+    )
+    .await;
+    let question = br#"{"method":"elicitation/create"}"#.to_vec();
+    assert!(dispatch_frame(&shared, 1, reverse_request_frame(handle, 900, question)).await);
+    tokio::task::yield_now().await;
+    let goodbye = header_only(FrameType::Goodbye, handle, 0);
+    assert!(dispatch_frame(&shared, 1, goodbye).await);
+    assert_eq!(next_heard(&mut heard).await, 900);
+    tokio::task::yield_now().await;
+    assert!(
+        receiver.try_recv().is_err(),
+        "nothing is sent on an ended route"
+    );
+    shared.close_sync("test complete");
+}

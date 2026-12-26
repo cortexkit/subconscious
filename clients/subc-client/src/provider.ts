@@ -1194,10 +1194,14 @@ export class SubcProvider {
     });
   }
 
-  /** Send a reverse request on exactly one installed route generation. */
+  /**
+   * Send a reverse request on exactly one installed route generation. If no
+   * answer comes in time, the consumer is told to withdraw the question.
+   */
   async request(handle: RouteHandle, body: Uint8Array, opts: RequestOptions = {}): Promise<Uint8Array> {
     this.checkUpgradeFence();
     this.assertLiveHandle(handle);
+    const { sock, generation } = this;
     const corr = this.allocateCorr();
     const key = routeKey(handle, corr);
     const timeoutMs = opts.timeoutMs ?? WRITE_TIMEOUT_MS;
@@ -1216,7 +1220,12 @@ export class SubcProvider {
     );
     return await new Promise<Uint8Array>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.pending.delete(key)) reject(new SubcProviderError("reverse request timed out", "request_timeout"));
+        if (this.pending.get(key) !== pending) return;
+        this.pending.delete(key);
+        // Take the question back, so that nobody answers what no longer counts.
+        const cancel = buildFrame(FrameType.Cancel, controlFlags(), handle.channel, handle.epoch, corr, new Uint8Array(0));
+        void this.sendOn(sock, generation, cancel).catch(() => undefined);
+        reject(new SubcProviderError("reverse request timed out", "request_timeout"));
       }, timeoutMs);
       const pending = {
         resolve: (response: Frame) => resolve(response.body),
@@ -1224,7 +1233,7 @@ export class SubcProvider {
         timer,
       };
       this.pending.set(key, pending);
-      this.sendOn(this.sock, this.generation, frame).catch((error) => {
+      this.sendOn(sock, generation, frame).catch((error) => {
         if (this.pending.get(key) !== pending) return;
         this.pending.delete(key);
         clearTimeout(pending.timer);
@@ -1779,6 +1788,7 @@ export class SubcProvider {
       releaseSlot();
       return;
     }
+    started();
     let decision: BindDecision | undefined;
     try {
       // Also awaited after the connection has ended: onBind may still prepare
@@ -1789,7 +1799,6 @@ export class SubcProvider {
         await this.sendError(
           frame,
           "route_rejected",
-    started();
           error instanceof Error ? error.message : String(error),
           controlFlags(),
           sock,
@@ -1895,6 +1904,8 @@ export class SubcProvider {
       },
     };
     const dataFlags = buildFlags(false, Priority.Interactive, false);
+    let releasePermit: (() => void) | undefined;
+    waitingRequests.add(controller);
     try {
       // onBound may still be preparing what the handler needs. A cancelled
       // request, or one whose route has ended, waits for neither of the two.
@@ -1910,8 +1921,6 @@ export class SubcProvider {
       const body = await this.opts.handler(handle, frame.body, context);
       if (controller.signal.aborted) {
         await this.sendError(frame, "cancelled", "request cancelled", dataFlags, sock, generation);
-    let releasePermit: (() => void) | undefined;
-    waitingRequests.add(controller);
         return;
       }
       this.assertLiveHandle(handle);
@@ -2417,6 +2426,11 @@ export class SubcProvider {
   }
 }
 
+/** Also takes the members of a bind that hasn't been checked yet. */
+function bindKey(channel: unknown, epoch: unknown): string {
+  return `${channel}:${epoch}`;
+}
+
 function routeKey(handle: RouteHandle, corr: bigint): string {
   return `${handle.channel}:${handle.epoch}:${corr}`;
 }
@@ -2426,11 +2440,6 @@ function asError(error: unknown): Error {
 }
 
 function providerErrorFromFrame(frame: Frame, privateRefusal = false): SubcProviderError {
-/** Also takes the members of a bind that hasn't been checked yet. */
-function bindKey(channel: unknown, epoch: unknown): string {
-  return `${channel}:${epoch}`;
-}
-
   try {
     const body = parseJson(frame.body) as { code?: string; message?: string; detail?: unknown };
     return new SubcProviderError(

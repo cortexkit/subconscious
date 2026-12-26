@@ -152,7 +152,10 @@ interface FakeDaemonOptions {
   catalogModules?: CatalogEntry[];
   onHeldData?: (reply: () => Promise<void>) => void;
   // Ask this during the given data request of a connection, the first by default.
-  reverseRequest?: { body: Uint8Array; corr: bigint; atDataRequest?: number };
+  // Without a `corr`, the question has the same number as that data request.
+  reverseRequest?: { body: Uint8Array; corr?: bigint; atDataRequest?: number };
+  // Called once the question is sent. `withdraw` takes it back with a Cancel.
+  onReverseRequest?: (withdraw: () => Promise<void>) => void;
   // Grant this request window with every route.open.
   requestWindow?: number;
 }
@@ -1047,6 +1050,75 @@ describe("reverse-request lane", () => {
         message: "person prompt exploded",
       });
       expect(stats.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a question the module takes back ends its handler, and the call with the same number goes on", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const reverseRequests = new ReverseRequestRegistry();
+    let seen: { signal: AbortSignal; corr: bigint } | undefined;
+    // Answers only when it hears of the withdrawal, which is too late to count.
+    reverseRequests.onRequest("elicitation", (_body, { signal, corr }) => {
+      seen = { signal, corr };
+      return new Promise<Uint8Array>((resolve) => {
+        signal.addEventListener("abort", () => resolve(encodeJson({ action: "accept" })), { once: true });
+      });
+    });
+    let withdraw: (() => Promise<void>) | undefined;
+    let answerHeld: (() => Promise<void>) | undefined;
+    const daemon = await startFakeDaemon({
+      stats,
+      reverseRequest: { body: encodeJson({ method: "elicitation/create" }) },
+      onReverseRequest: (cancel) => { withdraw = cancel; },
+      onHeldData: (reply) => { answerHeld = reply; },
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      const call = client.call<unknown>("m", "hold", undefined, { reverseRequests });
+      call.catch(() => undefined);
+      await waitFor(() => seen !== undefined && answerHeld !== undefined, "the call and its question");
+      // The call and the question have the same number.
+      expect([...client["pending"].keys()]).toEqual([`41:1:${seen!.corr}`]);
+      expect(seen!.signal.aborted).toBe(false);
+
+      await withdraw!();
+      await waitFor(() => stats.reverseReplies.length === 1, "the answer to the withdrawn question");
+      expect(seen!.signal.aborted).toBe(true);
+      expect(stats.reverseReplies[0]!.header.ty).toBe(FrameType.Error);
+      expect(parseJson(stats.reverseReplies[0]!.body)).toMatchObject({ code: "cancelled" });
+
+      await answerHeld!();
+      expect(await call).toEqual({ method: "hold" });
+      // The service reads in order, so this call shows that no second answer came.
+      await client.call("m", "echo", undefined, { reverseRequests });
+      expect(stats.reverseReplies).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("the end of the route ends a handler that is still answering", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const reverseRequests = new ReverseRequestRegistry();
+    let seen: AbortSignal | undefined;
+    reverseRequests.onRequest("elicitation", (_body, { signal }) => {
+      seen = signal;
+      return new Promise<Uint8Array>(() => undefined);
+    });
+    const daemon = await startFakeDaemon({
+      stats, reverseRequest: { body: encodeJson({ method: "elicitation/create" }) }, onHeldData: () => undefined,
+    });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY });
+    try {
+      expect(await rejectionOf(client.call("m", "close", undefined, { reverseRequests }))).toMatchObject({ code: "route_closed" });
+      expect(seen!.aborted).toBe(true);
+      expect(stats.reverseReplies).toEqual([]);
     } finally {
       client.close();
     }
@@ -3177,6 +3249,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
   // NOTHING (Pings included) — TCP stays open, the peer is effectively gone.
   let deaf = false;
   let reverseRequestSent = false;
+  let reverseCorr = options.reverseRequest?.corr;
   // Set by "module-reloading-once": how many more route.opens to refuse with
   // module_reloading, as the daemon does while a module drains and restarts.
   let drainRouteOpenRefusals = 0;
@@ -3193,8 +3266,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
       continue;
     }
     if (
-      options.reverseRequest &&
-      frame.header.corr === options.reverseRequest.corr &&
+      frame.header.corr === reverseCorr &&
       (frame.header.ty === FrameType.Response || frame.header.ty === FrameType.Error)
     ) {
       options.stats.reverseReplies.push(frame);
@@ -3336,18 +3408,12 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
 
     if (options.reverseRequest && !reverseRequestSent && options.stats.dataRequests >= (options.reverseRequest.atDataRequest ?? 1)) {
       reverseRequestSent = true;
-      await writeFrame(
-        socket,
-        buildFrame(
-          FrameType.Request,
-          buildFlags(false, Priority.Interactive, false),
-          frame.header.channel,
-          frame.header.epoch,
-          options.reverseRequest.corr,
-          options.reverseRequest.body,
-        ),
-        deadline,
-      );
+      const corr = reverseCorr ??= frame.header.corr;
+      const { channel, epoch } = frame.header;
+      const flags = buildFlags(false, Priority.Interactive, false);
+      await writeFrame(socket, buildFrame(FrameType.Request, flags, channel, epoch, corr, options.reverseRequest.body), deadline);
+      options.onReverseRequest?.(() =>
+        writeFrame(socket, buildFrame(FrameType.Cancel, flags, channel, epoch, corr, new Uint8Array()), Date.now() + 5_000));
     }
 
     if (options.onHeldData && (body as { method?: string }).method === "hold") {

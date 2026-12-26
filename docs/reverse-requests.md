@@ -60,7 +60,10 @@ forwards these like any other frame. Tests:
    own corr. The consumer withdraws that question only and answers it with an
    `Error`. By rule 2 the corr never names a request of the consumer, even if
    one with the same number is running: a module ends a forward call with its
-   terminal frame, not with a `Cancel`.
+   terminal frame, not with a `Cancel`. The TypeScript client's
+   `SubcProvider.request` sends it when its time is over. As consumers, the
+   TypeScript and Rust clients tell the handler with an `AbortSignal` or a
+   `CancellationToken` and send the `Error`; an answer that comes later is dropped.
 
 ## 2. What subc-core does NOT add
 

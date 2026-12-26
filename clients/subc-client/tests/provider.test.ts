@@ -2764,3 +2764,27 @@ describe("route callbacks run beside the frame reader", () => {
     }, { handler: async (_handle, body) => { entered += 1; await held; return body; } }).finally(release);
   });
 });
+
+test("a question that nobody answers in time is taken back with a Cancel of its number", async () => {
+  let handle: RouteHandle | undefined;
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    const deadline = Date.now() + 2_000;
+    await writeFrame(socket, bindRequest(8, 1, 20n), deadline);
+    expect((await readFrame(reader, deadline)).header.corr).toBe(20n);
+    await waitForCondition(() => handle !== undefined, "installed provider route");
+    const asked = rejectionOf(provider.request(handle!, encodeJson({ method: "elicitation/create" }), { timeoutMs: 30 }));
+    const question = await readFrame(reader, deadline);
+    expect(question.header).toMatchObject({ ty: FrameType.Request, channel: 8, epoch: 1 });
+    expect(await asked).toMatchObject({ code: "request_timeout" });
+    expect((await readFrame(reader, deadline)).header).toMatchObject({
+      ty: FrameType.Cancel, channel: 8, epoch: 1, corr: question.header.corr,
+    });
+
+    // An answered question isn't taken back.
+    const answered = provider.request(handle!, encodeJson({ method: "elicitation/create" }), { timeoutMs: 1_000 });
+    const second = await readFrame(reader, deadline);
+    await writeFrame(socket, buildFrame(FrameType.Response, CONTROL_FLAGS, 8, 1, second.header.corr, encodeJson({ ok: true })), deadline);
+    expect(parseJson(await answered)).toEqual({ ok: true });
+    await expectDrainPong(socket, reader);
+  }, { onBound: (bound) => { handle = bound; } });
+});

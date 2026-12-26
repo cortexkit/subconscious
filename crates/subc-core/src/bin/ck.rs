@@ -186,6 +186,20 @@ pub(crate) fn main() {
     // Before the runtime: only a single thread may change environment variables.
     subc_transport::ServiceHomes::take_over();
     setup::proxy::take_over_setting();
+    // The first thread of a program has 1 MB of stack on Windows and 8 MB on the
+    // other systems. A setup needs more than one.
+    if cfg!(windows) {
+        let program = std::thread::Builder::new().stack_size(8 << 20);
+        let program = program.spawn(run_to_its_end).expect("start a thread");
+        if let Err(panic) = program.join() {
+            std::panic::resume_unwind(panic);
+        }
+    } else {
+        run_to_its_end();
+    }
+}
+
+fn run_to_its_end() {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

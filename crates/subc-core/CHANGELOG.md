@@ -2,6 +2,8 @@
 
 ## 0.25.49
 
+- Windows: `ck` has as much stack as on the other systems, so a long setup can't end it.
+- macOS and Linux: setup, an update and the install line try a download again when its connection breaks off. Until now one broken connection ended the whole update. On Windows this was already so.
 - Right after an update, `ck config plan` in a terminal shows a waiting settings change in words, too. It showed the service's whole answer as JSON when it was asked for the first time.
 - When you type `ck upgrade` and close it at its question, Alfonso and `ck upgrade --last` no longer say that the update stopped before it was finished. Nothing was changed, and that's what they say.
 - `ck setup` offers a model that turns voice messages into text on your computer. If you choose one, it downloads in the background. You can also choose Not now.

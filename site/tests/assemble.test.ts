@@ -211,6 +211,23 @@ test('assembly selects the newest eligible release carrying both assets', async 
     ids.flatMap((id) => [`/download/${id}/docs-chosen/module-${id}.md`, `/download/${id}/docs-chosen/module-${id}.md.sha256`]).sort());
 });
 
+test('a corrected page replaces the released page that it was made for, and no other', async (t) => {
+  const f = await fixture(t, ['alpha']);
+  const old = f.pair('alpha', f.release('v1', 1), '# Alpha\n\nRun the wrong command.');
+  const correction = join(f.fixtureSite, 'page-corrections/alpha');
+  mkdirSync(correction, { recursive: true });
+  writeFileSync(join(correction, `${old.digest}.md`), '# Alpha\n\nRun the right command.');
+  f.list('alpha', [old.item]);
+  await f.run();
+  assert.match(f.modulePage('alpha'), /Run the right command\./);
+  assert.doesNotMatch(f.modulePage('alpha'), /wrong/);
+
+  const next = f.pair('alpha', f.release('v2', 2), '# Alpha\n\nA newer page.');
+  f.list('alpha', [next.item, old.item]);
+  await f.run();
+  assert.match(f.modulePage('alpha'), /A newer page\./);
+});
+
 test('assembly requests up to ten pages of 100 releases before choosing', async (t) => {
   const { run, manifest, list, listPath, release, pair, requests } = await fixture(t, ['paged']);
   const filler = release('no-assets', 1);

@@ -1,5 +1,6 @@
 use super::*;
 use crate::config_store::ProjectDeliveryState;
+use std::time::Duration;
 use subc_protocol::config::{
     ConfigAppliedRequest, ConfigApplyResult, ConfigChanged, ConfigGetReply,
 };
@@ -79,6 +80,40 @@ async fn stamped_delivery_fallback_uses_confirmed_membership_and_never_acknowled
     assert!(body.project_versions(&tuple(Some("P"))).is_none());
     assert_eq!(body.user_versions("a").unwrap().active, Some(rig.stamp));
     assert_eq!(rig.registry.enumerations.load(Ordering::Relaxed), 1);
+}
+
+/// The owner can be busy when the answer arrives. A module that answered in time
+/// must not lose a project's settings because of that.
+#[tokio::test(start_paused = true)]
+async fn a_projects_answer_counts_by_when_it_arrived() {
+    let rig = CaptureRig::new();
+    two_projects(&rig).await;
+    let views = ["A", "B"].map(|project| {
+        served(&rig.owner, INCUMBENT, Some(project))
+            .pending
+            .expect("the new settings wait for the module's answer")
+    });
+    let in_time = tokio::time::Instant::now() + Duration::from_secs(29);
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let mut state = rig.owner.lock().unwrap();
+    for (view, answered, taken) in [
+        (&views[0], in_time, true),
+        (&views[1], tokio::time::Instant::now(), false),
+    ] {
+        let project = view.project_id.as_deref().unwrap();
+        let outcome = rig
+            .owner
+            .project_outcome(
+                &mut state,
+                INCUMBENT,
+                "a",
+                project,
+                &report(view, true),
+                Some(answered),
+            )
+            .unwrap();
+        assert_eq!(outcome == AppliedDisposition::Active, taken, "{project}");
+    }
 }
 
 #[tokio::test]

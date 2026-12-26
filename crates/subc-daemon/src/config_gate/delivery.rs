@@ -2162,8 +2162,9 @@ impl RuntimeOwner {
             ));
         }
         if let Some(project) = &request.project_id {
+            let answered = (!timed_out).then_some(answered);
             return self
-                .project_outcome(&mut state, connection, module, project, &request, timed_out);
+                .project_outcome(&mut state, connection, module, project, &request, answered);
         }
         if state.active_declarations.get(module) != Some(&connection) {
             return Err(GateError::new(

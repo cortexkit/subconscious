@@ -4,6 +4,7 @@
 
 - With Settings protection on, a project's settings can be saved in Alfonso again. The first plan for a project named every setting of the module, with no old value, and Alfonso refused it because the person had changed only one. It now names what the change really changes.
 - `config.status` names projects' settings files that wait for an approval (`waiting_project_files`). A change that came with a commit had no effect, and nothing said so until somebody asked for a plan.
+- A module that takes a project's new settings in time never loses them because the service was busy when the answer arrived.
 
 ## 0.75.2
 

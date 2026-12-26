@@ -79,7 +79,7 @@ use subc_protocol::{
 
 use crate::{
     credentials::{
-        issue::{sign_user_jwt, UserJwtRequest},
+        issue::UserJwtRequest,
         nkey::{encode_public, NkeyRole},
         renewal::{self, OwnRenewal, RenewalTask},
         roots::RootCredential,
@@ -357,10 +357,9 @@ pub async fn boot(
         .map_err(|error| Failure::stop(cause::SYSACCOUNT_ABSENT, error))?;
     let lifetime = deps.credentials.lifetime;
     let system_issued_at = unix_now();
-    let system_jwt = sign_user_jwt(
-        vault,
-        &deps.credentials.key_ids,
-        &UserJwtRequest {
+    let system_jwt = deps
+        .credentials
+        .sign_user(&UserJwtRequest {
             root_credential_id: &system_root_id,
             user_public: &system_user,
             issuer_account: Some(&config.system_account),
@@ -368,10 +367,9 @@ pub async fn boot(
             issued_at: system_issued_at,
             expires_at: lifetime.expires_at(system_issued_at),
             grant: &system_grant,
-        },
-    )
-    .await
-    .map_err(|error| Failure::retry(cause::SYSACCOUNT_ABSENT, error.to_string()))?;
+        })
+        .await
+        .map_err(|error| Failure::retry(cause::SYSACCOUNT_ABSENT, error.to_string()))?;
 
     // Every box user an earlier process (or an earlier attempt of this one) recorded
     // is revoked by this boot's account update.
@@ -439,8 +437,9 @@ pub async fn boot(
     let now = unix_now();
     let mut revoked = existing.as_ref().map(revocations).unwrap_or_default();
     account_jwt::prune_revocations(&mut revoked, now, lifetime);
+    let cutoff = deps.credentials.latest_issue.cutoff(now);
     for user in &to_revoke {
-        revoked.entry(user.clone()).or_insert(now);
+        revoked.entry(user.clone()).or_insert(cutoff);
     }
     // The server keeps the newer of two account JWTs by `iat`, so an update issued in
     // the same second as the one it replaces is dated one second later.
@@ -474,10 +473,9 @@ pub async fn boot(
     let box_grant = own_grant(deps, OwnUser::BusModule, &names, &box_user)
         .map_err(|error| Failure::stop(cause::BOX_USER_UNISSUABLE, error))?;
     let box_issued_at = unix_now();
-    let box_jwt = sign_user_jwt(
-        vault,
-        &deps.credentials.key_ids,
-        &UserJwtRequest {
+    let box_jwt = deps
+        .credentials
+        .sign_user(&UserJwtRequest {
             root_credential_id: &box_root_id,
             user_public: &box_user,
             issuer_account: Some(&account.account_public),
@@ -485,10 +483,9 @@ pub async fn boot(
             issued_at: box_issued_at,
             expires_at: lifetime.expires_at(box_issued_at),
             grant: &box_grant,
-        },
-    )
-    .await
-    .map_err(|error| Failure::retry(cause::BOX_USER_UNISSUABLE, error.to_string()))?;
+        })
+        .await
+        .map_err(|error| Failure::retry(cause::BOX_USER_UNISSUABLE, error.to_string()))?;
     // The revocation is read back, so nothing stays pending.
     record_users(&OwnUsers {
         box_users: vec![box_user.clone()],

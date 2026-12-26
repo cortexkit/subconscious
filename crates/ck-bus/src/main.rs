@@ -261,6 +261,8 @@ async fn run_supervised() -> Result<(), Box<dyn Error + Send + Sync>> {
         runtime::Runtime::refusing_defaults(store_root).with_grants(Arc::new(grants::GrantSeam));
 
     let credentials = Arc::new(credentials::Credentials::supervised()?);
+    bootstrap::store::Store::new(runtime.store_root().clone())
+        .keep_latest_issue(&credentials.latest_issue);
 
     let (sentinel_period_ms, sentinel_timeout_ms) = (SENTINEL_PERIOD_MS, SENTINEL_TIMEOUT_MS);
     #[cfg(feature = "test-support")]

@@ -80,6 +80,7 @@ use bootstrap::plane::{
     BoxPlane, Broker, CensusRecord, ConnectionEvent, DurableConsumer, NatsBroker, NatsSystem,
     PlaneError, SystemPlane,
 };
+use bootstrap::store::Store;
 use cortexkit_bus_naming::{
     federation::{BoxId, HUB_MODULES},
     AccountNames, Operation, StreamSpec,
@@ -409,7 +410,9 @@ async fn process(plane: &RevocationPlane, signer: HarnessSigner, store: &Path) -
     let following = connections.clone();
     let system = plane.system.clone();
     tokio::spawn(async move { following.follow(system, events).await });
-    Arc::new(Revoker::new(credentials_over(signer), store, connections))
+    let credentials = credentials_over(signer);
+    Store::new(store.to_path_buf()).keep_latest_issue(&credentials.latest_issue);
+    Arc::new(Revoker::new(credentials, store, connections))
 }
 
 /// Every `$SYS` disconnect event for the box account, as a harness system client sees it.
@@ -531,14 +534,25 @@ struct Victim {
 impl Victim {
     async fn enter(run: &Run, plane: &RevocationPlane, module: &str, generation: u64) -> Self {
         let pair = KeyPair::new_user();
-        let seed = pair.seed().unwrap();
-        let public = pair.public_key();
         let jwt = run.trust.user_jwt(
             &bus::box_root_id(),
             &run.account_public(),
             &pair,
             unix_now() - 60,
         );
+        Self::enter_with(run, plane, module, generation, pair, jwt).await
+    }
+
+    async fn enter_with(
+        run: &Run,
+        plane: &RevocationPlane,
+        module: &str,
+        generation: u64,
+        pair: KeyPair,
+        jwt: String,
+    ) -> Self {
+        let seed = pair.seed().unwrap();
+        let public = pair.public_key();
         let jti = bus::claims(&jwt)["jti"].as_str().unwrap().to_string();
         let value = CensusValue {
             credential_public: public.clone(),
@@ -844,6 +858,141 @@ async fn a_stop_at_every_boundary_ends_with_one_revocation_and_one_disconnect() 
             1,
             "{boundary:?}"
         );
+    }
+
+    passed();
+    run.server.stop().await;
+    run.run.shutdown().await;
+}
+
+/// The clock of a computer that also runs another system, before its time server answers.
+const CLOCK_AHEAD_SECS: i64 = 2 * 3_600;
+
+/// A sign-in for `pair` that ck-bus gives out while the clock is ahead, by a process that
+/// keeps its records in `store`.
+async fn sign_in_from_a_clock_ahead(run: &Run, store: &Path, name: &str, pair: &KeyPair) -> String {
+    let credentials = credentials_over(run.trust.signer.clone());
+    Store::new(store.to_path_buf()).keep_latest_issue(&credentials.latest_issue);
+    let issued_at = unix_now() + CLOCK_AHEAD_SECS;
+    credentials
+        .sign_user(&UserJwtRequest {
+            root_credential_id: &bus::box_root_id(),
+            user_public: &pair.public_key(),
+            issuer_account: Some(&run.account_public()),
+            name,
+            issued_at,
+            expires_at: credentials.lifetime.expires_at(issued_at),
+            grant: &grants::issued_grant(&run.names(), PARTICIPANT, &pair.public_key(), &[])
+                .unwrap(),
+        })
+        .await
+        .unwrap()
+        .jwt
+}
+
+/// The clock is put right between the sign-in and its revocation. The server takes the
+/// sign-in as valid, and compares its `iat` with the time in the revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_from_a_clock_that_was_ahead_is_refused_after_its_revocation() {
+    let _gate = harness::acceptance_gate().await;
+    harness::install_tracing();
+    let Some(run) = start(false).await else {
+        return;
+    };
+    retire_supervised_ckbus(&run).await;
+    let plane = plane(&run).await;
+    let store = tempfile::tempdir().unwrap();
+    let pair = KeyPair::new_user();
+    let jwt = sign_in_from_a_clock_ahead(&run, store.path(), "victim", &pair).await;
+    let victim = Victim::enter_with(&run, &plane, "victim", 3, pair, jwt).await;
+
+    // Another process, as after a restart of the computer.
+    let revoker = process(&plane, run.trust.signer.clone(), store.path()).await;
+    revoker
+        .revoke_module(&plane, "victim")
+        .await
+        .expect("the revocation completes")
+        .expect("the census names the victim");
+
+    victim.expect_severed().await;
+    victim.expect_refused(&run.server.url, &run.server).await;
+
+    passed();
+    run.server.stop().await;
+    run.run.shutdown().await;
+}
+
+/// The same for what a starting ck-bus revokes: its own user of the process before it, and
+/// a module's sign-in with permissions that this build no longer gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_revokes_sign_ins_from_a_clock_that_was_ahead() {
+    let _gate = harness::acceptance_gate().await;
+    harness::install_tracing();
+    let Some(run) = start(true).await else {
+        return;
+    };
+    let first = credential(&run.run).await;
+    let plane = plane(&run).await;
+    let store = bus::own_users_json(run.run.root.path());
+    let store = store.parent().unwrap();
+
+    let own = KeyPair::new_user();
+    let own_jwt = sign_in_from_a_clock_ahead(&run, store, "ckbus-box", &own).await;
+    let mut recorded = bus::read_json(&bus::own_users_json(run.run.root.path()));
+    recorded["box"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(own.public_key()));
+    std::fs::write(
+        bus::own_users_json(run.run.root.path()),
+        serde_json::to_vec(&recorded).unwrap(),
+    )
+    .unwrap();
+
+    let module = KeyPair::new_user();
+    let module_jwt = sign_in_from_a_clock_ahead(&run, store, PARTICIPANT, &module).await;
+    let row = CensusValue {
+        credential_public: module.public_key(),
+        user_jwt_id: bus::claims(&module_jwt)["jti"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        spawn_generation: first["spawn_generation"].as_u64().unwrap(),
+        credential_epoch: first["credential_epoch"].as_u64().unwrap(),
+        grant_digest: Some("the permissions of an earlier build".to_string()),
+        identities: vec![],
+        rooms: vec![],
+    };
+    plane
+        .box_plane
+        .census_put(
+            &run.names().census_subject(PARTICIPANT).unwrap(),
+            row.to_bytes(),
+        )
+        .await
+        .unwrap();
+
+    let sign_ins = [
+        ("own user", own_jwt, own.seed().unwrap()),
+        ("module", module_jwt, module.seed().unwrap()),
+    ];
+    for (name, jwt, seed) in &sign_ins {
+        let connected = connect_once(&run.server.url, jwt, seed_signer(seed.clone())).await;
+        assert!(connected.is_ok(), "control: the {name} is valid before");
+    }
+    bus::restart_ckbus(&run.run.connection_file).await;
+    bus::wait_event(run.run.root.path(), "ckbus.bootstrap.ready", 2, BOOT_LIMIT).await;
+    for (name, jwt, seed) in &sign_ins {
+        match connect_once(&run.server.url, jwt, seed_signer(seed.clone())).await {
+            Ok(_) => panic!("the {name} connected after its revocation"),
+            Err(error) => {
+                assert_eq!(
+                    error.kind(),
+                    ConnectErrorKind::AuthorizationViolation,
+                    "{name}"
+                )
+            }
+        }
     }
 
     passed();
@@ -2572,6 +2721,21 @@ async fn boot_grant_sweep_revokes_stale_hub_credentials_in_the_federation_accoun
 
     assert!(sweep.run(true).await.is_empty(), "already revoked");
     assert_eq!(sweep.system.updates.lock().unwrap().len(), 1);
+}
+
+/// Only the written time is checked here; the tests with a real server above show that the
+/// server goes by it.
+#[tokio::test]
+async fn boot_grant_sweep_covers_a_hub_credential_from_a_clock_that_was_ahead() {
+    let mut sweep = HubSweep::new(&["stale"]).await;
+    let ahead = unix_now() + CLOCK_AHEAD_SECS;
+    sweep.credentials.latest_issue.note(ahead);
+    assert_eq!(sweep.run(true).await.len(), 1);
+    let claims = sweep.system.claims(&sweep.federation_public);
+    assert_eq!(
+        claims["nats"]["revocations"][&sweep.keys["stale"]],
+        json!(ahead)
+    );
 }
 
 #[tokio::test]

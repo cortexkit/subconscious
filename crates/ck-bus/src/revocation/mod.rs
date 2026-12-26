@@ -12,7 +12,9 @@
 //!    claims-update subject of the system user (ck-bus's user in the `$SYS` system
 //!    account). The push counts only once the lookup reads back exactly the pushed
 //!    token: the server saves a claims update without checking its issuer, so the
-//!    update's own reply proves nothing. From then on the server refuses the user's JWT
+//!    update's own reply proves nothing. The revocation is dated so that it covers every
+//!    JWT ck-bus has signed, also one from a time when the clock was ahead
+//!    (`credentials::latest_issue`). From then on the server refuses the user's JWT
 //!    on every connect, across a server restart, and closes its live connections itself.
 //! 2. Delete the module's census key, but only while it still names this credential
 //!    (the same generation, epoch and key), as a compare-and-delete on its revision. A
@@ -659,7 +661,12 @@ impl Revoker {
             now,
             self.credentials.lifetime,
         );
-        revoked.insert(user_public.to_owned(), now);
+        // Read after the key was marked as revoked, so a renewal that is still running can't
+        // give out a later `iat`.
+        revoked.insert(
+            user_public.to_owned(),
+            self.credentials.latest_issue.cutoff(now),
+        );
         let updated = rebuild(revoked);
         let signer_id = RootCredential::OperatorSigner
             .credential_id()

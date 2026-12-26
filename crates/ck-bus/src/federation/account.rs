@@ -30,7 +30,7 @@ use crate::{
         store::{AccountFile, AccountRecord, Store},
     },
     credentials::{
-        issue::{sign_user_jwt, UserJwtRequest},
+        issue::UserJwtRequest,
         lifetime::JwtLifetime,
         nkey::{encode_public, NkeyRole},
         refusal::KeyFailure,
@@ -99,10 +99,8 @@ pub async fn provision_fedout(
             Vec::new(),
         );
         let issued_at = unix_now();
-        let signed = sign_user_jwt(
-            credentials.vault.as_ref(),
-            &credentials.key_ids,
-            &UserJwtRequest {
+        let signed = credentials
+            .sign_user(&UserJwtRequest {
                 root_credential_id: &root,
                 user_public: &user,
                 issuer_account: Some(&account),
@@ -110,9 +108,8 @@ pub async fn provision_fedout(
                 issued_at,
                 expires_at: credentials.lifetime.expires_at(issued_at),
                 grant: &grant,
-            },
-        )
-        .await?;
+            })
+            .await?;
         // A one-off user whose key is forgotten below: a client still reconnecting
         // after that could never sign a nonce again.
         let plane = broker

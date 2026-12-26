@@ -286,7 +286,7 @@ Repository and dependencies.
   slice shows the quoted material byte-for-byte in the copy. With no copy and no
   operator-supplied extract, it records the D gate and reconstructs nothing.
 
-Durable store: eight shapes and nothing else, under the store root below.
+Durable store: nine shapes and nothing else, under the store root below.
 - `spawn_cursor.json`: last processed spawn cursor.
 - `epoch_high_water.json`: the highest (generation, epoch) issued per module.
 - `sentinel_verdict.json`: the last verdict plus the incarnation id that wrote it.
@@ -299,6 +299,8 @@ Durable store: eight shapes and nothing else, under the store root below.
   and, once federation lands, federation-account users, plus the earlier box users
   still pending revocation. Written before each first connect so the next
   incarnation can revoke its box users.
+- `latest_issue.json`: the latest `iat` in any user JWT ck-bus has signed, written
+  before the signing. Revocations need it when the clock was set back.
 - `revocation_progress/{module_id}.g{generation}.e{epoch}.json`, one file per
   in-flight revocation. It carries that identity, `highest_completed_step` (inclusive
   domain 0..=3), the user public key, the `user_jwt_id`, and the kick target.
@@ -321,6 +323,8 @@ Durability and damage.
 - `own_users.json` damaged: left untouched, path named in the report and start-up
   log. The previous incarnation's users are then not revoked by name; they die by
   expiry (R16: at most 15 minutes). Nothing guesses a key.
+- `latest_issue.json` damaged: named in the start-up log, read as absent and replaced
+  by the next signing.
 - `account.json` damaged: fails closed. The module refuses to create streams or issue
   credentials, answers health down with class `Unavailable` naming the file, and never
   rewrites it. A wrong `{acct}` would build a second plane silently.
@@ -633,7 +637,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
      public key to the box account JWT's `revocations`, have the operator key sign the
      updated account JWT through `credential.sign`, and push it over the system-account
      user's claims-update subject. The subject string comes from A9's golden. The
-     directory resolver persists it.
+     directory resolver persists it. The server refuses a revoked key's JWT only if its
+     `iat` isn't later than the revocation's time, so that time is the later of the clock
+     and the latest `iat` ck-bus has signed (`latest_issue.json`). A JWT that was signed
+     while the clock was ahead is revoked too after the clock was set back.
   2. Delete the census key.
   3. Kick the client over `$SYS`.
 

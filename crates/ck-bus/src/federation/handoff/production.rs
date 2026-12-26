@@ -37,7 +37,7 @@ use crate::{
         Ready,
     },
     credentials::{
-        issue::{sign_user_jwt, UserJwtRequest},
+        issue::UserJwtRequest,
         refusal::{KeyFailure, RefusalWait},
         renewal::{self, OwnRenewal, RenewalTask},
         roots::RootCredential,
@@ -243,10 +243,8 @@ async fn connect(
         drain_inbox.as_ref().map(|(hub, _)| hub),
     );
     let result = async {
-        let signed = sign_user_jwt(
-            credentials.vault.as_ref(),
-            &credentials.key_ids,
-            &UserJwtRequest {
+        let signed = credentials
+            .sign_user(&UserJwtRequest {
                 root_credential_id: &root,
                 user_public: &user,
                 issuer_account: Some(issuer),
@@ -254,9 +252,8 @@ async fn connect(
                 issued_at,
                 expires_at: credentials.lifetime.expires_at(issued_at),
                 grant: &grant,
-            },
-        )
-        .await?;
+            })
+            .await?;
         // The mover's connection rides out restarts of the local server for as long as the
         // mover keeps it; the renewal task below keeps its JWT current.
         let open = broker

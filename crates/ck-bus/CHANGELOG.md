@@ -19,6 +19,10 @@
   could be missing on the bus, because they have the same numbers as others. The recent ones are
   now sent, and a few entries can come twice. Ones far back in the history can still be missing
   there; `ck activity` shows them.
+- When a module ended or its permissions changed, its sign-in could stay valid if the
+  computer's clock had been ahead when the bus gave it out and was put right since: for as
+  long as the clock had been ahead, and up to 15 minutes more. The bus now remembers the
+  latest time of any sign-in it gave out and revokes all of them up to that time.
 
 ## 0.13.101
 

@@ -154,8 +154,9 @@ async fn revoke_box(
         return Ok(Vec::new());
     }
     let now = unix_now();
+    let cutoff = credentials.latest_issue.cutoff(now);
     for (_, user, _) in &changed {
-        claims.revocations.insert(user.clone(), now);
+        claims.revocations.insert(user.clone(), cutoff);
     }
     claims.issued_at = now.max(claims.issued_at + 1);
     push(credentials, system, signer_id, claims).await?;
@@ -221,8 +222,9 @@ async fn revoke_hub(
         return Ok(Vec::new());
     }
     let now = unix_now();
+    let cutoff = credentials.latest_issue.cutoff(now);
     for (_, user, _) in &changed {
-        revoked.insert(user.clone(), now);
+        revoked.insert(user.clone(), cutoff);
     }
     let claims = federation_claims_from_server(
         Some(&existing),

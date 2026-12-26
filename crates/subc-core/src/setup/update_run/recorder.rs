@@ -152,6 +152,8 @@ pub struct Recorder {
     /// Modules that the engine passed over.
     pub(super) left_out: Vec<NeedsApproval>,
     pub(super) not_running: Vec<StillDown>,
+    /// A sentence for each updated module that waits for another part.
+    cannot_be_used: Vec<String>,
 }
 
 impl Recorder {
@@ -197,6 +199,7 @@ impl Recorder {
             app_held: false,
             left_out: Vec::new(),
             not_running: Vec::new(),
+            cannot_be_used: Vec::new(),
         }
     }
 
@@ -338,6 +341,7 @@ impl Recorder {
         self.app_refused = report.app_needs_newer_system().map(str::to_owned);
         self.left_out = report.needs_approval().to_vec();
         self.not_running = report.still_down().to_vec();
+        self.cannot_be_used = report.cannot_be_used_yet().to_vec();
         let result = match result {
             Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
                 self.unchanged()
@@ -419,10 +423,13 @@ impl Recorder {
         }
     }
 
-    /// Name the modules that don't run, with what the person can do.
+    /// Name the modules that don't run or can't be used yet.
     fn name_not_running(&self) {
         for down in &self.not_running {
             self.run.notice(&down.sentence);
+        }
+        for sentence in &self.cannot_be_used {
+            self.run.notice(sentence);
         }
     }
 

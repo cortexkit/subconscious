@@ -1227,6 +1227,23 @@ Restart semantics are target-specific:
   time for the module's own startup (`aft` reports healthy only after warming
   its roots, which has taken over a minute on a loaded host). A budget equal to the drain alone refused restarts that succeeded
   seconds later.
+- `ck upgrade` also waits, within the same time, until the module is ready, and
+  looks once more at the end of its update. It reads `ready` and `not_ready` of the
+  module's `catalog.list` entry, because a module that declares `ready: false`
+  answers its health check with `ok` while it opens its store. An entry without
+  `ready` counts as ready, and a module without an entry, such as one with
+  `protocol: "none"`, is judged by its health alone. What then counts:
+
+  | Health | `not_ready.reason` | Result |
+  | --- | --- | --- |
+  | `ok` | `declared_not_ready`, or none | The update of this module fails when the time is over. |
+  | `ok` | Any other, such as `required_capability_unprovided` | The module itself is ready, so it counts as updated after 60 seconds. The update names the module that is missing, and does so again at its end if it's still missing then. |
+  | `degraded` with a `summary` | Any | Counts as updated after 60 seconds, and the update repeats the summary. |
+  | As before the update | As before the update | Counts as updated after 20 seconds. |
+
+  A module that didn't run before the update never fails it. If it says `ok` and
+  isn't ready when the time is over, it is reported as not working properly, as
+  before.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure
   cannot undo or strand their completed sequence.

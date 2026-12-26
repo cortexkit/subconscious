@@ -48,6 +48,19 @@ impl CommandRunner for Runner {
                 "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting" | "broken" | "repairable"),
             })
         };
+        // A test can write the module's entry in the catalog to these files. The
+        // first one counts until the second module has started again.
+        let entry = |id: &str| {
+            let first = self.0.join(format!("catalog-{id}-until-restart"));
+            let text = (!self.0.join("restart-magic-context").exists())
+                .then(|| fs::read(first).ok())
+                .flatten()
+                .or_else(|| fs::read(self.0.join(format!("catalog-{id}"))).ok());
+            let mut entry =
+                text.map_or_else(|| json!({}), |text| serde_json::from_slice(&text).unwrap());
+            entry["module_id"] = json!(id);
+            entry
+        };
         let stdout = match args.as_slice() {
             ["--json", ..] | ["module", ..] if self.0.join(SERVICE_OFF).exists() => {
                 return Ok(CommandResult {
@@ -58,9 +71,11 @@ impl CommandRunner for Runner {
             ["--json", "module", "list"] => {
                 json!({"modules": [row("aft"), row("magic-context")]}).to_string()
             }
+            ["--json", "catalog"] => json!([entry("aft"), entry("magic-context")]).to_string(),
             ["--json", "module", "status", id] => {
                 fs::write(self.0.join(format!("poll-{id}")), []).unwrap();
-                json!({"module":row(id), "health":{"status":"healthy"}}).to_string()
+                json!({"module":row(id), "health":{"status":"healthy"}, "catalog":entry(id)})
+                    .to_string()
             }
             ["--json", "provenance", id] => {
                 let observed = if row(id)["live"] == true {

@@ -28,15 +28,21 @@ Then it updates the parts in this order: the service, then the modules, then `ck
 2. keeps a copy of the current version,
 3. puts the new version in place,
 4. restarts it, and
-5. checks that it came back healthy at the new version.
+5. checks that it came back healthy at the new version and is ready to be used.
 
 If that last check fails, the update stops and says what is updated and what isn't. An update that you started in Alfonso first puts the old version of that part back. An update in the terminal leaves the new version in place; run `ck doctor` to see what is wrong. A module that didn't run before the update doesn't stop it: if the module still doesn't run after 20 seconds, the update says so and goes on.
+
+A module that was healthy and ready before must be so again. Healthy alone isn't enough, because a module answers while it still opens its data. The update goes on all the same when the module runs and the update isn't at fault:
+
+- The module says what it waits for, for example that the vault is locked. After a minute the update repeats that sentence and goes on.
+- The module needs another one that isn't running. After a minute the update says so and goes on. If the other module is still missing when the update ends, the last lines name it.
+- The module wasn't ready before the update either, for the same reason.
 
 For a switched-off module, the upgrade checks the program on disk instead of restarting it. A temporary stop ends if the upgrade restarts the service. A module with `"enabled": false` in `subc.jsonc` stays off.
 
 On macOS and Linux, a new version of the service normally takes over without a restart, so your chats go on. On older Linux systems, the modules start again (see [Known limits](../troubleshooting/known-limits.md#updates)). On Windows, the service restarts, and your chats wait until it's back.
 
-On macOS and Linux, a restart lets work in progress finish first. The service has 30 seconds to finish its work; on Windows, a restart of the service ends the tool calls that are running. Each module then has up to 180 seconds to report healthy again. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
+On macOS and Linux, a restart lets work in progress finish first. The service has 30 seconds to finish its work; on Windows, a restart of the service ends the tool calls that are running. Each module then has up to 180 seconds to report healthy again and to be ready. A module that is in the middle of longer work, such as the Model Runner during a model's answer, finishes it first. That can take up to 10 minutes, and `ck upgrade` tells you when it happens.
 
 If the upgrade is interrupted, for example because the computer shut down, the next `ck setup` or `ck upgrade` finishes it or puts the previous version back. `ck upgrade` then goes on with the update. On Windows, if `ck` itself is missing after an interrupted upgrade, run the install command again (see [Install on Windows](../getting-started/install-windows.md)); it restores the previous version, and you can then run `ck upgrade` again.
 

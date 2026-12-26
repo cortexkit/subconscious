@@ -22,7 +22,7 @@ Then update:
 ck upgrade
 ```
 
-`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy before it moves on. A module that wasn't running before the update gets its new version and a start; if it still doesn't run, the update says so and goes on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
+`ck upgrade` updates the CortexKit service, then the modules, then `ck` itself. It checks that each running module comes back healthy and ready before it moves on. If a module waits for something that the update didn't cause, such as a locked vault, the update says so and goes on. A module that wasn't running before the update gets its new version and a start; if it still doesn't run, the update says so and goes on. If a module is off, it checks the new program without starting it and reports that it was left stopped.
 
 On macOS and Linux, `ck upgrade` can exchange the service without stopping it, and your chats go on. `ck upgrade --dry-run` says so if it's possible this time. On Windows, CortexKit restarts, and your chats wait until it's back.
 

@@ -563,7 +563,6 @@ impl SetupUpgradeService {
             let refused = report.app_needs_newer_system().map(str::to_owned);
             let settings = backend.approve_settings_lines();
             let left_out = report.needs_approval().iter();
-            let still_down = report.still_down().iter();
             let protection =
                 (error.is_none() && !decision.person_stopped() && report.app_failure().is_none())
                     .then(|| {
@@ -582,7 +581,7 @@ impl SetupUpgradeService {
                 .chain(super::waiting_app::place_after_upgrade())
                 .chain(settings)
                 .chain(protection)
-                .chain(still_down.map(super::StillDown::advice))
+                .chain(report.advice())
             {
                 super::messages::notice(line);
             }
@@ -927,6 +926,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
 
     fn still_down(&self) -> Vec<super::StillDown> {
         self.inner.still_down()
+    }
+
+    fn cannot_be_used_yet(&mut self) -> Vec<String> {
+        self.inner.cannot_be_used_yet()
     }
 
     fn abort_before_activation(&mut self) -> Result<bool, String> {

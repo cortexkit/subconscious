@@ -1298,12 +1298,12 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
     }
 }
 
-/// Name the parts that don't run after the update, as before it, once more at
-/// the end.
+/// Name the parts that don't run after the update, as before it, or that wait
+/// for another part, once more at the end.
 fn name_not_running(report: &setup::UpgradeExecutionReport, summary: &mut Report, out: Out) {
     summary.not_running = report.still_down().to_vec();
-    for down in &summary.not_running {
-        out.line(down.advice());
+    for line in report.advice() {
+        out.line(line);
     }
 }
 

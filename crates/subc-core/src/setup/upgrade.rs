@@ -62,6 +62,9 @@ mod nvidia_tests;
 #[path = "upgrade/plexus_tests.rs"]
 mod plexus_tests;
 #[cfg(all(test, unix))]
+#[path = "upgrade/ready_tests.rs"]
+mod ready_tests;
+#[cfg(all(test, unix))]
 #[path = "upgrade/still_down_tests.rs"]
 mod still_down_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -2217,6 +2220,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.health_before.all_still_down()
     }
 
+    fn cannot_be_used_yet(&mut self) -> Vec<String> {
+        self.all_alone()
+    }
+
     fn needs_approval(
         &mut self,
         target: UpgradeTarget,
@@ -2816,7 +2823,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                     break;
                 }
                 return Err(format!(
-                    "completion did not become healthy within {} seconds",
+                    "completion {} within {} seconds",
+                    settling.missing(),
                     completion_timeout.as_secs()
                 ));
             }
@@ -2824,7 +2832,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         if let Some(report) = &settling.report {
             let line = format!(
-                "{} is updated and runs. It says: {report}",
+                "{} is updated and runs. {report}",
                 super::Component::module_name(None, module)
             );
             self.lines.completed(line.clone());
@@ -2957,12 +2965,12 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         } else {
             self.is_module_supervised(target)
         };
-        let (pid, healthy, running_image_matches_destination, version) = if is_supervised_module {
+        let (pid, fitness, running_image_matches_destination, version) = if is_supervised_module {
             let (pid, running_image_matches_destination) = self.module_provenance(target)?;
-            let healthy = self.module_ready(target)?;
+            let fitness = self.final_fitness(target)?;
             (
                 pid,
-                healthy,
+                fitness,
                 running_image_matches_destination,
                 binary_version(&destination)?,
             )
@@ -2983,19 +2991,24 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             // own build identity can tie the running process to the placed core.
             (
                 Some(info.pid),
-                true,
+                health::Fitness::Fit,
                 disk.matches_running(&running),
                 disk.core_version,
             )
         } else if target.is_self_replacing() {
             (
                 Some(process_id()),
-                true,
+                health::Fitness::Fit,
                 true,
                 binary_version(&destination)?,
             )
         } else {
-            (None, false, false, binary_version(&destination)?)
+            (
+                None,
+                health::Fitness::Unhealthy,
+                false,
+                binary_version(&destination)?,
+            )
         };
         let expected_version = if target.accepts_reported_version()
             || self.assets.accepts_reported_version(target, self.platform)
@@ -3026,7 +3039,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let evidence = VerificationEvidence {
             pid,
             inode: destination_inode(&destination)?,
-            healthy,
+            healthy: fitness != health::Fitness::Unhealthy,
+            ready: fitness != health::Fitness::NotReady,
             version,
             running_image_matches_destination,
         };

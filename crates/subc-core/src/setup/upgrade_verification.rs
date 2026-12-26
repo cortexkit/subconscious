@@ -10,6 +10,9 @@ pub struct VerificationEvidence {
     pub pid: Option<u32>,
     pub inode: String,
     pub healthy: bool,
+    /// A module answers its health check before it has opened its store, so
+    /// healthy alone doesn't mean that anyone can use it.
+    pub ready: bool,
     pub version: String,
     pub running_image_matches_destination: bool,
 }
@@ -27,6 +30,7 @@ pub enum VerificationFailure {
     MissingPid,
     InodeMismatch { expected: String, actual: String },
     Unhealthy,
+    NotReady,
     VersionMismatch { expected: String, actual: String },
     RunningImageMismatch,
 }
@@ -42,6 +46,9 @@ impl std::fmt::Display for VerificationFailure {
                 )
             }
             Self::Unhealthy => formatter.write_str("health check was not healthy"),
+            Self::NotReady => {
+                formatter.write_str("the health check was ok, but the module did not become ready")
+            }
             Self::VersionMismatch { expected, actual } => {
                 write!(
                     formatter,
@@ -72,6 +79,9 @@ pub fn verify_post_activation(
     }
     if expectation.require_pid && !evidence.healthy {
         return Err(VerificationFailure::Unhealthy);
+    }
+    if expectation.require_pid && !evidence.ready {
+        return Err(VerificationFailure::NotReady);
     }
     if evidence.version != expectation.expected_version {
         return Err(VerificationFailure::VersionMismatch {
@@ -155,6 +165,7 @@ mod tests {
             pid: Some(42),
             inode: "old".to_string(),
             healthy: true,
+            ready: true,
             version: "1.2.3".to_string(),
             running_image_matches_destination: true,
         };

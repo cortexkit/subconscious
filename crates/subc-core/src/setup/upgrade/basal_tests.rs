@@ -184,6 +184,7 @@ impl CommandRunner for Runner {
         let mut state = self.process.lock().unwrap();
         let args = switched_off_tests::without_connection(args);
         let stdout = match args.as_slice() {
+            ["--json", "catalog"] => "[]".into(),
             ["--json", "module", "list"] => {
                 serde_json::json!({"modules": [{"module_id": "basal", "enabled": state.enabled}]})
                     .to_string()

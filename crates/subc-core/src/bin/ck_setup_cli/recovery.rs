@@ -1230,10 +1230,12 @@ fn read_new_path(
     input: &mut impl io::BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<PathBuf>> {
-    // A server often has no folder for documents.
+    // A server often has no folder for documents. On a Mac, writing there makes macOS
+    // ask for a permission, in the middle of this step, and after a no the file can't
+    // be saved.
     let folder = home.map(|home| {
         let documents = home.join("Documents");
-        if documents.is_dir() {
+        if !cfg!(target_os = "macos") && documents.is_dir() {
             documents
         } else {
             home.to_owned()

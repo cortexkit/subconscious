@@ -511,7 +511,13 @@ fn the_place_for_the_protected_file_is_always_a_new_one() {
 
     let documents = home.path().join("Documents");
     std::fs::create_dir(&documents).unwrap();
-    assert_eq!(ask("\n").0, Some(documents.join(FILE_NAME)));
+    let expected = if cfg!(target_os = "macos") {
+        // `usual` is taken, so the answer that follows counts.
+        home.path().join("other")
+    } else {
+        documents.join(FILE_NAME)
+    };
+    assert_eq!(ask("\n~/other\n").0, Some(expected));
     assert_eq!(ask("").0, None, "the input ended without an answer");
 }
 

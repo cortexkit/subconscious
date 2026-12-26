@@ -215,6 +215,10 @@ and immutable baseline. No module process is started.
   `service_file_authors` alone. The request for a phone card has no names then.
   Regenerate the samples of this and the three points before with
   `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 plan_authors`.
+- `waiting-change-by-agent.jsonl`: three exchanges in order, one per line. The
+  app sees a change waiting in `config.status`, requests a `config.plan`, and
+  reads it again by digest with `config.plan_get`. Both plan views name the
+  author and the reason recorded by `config.edit_note`.
 - `project-settings-card.request.json`: the whole `consent/v1` request for the card of a
   project whose own settings file an agent changed, as a surface gets it that keeps cards.
   `answers` and `note` say in words what the two answers do. The answers are

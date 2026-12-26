@@ -214,6 +214,27 @@ async fn edit_note_after_the_card_shows_in_the_plan_and_changes_nothing_else() {
 }
 
 #[tokio::test]
+async fn edit_note_between_the_plan_and_the_card_names_the_author_on_it() {
+    let mut fixture = Fixture::new().await;
+    plan(&mut fixture).await;
+    let notes = Notes::new(&fixture);
+    let code_tools = notes.connect(35, "aft", Some(NONCE));
+    notes.send(code_tools, notes.note()).await;
+    let apply = file(&fixture);
+    let (correlation, card) = fixture.request().await;
+    assert_eq!(
+        serde_json::to_value((&card.authors, &card.field_authors)).unwrap(),
+        json!([[{"agent_id":"agent_a","by":"tool"}], [{"authors":[0]}]])
+    );
+    fixture.answer(PHONE, correlation, &card);
+    assert!(matches!(
+        apply.await.unwrap().unwrap(),
+        ConfigControlResponse::Applied { .. }
+    ));
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn edit_note_before_the_card_names_the_author_on_it() {
     let mut fixture = Fixture::new().await;
     let notes = Notes::new(&fixture);

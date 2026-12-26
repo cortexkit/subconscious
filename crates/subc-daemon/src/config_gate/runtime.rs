@@ -3080,6 +3080,12 @@ impl RuntimeOwner {
         if let Some(request) = request {
             request.ensure_live()?;
         }
+        if let Some(plan) = gate.plans.get_mut(digest) {
+            // A phone card is built from this view and never changes afterwards.
+            // A note can have arrived since the plan was made.
+            plan.changed_files
+                .name_authors(&self.edit_notes(), &mut plan.view);
+        }
         let challenge = gate.begin_apply_approval(
             digest,
             store,

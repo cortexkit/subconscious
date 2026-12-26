@@ -15,13 +15,13 @@ use std::{
         Mutex,
     },
     thread,
-    time::Duration,
 };
 
 #[cfg(unix)]
 use super::file_modes;
 use super::{
     components::host_alpha_target,
+    download_watch::{self, Seen, STANDS_STILL},
     model::{Component, UpgradeTarget},
     owner_control,
     release_index::{self, IndexAsset, Said},
@@ -32,8 +32,14 @@ use super::{
     upgrade_workspace,
 };
 
-/// How often the size of a growing download is looked at.
-const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// What [`prefetch`] says while it downloads.
+#[derive(Clone, Copy, Debug)]
+pub enum Downloading {
+    /// How much of a row of the plan is there, and the size of the row.
+    Part { part: usize, done: u64, total: u64 },
+    /// Nothing arrives, and the download tries again, in these words.
+    StandsStill(&'static str),
+}
 
 /// One file of the release list.
 #[derive(Clone, Debug)]
@@ -200,11 +206,10 @@ fn service_checks_programs() -> bool {
     })
 }
 
-/// Download the files of `preview`. `progress` gets the row, how much of it is
-/// there, and its size.
+/// Download the files of `preview`.
 pub fn prefetch(
     preview: &UpgradePreview,
-    progress: &mut dyn FnMut(usize, u64, u64),
+    say: &mut dyn FnMut(Downloading),
 ) -> Result<Prefetched, Box<UpgradeExecutionFailure>> {
     let unpack = !preview.assets.is_empty() && service_checks_programs();
     let size = |part: usize| preview.parts[part].download_bytes;
@@ -214,7 +219,16 @@ pub fn prefetch(
         // A program that can't be unpacked is reported at its turn, so the
         // other downloads go on.
         false,
-        &mut |part, bytes| progress(part, bytes.min(size(part)), size(part)),
+        &mut |part, seen| {
+            say(match seen {
+                Seen::Bytes(bytes) => Downloading::Part {
+                    part,
+                    done: bytes.min(size(part)),
+                    total: size(part),
+                },
+                Seen::StandsStill => Downloading::StandsStill(STANDS_STILL),
+            });
+        },
     );
     match failed {
         None => Ok(held),
@@ -230,7 +244,11 @@ pub fn prefetch(
 /// Download and unpack programs that the next steps need at once, in the order
 /// of these steps. They find a failure here as if they had met it themselves.
 pub(super) fn prepare(assets: &[Asset]) -> Prefetched {
-    let (mut held, failed) = download(assets, true, true, &mut |_, _| ());
+    let (mut held, failed) = download(assets, true, true, &mut |_, seen| {
+        if seen == Seen::StandsStill {
+            super::messages::progress(STANDS_STILL.into());
+        }
+    });
     if let Some((asset, error)) = failed {
         held.add(&asset.url, Ready::Unpacked(Err(error)));
     }
@@ -274,7 +292,7 @@ fn download<'a>(
     assets: &'a [Asset],
     unpack: bool,
     stop_early: bool,
-    progress: &mut dyn FnMut(usize, u64),
+    progress: &mut dyn FnMut(usize, Seen),
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     let mut held = Prefetched::default();
     let mut done: BTreeMap<usize, u64> = BTreeMap::new();
@@ -288,10 +306,17 @@ fn download<'a>(
                 continue;
             }
             let before = *done.entry(asset.part).or_insert_with(|| {
-                progress(asset.part, 0);
+                progress(asset.part, Seen::Bytes(0));
                 0
             });
-            let mut progress = |bytes| progress(asset.part, before + bytes);
+            // The file is one of several of its row.
+            let mut progress = |seen| {
+                let seen = match seen {
+                    Seen::Bytes(bytes) => Seen::Bytes(before + bytes),
+                    Seen::StandsStill => seen,
+                };
+                progress(asset.part, seen);
+            };
             let fetched = if unpack && is_unpacked_ahead(asset.target) {
                 Download::new(asset.target, host_alpha_target()).and_then(|mut download| {
                     fetch(asset, &download.archive(), &stop, &mut progress)?;
@@ -308,7 +333,7 @@ fn download<'a>(
             match fetched {
                 Ok(download) => {
                     done.insert(asset.part, before + asset.bytes);
-                    progress(asset.bytes);
+                    progress(Seen::Bytes(asset.bytes));
                     if let Some(last) = unpacking.take() {
                         last.finish(&mut held);
                     }
@@ -349,7 +374,7 @@ fn fetch(
     asset: &Asset,
     file: &Path,
     stop: &AtomicBool,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut dyn FnMut(Seen),
 ) -> Result<(), UpgradeAssetError> {
     let io = |reason| UpgradeAssetError::Io {
         asset: asset.name.clone(),
@@ -358,25 +383,9 @@ fn fetch(
     #[cfg(unix)]
     file_modes::create_new_file(file, 0o600).map_err(io)?;
     let mut said = Vec::new();
-    let downloaded = thread::scope(|scope| {
-        let download =
-            scope.spawn(|| release_index::download_beside(&asset.url, file, stop, &mut said));
-        let mut shown = 0;
-        let mut wait = Duration::ZERO;
-        while !download.is_finished() {
-            thread::sleep(Duration::from_millis(20));
-            wait += Duration::from_millis(20);
-            if wait >= LOOK_EVERY {
-                wait = Duration::ZERO;
-                let bytes = fs::metadata(file).map_or(0, |info| info.len());
-                if bytes > shown {
-                    shown = bytes;
-                    progress(bytes);
-                }
-            }
-        }
-        download.join().unwrap_or_else(|_| Err("it stopped".into()))
-    });
+    let download = || release_index::download_beside(&asset.url, file, stop, &mut said);
+    let downloaded = download_watch::watched(file, download, progress)
+        .unwrap_or_else(|_| Err("it stopped".into()));
     said.iter().for_each(Said::log);
     downloaded.map_err(|reason| UpgradeAssetError::Download {
         asset: asset.name.clone(),

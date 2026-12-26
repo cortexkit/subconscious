@@ -19,6 +19,7 @@ use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
 use std::collections::BTreeMap;
 
 use super::{
+    download_watch::{self, CONNECT, RETRIES, STILL},
     file_modes,
     model::Component,
     proxy::{self, HandOver},
@@ -552,8 +553,40 @@ fn tell_powershell(command: &mut Command, url: &str) -> Result<(), proxy::ProxyF
 #[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 const INDEX_DOWNLOAD_SCRIPT: &str = "$opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
 
-const ASSET_DOWNLOAD_SCRIPT: &str =
-    "Invoke-WebRequest -Uri $env:CK_URL -OutFile $env:CK_OUT -UseBasicParsing";
+/// `Invoke-WebRequest` waits five minutes for the next byte and doesn't try
+/// again, so this asks the class below it. Like `curl --retry`, it takes an
+/// answer such as "not found" as final. Each try writes the file anew.
+const ASSET_DOWNLOAD_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+for ($try = 0; ; $try++) {
+    $response = $null; $from = $null; $to = $null
+    try {
+        $request = [Net.WebRequest]::Create($env:CK_URL)
+        $request.UserAgent = 'ck'
+        $request.Timeout = [int]$env:CK_CONNECT_MS
+        $request.ReadWriteTimeout = [int]$env:CK_STILL_MS
+        $response = $request.GetResponse()
+        $from = $response.GetResponseStream()
+        $to = New-Object IO.FileStream ($env:CK_OUT, [IO.FileMode]::Create)
+        $from.CopyTo($to)
+        $to.Flush()
+        if ($response.ContentLength -ge 0 -and $to.Length -ne $response.ContentLength) {
+            throw 'the connection ended before the file was complete'
+        }
+        exit 0
+    } catch {
+        $cause = $_.Exception.GetBaseException()
+        $answer = if ($cause -is [Net.WebException] -and $cause.Response) { [int]$cause.Response.StatusCode }
+        $final = $answer -and (408, 429, 500, 502, 503, 504) -notcontains $answer
+        if ($final -or $try -ge [int]$env:CK_RETRIES) {
+            [Console]::Error.WriteLine($cause.Message)
+            exit 1
+        }
+    } finally {
+        foreach ($open in $to, $from, $response) { if ($open) { try { $open.Dispose() } catch { } } }
+    }
+    Start-Sleep -Seconds ([Math]::Pow(2, $try))
+}
+"#;
 
 /// Runs before every download script. Without `CK_PROXY` PowerShell takes the proxy
 /// from the settings of Windows. It never uses the name and password in the address
@@ -714,14 +747,26 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
     if super::upgrade_prefetch::take(url, destination) {
         return Ok(());
     }
-    let destination = destination.to_string_lossy().into_owned();
-    // No limit for the download itself: it can be large and the connection slow.
-    run_download(download_command(url, &destination), url, PROXY_QUESTION)
+    let mut said = Vec::new();
+    let command = download_command(url, &destination.to_string_lossy());
+    let run = || {
+        run_download_until(command, url, PROXY_QUESTION, None, &mut |line| {
+            said.push(line)
+        })
+    };
+    let downloaded = download_watch::watched(destination, run, &mut |seen| {
+        if seen == download_watch::Seen::StandsStill {
+            super::messages::progress(download_watch::STANDS_STILL.into());
+        }
+    });
+    said.iter().for_each(Said::log);
+    downloaded.unwrap_or_else(|_| Err(format!("could not download {url}: it stopped")))
 }
 
 /// [`download`] on a thread beside other work. It ends early when `stop` is
 /// set. What the program printed goes to `said`, so that the caller can log it
-/// in its order.
+/// in its order. The caller also says when the download stands still, see
+/// [`download_watch`].
 pub(super) fn download_beside(
     url: &str,
     destination: &Path,
@@ -765,18 +810,29 @@ fn download_command(url: &str, destination: &str) -> Command {
     if cfg!(windows) {
         windows_download_command(url, destination)
     } else {
-        unix_download_command(url, destination)
+        unix_download_command(url, destination, STILL)
     }
 }
 
 fn windows_download_command(url: &str, destination: &str) -> Command {
     let mut command = powershell_download(ASSET_DOWNLOAD_SCRIPT);
-    command.env("CK_URL", url).env("CK_OUT", destination);
+    command
+        .env("CK_URL", url)
+        .env("CK_OUT", destination)
+        .env("CK_CONNECT_MS", CONNECT.as_millis().to_string())
+        .env("CK_STILL_MS", STILL.as_millis().to_string())
+        .env("CK_RETRIES", RETRIES.to_string());
     command
 }
 
-fn unix_download_command(url: &str, destination: &str) -> Command {
+/// There is no limit for the download as a whole: it can be large and the
+/// connection slow. `still` is how long nothing at all may arrive.
+fn unix_download_command(url: &str, destination: &str, still: Duration) -> Command {
     let mut command = Command::new("curl");
+    command.args(["--connect-timeout".into(), CONNECT.as_secs().to_string()]);
+    command.args(["--speed-limit", "1", "--speed-time"]);
+    command.arg(still.as_secs().to_string());
+    command.args(["--retry".into(), RETRIES.to_string()]);
     command.args([
         "--fail".to_string(),
         "--location".to_string(),
@@ -1452,6 +1508,94 @@ mod tests {
         );
         assert_eq!(env.get("CK_URL").map(String::as_str), Some(url));
         assert_eq!(env.get("CK_OUT").map(String::as_str), Some(destination));
+    }
+
+    /// Serves `/file` to one request after another: `answers` says how.
+    fn answering(answers: Vec<fn(&mut std::net::TcpStream)>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut open = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                answer(&mut stream);
+                // A connection that stands still stays open.
+                open.push(stream);
+            }
+        });
+        (url, server)
+    }
+
+    fn whole(stream: &mut std::net::TcpStream) {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nthe whole";
+        stream.write_all(answer).unwrap();
+    }
+
+    /// On every system, with the program that downloads there.
+    #[test]
+    fn a_download_that_the_server_puts_off_is_tried_again() {
+        let root = cortexkit_test_support::ScratchDir::new("download-again");
+        let file = root.join("file");
+        let (url, server) = answering(vec![
+            |stream| {
+                let answer =
+                    b"HTTP/1.1 503 Busy\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy";
+                stream.write_all(answer).unwrap();
+            },
+            whole,
+        ]);
+        download(&url, &file).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"the whole");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_that_stands_still_is_given_up_and_tried_again() {
+        let root = cortexkit_test_support::ScratchDir::new("download-still");
+        let file = root.join("file");
+        let (url, server) = answering(vec![
+            |stream| {
+                let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nthe";
+                stream.write_all(answer).unwrap();
+            },
+            whole,
+        ]);
+        let destination = file.to_string_lossy();
+        let command = unix_download_command(&url, &destination, Duration::from_secs(1));
+        run_download(command, &url, PROXY_QUESTION).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"the whole");
+    }
+
+    #[test]
+    fn a_download_waits_a_limited_time_for_a_connection_and_for_the_next_byte() {
+        let command = unix_download_command("url", "file", STILL);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        for (option, value) in [
+            ("--connect-timeout", "30"),
+            ("--speed-time", "60"),
+            ("--speed-limit", "1"),
+            ("--retry", "3"),
+        ] {
+            let at = args.iter().position(|arg| arg == option).unwrap();
+            assert_eq!(args[at + 1], value, "{option}");
+        }
+        // A slow connection may take as long as it needs.
+        assert!(!args.iter().any(|arg| arg == "--max-time"));
+        let (_, env) = script_and_env(&windows_download_command("url", "file"));
+        assert_eq!(env["CK_CONNECT_MS"], "30000");
+        assert_eq!(env["CK_STILL_MS"], "60000");
+        assert_eq!(env["CK_RETRIES"], "3");
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod definition;
 mod desktop;
 mod desktop_computer;
 mod desktop_session;
+mod download_watch;
 pub(crate) mod file_modes;
 #[doc(hidden)]
 pub mod first_app;
@@ -125,7 +126,7 @@ pub mod update_run;
 pub(crate) mod upgrade_assets;
 mod upgrade_prefetch;
 #[doc(hidden)]
-pub use upgrade_prefetch::prefetch;
+pub use upgrade_prefetch::{prefetch, Downloading};
 mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;

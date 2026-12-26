@@ -1084,12 +1084,22 @@ async fn apply_command(
         }
         let sizes = preview.parts.iter().map(|part| part.download_bytes());
         let mut progress = (!json).then(|| progress::Downloads::at_stdout(sizes));
-        let downloads = setup::prefetch(preview, &mut |part, done, total| {
-            if let Some(recorder) = &mut recorder {
-                recorder.downloading(part, done, total);
+        let downloads = setup::prefetch(preview, &mut |seen| match seen {
+            setup::Downloading::Part { part, done, total } => {
+                if let Some(recorder) = &mut recorder {
+                    recorder.downloading(part, done, total);
+                }
+                if let Some(progress) = &mut progress {
+                    progress.part(part, done, total);
+                }
             }
-            if let Some(progress) = &mut progress {
-                progress.part(part, done, total);
+            setup::Downloading::StandsStill(sentence) => {
+                if let Some(run) = run {
+                    run.notice(sentence);
+                }
+                if let Some(progress) = &mut progress {
+                    progress.say(sentence);
+                }
             }
         });
         if let Some(progress) = progress {

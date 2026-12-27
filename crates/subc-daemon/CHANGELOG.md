@@ -2,6 +2,7 @@
 
 ## 0.77.2
 
+- A settings change that a program other than Alfonso plans with `edits` can be asked about on this computer again when the changed module keeps settings per project. It was refused with `approval_surface_unavailable`.
 - When a "Verify it's you" question hangs in the system, paired devices can still answer the next one, and local questions go on as soon as the old call has returned.
 - The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify", because Alfonso hides its process from other programs.
 - A settings change that is refused before anybody was asked leaves a line in the service's log, with the reason and the ways to ask that were there.

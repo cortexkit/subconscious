@@ -131,6 +131,16 @@ impl PeerCapture {
         }
     }
 
+    /// The process that connected, also one that lets no other program look into
+    /// it, as Alfonso on Linux.
+    fn process_id(&self) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        if let Some(peer) = self.peer.linux_socket_peer() {
+            return Some(peer.pid());
+        }
+        self.observed_pid()
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn local_caller(&self) -> Option<subc_os::socket_peer::SocketPeer> {
         Some(subc_os::socket_peer::SocketPeer {
@@ -900,6 +910,44 @@ impl ControlHandler {
         self.operator_shortcut_stamp(connection)
             .await
             .is_some_and(|stamp| stamp.is_alfonso())
+    }
+
+    /// Whether Alfonso started the program on this connection, as it starts `ck`
+    /// to add a computer. The person pressed a button in Alfonso, so that is who
+    /// asked. For the words of a question only. It approves nothing.
+    async fn started_by_alfonso(&self, connection: ConnectionId) -> bool {
+        let captured = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&connection)
+            .and_then(|capture| capture.process_id());
+        // Over TCP, only the tables of the system tell which program it is.
+        let pid = match captured {
+            Some(pid) => pid,
+            None => match self.resolve_caller(connection).await.pid() {
+                Some(pid) => pid,
+                None => return false,
+            },
+        };
+        let parent = tokio::task::spawn_blocking(move || subc_os::parent_pid(pid)).await;
+        let Ok(Some(parent)) = parent else {
+            return false;
+        };
+        let of_parent: Vec<_> = self
+            .captured_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, capture)| capture.process_id() == Some(parent))
+            .map(|(connection, _)| *connection)
+            .collect();
+        for connection in of_parent {
+            if self.is_alfonso(connection).await {
+                return true;
+            }
+        }
+        false
     }
 
     #[cfg(target_os = "macos")]
@@ -1718,7 +1766,10 @@ impl ControlHandler {
                 let opened_by_alfonso = match (&opener, unnamed) {
                     (_, None) => false,
                     (Some((_, _, _, Some(stamp))), Some(_)) => stamp.is_alfonso(),
-                    (_, Some(connection)) => self.is_alfonso(connection).await,
+                    (_, Some(connection)) => {
+                        self.is_alfonso(connection).await
+                            || self.started_by_alfonso(connection).await
+                    }
                 };
                 (Some(flow), opener_display_name, opener, opened_by_alfonso)
             } else {

@@ -29,7 +29,7 @@ use tokio::net::{UnixListener, UnixStream};
 const ALFONSO: &str = "alfonso-desktop";
 
 /// SOCKET stands for the path to connect to. SIGUSR1 lets other programs of the
-/// account look into this one again.
+/// account look into this one again. SIGUSR2 starts a child that connects, too.
 const PROGRAM: &str = r#"
 #include <signal.h>
 #include <string.h>
@@ -40,15 +40,27 @@ const PROGRAM: &str = r#"
 
 static void open_up(int signal) { (void)signal; prctl(PR_SET_DUMPABLE, 1); }
 
-int main(void) {
-    signal(SIGUSR1, open_up);
+static int connect_and_stay(void) {
     alarm(60);
-    if (prctl(PR_SET_DUMPABLE, 0)) return 1;
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     strncpy(address.sun_path, "SOCKET", sizeof address.sun_path - 1);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (connect(fd, (struct sockaddr *)&address, sizeof address)) return 2;
     for (;;) pause();
+}
+
+static void start_child(int signal) {
+    (void)signal;
+    if (fork()) return;
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    _exit(connect_and_stay());
+}
+
+int main(void) {
+    signal(SIGUSR1, open_up);
+    signal(SIGUSR2, start_child);
+    if (prctl(PR_SET_DUMPABLE, 0)) return 1;
+    return connect_and_stay();
 }
 "#;
 
@@ -189,6 +201,18 @@ impl LinuxApp {
             child,
             _stream: stream,
         }
+    }
+
+    /// Let Alfonso start a program of its own, whose connection is `connection`.
+    pub(crate) async fn connect_child(
+        &self,
+        handler: &ControlHandler,
+        connection: ConnectionId,
+    ) -> UnixStream {
+        kill_process(Pid::from_raw(self.pid as i32).unwrap(), Signal::USR2).unwrap();
+        let stream = accept(&self.listener).await;
+        record(handler, connection, &stream);
+        stream
     }
 
     pub(crate) async fn end(&self, handler: &ControlHandler) {

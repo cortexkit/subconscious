@@ -2,6 +2,7 @@
 
 ## 0.79.0
 
+- The question of a module names Alfonso also when Alfonso started the program that asked, such as `ck` for adding a computer. It said "a local program".
 - A copy of the data folder on another computer stops before starting any module. The service stays available so the person can choose which computer counts. An account notification that another computer took its place also holds the old computer's modules.
 - Bring a computer's backup back: the service keeps a confirmed restore in the settings authority's sealed store, decides each step, holds and starts the modules, and starts the worker of `ck`. A restore goes on after a restart of the service or a lost worker.
 - A finished restore can be taken back for 30 days. The clean-up of what it set aside deletes only the folders that the restore used, recognised by volume and file id.

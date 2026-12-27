@@ -2,7 +2,8 @@ name: Release trial
 
 # Installs and updates CortexKit from the published files on empty computers,
 # before the public release list names the new version. Push a branch
-# release-trial/<core version>; nothing here publishes anything.
+# release-trial/<core version>; nothing here publishes anything. With "-mac" at
+# the end, only the Macs run.
 on:
   push:
     branches: ["release-trial/**"]
@@ -24,7 +25,9 @@ jobs:
       matrix:
         # Linux isn't here: a runner has no key ring, so the vault would ask
         # for a password that nobody can type.
-        os: [macos-latest, macos-15, windows-latest, windows-11-arm]
+        os: >-
+          ${{ fromJSON(endsWith(github.ref_name, '-mac') && '["macos-latest", "macos-15"]'
+          || '["macos-latest", "macos-15", "windows-latest", "windows-11-arm"]') }}
         kind: [update, fresh]
     defaults:
       run:
@@ -36,7 +39,9 @@ jobs:
           sparse-checkout: scripts/release/trial.sh
           sparse-checkout-cone-mode: false
       - name: Install, update and look at every part
-        run: bash scripts/release/trial.sh ${{ matrix.kind }} "${GITHUB_REF_NAME#release-trial/}"
+        run: |
+          version=${GITHUB_REF_NAME#release-trial/}
+          bash scripts/release/trial.sh ${{ matrix.kind }} "${version%-mac}"
       - name: Keep CortexKit's logs
         if: always()
         uses: actions/upload-artifact@v4

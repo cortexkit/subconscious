@@ -67,7 +67,7 @@ install_from() {
 # Every part has to say that it's fine, within ten minutes of the last change.
 # One that doesn't makes the trial fail at its end: until then the rest is still
 # worth seeing.
-sick=
+wrong=
 healthy() {
   for _ in $(seq 60); do
     if "$ck" --json health > "$logs/health.json" 2>/dev/null; then
@@ -85,7 +85,7 @@ P
   done
   "$ck" health || true
   echo "not healthy after ten minutes: $bad"
-  sick="$sick $bad"
+  wrong="$wrong $bad"
 }
 
 if [ "$kind" = update ]; then
@@ -104,12 +104,12 @@ healthy
 "$ck" doctor
 "$ck" config status | tee "$logs/protection.txt"
 # On an empty computer nothing stands in the way of it.
-grep -q '^Settings protection is on' "$logs/protection.txt" || { echo "Settings protection stayed off"; exit 1; }
+grep -q '^Settings protection is on' "$logs/protection.txt" || { echo "Settings protection stayed off"; wrong="$wrong settings-protection-off"; }
 if [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
   "$ck" upgrade --undo
   healthy
   [ "$("$ck" --version | tr -d '\r')" = "$before" ] || { "$ck" --version; echo "the undo didn't bring $before back"; exit 1; }
   "$ck" config status
 fi
-[ -z "$sick" ] || { echo "TRIAL FAILED: $kind to $version, parts that weren't healthy:$sick"; exit 1; }
+[ -z "$wrong" ] || { echo "TRIAL FAILED: $kind to $version:$wrong"; exit 1; }
 echo "TRIAL OK: $kind to $version"

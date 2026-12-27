@@ -4,6 +4,7 @@
 
 - Apps can offer “Check now” for one part with `ck doctor --full --json --stream --module <id>`. The stream shows progress and asks before stopping the part, then reports whether it started again. Close stdin to cancel the check without leaving the part stopped.
 - Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
+- `ck safety set` lists what it changes with the settings' names in words. `ck safety` right after it names each part that hasn't taken over the new settings yet once, no longer every one of its settings.
 - `ck setup` and `ck upgrade` work in a shell that has a `PYTHON…` variable, `BUN_INSTALL` or `NODE_OPTIONS`. CortexKit's script runners refuse these variables, and Setup installed nothing.
 - When Settings protection went on after an update, often as its last step, `ck upgrade --undo` says how to go back: turn protection off first. It gave a reason that didn't help.
 - `ck upgrade --undo` asks in plain words: "Undo the update of Automations at 10:24 and restart CortexKit?"

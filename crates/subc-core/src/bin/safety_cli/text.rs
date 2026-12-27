@@ -208,6 +208,7 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
         "Settings protection: off"
     });
     let mut refused_files = BTreeSet::new();
+    let mut taking_over = BTreeSet::new();
     for entry in &status.entries {
         let name = inline(&entry.display_name);
         let path = inline(&entry.path);
@@ -231,10 +232,10 @@ pub(super) fn status(status: &Levels, print: &dyn Fn(&str)) {
                 print(&format!("  {}", plain(&problem)));
             }
         }
-        if entry.delivery_pending {
+        // The service knows this for a module, not for each of its settings.
+        if entry.delivery_pending && taking_over.insert(&entry.module_id) {
             print(&format!(
-                "  {name} {path}: {} is approved, but the module still runs the previous value",
-                value_text(&entry.current)
+                "  {name} doesn't use the newest approved settings yet. That normally takes a few seconds."
             ));
         }
     }
@@ -250,13 +251,27 @@ pub(super) fn plans(plans: &[ConfigPlanView], print: &dyn Fn(&str)) {
             if super::writes_unchanged_value(view, field) {
                 continue;
             }
-            print(&format!(
-                "  {} {}: {} → {}",
-                inline(&field.module_id),
-                inline(&field.path),
-                recorded(&field.old),
-                recorded(&field.new)
-            ));
+            let text = view
+                .field_texts
+                .iter()
+                .find(|text| text.module_id == field.module_id && text.path == field.path);
+            let line = match text {
+                Some(text) => format!(
+                    "  {}, {}: {} → {}",
+                    inline(&text.module_name),
+                    inline(&text.title),
+                    inline(&text.from),
+                    inline(&text.to)
+                ),
+                None => format!(
+                    "  {} {}: {} → {}",
+                    inline(&field.module_id),
+                    inline(&field.path),
+                    recorded(&field.old),
+                    recorded(&field.new)
+                ),
+            };
+            print(&line);
         }
     }
 }

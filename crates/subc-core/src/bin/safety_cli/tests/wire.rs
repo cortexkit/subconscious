@@ -217,6 +217,25 @@ async fn safety_set_falls_back_to_plan_level_only_when_service_is_older() {
     task.await.unwrap();
 }
 
+/// An older service sends no texts; then the setting's own name is shown.
+#[test]
+fn the_changes_of_a_level_are_shown_in_words() {
+    let mut plan = view("example", 1);
+    let lines = |plan: &Value| {
+        let plan: ConfigPlanView = serde_json::from_value(plan.clone()).unwrap();
+        let shown = std::cell::RefCell::new(Vec::new());
+        text::plans(&[plan], &|line| shown.borrow_mut().push(line.to_owned()));
+        shown.into_inner()
+    };
+    assert_eq!(lines(&plan), ["  example /setting: 1 → 3"]);
+    plan["field_texts"] = json!([{"module_id":"example", "path":"/setting",
+        "module_name":"Example Part", "title":"Ask before a visit", "from":"Never", "to":"Always"}]);
+    assert_eq!(
+        lines(&plan),
+        ["  Example Part, Ask before a visit: Never → Always"]
+    );
+}
+
 #[tokio::test]
 async fn setup_accepts_level_rows_that_only_write_the_current_value() {
     let root = ScratchDir::new("safety-write-only");

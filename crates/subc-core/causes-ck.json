@@ -439,7 +439,14 @@
     {
       "code": "folder_has_unknown_files",
       "group": "other",
-      "about": "The install folder is not empty and Setup does not recognize it as an installation it can continue."
+      "about": "The install folder is not empty and Setup does not recognize it as an installation it can continue.",
+      "values": [
+        {
+          "name": "folder",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "folder_permissions",
@@ -940,6 +947,11 @@
           "type": "thing",
           "of": "project",
           "optional": true
+        },
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
         }
       ]
     },
@@ -958,6 +970,11 @@
           "name": "project",
           "type": "thing",
           "of": "project",
+          "optional": true
+        },
+        {
+          "name": "setting",
+          "type": "name",
           "optional": true
         }
       ]
@@ -1537,7 +1554,14 @@
     {
       "code": "proxy_setting_invalid",
       "group": "settings",
-      "about": "CortexKit cannot use the saved proxy setting. Correct the setting."
+      "about": "CortexKit cannot use the saved proxy setting. Correct the setting.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "proxy_sign_in",
@@ -1651,7 +1675,18 @@
     {
       "code": "service_port_in_use",
       "group": "settings",
-      "about": "Another program is using the configured service port. Free the port or change it in settings."
+      "about": "Another program is using the configured service port. Free the port or change it in settings.",
+      "values": [
+        {
+          "name": "port",
+          "type": "count"
+        },
+        {
+          "name": "program",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "service_start_blocked",
@@ -1955,8 +1990,13 @@
       "about": "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -1967,8 +2007,13 @@
       "about": "Saved update data was cleaned up early to free disk space.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -1989,13 +2034,18 @@
       "about": "An update stopped before it finished. Review the update and undo it if offered.",
       "values": [
         {
-          "name": "step",
-          "type": "count",
+          "name": "at",
+          "type": "time",
           "optional": true
         },
         {
-          "name": "title",
-          "type": "name",
+          "name": "parts",
+          "type": "names",
+          "optional": true
+        },
+        {
+          "name": "step",
+          "type": "count",
           "optional": true
         },
         {
@@ -2011,14 +2061,19 @@
       "about": "A part that previously worked started failing after an update. Review whether to undo that update.",
       "values": [
         {
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
           "name": "module",
           "type": "thing",
           "of": "module",
           "optional": true
         },
         {
-          "name": "title",
-          "type": "name",
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -2071,8 +2126,13 @@
       "about": "An update is still running. Wait for it to finish.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -2083,8 +2143,13 @@
       "about": "Undoing an update stopped before it finished. Review the update and resume the undo if offered.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -2095,8 +2160,13 @@
       "about": "An update is being undone. Wait for it to finish.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]
@@ -2107,8 +2177,13 @@
       "about": "An undo may still be in progress. Check again before starting the service.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "at",
+          "type": "time",
+          "optional": true
+        },
+        {
+          "name": "parts",
+          "type": "names",
           "optional": true
         }
       ]

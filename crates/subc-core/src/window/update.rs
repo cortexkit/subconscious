@@ -29,6 +29,9 @@ pub struct UpdateMetadata {
     pub(crate) unbacked_committed: bool,
     #[serde(default)]
     pub modules: Vec<String>,
+    /// Stable component labels from the update plan, not display names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) parts: Vec<String>,
     #[serde(default)]
     pub health: BTreeMap<String, Observation>,
     /// The modules that didn't run or reported a failure before the update. `None`
@@ -242,6 +245,7 @@ impl UpdateMetadata {
             unbacked: false,
             unbacked_committed: false,
             modules: Vec::new(),
+            parts: Vec::new(),
             health: BTreeMap::new(),
             down_before: None,
             not_ready_before: BTreeSet::new(),
@@ -254,6 +258,11 @@ impl UpdateMetadata {
             changes: Vec::new(),
             undo_done: BTreeSet::new(),
         }
+    }
+
+    /// A legacy record's finish time was assigned when cleanup first saw it.
+    pub(crate) fn recorded_finish(&self) -> Option<u64> {
+        self.finished_ms.filter(|_| !self.legacy)
     }
 
     /// Whether `module` was better off before the update than it is while it

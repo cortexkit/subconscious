@@ -585,6 +585,45 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
     }
 }
 
+/// What `ck safety set` needs in a terminal, where nobody sees the review.
+#[tokio::test]
+async fn config_plan_level_of_several_modules_fits_one_question() {
+    let (ctx, _rx) = context();
+    let (rig, handler) = fixture(false);
+    rig.stamp();
+    let reply = call(&handler, &ctx, locked(), FrameType::Response).await;
+    let [plan]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
+    let fields = &plan.plan.changeset.fields;
+    for module in MODULES {
+        assert!(fields.iter().any(|field| field.module_id == module));
+    }
+
+    let mut facts = handler.config_approval_facts(&ctx).await;
+    facts.desktop_app = false;
+    facts.attested_operator_app = false;
+    facts.phone = None;
+    facts.os_prompt_available = true;
+    let challenge = rig
+        .owner
+        .begin_settings_apply_for_request(
+            &plan.digest,
+            &facts,
+            &crate::config_gate::runtime::ApprovalRequest::for_attempt(0),
+            rig.owner.next_settings_request_order(),
+            crate::config_gate::ApplyPresence::Local,
+        )
+        .unwrap();
+    let crate::config_gate::ApplyChallenge::Interactive(challenge) = challenge else {
+        panic!("a person has to answer")
+    };
+    let question = challenge.question().unwrap().shown;
+    let text = format!(
+        "Change the safety level from Balanced to Locked. {} settings change.",
+        fields.len()
+    );
+    assert!(question.starts_with(&text), "{question}");
+}
+
 /// Counts the questions about settings and declines each.
 #[cfg(all(target_os = "linux", not(feature = "dev-desktop-approval")))]
 #[derive(Default)]

@@ -1,6 +1,7 @@
 use crate::caller_identity::CallerIdentity;
 use crate::privileged_prompt::{gate_question, Question};
 use subc_config::Digest;
+use subc_control::config::SafetyLevel;
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
 use super::{
@@ -455,6 +456,9 @@ impl PendingPlan {
         {
             return gate_question(WRITE_LEVEL, None, &[], caller, details);
         }
+        if let Some(text) = self.level_question() {
+            return gate_question(&text, None, &[], caller, details);
+        }
         let mut fields = changes
             .fields
             .iter()
@@ -489,6 +493,54 @@ impl PendingPlan {
             return None;
         }
         setting_list::field_question(&self.view, field, caller, details, titled_module)
+    }
+}
+
+impl PendingPlan {
+    /// The question about a whole safety level. The service works out every value
+    /// of such a plan itself, from the approved declarations, so the level's name
+    /// says what changes, also when that is more than a question can list.
+    fn level_question(&self) -> Option<String> {
+        let plan = self.edits.as_ref()?.level_plan?;
+        let changes = &self.view.plan.changeset;
+        if self.decided_rows().next().is_some()
+            || !changes.launch_manifests.is_empty()
+            || !self.user_layer_only()
+            || changes
+                .fields
+                .iter()
+                .any(|field| field.project_id.is_some() || !field.reasons.is_empty())
+        {
+            return None;
+        }
+        let from = plan
+            .matched
+            .map(|level| format!(" from {}", level_name(level)))
+            .unwrap_or_default();
+        let count = changes
+            .fields
+            .iter()
+            .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field))
+            .count();
+        let settings = match count {
+            0 => return None,
+            1 => "1 setting changes".into(),
+            count => format!("{count} settings change"),
+        };
+        Some(format!(
+            "Change the safety level{from} to {}. {settings}.",
+            level_name(plan.level)
+        ))
+    }
+}
+
+fn level_name(level: SafetyLevel) -> &'static str {
+    match level {
+        SafetyLevel::Open => "Open",
+        SafetyLevel::Balanced => "Balanced",
+        SafetyLevel::Careful => "Careful",
+        SafetyLevel::Locked => "Locked",
+        other => other.as_str(),
     }
 }
 

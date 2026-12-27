@@ -2,6 +2,7 @@
 
 ## 0.25.51
 
+- With Settings protection on, `ck safety set` asks "Verify it's you" in a terminal and then changes the level. It ended with "This computer can't ask you about this change", so without Alfonso and without a paired phone nobody could change the level. The page of Setup that chooses the model for speech had the same fault on a computer with projects.
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
 - When "Verify it's you" hangs on this computer, your phone and other computers can still answer the next question, and this computer asks again as soon as the old window is really gone.

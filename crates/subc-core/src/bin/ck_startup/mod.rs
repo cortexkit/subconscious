@@ -10,6 +10,23 @@ pub(super) const NOT_SET_UP_MESSAGE: &str =
     "CortexKit isn't set up on this computer yet. Run `ck setup` to install it.";
 pub(super) const NOT_SET_UP_CODE: &str = "not_set_up";
 
+pub(super) fn before_runtime() {
+    let mut args = env::args_os();
+    let ckni = args
+        .next()
+        .as_deref()
+        .map(Path::new)
+        .is_some_and(super::invoked_as_ckni);
+    if !ckni && args.next().is_some_and(|arg| arg == "--causes") && args.next().is_none() {
+        print!("{}", subc_core::causes::CAUSES_JSON);
+        std::process::exit(0);
+    }
+    setup::proxy::answer_if_asked();
+    // Before the runtime: only a single thread may change environment variables.
+    subc_transport::ServiceHomes::take_over();
+    setup::proxy::take_over_setting();
+}
+
 /// Test-support builds may give local-index integration tests more time than
 /// the dashboard's production refresh budget. Shipped `ck` always uses the
 /// production constant.

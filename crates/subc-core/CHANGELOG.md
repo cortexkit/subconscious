@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.52
+
+- `ck --causes` prints the cause list without opening an installation or connecting to the service. The same list is published beside the release archives.
+
 ## 0.25.51
 
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.

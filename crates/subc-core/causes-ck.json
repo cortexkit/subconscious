@@ -1,0 +1,21 @@
+{
+  "schema": "cortexkit.causes/v1",
+  "owner": "ck",
+  "causes": [
+    {
+      "code": "download_damaged",
+      "group": "connection",
+      "about": "The download is damaged or differs from the release list. Download it again."
+    },
+    {
+      "code": "installer_too_new",
+      "group": "wait",
+      "about": "The available release is older than this installer can use. Try again later."
+    },
+    {
+      "code": "other_installer_running",
+      "group": "wait",
+      "about": "Another installer is changing this installation. Wait for it to finish and try again."
+    }
+  ]
+}

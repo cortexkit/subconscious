@@ -321,13 +321,14 @@ jobs:
       - name: Check the third-party notices inside every finished archive
         run: python scripts/release/third_party_notices.py check linux ${{ matrix.arch }} dist
 
-      # The pages and cause list are the same on every platform.
-      - name: Add module pages, the service cause list, and digest sidecars
+      # The pages and cause lists are the same on every platform.
+      - name: Add module pages, cause lists, and digest sidecars
         if: matrix.arch == 'x64'
         run: |
           bash scripts/release/package-module-pages.sh dist
-          cp crates/subc-daemon/causes-subc.json dist/
-          (cd dist && sha256sum causes-subc.json > causes-subc.json.sha256)
+          cp crates/subc-daemon/causes-subc.json crates/subc-core/causes-ck.json dist/
+          (cd dist && sha256sum causes-subc.json > causes-subc.json.sha256 &&
+            sha256sum causes-ck.json > causes-ck.json.sha256)
 
       - name: Upload candidate archives and digests
         if: inputs.candidate

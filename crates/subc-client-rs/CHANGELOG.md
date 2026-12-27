@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.37
+
+- `SubcConsumer::restore_status`, `restore_watch`, `restore_todo`, `restore_resume` and `restore_dismiss` let an app on the same computer show a restore and act on it. A service that has them lists `restore-run/v1` in `server.describe`.
+- `ModuleHandle::restore_status`, `restore_watch` and `restore_todo` let the registered Connected Devices module show the restore of a lost computer on paired devices and tick off what is left to do. A service before core 0.25.52 answers `unknown_control_op`.
+
 ## 0.52.36
 
 - `SubcConsumer::restore_run` and `SubcConsumer::restore_active` ask the service about the restore of a lost computer, for a module or for its program while the module is stopped. A service before core 0.25.52 answers `unknown_control_op`.

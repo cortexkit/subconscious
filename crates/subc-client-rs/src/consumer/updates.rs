@@ -24,40 +24,11 @@ impl SubcConsumer {
     /// [`CallError::code`] equal to `Some(UPDATES_WATCH_LAGGED)` (see
     /// [`crate::UPDATES_WATCH_LAGGED`]).
     pub async fn updates_watch(&self) -> Result<UpdatesSubscription, CallError> {
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = serde_json::to_vec(&UpdatesWatchRequest::new())
-            .map_err(|err| CallError::not_sent(err.to_string()))?;
-        loop {
-            self.shared.ensure_connected_for_call(deadline).await?;
-            let permit = Arc::new(Semaphore::new(1))
-                .acquire_owned()
-                .await
-                .map_err(|_| CallError::not_sent("updates subscription permit closed"))?;
-            match self
-                .shared
-                .send_subscription(SubscriptionSend {
-                    expected_handle: None,
-                    channel: 0,
-                    epoch: 0,
-                    body: body.clone(),
-                    priority: Priority::Interactive,
-                    admission_class: AdmissionClass::Normal,
-                    event_buffer: DEFAULT_SUBSCRIPTION_EVENT_BUFFER,
-                    deadline,
-                    permit: RoutePermit::legacy(permit),
-                })
-                .await
-            {
-                Ok(inner) => {
-                    return Ok(UpdatesSubscription {
-                        inner,
-                        finished: false,
-                    });
-                }
-                Err(err) if err.is_not_sent() && Instant::now() < deadline => continue,
-                Err(err) => return Err(err),
-            }
-        }
+        let inner = self.control_subscribe(&UpdatesWatchRequest::new()).await?;
+        Ok(UpdatesSubscription {
+            inner,
+            finished: false,
+        })
     }
 }
 

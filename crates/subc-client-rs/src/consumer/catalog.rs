@@ -140,15 +140,27 @@ impl SubcConsumer {
     /// current generation; later advances may coalesce. Reconnect ends the feed:
     /// open a new watch and refresh the catalog rather than assuming no changes.
     pub async fn catalog_watch(&self) -> Result<CatalogSubscription, CallError> {
+        let inner = self.control_subscribe(&CatalogWatchRequest::new()).await?;
+        Ok(CatalogSubscription {
+            inner,
+            finished: false,
+        })
+    }
+
+    /// Open a subscription on channel 0, again only while it wasn't sent.
+    pub(super) async fn control_subscribe(
+        &self,
+        request: &impl serde::Serialize,
+    ) -> Result<Subscription, CallError> {
         let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = serde_json::to_vec(&CatalogWatchRequest::new())
-            .map_err(|err| CallError::not_sent(err.to_string()))?;
+        let body =
+            serde_json::to_vec(request).map_err(|err| CallError::not_sent(err.to_string()))?;
         loop {
             self.shared.ensure_connected_for_call(deadline).await?;
             let permit = Arc::new(Semaphore::new(1))
                 .acquire_owned()
                 .await
-                .map_err(|_| CallError::not_sent("catalog subscription permit closed"))?;
+                .map_err(|_| CallError::not_sent("subscription permit closed"))?;
             match self
                 .shared
                 .send_subscription(SubscriptionSend {
@@ -164,12 +176,7 @@ impl SubcConsumer {
                 })
                 .await
             {
-                Ok(inner) => {
-                    return Ok(CatalogSubscription {
-                        inner,
-                        finished: false,
-                    })
-                }
+                Ok(inner) => return Ok(inner),
                 Err(err) if err.is_not_sent() && Instant::now() < deadline => continue,
                 Err(err) => return Err(err),
             }

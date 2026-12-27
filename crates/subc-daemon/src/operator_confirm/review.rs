@@ -1527,7 +1527,12 @@ pub(crate) struct DesktopReviewPress {
 }
 
 #[derive(Default)]
-struct PromptControl(Mutex<PromptStatus>, Arc<Notify>);
+pub(crate) struct PromptControl {
+    status: Mutex<PromptStatus>,
+    /// Wakes the one waiter for the answer.
+    answer: Arc<Notify>,
+    cancel: Notify,
+}
 
 #[derive(Default)]
 struct PromptStatus {
@@ -1537,7 +1542,7 @@ struct PromptStatus {
 
 impl PromptControl {
     fn publish(&self, handle: Arc<dyn OperatorWithdraw>) {
-        let mut status = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut status = self.status();
         if status.cancelled {
             tokio::task::spawn_blocking(move || handle.withdraw("review_closed"));
         } else {
@@ -1545,17 +1550,43 @@ impl PromptControl {
         }
     }
 
+    fn status(&self) -> std::sync::MutexGuard<'_, PromptStatus> {
+        self.status.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            let cancel = self.cancel.notified();
+            if self.status().cancelled {
+                return;
+            }
+            cancel.await;
+        }
+    }
+
     fn cancel(&self) {
-        let mut status = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut status = self.status();
         status.cancelled = true;
-        self.1.notify_one();
+        self.answer.notify_one();
+        self.cancel.notify_waiters();
         if let Some(handle) = status.handle.take() {
             tokio::task::spawn_blocking(move || handle.withdraw("review_closed"));
         }
     }
 }
 
+/// Takes the question back when the one who asked no longer waits for the answer.
+pub(crate) struct CancelOnDrop(Arc<PromptControl>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub(crate) struct ReviewPrompt {
+    id: u64,
+    stuck_grace: Duration,
     confirms: Arc<OperatorConfirms>,
     provider: Arc<dyn OperatorProvider>,
     control: Arc<PromptControl>,
@@ -1567,11 +1598,17 @@ pub(crate) struct ReviewPrompt {
 impl ReviewPrompt {
     /// Wake the answer waiter even if the blocking provider ignores withdrawal.
     pub(super) fn invalidation(&self) -> Arc<Notify> {
-        self.control.1.clone()
+        self.control.answer.clone()
+    }
+
+    pub(crate) fn cancel_on_drop(&self) -> CancelOnDrop {
+        CancelOnDrop(self.control.clone())
     }
 
     /// Keep the reservation in the blocking task, not the async answer waiter.
     /// Aborting the waiter must not release a slot still used by the provider.
+    /// A window that doesn't close after its question was taken back no longer
+    /// holds the slot: then the next questions go to paired devices.
     pub(crate) fn run(mut self, text: String) -> tokio::task::JoinHandle<ProviderResult> {
         tokio::spawn(async move {
             if let Some(after) = self.after.take() {
@@ -1583,15 +1620,11 @@ impl ReviewPrompt {
             if let Some(refused) = confirms.refused_before_asking(&*self.provider).await {
                 return refused;
             }
-            tokio::task::spawn_blocking(move || {
+            let (id, grace, asked) = (self.id, self.stuck_grace, self.control.clone());
+            let mut window = tokio::task::spawn_blocking(move || {
                 let prompt = self;
                 let control = prompt.control.clone();
-                if control
-                    .0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .cancelled
-                {
+                if control.status().cancelled {
                     return ProviderResult::Unavailable;
                 }
                 let program = prompt.confirms.program(Some(prompt.program_of));
@@ -1601,16 +1634,26 @@ impl ReviewPrompt {
                     true,
                     Box::new(move |handle| control.publish(handle)),
                 )
-            })
-            .await
-            .unwrap_or(ProviderResult::Unavailable)
+            });
+            let hangs = async {
+                asked.cancelled().await;
+                tokio::time::sleep(grace).await;
+            };
+            tokio::select! {
+                result = &mut window => return result.unwrap_or(ProviderResult::Unavailable),
+                () = hangs => confirms.review_prompt_hangs(id),
+            }
+            window.await.unwrap_or(ProviderResult::Unavailable)
         })
     }
 }
 
 impl Drop for ReviewPrompt {
     fn drop(&mut self) {
-        self.confirms.lock().review_prompt_busy = false;
+        let mut state = self.confirms.lock();
+        state.review_prompt.take_if(|id| *id == self.id);
+        state.stuck.take_if(|stuck| stuck.id == self.id);
+        drop(state);
         self.confirms.wake.notify_one();
     }
 }
@@ -1656,6 +1699,20 @@ impl OperatorConfirms {
         self.reserve_review_prompt_after(state, program_of, None)
     }
 
+    fn review_prompt_hangs(self: &Arc<Self>, id: u64) {
+        let mut state = self.lock();
+        if state.review_prompt.take_if(|open| *open == id).is_some() {
+            let stuck = StuckPrompt {
+                id,
+                reason: "review_closed",
+                shown: true,
+                release_for_desktop: None,
+            };
+            self.became_stuck(&mut state, stuck);
+            self.wake.notify_one();
+        }
+    }
+
     fn reserve_review_prompt_after(
         self: &Arc<Self>,
         state: &mut State,
@@ -1665,11 +1722,14 @@ impl OperatorConfirms {
         if state.stuck.is_some() {
             return Err(ReviewPromptRefused::ProviderStuck);
         }
-        if state.review_prompt_busy {
+        if state.review_prompt.is_some() {
             return Err(ReviewPromptRefused::Busy);
         }
-        state.review_prompt_busy = true;
+        state.next_id += 1;
+        state.review_prompt = Some(state.next_id);
         Ok(ReviewPrompt {
+            id: state.next_id,
+            stuck_grace: state.limits.stuck_grace,
             confirms: self.clone(),
             provider: state.provider.clone(),
             control: Arc::new(PromptControl::default()),

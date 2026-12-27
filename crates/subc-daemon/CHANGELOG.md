@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.77.3
+## 0.78.0
 
 - When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.
 - `ck module list` and `ck module status` stop saying "failing: not ready for 50 minutes" as soon as the module is ready. They went on for two minutes.

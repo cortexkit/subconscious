@@ -65,6 +65,8 @@ pub(crate) struct LowSpaceBlocked {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) free_bytes: u64,
+    pub(crate) at_ms: u64,
+    pub(crate) parts: Vec<String>,
 }
 
 type Roster = BTreeMap<String, Found>;
@@ -243,6 +245,12 @@ impl Windows {
                         .metadata
                         .as_ref()
                         .map_or_else(|| legacy_title(&item.snapshot), |meta| meta.title.clone()),
+                    at_ms: item
+                        .metadata
+                        .as_ref()
+                        .and_then(UpdateMetadata::recorded_finish)
+                        .unwrap_or(item.snapshot.began_ms),
+                    parts: item.metadata.map(|meta| meta.parts).unwrap_or_default(),
                     id: item.snapshot.id,
                     free_bytes,
                 });

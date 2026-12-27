@@ -32,7 +32,7 @@ use crate::{
         inspected_network::Obstacle,
         runtime::{self, RuntimePlatform, SystemCommandRunner},
     },
-    stack::{self, manager::Job, MarkerState},
+    stack::{self, manager::Job, named_port::PortConflict, MarkerState},
     window::{
         journal,
         sweep::{SweepReport, PROBE_BUDGET},
@@ -64,8 +64,8 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
         Ok(Vec::new())
     }
     fn manager(&self) -> (Result<Job, String>, MarkerState);
-    /// Why the stopped service can't start: see `stack::named_port::in_use`.
-    fn port_in_use(&self) -> Option<String> {
+    /// Why the stopped service can't start: see `stack::named_port::conflict`.
+    fn port_in_use(&self) -> Option<PortConflict> {
         None
     }
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry>;
@@ -330,8 +330,8 @@ impl DoctorHost for SystemHost {
         }
     }
 
-    fn port_in_use(&self) -> Option<String> {
-        stack::named_port::in_use(&daemon_config::default_config_path())
+    fn port_in_use(&self) -> Option<PortConflict> {
+        stack::named_port::conflict(&daemon_config::default_config_path())
     }
 
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry> {

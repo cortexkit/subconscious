@@ -7,24 +7,34 @@ pub use super::setup::{SERVICE_NOT_RUNNING, SYSTEM_TOO_OLD};
 const MODULE: &[StaticValueSpec] = &[StaticValueSpec::thing("module", ThingOf::MODULE).optional()];
 const PROGRAM: &[StaticValueSpec] =
     &[StaticValueSpec::thing("program", ThingOf::PROGRAM).optional()];
+const PORT_CONFLICT: &[StaticValueSpec] = &[
+    StaticValueSpec::new("port", ValueType::Count),
+    StaticValueSpec::new("program", ValueType::Name).optional(),
+];
 const APP: &[StaticValueSpec] = &[StaticValueSpec::new("app", ValueType::Name).optional()];
 const COUNT: &[StaticValueSpec] = &[StaticValueSpec::new("count", ValueType::Count).optional()];
 const SIZE: &[StaticValueSpec] = &[StaticValueSpec::new("free", ValueType::Size).optional()];
 const TIME: &[StaticValueSpec] = &[StaticValueSpec::new("at", ValueType::Time).optional()];
 const SOURCE: &[StaticValueSpec] = &[StaticValueSpec::new("setting", ValueType::Name).optional()];
-const TITLE: &[StaticValueSpec] = &[StaticValueSpec::new("title", ValueType::Name).optional()];
+const UPDATE: &[StaticValueSpec] = &[
+    StaticValueSpec::new("parts", ValueType::Names).optional(),
+    StaticValueSpec::new("at", ValueType::Time).optional(),
+];
 const PROGRESS: &[StaticValueSpec] = &[
-    StaticValueSpec::new("title", ValueType::Name).optional(),
+    UPDATE[0],
+    UPDATE[1],
     StaticValueSpec::new("step", ValueType::Count).optional(),
     StaticValueSpec::new("total", ValueType::Count).optional(),
 ];
-const UPDATE: &[StaticValueSpec] = &[
-    StaticValueSpec::thing("module", ThingOf::MODULE).optional(),
-    StaticValueSpec::new("title", ValueType::Name).optional(),
-];
+const UPDATE_MODULE: &[StaticValueSpec] = &[UPDATE[0], UPDATE[1], MODULE[0]];
 const PROJECT: &[StaticValueSpec] = &[
     StaticValueSpec::thing("module", ThingOf::MODULE).optional(),
     StaticValueSpec::thing("project", ThingOf::PROJECT).optional(),
+];
+const PROJECT_SETTING: &[StaticValueSpec] = &[
+    PROJECT[0],
+    PROJECT[1],
+    StaticValueSpec::new("setting", ValueType::Name).optional(),
 ];
 const MODULE_COUNT: &[StaticValueSpec] = &[
     StaticValueSpec::thing("module", ThingOf::MODULE).optional(),
@@ -64,7 +74,7 @@ definitions! {
     SERVICE_START_BLOCKED, "service_start_blocked", UPDATE, "The service is deliberately stopped and an unfinished undo blocks starting it. Resolve the undo first.";
     SERVICE_STOP_MARKER_STALE, "service_stop_marker_stale", DEFECT, "The service runs even though its stopped record remains. The diagnostic details can help support.";
     SERVICE_NOT_LOADED, "service_not_loaded", SETTINGS, "The service is not loaded by the system. Run setup to restore it.";
-    SERVICE_PORT_IN_USE, "service_port_in_use", SETTINGS, "Another program is using the configured service port. Free the port or change it in settings.";
+    SERVICE_PORT_IN_USE, "service_port_in_use", SETTINGS, "Another program is using the configured service port. Free the port or change it in settings.", PORT_CONFLICT;
     SERVICE_PROGRAMS_UNPROTECTED, "programs_unprotected", PERMISSION, "Other programs can inspect running programs on this computer, so the vault withholds its keys. Turn on program protection.";
     VERIFY_SETUP_NEEDED, "verify_setup_needed", SETTINGS, "This computer is not set up to ask for verification. Set up verification first.";
     VERIFY_UNAVAILABLE, "verify_unavailable", PERMISSION, "Verification could not be completed on this computer. Check verification setup or use another paired device.";
@@ -86,19 +96,19 @@ definitions! {
     PROXY_SIGN_IN_UNSUPPORTED, "proxy_sign_in_unsupported", SIGN_IN, "The proxy requires a sign-in method CortexKit does not use. Ask for a compatible proxy.", SOURCE;
     PROXY_FAILED, "proxy_failed", CONNECTION, "CortexKit cannot connect through the configured proxy. Check its settings.", SOURCE;
     PROXY_TERMINAL_ONLY, "proxy_terminal_only", SETTINGS, "Only this terminal uses a proxy. Set one for the service so the parts can connect too.", SOURCE;
-    PROXY_SETTING_INVALID, "proxy_setting_invalid", SETTINGS, "CortexKit cannot use the saved proxy setting. Correct the setting.";
+    PROXY_SETTING_INVALID, "proxy_setting_invalid", SETTINGS, "CortexKit cannot use the saved proxy setting. Correct the setting.", SOURCE;
     PROXY_SCRIPT_UNSUPPORTED, "proxy_script_unsupported", SETTINGS, "CortexKit cannot use a script to choose a proxy and could not connect directly. Set the proxy explicitly if required.";
     PERMISSIONS_NOT_CHECKED, "permissions_not_checked", OTHER, "This version of the check does not inspect folder permissions on Windows.";
     DAEMON_CPU_HIGH, "daemon_cpu_high", WAIT, "The service used more processor time than expected. Check again if it stays busy.";
     UPDATE_INTERRUPTED, "update_interrupted", UPDATE, "An update stopped before it finished. Review the update and undo it if offered.", PROGRESS;
-    UPDATE_UNDO_INTERRUPTED, "update_undo_interrupted", UPDATE, "Undoing an update stopped before it finished. Review the update and resume the undo if offered.", TITLE;
-    UPDATE_UNDO_RUNNING, "update_undo_running", WAIT, "An update is being undone. Wait for it to finish.", TITLE;
-    UPDATE_UNDO_UNCONFIRMED, "update_undo_unconfirmed", WAIT, "An undo may still be in progress. Check again before starting the service.", TITLE;
-    UPDATE_RUNNING, "update_running", WAIT, "An update is still running. Wait for it to finish.", TITLE;
+    UPDATE_UNDO_INTERRUPTED, "update_undo_interrupted", UPDATE, "Undoing an update stopped before it finished. Review the update and resume the undo if offered.", UPDATE;
+    UPDATE_UNDO_RUNNING, "update_undo_running", WAIT, "An update is being undone. Wait for it to finish.", UPDATE;
+    UPDATE_UNDO_UNCONFIRMED, "update_undo_unconfirmed", WAIT, "An undo may still be in progress. Check again before starting the service.", UPDATE;
+    UPDATE_RUNNING, "update_running", WAIT, "An update is still running. Wait for it to finish.", UPDATE;
     UPDATE_RECORD_UNREADABLE, "update_record_unreadable", DEFECT, "The update record could not be read. Ask for help recovering it.";
-    UPDATE_MODULE_UNHEALTHY, "update_module_unhealthy", UPDATE, "A part that previously worked started failing after an update. Review whether to undo that update.", UPDATE;
-    UPDATE_CLOSED_LOW_SPACE, "update_closed_low_space", DISK, "Saved update data was cleaned up early to free disk space.", TITLE;
-    UPDATE_CLEANUP_BLOCKED, "update_cleanup_blocked", DISK, "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.", TITLE;
+    UPDATE_MODULE_UNHEALTHY, "update_module_unhealthy", UPDATE, "A part that previously worked started failing after an update. Review whether to undo that update.", UPDATE_MODULE;
+    UPDATE_CLOSED_LOW_SPACE, "update_closed_low_space", DISK, "Saved update data was cleaned up early to free disk space.", UPDATE;
+    UPDATE_CLEANUP_BLOCKED, "update_cleanup_blocked", DISK, "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.", UPDATE;
     MODULES_UNAVAILABLE, "modules_unavailable", CONNECTION, "The service is unreachable, so its modules cannot be checked. Restore the service connection.";
     MODULE_STOPPED_BY_OPERATOR, "module_stopped_by_operator", OTHER, "Someone stopped the module temporarily. Start it again when needed.", MODULE;
     MODULE_CRASH_LOOP, "module_crash_loop", DEFECT, "The module crashed repeatedly within ten minutes. Check for an update or ask for help.", MODULE;
@@ -119,8 +129,8 @@ definitions! {
     MODULE_OBSERVED_UNHEALTHY, "module_observed_unhealthy", CONNECTION, "The service observed calls to the module failing. Check the module's status.", MODULE;
     MODULE_NOT_SERVING, "module_not_serving", CONNECTION, "The module is not serving requests. Check whether it can be started.", MODULE;
     MODULE_UNRECOGNIZED, "module_unrecognized", UPDATE, "The installed module is not recognized. Reinstall it from a trusted source.", MODULE;
-    MODULE_SETTING_INVALID, "module_setting_invalid", SETTINGS, "The module refuses the value of a saved setting. Correct or remove the value.", PROJECT;
-    MODULE_SETTING_UNKNOWN, "module_setting_unknown", SETTINGS, "This version of the module does not recognize a saved setting. Remove or rename it.", PROJECT;
+    MODULE_SETTING_INVALID, "module_setting_invalid", SETTINGS, "The module refuses the value of a saved setting. Correct or remove the value.", PROJECT_SETTING;
+    MODULE_SETTING_UNKNOWN, "module_setting_unknown", SETTINGS, "This version of the module does not recognize a saved setting. Remove or rename it.", PROJECT_SETTING;
     MODULE_SETTINGS_REFUSED, "module_settings_refused", SETTINGS, "The saved settings do not fit this version of the module. Review the settings.", PROJECT;
     MODULE_SETTINGS_PROBLEMS_PARTIAL, "module_settings_problems_partial", SETTINGS, "Not all settings problems fit in the report. Fix the listed problems and check again.", MODULE_COUNT;
     PROJECT_SETTING_UNUSED, "project_setting_unused", SETTINGS, "This computer does not use a line of project settings. Review those settings.", PROJECT;

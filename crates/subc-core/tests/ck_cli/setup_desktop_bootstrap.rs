@@ -97,6 +97,39 @@ fn assert_stream_refusal(output: Output, code: &str, retry: bool, args: &[&str])
 }
 
 #[test]
+fn setup_desktop_bootstrap_names_the_install_folder_with_unknown_files() {
+    let fixture = EntryFixture::new();
+    let data_home = fixture.root.path().join("home/data");
+    fs::create_dir_all(&data_home).unwrap();
+    let folder = data_home.join("cortexkit");
+    subc_os::create_private_directory_exclusive(&folder).unwrap();
+    let file = folder.join("notes.txt");
+    fs::write(&file, b"These are not installer files").unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+    configure(&mut command, fixture.root.path(), &fixture.index);
+    let output = command
+        .env("XDG_DATA_HOME", &data_home)
+        .env("LOCALAPPDATA", &data_home)
+        .args(ENTRY)
+        .output()
+        .unwrap();
+    assert_stream_refusal(output.clone(), "setup_unavailable", false, &ENTRY);
+    let error: Value =
+        serde_json::from_slice(output.stdout.split(|&byte| byte == b'\n').nth(1).unwrap()).unwrap();
+    let cause = &error["causes"][0];
+    assert_eq!(cause["code"], "folder_has_unknown_files");
+    let shown = if cfg!(windows) {
+        r"~\data\cortexkit"
+    } else {
+        "~/data/cortexkit"
+    };
+    assert_eq!(cause["values"], json!({"folder": shown}));
+    assert_eq!(fs::read(file).unwrap(), b"These are not installer files");
+    assert!(fixture.index.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn setup_desktop_bootstrap_requires_stream_even_with_help() {
     let fixture = EntryFixture::new();
     for args in [

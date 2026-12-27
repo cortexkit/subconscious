@@ -19,7 +19,7 @@ use crate::{
         proxy::{OfTerminal, Place, SIGN_IN_ISNT_SAVED},
         AppDamage, DamagedApp,
     },
-    stack::{manager::Job, ManagerState, MarkerState},
+    stack::{manager::Job, named_port::PortConflict, ManagerState, MarkerState},
 };
 
 use super::{
@@ -144,16 +144,20 @@ pub(crate) fn classify_service_and_daemon(
 }
 
 /// Starting the service again can't help while another program has the port that the
-/// settings name. `reason` says so, with the way out.
-pub(super) fn explain_port(findings: &mut [Finding], reason: impl FnOnce() -> Option<String>) {
+/// settings name. Report the port and keep the existing explanation for plain output.
+pub(super) fn explain_port(
+    findings: &mut [Finding],
+    conflict: impl FnOnce() -> Option<PortConflict>,
+) {
     let Some(finding) = findings
         .iter_mut()
         .find(|f| ["service.not_running", "service.not_loaded"].contains(&f.id.as_str()))
     else {
         return;
     };
-    if let Some(reason) = reason() {
+    if let Some(PortConflict { port, reason }) = conflict() {
         finding.evidence["port_in_use"] = json!(reason);
+        finding.evidence["port"] = json!(port);
         finding.summary = one_line(&reason);
         finding.refresh_cause();
     }

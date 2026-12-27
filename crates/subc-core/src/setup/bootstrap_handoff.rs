@@ -30,8 +30,12 @@ pub fn run(
 ) -> Result<i32, Failure> {
     let root =
         data_directory().map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?;
+    let name_folder = |failure| match failure {
+        Failure::NoChange(error) => Failure::NoChange(error.with_install_folder(&root)),
+        Failure::Partial(error) => Failure::Partial(error.with_install_folder(&root)),
+    };
     if let Err(refusal) = desktop_bootstrap_preflight(&root) {
-        let sha256 = continue_install(&root, &refusal, allow_test_source)?;
+        let sha256 = continue_install(&root, &refusal, allow_test_source).map_err(name_folder)?;
         return launch(
             &destination(&root),
             child_argv(None),
@@ -44,7 +48,7 @@ pub fn run(
     if prepared.metadata().lists_app {
         refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;
     }
-    let installed = place_desktop_bootstrap(&root, &prepared)?;
+    let installed = place_desktop_bootstrap(&root, &prepared).map_err(name_folder)?;
     let metadata = prepared.metadata();
     let executable_sha256 = metadata.executable_sha256.clone();
     let args = child_argv(Some(&metadata.archive_sha256));

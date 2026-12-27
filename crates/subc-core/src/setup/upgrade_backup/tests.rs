@@ -22,6 +22,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         data_changes: BTreeMap::new(),
         capture_error: None,
         names: BTreeSet::from(["Fixture".into()]),
+        parts: BTreeSet::new(),
         bytes: 0,
         kept_app_bytes: 0,
         nvidia_part_bytes: 0,
@@ -80,6 +81,20 @@ fn read_update(root: &Path) -> (PathBuf, UpdateMetadata) {
         .unwrap();
     let update = UpdateMetadata::read(&dir).unwrap().unwrap();
     (dir, update)
+}
+
+#[test]
+fn upgrade_backup_records_part_labels_before_running_the_update() {
+    let root = ScratchDir::new("upgrade-record-parts");
+    let mut plan = record_fixture(&root);
+    plan.name_part(Component::Core);
+    plan.name_part(Component::Mc);
+    plan.apply(None, true, || {
+        let (_, update) = read_update(&root);
+        assert_eq!(update.parts, ["core", "mc"]);
+        assert_eq!(update.finished_ms, None);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -553,6 +568,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         data_changes: BTreeMap::new(),
         capture_error: None,
         names: BTreeSet::from(["Magic Context".into()]),
+        parts: BTreeSet::new(),
         bytes: 0,
         kept_app_bytes: 0,
         nvidia_part_bytes: 0,

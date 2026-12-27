@@ -619,8 +619,11 @@ async fn run_setup(
         backend.show_plan(started);
     }
     if request.uninstall {
-        let held = subc_core::machine::look(connection).await.is_some();
-        session.important(before_removal(held));
+        let line = match subc_core::machine::look_checked(connection).await {
+            Ok(held) => before_removal(held.is_some()),
+            Err(_) => subc_core::machine::UNKNOWN_COMPUTER,
+        };
+        session.important(line);
     }
     log_setup_outcomes(&plan);
     if stream.is_some() {

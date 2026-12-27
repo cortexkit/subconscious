@@ -6,7 +6,12 @@ pub(crate) use record::FILE_NAME;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, io, path::PathBuf, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use sha2::{Digest, Sha256};
 use subc_control::machine::{
@@ -16,6 +21,31 @@ use subc_control::machine::{
 
 use self::record::Record;
 use crate::machine_id::MachineId;
+
+/// Judge a CortexKit data folder as at service startup without updating its files.
+/// An unreadable identity record is an error, not evidence that the folder is safe.
+pub fn machine_copy_state(data_dir: &Path) -> io::Result<MachineState> {
+    let system = subc_os::system_id::current().ok().flatten();
+    state_on_disk(
+        data_dir,
+        system.as_ref().map(subc_os::system_id::SystemId::as_str),
+    )
+}
+
+pub(crate) fn state_on_disk(data_dir: &Path, system: Option<&str>) -> io::Result<MachineState> {
+    let stored = record::read(&data_dir.join(FILE_NAME))?;
+    let (Some(stored), Some(system)) = (&stored, system) else {
+        return Ok(state(system, stored.as_ref()));
+    };
+    let id = crate::machine_id::read(&data_dir.join(crate::machine_id::MACHINE_ID_FILE_NAME))
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the machine id is missing"))?;
+    Ok(state(Some(&fingerprint(&id, system)), Some(stored)))
+}
+
+pub(crate) fn remember_system(path: &Path, id: &MachineId, system: &str) -> io::Result<()> {
+    record::write(path, &Record::new(fingerprint(id, system)))
+}
 
 pub(crate) struct MachineCopy {
     id: MachineId,
@@ -43,6 +73,7 @@ pub(crate) enum Refusal {
     NotCopied,
     Changed,
     Unavailable,
+    InvalidReplacementTime,
 }
 
 impl MachineCopy {
@@ -79,19 +110,14 @@ impl MachineCopy {
             }
         };
         if let Some(record) = stored.as_mut() {
-            if current.as_deref() == Some(&record.system)
-                && record.replaced().is_none()
-                && record.vault_step().is_some()
-            {
-                // The old computer still counts. A pending decision made on
-                // the copy does not give it a claim on this installation.
-                let mut cleared = record.clone();
-                cleared.clear_pending();
-                match record::write(&path, &cleared) {
-                    Ok(()) => *record = cleared,
-                    Err(error) => {
-                        tracing::warn!(%error, "could not clear the copy's pending decision on its original computer")
-                    }
+            if record.pending_on_another_system(current.as_deref()) {
+                // Never offer to resume a decision without confirming it was made here.
+                record.clear_pending();
+                tracing::info!(
+                    "discarding a pending computer decision without a matching system identity"
+                );
+                if let Err(error) = record::write(&path, record) {
+                    tracing::warn!(%error, "could not remove the discarded computer decision from disk");
                 }
             }
         }
@@ -112,12 +138,7 @@ impl MachineCopy {
     }
 
     fn state(&self, record: Option<&Record>) -> MachineState {
-        match (&self.current, record) {
-            (None, _) => MachineState::NoSystemId,
-            (Some(current), Some(record)) if record.system != *current => MachineState::Copied,
-            (Some(_), Some(record)) if record.replaced().is_some() => MachineState::Replaced,
-            _ => MachineState::Ok,
-        }
+        state(self.current.as_deref(), record)
     }
 
     pub(crate) fn hold(&self) -> Option<crate::supervise::HoldReason> {
@@ -189,6 +210,7 @@ impl MachineCopy {
         if pending.is_some() || decision == MachineDecision::KeepBoth {
             return Ok(pending);
         }
+        let current = self.current.as_deref().ok_or(Refusal::Unavailable)?;
         let pending = MachinePending {
             decision,
             at_ms: now_ms,
@@ -196,7 +218,7 @@ impl MachineCopy {
         };
         self.change(|record| {
             let was_replaced = self.state(Some(record)) == MachineState::Replaced;
-            record.set_pending(pending, was_replaced);
+            record.set_pending(current, pending, was_replaced);
             Ok(true)
         })?;
         Ok(Some(pending))
@@ -263,6 +285,9 @@ impl MachineCopy {
     }
 
     pub(crate) fn replaced(&self, at_ms: u64, same_key: bool) -> Result<bool, Refusal> {
+        at_ms
+            .checked_add(1)
+            .ok_or(Refusal::InvalidReplacementTime)?;
         self.change(|record| {
             if record
                 .replaced()
@@ -299,6 +324,15 @@ impl MachineCopy {
             *stored = Some(next);
         }
         Ok(changed)
+    }
+}
+
+fn state(current: Option<&str>, record: Option<&Record>) -> MachineState {
+    match (current, record) {
+        (Some(current), Some(record)) if record.system != current => MachineState::Copied,
+        (_, Some(record)) if record.replaced().is_some() => MachineState::Replaced,
+        (None, _) => MachineState::NoSystemId,
+        _ => MachineState::Ok,
     }
 }
 

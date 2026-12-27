@@ -29,6 +29,7 @@ pub(super) struct Record {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Pending {
+    system: String,
     decision: MachineDecision,
     at_ms: u64,
     step: MachineStep,
@@ -74,6 +75,12 @@ impl Record {
             .filter(|pending| pending.step == MachineStep::Vault)
     }
 
+    pub(super) fn pending_on_another_system(&self, current: Option<&str>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| Some(pending.system.as_str()) != current)
+    }
+
     pub(super) fn replaced(&self) -> Option<MachineReplacement> {
         self.replaced.as_ref().map(|replaced| MachineReplacement {
             at_ms: replaced.at_ms,
@@ -81,8 +88,14 @@ impl Record {
         })
     }
 
-    pub(super) fn set_pending(&mut self, pending: MachinePending, asked_while_replaced: bool) {
+    pub(super) fn set_pending(
+        &mut self,
+        system: &str,
+        pending: MachinePending,
+        asked_while_replaced: bool,
+    ) {
         self.pending = Some(Pending {
+            system: system.to_owned(),
             decision: pending.decision,
             at_ms: pending.at_ms,
             step: pending.step,
@@ -171,7 +184,7 @@ pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, path)
+        subc_os::durable_replace(&temporary, path).map_err(io::Error::from)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);

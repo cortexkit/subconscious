@@ -275,11 +275,6 @@
       "counts_since_ms": 1798391000001,
       "machine_id": "0123456789abcdef0123456789abcdef",
       "op": "machine.status",
-      "pending": {
-        "at_ms": 1798391000001,
-        "decision": "replaces_old",
-        "step": "account"
-      },
       "state": "unknown"
     }
   },

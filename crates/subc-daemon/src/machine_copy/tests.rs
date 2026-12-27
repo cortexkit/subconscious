@@ -62,15 +62,75 @@ fn startup_absent_equal_replaced_different_and_unknown() {
     let replaced = std::fs::read(&f.file).unwrap();
     assert_eq!(f.load(Some(HERE)).status().state, MachineState::Replaced);
     assert_eq!(f.load(Some(ELSEWHERE)).status().state, MachineState::Copied);
-    assert!(f.load(None).hold().is_none());
+    assert_eq!(std::fs::read(&f.file).unwrap(), replaced);
+}
+
+#[test]
+fn a_replaced_machine_stays_held_without_its_system_id() {
+    let f = Fixture::new();
+    f.load(Some(HERE)).replaced(33, true).unwrap();
+    let replaced = std::fs::read(&f.file).unwrap();
+    assert_eq!(f.load(None).status().state, MachineState::Replaced);
     let unreadable = MachineCopy::load(
         f.file.clone(),
         f.id.clone(),
         Err(io::Error::from(io::ErrorKind::PermissionDenied)),
     );
-    assert_eq!(unreadable.status().state, MachineState::NoSystemId);
-    assert!(unreadable.hold().is_none());
+    assert_eq!(unreadable.status().state, MachineState::Replaced);
+    assert_eq!(
+        unreadable.hold(),
+        Some(crate::supervise::HoldReason::ReplacedComputer)
+    );
     assert_eq!(std::fs::read(&f.file).unwrap(), replaced);
+}
+
+#[test]
+fn a_third_machine_does_not_resume_a_decision_made_on_the_copy() {
+    let f = Fixture::new();
+    f.load(Some(HERE));
+    f.load(Some(ELSEWHERE))
+        .begin(MachineDecision::ReplacesOld, 1)
+        .unwrap();
+    let third = f.load(Some("0123456789abcdef0123456789abcdef"));
+    assert_eq!(third.status().state, MachineState::Copied);
+    assert_eq!(third.status().pending, None);
+    assert!(matches!(third.finish(2), Err(Refusal::Changed)));
+    assert_eq!(f.disk().get("pending"), None);
+}
+
+#[test]
+fn machine_replacement_time_must_leave_room_for_the_next_decision() {
+    let f = Fixture::new();
+    let machine = f.load(Some(HERE));
+    assert!(matches!(
+        machine.replaced(u64::MAX, true),
+        Err(Refusal::InvalidReplacementTime)
+    ));
+    assert_eq!(machine.status().state, MachineState::Ok);
+    assert!(machine.replaced(u64::MAX - 1, true).unwrap());
+    machine.begin(MachineDecision::ReplacesOld, 1).unwrap();
+    machine.finish(2).unwrap();
+    assert_eq!(machine.facts().counts_since_ms, Some(u64::MAX));
+}
+
+#[cfg(unix)]
+#[test]
+fn machine_record_write_reports_failure_to_open_its_directory_for_sync() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let f = Fixture::new();
+    let directory = f.file.parent().unwrap();
+    let permissions = fs::metadata(directory).unwrap().permissions();
+    // Writing and renaming by name still work, but opening the directory for
+    // fsync requires read permission.
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o300)).unwrap();
+    let can_read = fs::File::open(directory).is_ok();
+    let result = record::write(&f.file, &Record::new(fingerprint(&f.id, HERE)));
+    fs::set_permissions(directory, permissions).unwrap();
+    assert!(f.file.is_file(), "replacement must precede the sync");
+    if !can_read {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 }
 
 #[test]

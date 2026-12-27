@@ -4,6 +4,7 @@
 
 - Add typed `machine-copy/v1` operations and optional computer facts for `server.describe` and module registration, without changing the existing control enums or registration body.
 - Add restore-run control requests, status and watch snapshots, and to-do rows. `RestoreNext` is what the driver of a run does now, and every opened step has a number that `RestoreDoneRequest` names.
+- `restore.begin` and `restore.next` return `copied_computer` or `replaced_computer` while the computer is held. `machine.replaced` rejects `at_ms = u64::MAX` with `invalid_control_body`, so a later choice to use this computer again can have a higher timestamp.
 
 ## 0.52.29
 

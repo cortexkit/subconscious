@@ -377,6 +377,8 @@ use unregistered_stop::stop_unregistered_child;
 mod cgroup_label;
 #[cfg(all(test, unix))]
 mod config_exit_hold_tests;
+#[cfg(all(test, unix))]
+pub(crate) use config_exit_hold_tests::supervisor_with_stop_that_fails_once;
 pub(crate) mod containment;
 #[cfg(all(test, unix))]
 mod containment_tests;

@@ -4,6 +4,9 @@ use subc_control::machine::*;
 use super::*;
 use crate::machine_copy::{MachineCopy, Refusal};
 
+#[cfg(all(test, unix))]
+mod tests;
+
 const ACCOUNT_BRIDGE: &str = "callosum";
 const REPLACES_QUESTION: &str =
     "Let this computer take the old one's place? Don't use CortexKit on the old one again.";
@@ -187,8 +190,10 @@ impl ControlHandler {
                 })
                 .await
                 {
-                    Ok(true) => self.stop_after_machine_replaced(ctx, frame, copy).await,
-                    Ok(false) => reply(frame, Ok(MachineReplacedReply::new())),
+                    Ok(new_mark) => {
+                        self.stop_after_machine_replaced(ctx, frame, copy, new_mark)
+                            .await
+                    }
                     Err(error) => refused(frame, error),
                 }
             }
@@ -231,6 +236,7 @@ impl ControlHandler {
         ctx: &RouteCtx,
         frame: &Frame,
         copy: &MachineCopy,
+        new_mark: bool,
     ) -> Result<Vec<Frame>, RouterError> {
         let modules = self.supervisor.list();
         copy.enabled_before_replacement
@@ -252,6 +258,14 @@ impl ControlHandler {
         let mut stops = tokio::task::JoinSet::new();
         let mut caller = None;
         for module in modules {
+            // A failed stop can leave a child alive even after it was disabled.
+            if !new_mark
+                && module
+                    .status()
+                    .is_ok_and(|status| !status.enabled && !status.process_alive)
+            {
+                continue;
+            }
             if module.module_id() == ACCOUNT_BRIDGE {
                 caller = Some(module);
             } else {
@@ -328,6 +342,10 @@ fn machine_error(refusal: Refusal) -> ErrorBody {
         Refusal::Changed => ErrorBody::new(
             MACHINE_STATE_CHANGED,
             "This CortexKit's computer decision has changed.",
+        ),
+        Refusal::InvalidReplacementTime => ErrorBody::new(
+            "invalid_control_body",
+            "This machine request has an invalid replacement time.",
         ),
         Refusal::Unavailable => ErrorBody::new(
             "machine_unavailable",

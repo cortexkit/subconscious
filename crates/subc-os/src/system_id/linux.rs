@@ -41,25 +41,35 @@ fn read(
         return Ok(None);
     }
 
-    let mut error = None;
-    for path in ["etc/machine-id", "var/lib/dbus/machine-id"] {
-        match fs::read_to_string(root.join(path)) {
-            Ok(value) => {
-                let id = value.trim();
-                if id.len() == 32
-                    && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && id.bytes().any(|byte| byte != b'0')
-                {
-                    return Ok(Some(id.to_owned()));
+    let primary = root.join("etc/machine-id");
+    let value = match fs::read_to_string(&primary) {
+        // A dangling symlink is still an installed primary. The D-Bus file
+        // may identify a different computer and is only for older layouts.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::symlink_metadata(&primary) {
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
+                    fs::read_to_string(root.join("var/lib/dbus/machine-id"))
                 }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                error.get_or_insert(err);
+                Ok(_) => return Ok(None),
+                Err(error) => return Err(error),
             }
         }
+        result => result,
+    };
+    let value = match value {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let id = value.trim();
+    if id.len() == 32
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && id.bytes().any(|byte| byte != b'0')
+    {
+        Ok(Some(id.to_owned()))
+    } else {
+        Ok(None)
     }
-    error.map_or(Ok(None), Err)
 }
 
 #[cfg(test)]
@@ -88,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn tries_the_dbus_id_if_the_primary_is_missing_or_not_initialized() {
+    fn system_id_falls_back_to_dbus_only_when_the_primary_is_missing() {
         let root = cortexkit_test_support::ScratchDir::new("system-id-files");
         let init = root.join("environ");
         fs::create_dir(root.join("etc")).unwrap();
@@ -104,8 +114,15 @@ mod tests {
             "not hex",
         ] {
             fs::write(&primary, invalid).unwrap();
-            assert_eq!(read(&root, &init, false, "").unwrap().as_deref(), Some(ID));
+            assert_eq!(read(&root, &init, false, "").unwrap(), None, "{invalid}");
         }
+        fs::remove_file(&primary).unwrap();
+        std::os::unix::fs::symlink("missing", &primary).unwrap();
+        assert_eq!(read(&root, &init, false, "").unwrap(), None);
+        fs::remove_file(&primary).unwrap();
+        fs::create_dir(&primary).unwrap();
+        assert!(read(&root, &init, false, "").is_err());
+        fs::remove_dir(&primary).unwrap();
         let first = "12345678123456781234567812345678";
         fs::write(primary, first).unwrap();
         assert_eq!(

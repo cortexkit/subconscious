@@ -241,6 +241,11 @@ impl ControlHandler {
         if !allowed {
             return refuse(&frame, NOT_ALLOWED);
         }
+        if matches!(op, RESTORE_BEGIN | RESTORE_NEXT) {
+            if let Some(hold) = self.machine_restore_refusal() {
+                return refuse(&frame, hold);
+            }
+        }
         let Some(owner) = self.config_runtime.as_ref() else {
             return refuse(&frame, UNAVAILABLE);
         };
@@ -341,6 +346,11 @@ impl ControlHandler {
         if let Err(refused) = self.ask_restore(ctx, frame, asked).await? {
             return Ok(refused);
         }
+        // The account can replace this computer while the question is open.
+        let _machine = self.lock_machine_decision().await;
+        if let Some(hold) = self.machine_restore_refusal() {
+            return refuse(frame, hold);
+        }
         let _lifecycle = owner.restore.lifecycle.lock().await;
         let _upgrade_guard = match self.upgrade_settings_guard() {
             Ok(guard) => guard,
@@ -373,6 +383,22 @@ impl ControlHandler {
             owner.restore.want_worker();
         }
         restore_response(frame, result.and_then(value))
+    }
+
+    fn machine_restore_refusal(&self) -> Option<Refusal> {
+        let hold = self.supervisor.machine_copy.as_ref()?.hold()?;
+        Some(Refusal::new(hold.code(), hold.message()))
+    }
+
+    async fn lock_machine_decision(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        Some(
+            self.supervisor
+                .machine_copy
+                .as_ref()?
+                .operation
+                .lock()
+                .await,
+        )
     }
 
     /// Ask the person. The inner error is the answer to send: no, or no answer.
@@ -555,6 +581,15 @@ impl ControlHandler {
                 ack(op)
             }
             _ => {
+                let _machine = if op == RESTORE_NEXT {
+                    let machine = self.lock_machine_decision().await;
+                    if let Some(hold) = self.machine_restore_refusal() {
+                        return Err(hold);
+                    }
+                    machine
+                } else {
+                    None
+                };
                 let _lifecycle = owner.restore.lifecycle.lock().await;
                 let _upgrade_guard = self.upgrade_settings_guard().map_err(|_| UNAVAILABLE)?;
                 self.restore_lifecycle(ctx, frame, op, owner, root, now)

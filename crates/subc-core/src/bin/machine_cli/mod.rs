@@ -315,8 +315,7 @@ pub(super) async fn say_beside_health(client: &mut CkClient, rows: &[Value]) {
     }
 }
 
-/// Refuses a command that can't do its work while nothing may run here. Without a
-/// running service nobody can say, and the command goes on.
+/// Refuses a command that can't do its work while nothing may run here.
 pub(super) async fn refuse_if_held(subc: Option<&Path>) -> Result<(), CkError> {
     match subc_core::machine::look(subc).await {
         Some(held) => Err(held_refusal(held)),

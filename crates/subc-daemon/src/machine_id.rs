@@ -123,13 +123,90 @@ pub fn write(path: &Path, id: &MachineId) -> Result<(), MachineIdFileError> {
         file.write_all(format!("{id}\n").as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)
+        subc_os::durable_replace(&tmp, path).map_err(io::Error::from)
     })();
     if let Err(source) = result {
         let _ = fs::remove_file(&tmp);
         return Err(write_error(source));
     }
     Ok(())
+}
+
+/// Why an adopt operation could not complete.
+#[derive(Debug)]
+pub enum AdoptError {
+    Held(subc_control::machine::MachineState),
+    Unknown(io::Error),
+    Lock(crate::bootstrap::BootstrapError),
+    Remove(io::Error),
+    Write(MachineIdFileError),
+    Remember(io::Error),
+}
+
+/// Adopt a new identity on a computer that is not held. A running service
+/// owns the run-directory lock itself; callers allowing an online adopt must
+/// also check the hold reported by that service.
+pub fn adopt(path: &Path, id: &MachineId, service_running: bool) -> Result<(), AdoptError> {
+    let data_dir = path.parent().ok_or_else(|| {
+        AdoptError::Unknown(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no data folder",
+        ))
+    })?;
+    let _lock = if service_running {
+        None
+    } else {
+        let run_dir = data_dir.join("run");
+        Some(
+            crate::run_dir_lock::RunDirLock::acquire(&crate::live_children::record_path(&run_dir))
+                .map_err(AdoptError::Lock)?,
+        )
+    };
+    let system = subc_os::system_id::current().ok().flatten();
+    adopt_with_system(
+        data_dir,
+        path,
+        id,
+        system.as_ref().map(subc_os::system_id::SystemId::as_str),
+        |_| Ok(()),
+    )
+}
+
+fn adopt_with_system(
+    data_dir: &Path,
+    path: &Path,
+    id: &MachineId,
+    system: Option<&str>,
+    after_step: impl Fn(u8) -> Result<(), AdoptError>,
+) -> Result<(), AdoptError> {
+    use subc_control::machine::MachineState;
+
+    let state =
+        crate::machine_copy::state_on_disk(data_dir, system).map_err(AdoptError::Unknown)?;
+    if matches!(state, MachineState::Copied | MachineState::Replaced) {
+        return Err(AdoptError::Held(state));
+    }
+    // Once we know this computer isn't held, startup can safely remember it
+    // if interrupted before the new fingerprint is published.
+    let record = data_dir.join(crate::machine_copy::FILE_NAME);
+    let discarded = data_dir.join(".machine-id.system.adopt-old");
+    match fs::symlink_metadata(&record) {
+        Ok(_) => {
+            // The old record must be gone before the new ID can survive a power cut.
+            subc_os::durable_replace(&record, &discarded)
+                .map_err(|error| AdoptError::Remove(error.into()))?;
+            let _ = fs::remove_file(discarded);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(AdoptError::Remove(error)),
+    }
+    after_step(1)?;
+    write(path, id).map_err(AdoptError::Write)?;
+    after_step(2)?;
+    if let Some(system) = system {
+        crate::machine_copy::remember_system(&record, id, system).map_err(AdoptError::Remember)?;
+    }
+    after_step(3)
 }
 
 /// Parse file content: the id, optionally followed by one line ending.
@@ -200,6 +277,35 @@ impl Error for MachineIdFileError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_machine_adopt_boots_unheld_after_each_publication() {
+        use subc_control::machine::MachineState;
+
+        const HERE: &str = "B9A1761C7EC74193803D8397D3BB60C4";
+        let old = MachineId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let new = MachineId::parse("fedcba9876543210fedcba9876543210").unwrap();
+        for stop in 1..=3 {
+            let dir = temp_dir("adopt-interrupted");
+            let path = dir.join(MACHINE_ID_FILE_NAME);
+            let record = dir.join(crate::machine_copy::FILE_NAME);
+            write(&path, &old).unwrap();
+            crate::machine_copy::MachineCopy::load(record.clone(), old.clone(), Ok(Some(HERE)));
+            let result = adopt_with_system(&dir, &path, &new, Some(HERE), |step| {
+                if step == stop {
+                    Err(AdoptError::Unknown(io::Error::other("interrupted")))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(AdoptError::Unknown(_))));
+            assert_eq!(record.exists(), stop == 3);
+            let id = read(&path).unwrap().unwrap();
+            assert_eq!(&id, if stop == 1 { &old } else { &new });
+            let boot = crate::machine_copy::MachineCopy::load(record, id, Ok(Some(HERE)));
+            assert_eq!(boot.status().state, MachineState::Ok);
+        }
+    }
 
     fn temp_dir(name: &str) -> cortexkit_test_support::ScratchDir {
         cortexkit_test_support::ScratchDir::new(&format!("subc-machine-id-{name}"))

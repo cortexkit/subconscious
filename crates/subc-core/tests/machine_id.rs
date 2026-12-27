@@ -258,6 +258,48 @@ fn ck_machine_adopt_writes_the_file_and_refuses_a_malformed_id() {
 }
 
 #[test]
+fn ck_machine_adopt_refuses_a_held_or_unreadable_computer_with_the_service_stopped() {
+    use sha2::{Digest, Sha256};
+    use subc_control::machine::REPLACED_COMPUTER_SENTENCE;
+
+    let home = Home::new("machine-id-adopt-held");
+    let path = home.machine_id_file();
+    let system_record = path.with_file_name("machine-id.system");
+    let original = "0123456789abcdef0123456789abcdef";
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("{original}\n")).unwrap();
+    let digest = subc_os::system_id::current().ok().flatten().map_or_else(
+        || "0".repeat(64),
+        |id| {
+            format!(
+                "{:x}",
+                Sha256::digest(format!(
+                    "cortexkit-system/v1\n{original}\n{}",
+                    id.as_str().to_ascii_lowercase()
+                ))
+            )
+        },
+    );
+    let replaced =
+        serde_json::json!({"v": 1, "system": digest, "replaced": {"at_ms": 1, "same_key": true}});
+    for (stored, expected) in [
+        (replaced.to_string(), REPLACED_COMPUTER_SENTENCE),
+        (
+            "not readable".into(),
+            "CortexKit can't tell whether this computer was copied or replaced.",
+        ),
+    ] {
+        fs::write(&system_record, &stored).unwrap();
+        let output = home.ck(&["machine", "adopt", ADOPTED, "--force"]);
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "adopt went ahead: {stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_eq!(home.stored(), format!("{original}\n"));
+        assert_eq!(fs::read_to_string(&system_record).unwrap(), stored);
+    }
+}
+
+#[test]
 fn ck_machine_adopt_refuses_a_running_daemon_and_force_never_changes_what_it_serves() {
     let home = Home::new("machine-id-adopt-running");
     let _daemon = home.boot();

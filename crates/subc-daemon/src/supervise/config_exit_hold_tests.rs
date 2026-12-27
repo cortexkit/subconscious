@@ -1,5 +1,63 @@
 use super::*;
 
+pub(crate) fn supervisor_with_stop_that_fails_once(
+    handle: &SupervisorHandle,
+    registry: Arc<Registry>,
+) -> tokio::task::JoinHandle<()> {
+    let supervisor = Supervisor::new(registry, RestartPolicy::default());
+    let spec = ModuleSpec {
+        module_id: "stubborn-part".into(),
+        program: "/unused".into(),
+        script: None,
+        args: Vec::new(),
+        env: Vec::new(),
+        reserved: false,
+        reserved_prefixes: Vec::new(),
+        protocol: ModuleProtocol::None,
+        overlap: Default::default(),
+        carry_containment: false,
+    };
+    let RegisteredConfiguredModule {
+        mut commands,
+        module,
+        ..
+    } = supervisor
+        .with_handle(handle.clone())
+        .register_configured_with_health(
+            spec,
+            true,
+            Default::default(),
+            None,
+            Default::default(),
+            DEFAULT_REGISTER_TIMEOUT,
+        )
+        .unwrap();
+    module.inner.snapshot.lock().unwrap().process_alive = true;
+    tokio::spawn(async move {
+        for attempt in 1..=2 {
+            let Some(SupervisorCommand::SetEnabled {
+                enabled: false,
+                reply,
+                ..
+            }) = commands.recv().await
+            else {
+                panic!("expected a stop request on attempt {attempt}");
+            };
+            module.inner.snapshot.lock().unwrap().enabled = false;
+            let result = if attempt == 1 {
+                Err(SuperviseError::ConfigDeliveryDeferred {
+                    module_id: module.module_id().into(),
+                    reason: "the first stop didn't finish".into(),
+                })
+            } else {
+                module.inner.snapshot.lock().unwrap().process_alive = false;
+                Ok(true)
+            };
+            reply.send(result).unwrap();
+        }
+    })
+}
+
 #[tokio::test]
 async fn current_hold_notification_preserves_pending_reload() {
     held_pending_work("reload", false).await;

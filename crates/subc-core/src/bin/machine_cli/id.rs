@@ -1,15 +1,12 @@
 //! `ck machine show` and `ck machine adopt`: the id under which every module
 //! knows this installation.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use subc_control::{machine::MachineStatusReply, ClientControlRequest};
 use subc_core::machine::Held;
-use subc_daemon::machine_id::{self, MachineId};
+use subc_daemon::machine_id::{self, AdoptError, MachineId};
 
 use super::{
     super::{discover_connection_file, CkClient, CkError, JsonOutput},
@@ -19,9 +16,6 @@ use super::{
     view,
 };
 
-/// The service's record of the computer, beside the id. Its fingerprint belongs to
-/// the id, and the service writes a new one at a start without it.
-const SYSTEM_RECORD: &str = "machine-id.system";
 const COPIED_INSTEAD: &str =
     "If this CortexKit was copied from another computer, start it and run ck machine instead.";
 
@@ -165,21 +159,13 @@ pub(super) async fn adopt(
     let path = machine_id_path_or_error()?;
     let daemon = probe_running_daemon(subc).await;
     if let RunningDaemon::Running {
-        pid,
-        status: Some(status),
+        status: Some(Ok(status)),
         ..
     } = &daemon
     {
         // Another id would end the hold without the question that it is there for.
-        match status.as_ref().map(|status| Held::from_state(&status.state)) {
-            Ok(None) => {}
-            Ok(Some(held)) => return Err(held_refusal(held)),
-            Err(_) => {
-                return Err(CkError::Message(format!(
-                    "the service is running (pid {pid}) but didn't say whether this computer was copied. \
-                     Stop it first with `ck stack stop`, then run `ck machine adopt {id}` again. Nothing was changed."
-                )))
-            }
+        if let Some(held) = Held::from_state(&status.state) {
+            return Err(held_refusal(held));
         }
     }
     if let (RunningDaemon::Running { pid, .. }, false) = (&daemon, force) {
@@ -192,10 +178,8 @@ pub(super) async fn adopt(
     // The previous value is reported, never required: adopting over a corrupt
     // file is exactly how an operator repairs one.
     let previous = machine_id::read(&path);
-    // In this order a power cut in between leaves the old id with a fresh record,
-    // which holds nothing.
-    forget_system_record(&path)?;
-    machine_id::write(&path, &id).map_err(|error| CkError::Message(error.to_string()))?;
+    let running = matches!(&daemon, RunningDaemon::Running { .. });
+    machine_id::adopt(&path, &id, running).map_err(adopt_error)?;
 
     if json_output.enabled {
         let (daemon_running, daemon_serves) = match &daemon {
@@ -238,13 +222,18 @@ pub(super) async fn adopt(
     Ok(())
 }
 
-fn forget_system_record(id: &Path) -> Result<(), CkError> {
-    let record = id.with_file_name(SYSTEM_RECORD);
-    match fs::remove_file(&record) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(CkError::Message(format!(
-            "could not remove {}: {error}. Nothing was changed.",
-            record.display()
-        ))),
-        _ => Ok(()),
-    }
+fn adopt_error(error: AdoptError) -> CkError {
+    CkError::Message(match error {
+        AdoptError::Held(state) => {
+            if let Some(held) = Held::from_state(&state) {
+                return held_refusal(held);
+            }
+            return CkError::Message(subc_core::machine::UNKNOWN_COMPUTER.into());
+        }
+        AdoptError::Unknown(_) => subc_core::machine::UNKNOWN_COMPUTER.into(),
+        AdoptError::Lock(_) => "Couldn't make sure CortexKit was stopped. Nothing was changed.".into(),
+        AdoptError::Remove(_) => "Couldn't prepare to change this computer's id.".into(),
+        AdoptError::Write(error) => error.to_string(),
+        AdoptError::Remember(_) => "The id was written, but CortexKit couldn't remember this computer. It will try again when it starts.".into(),
+    })
 }

@@ -3,6 +3,7 @@
 ## 0.1.98
 
 - Add `system_id::current()` to read the computer's own id without starting a program. Containers have no id for this purpose, nor has a Linux computer whose id systemd makes anew at each start, and the value is redacted in Debug output.
+- Linux uses the D-Bus machine id only when `/etc/machine-id` is absent, not when it is unreadable or has no usable id.
 
 ## 0.1.97
 

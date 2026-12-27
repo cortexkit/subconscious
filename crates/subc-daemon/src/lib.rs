@@ -55,6 +55,7 @@ pub mod local_listener;
 #[doc(hidden)]
 pub mod log_reader;
 mod machine_copy;
+pub use machine_copy::machine_copy_state;
 pub mod machine_id;
 mod memory_peak;
 pub mod observability;

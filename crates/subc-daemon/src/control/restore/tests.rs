@@ -161,6 +161,39 @@ fn code(replies: Vec<Frame>, expected: &str) {
 }
 
 #[tokio::test]
+async fn held_computer_refuses_restore_begin_and_the_next_step_of_a_confirmed_run() {
+    use subc_control::machine::{COPIED_COMPUTER, REPLACED_COMPUTER};
+
+    for hold in [COPIED_COMPUTER, REPLACED_COMPUTER] {
+        let mut f = Fixture::new();
+        let id = crate::machine_id::MachineId::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let path = f.root.join(crate::machine_copy::FILE_NAME);
+        let original =
+            crate::machine_copy::MachineCopy::load(path.clone(), id.clone(), Ok(Some("a")));
+        let machine = if hold == COPIED_COMPUTER {
+            crate::machine_copy::MachineCopy::load(path, id, Ok(Some("b")))
+        } else {
+            original.replaced(1, true).unwrap();
+            original
+        };
+        f.handler.supervisor.machine_copy = Some(Arc::new(machine));
+        let (direct, _rx) = f.connection(1, None, false);
+        code(f.restore(&direct, json!({"op": RESTORE_BEGIN})).await, hold);
+
+        f.confirm();
+        let replies = f
+            .restore(&direct, json!({"op": RESTORE_DRIVE, "run": RUN}))
+            .await;
+        assert_eq!(replies[0].header.ty, FrameType::Response);
+        code(
+            f.restore(&direct, json!({"op": RESTORE_NEXT, "run": RUN}))
+                .await,
+            hold,
+        );
+    }
+}
+
+#[tokio::test]
 async fn idle_restore_watch_only_reads_after_a_commit() {
     use std::sync::atomic::Ordering::Relaxed;
 

@@ -4,7 +4,7 @@
 
 pub mod vault;
 
-use std::{path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 use cortexkit_causes::{Cause, Group};
 use serde_json::Value;
@@ -16,6 +16,8 @@ use subc_control::machine::{
 
 /// How long a command waits to hear whether this computer is held.
 const LOOK: Duration = Duration::from_secs(5);
+pub const UNKNOWN_COMPUTER: &str =
+    "CortexKit can't tell whether this computer was copied or replaced.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
@@ -83,17 +85,39 @@ impl Held {
     }
 }
 
-/// Asks the running service. `None` when the computer isn't held, and also when
-/// nobody can say: the service doesn't run, or it is older than this question.
+/// Asks the running service, or checks the data folder if it cannot answer.
+/// `None` also covers a folder whose state cannot be determined.
 pub async fn look(connection: Option<&Path>) -> Option<Held> {
+    look_inner(connection, false).await.ok().flatten()
+}
+
+/// Also report an unreadable local state, so callers don't act as if it were safe.
+pub async fn look_checked(connection: Option<&Path>) -> io::Result<Option<Held>> {
+    look_inner(connection, true).await
+}
+
+async fn look_inner(connection: Option<&Path>, checked: bool) -> io::Result<Option<Held>> {
     let ask = async {
         let found = subc_transport::connection_file::discover(connection).ok()?;
         let service = SubcConsumer::connect(&found.path, ConsumerOptions::default())
             .await
             .ok()?;
-        Held::from_state(&service.machine_status().await.ok()?.state)
+        Some(service.machine_status().await.ok()?.state)
     };
-    tokio::time::timeout(LOOK, ask).await.ok().flatten()
+    let served = tokio::time::timeout(LOOK, ask).await.ok().flatten();
+    let held = served.as_ref().and_then(Held::from_state);
+    if held.is_some() || (!checked && served.is_some()) {
+        return Ok(held);
+    }
+    let path = subc_daemon::machine_id::default_machine_id_path().map_err(io::Error::other)?;
+    let data_dir = path.parent().expect("machine id path has a data folder");
+    // The running service can continue after logging an unreadable file; a
+    // command that acts on the identity needs to distinguish that from unheld.
+    let stored = subc_daemon::machine_copy_state(data_dir)?;
+    Ok(served
+        .is_none()
+        .then(|| Held::from_state(&stored))
+        .flatten())
 }
 
 /// [`look`] for a thread that may block.

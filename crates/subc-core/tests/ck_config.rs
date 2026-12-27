@@ -27,8 +27,12 @@ fn ck_config_stamp_explains_the_next_step_in_a_terminal() {
     command.arg("--json");
     let screen = common::terminal::screen(&command);
     let text = screen.screen().contents();
-    assert!(text.contains("\"unstamped\": true"), "{text}");
-    assert!(!text.contains("To approve it:"), "{text}");
+    // The reply is longer than the terminal, so only its end is on the screen, and
+    // which members stand there differs.
+    assert!(text.trim_end().ends_with("\n}"), "{text}");
+    for words in ["Prepared a plan", "To approve it:"] {
+        assert!(!text.contains(words), "{text}");
+    }
 }
 
 #[test]

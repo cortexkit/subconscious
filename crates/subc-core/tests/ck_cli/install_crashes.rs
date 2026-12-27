@@ -78,12 +78,23 @@ fn setup_commits_and_keeps_working_while_a_retired_ck_image_is_mapped() {
     assert!(!root.join("installer.journal").exists());
     let next = setup();
     assert_exit(&next, 0);
+    // The person has nothing to do about it, so the sentence stands in the log only.
+    let deferred = "removed automatically once the program exits";
+    let logs: String = fs::read_dir(root.join("setup"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|name| name == "log"))
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
     assert!(
-        text(&next.stdout).contains("removed automatically once the program exits"),
-        "expected deferred cleanup (old ck exit: {:?})\nstdout:\n{}\nstderr:\n{}",
+        logs.contains(deferred),
+        "expected deferred cleanup (old ck exit: {:?})\n{logs}",
         old.0.try_wait().unwrap(),
-        text(&next.stdout),
-        text(&next.stderr),
+    );
+    assert!(
+        !text(&next.stdout).contains(deferred),
+        "{}",
+        text(&next.stdout)
     );
     assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
 

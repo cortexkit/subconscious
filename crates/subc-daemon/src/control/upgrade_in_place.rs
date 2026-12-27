@@ -636,7 +636,9 @@ mod unix {
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const PROBE_LIMIT: u64 = 64 * 1024;
     const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-    const BOOT_IDENTITY_WAIT: Duration = Duration::from_secs(2);
+    // The service hashes its own program after the start. On a busy computer that takes
+    // seconds, and an upgrade refused meanwhile would become a full restart.
+    const BOOT_IDENTITY_WAIT: Duration = Duration::from_secs(10);
     // Bound the old daemon's wait for both announcement frames to flush for
     // every carried module. Give descheduled writers two seconds rather than
     // unwinding and restarting those modules after a brief stall. This is a

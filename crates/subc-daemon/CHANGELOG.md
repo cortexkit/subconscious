@@ -2,6 +2,7 @@
 
 ## 0.77.1
 
+- An in-place update right after a start waits up to ten seconds, not two, until the service knows its own program. On a busy computer it was refused as unsupported, and the update became a full restart.
 - Relay causes reported by modules in cached and fresh supervisor health. Invalid and oversized entries are omitted without affecting the rest of the answer.
 
 ## 0.77.0

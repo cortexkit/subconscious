@@ -66,7 +66,7 @@ pub use consumer::{
     ConfigThrough, ConfigWaitingModule, ConfigWatchEvent, ConnectionFacts, ConnectionState,
     ConsumerCapabilityError, ConsumerError, ConsumerOptions, ControlPush, CorrelationId, Digest,
     HealthProbeResponse, NotSentCause, OutcomeUnknownCause, PendingCallReply, PendingReply,
-    PushEvent, ReconnectError, RequestBody, RequestReservation, RetryBackoff,
+    PushEvent, ReconnectError, RequestBody, RequestReservation, RestoreWatch, RetryBackoff,
     ReverseRequestContext, ReverseRequestError, ReverseRequestRegistrationError,
     ReverseRequestRegistry, RouteCloseDisposition, RouteCloseReason, RouteEndReason,
     RouteOpenTarget, RouteOpenTargetKind, RoutePollResult, RouteTargetPin, SafetyLevel,
@@ -100,7 +100,9 @@ pub use subc_control::{
 };
 pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
+mod module_restore;
 mod module_subscription;
+pub use module_restore::RestoreSubscription;
 pub use module_subscription::ScopeSubscription;
 
 use std::{
@@ -5405,6 +5407,11 @@ mod tests {
     mod scope_watch {
         use super::*;
         include!("module_subscription_tests.rs");
+    }
+
+    mod module_restore {
+        use super::*;
+        include!("module_restore_tests.rs");
     }
 
     /// Each scope op is gated on its own `subc_ops` entry: a daemon that

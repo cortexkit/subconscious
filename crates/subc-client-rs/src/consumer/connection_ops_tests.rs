@@ -627,3 +627,93 @@ async fn a_restore_question_without_an_answer_ends_at_its_timeout() {
         .unwrap_err();
     assert!(!matches!(error, CallError::Module(_)), "{error:?}");
 }
+
+#[tokio::test]
+async fn an_app_reads_and_changes_a_restore_and_never_sends_a_change_twice() {
+    let status = json!({"op": "restore.status", "recent": [], "from_later": 1});
+    let (consumer, mut rx) = fake_consumer();
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move { caller.restore_status().await });
+    let request = rx.recv().await.unwrap();
+    answer(&consumer, request, FrameType::Response, status).await;
+    assert_eq!(
+        call.await.unwrap().unwrap(),
+        json!({"recent": [], "from_later": 1})
+    );
+
+    for (change, sent) in [
+        (
+            "todo",
+            json!({"op": "restore.todo", "id": "row-1", "done": false}),
+        ),
+        ("resume", json!({"op": "restore.resume", "run": "run-1"})),
+        ("dismiss", json!({"op": "restore.dismiss", "run": "run-1"})),
+    ] {
+        for refused in [false, true] {
+            let caller = consumer.clone();
+            let call = tokio::spawn(async move {
+                match change {
+                    "todo" => caller.restore_todo("row-1", false).await,
+                    "resume" => caller.restore_resume("run-1").await,
+                    _ => caller.restore_dismiss("run-1").await,
+                }
+            });
+            let request = rx.recv().await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&request.frame.body).unwrap();
+            assert_eq!(body, sent);
+            let (ty, reply) = if refused {
+                (
+                    FrameType::Error,
+                    json!({"code": "restore_open", "message": "Not now."}),
+                )
+            } else {
+                (FrameType::Response, json!({"op": sent["op"]}))
+            };
+            answer(&consumer, request, ty, reply).await;
+            let code = call
+                .await
+                .unwrap()
+                .err()
+                .map(|err| err.code().map(str::to_owned));
+            assert_eq!(code, refused.then(|| Some("restore_open".to_owned())));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_restore_watch_gives_each_status_and_keeps_the_reason_of_its_end() {
+    let (consumer, mut rx) = fake_consumer();
+    let mut watch = consumer.restore_watch().await.unwrap();
+    let request = rx.recv().await.unwrap().frame;
+    assert!(request.header.flags.is_subscription());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+        json!({"op": "restore.watch"})
+    );
+    for (ty, body) in [
+        (
+            FrameType::StreamData,
+            json!({"kind": "status", "status": {"recent": []}}),
+        ),
+        (FrameType::StreamData, json!({"kind": "from_later"})),
+        (
+            FrameType::Error,
+            json!({"code": "gone", "message": "The end."}),
+        ),
+    ] {
+        let frame = Frame::build(
+            ty,
+            Flags::new(false, Priority::Passive, false),
+            0,
+            0,
+            request.header.corr,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        dispatch_frame(&consumer.shared, 1, frame).await;
+    }
+    assert_eq!(watch.next().await.unwrap(), Some(json!({"recent": []})));
+    assert_eq!(watch.next().await.unwrap_err().code(), Some("gone"));
+    assert_eq!(watch.next().await.unwrap(), None);
+}

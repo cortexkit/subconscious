@@ -134,6 +134,7 @@ mod updates;
 pub use {
     catalog::{CapabilityProvider, CatalogSubscription},
     config_ops::*,
+    restore_ops::RestoreWatch,
     updates::UpdatesSubscription,
 };
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.97
+
+- A test that failed on a busy computer. The library is the same as 0.1.96.
+
 ## 0.1.96
 
 - Add `windows_on_arm()`: whether Windows runs on an Arm processor, also for a program built for x64 that only runs emulated there.

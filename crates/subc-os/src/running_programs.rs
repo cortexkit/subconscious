@@ -263,8 +263,10 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        // It runs for some milliseconds: on a busy computer, one that
+                        // ends at once is always gone before its entry is read.
                         let ended = std::process::Command::new(&program)
-                            .args(["-c", "exit 0"])
+                            .args(["-c", "i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done"])
                             .status()
                             .unwrap();
                         assert!(ended.success());
@@ -273,8 +275,9 @@ mod tests {
             }
             let mut seen = 0;
             let mut hidden = 0;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while std::time::Instant::now() < deadline {
+            let start = std::time::Instant::now();
+            let ran = |seconds| start.elapsed() >= std::time::Duration::from_secs(seconds);
+            while !ran(5) || (seen == 0 && !ran(60)) {
                 for program in running_programs().unwrap() {
                     if program.is_named(NAME) {
                         seen += 1;

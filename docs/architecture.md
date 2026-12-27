@@ -175,8 +175,7 @@ Contracts:
   another device.
 - [`external-events.md`](external-events.md),
   [`fleet-config-cascade.md`](fleet-config-cascade.md),
-  [`magic-context-wiring.md`](magic-context-wiring.md),
-  [`magic-context-plugin-connection.md`](magic-context-plugin-connection.md) and
+  [`magic-context-wiring.md`](magic-context-wiring.md) and
   [`magic-context-cache-policy.md`](magic-context-cache-policy.md):
   contracts between modules that this repository hosts.
 - [`release-machine.md`](release-machine.md),

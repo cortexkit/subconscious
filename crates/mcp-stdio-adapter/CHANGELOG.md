@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.5
+
+- Tests use the service library 0.78.0. Nothing else changed.
+
 ## 0.12.4
 
 - It is called Local MCP Servers in Alfonso and in `ck`, no longer `mcp-stdio-adapter`.

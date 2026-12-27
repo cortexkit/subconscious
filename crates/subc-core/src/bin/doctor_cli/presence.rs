@@ -19,6 +19,23 @@ pub(super) enum Confirmation {
     Unavailable,
 }
 
+impl Confirmation {
+    pub(super) fn fields(self) -> serde_json::Value {
+        use subc_core::causes::{doctor::*, new};
+        let fields = serde_json::json!({"outcome":self});
+        let definition = match self {
+            Self::Approved => return fields,
+            Self::Declined => VERIFY_DECLINED,
+            Self::Cancelled => VERIFY_CANCELLED,
+            Self::Unavailable => VERIFY_UNAVAILABLE,
+        };
+        super::stream::with_cause(
+            fields,
+            new(definition).with_started(cortexkit_causes::Started::NO),
+        )
+    }
+}
+
 pub(super) const PROMPT_TARGET_LIMIT: usize = 3;
 
 pub(super) fn batch_prompt(

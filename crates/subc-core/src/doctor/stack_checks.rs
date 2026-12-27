@@ -155,6 +155,7 @@ pub(super) fn explain_port(findings: &mut [Finding], reason: impl FnOnce() -> Op
     if let Some(reason) = reason() {
         finding.evidence["port_in_use"] = json!(reason);
         finding.summary = one_line(&reason);
+        finding.refresh_cause();
     }
 }
 
@@ -163,6 +164,7 @@ pub(super) fn advise_start(findings: &mut [Finding], blocker: Option<(&str, &str
         for finding in findings.iter_mut().filter(|f| f.id == "service.stopped") {
             finding.summary = format!("The service was stopped deliberately; resolve {id} for {subject} before starting it");
             finding.evidence["start_blocked_by"] = json!({"id": id, "window_id": subject});
+            finding.refresh_cause();
         }
     }
 }

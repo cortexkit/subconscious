@@ -1,6 +1,9 @@
 use cortexkit_causes::{Cause, StaticCauseDefinition as Definition};
 
+#[doc(hidden)]
+pub mod doctor;
 pub mod hub;
+
 #[cfg(test)]
 mod setup;
 
@@ -16,23 +19,29 @@ pub fn new(definition: Definition) -> Cause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cortexkit_causes::{CauseList, StaticCauseList};
+    use cortexkit_causes::{CauseDefinition, CauseList};
 
     #[test]
     fn ck_causes_catalog_matches_definitions() {
-        let mut definitions = setup::DEFINITIONS.to_vec();
-        definitions.extend_from_slice(hub::DEFINITIONS);
+        let mut definitions: Vec<_> = setup::DEFINITIONS
+            .iter()
+            .chain(doctor::DEFINITIONS)
+            .chain(hub::DEFINITIONS)
+            .copied()
+            .collect();
         definitions.sort_by_key(|definition| definition.code);
-        let mut compiled = StaticCauseList::new(OWNER, &[]).to_list();
-        compiled.causes = definitions.iter().map(Into::into).collect();
+        let compiled =
+            CauseList::new(OWNER).with_causes(definitions.iter().map(CauseDefinition::from));
         compiled.check().unwrap();
         let published = CauseList::parse(CAUSES_JSON).unwrap();
         assert_eq!(published, compiled);
-        for &definition in setup::DEFINITIONS {
+        for definition in definitions {
             let cause = new(definition);
             assert!(cause.group.known());
             assert_eq!(cause.module.as_deref(), Some(OWNER));
-            published.allows(&cause).unwrap();
+            if definition.values.iter().all(|value| value.optional) {
+                published.allows(&cause).unwrap();
+            }
         }
     }
 }

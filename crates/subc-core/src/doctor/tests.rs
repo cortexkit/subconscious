@@ -2601,6 +2601,64 @@ fn crash_loop_counts_only_recent_crashes_and_windowed_restarts_and_keeps_tail() 
 }
 
 #[test]
+fn doctor_causes_keep_a_read_refusal_behind_the_check_cause() {
+    let reply = subc_client_rs::CallError::Module(
+        subc_protocol::ErrorBody::new("module_not_found", "The part was removed")
+            .with_detail(json!({"causes":[{"code":"part_not_installed","group":"not_found"}]})),
+    );
+    let refused = crate::doctor::module_checks::rpc_finding(
+        "supervisor.terminals",
+        Some("example"),
+        reply.into(),
+    );
+    assert_eq!(refused.id, "module.check_failed");
+    let causes = refused.causes.unwrap();
+    assert_eq!(causes.first().code, "check_diagnostic");
+    assert_eq!(causes.as_slice()[1].code, "part_not_installed");
+    assert_eq!(causes.as_slice()[1].module.as_deref(), Some("subc"));
+    assert!(causes.first().started.is_none());
+}
+
+#[test]
+fn doctor_causes_keep_health_owner_values_and_order() {
+    let mut host = Fixture::new("doctor-health-causes");
+    let mut row = module("example", "running");
+    row.health = Health::Failing;
+    row.last_probe_ms = Some(10);
+    let mut causes =
+        vec![json!({"code":"local_data_unavailable","group":"disk","values":{"count":3}})];
+    causes.extend(
+        (0..7).map(|i| json!({"code":format!("second_{i}"),"module":"outside","group":"wait"})),
+    );
+    host.set_daemon(FakeDaemon {
+        modules: vec![row],
+        health_data: vec![serde_json::from_value(json!({
+            "module_id":"example", "status":"failing", "consecutive_failures":2,
+            "causes": causes,
+        }))
+        .unwrap()],
+        ..FakeDaemon::default()
+    });
+    let result = execute(host);
+    let found = serde_json::to_value(finding(&result, "module.unhealthy")).unwrap();
+    let causes = found["causes"].as_array().unwrap();
+    assert_eq!(causes.len(), 8);
+    assert_eq!(
+        causes[0],
+        json!({"code":"module_unhealthy","group":"defect","module":"ck","values":{"module":{"id":"example"}}})
+    );
+    assert_eq!(
+        causes[1],
+        json!({"code":"local_data_unavailable","group":"disk","module":"example","values":{"count":3}})
+    );
+    assert_eq!(
+        causes[7],
+        json!({"code":"second_5","module":"outside","group":"wait"})
+    );
+    assert!(found["evidence"].get("causes").is_none());
+}
+
+#[test]
 fn admission_and_list_health_and_not_serving_use_the_right_inputs() {
     let mut host = Fixture::new("doctor-admission-health");
     let mut refused = module("a-refused", "failed");
@@ -3335,6 +3393,11 @@ fn a_macos_that_is_too_old_is_a_warning_without_a_repair() {
         })
     );
     assert!(row.fix.is_none());
+    let row = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        row["causes"],
+        json!([{"code":"system_too_old","group":"update","module":"ck","values":{"system":"macos","has":"14.7","needs":"15"}}])
+    );
     assert_eq!(result.exit_code, 0);
 }
 

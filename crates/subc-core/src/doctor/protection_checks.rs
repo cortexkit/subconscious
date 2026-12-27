@@ -13,6 +13,10 @@ pub(super) const UNREADABLE: &str = "service.approved_settings_unreadable";
 /// `None` when there is nothing to say: protection works, the person turned it
 /// off, or the service is too old to tell.
 pub(super) fn finding(standing: Standing) -> Option<Finding> {
+    let waiting = match &standing {
+        Standing::On { waiting } => Some(*waiting),
+        _ => None,
+    };
     let (id, severity, summary, remedy, reasons) = match standing {
         Standing::On { waiting: 0 } | Standing::TurnedOff | Standing::Unknown => return None,
         Standing::On { waiting } => (
@@ -70,13 +74,17 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
             vec![what_helps],
         ),
     };
-    Some(Finding::new(
+    let finding = Finding::new(
         id,
         Layer::Service,
         severity,
         summary,
         json!({"remedy": remedy, "reasons": reasons}),
-    ))
+    );
+    Some(match waiting {
+        Some(waiting) => finding.with_fact("count", cortexkit_causes::Value::count(waiting)),
+        None => finding,
+    })
 }
 
 #[cfg(test)]

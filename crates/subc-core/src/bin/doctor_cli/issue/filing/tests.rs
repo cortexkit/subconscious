@@ -94,6 +94,70 @@ fn program(data: &Path, owner: &str) -> CheckedProgram {
 }
 
 #[test]
+fn doctor_issue_causes_project_only_module_and_code() {
+    use cortexkit_causes::{Cause, Group, Value as Fact};
+    let scratch = ScratchDir::new("doctor-issue-cause-privacy");
+    let data = scratch.path();
+    let mut program = program(data, "alpha");
+    let logs = Logs {
+        changed: AtomicBool::new(false),
+        reads: AtomicU32::new(0),
+    };
+    SAMPLE_REPORT.set(Some((Duration::from_secs(30), [7; 32])));
+    let build = |program: &CheckedProgram| {
+        prepare_preview(
+            data,
+            [(program, manifest_for("alpha", ALPHA_TAIL))],
+            &logs,
+            "",
+            |_| true,
+        )
+        .unwrap()
+    };
+    let before = build(&program);
+    let private = "Alder personal garden project";
+    program.check = CheckOutput::new(vec![program.check.findings()[0]
+        .clone()
+        .with_causes(vec![
+            Cause::new("fixture_stale", Group::SETTINGS).with_value("project", Fact::name(private)),
+            Cause::new("store_locked", Group::WAIT).with_module("fixture-store"),
+        ])
+        .unwrap()])
+    .unwrap();
+    let snapshot = build(&program);
+    let projected = |body: &[u8]| {
+        serde_json::from_slice::<Value>(body).unwrap()["findings"][0]["causes"].clone()
+    };
+    let expected = json!([
+        {"module":"alpha","code":"fixture_stale"},
+        {"module":"fixture-store","code":"store_locked"},
+    ]);
+    let local = build_local_report(
+        &report_context(data, Duration::ZERO).unwrap(),
+        &ModuleId::new("alpha").unwrap(),
+        &program.check,
+    )
+    .unwrap();
+    assert_eq!(projected(&local), expected);
+    assert!(!std::str::from_utf8(&local).unwrap().contains(private));
+    assert_eq!(projected(snapshot.targets[0].text.as_bytes()), expected);
+    assert_ne!(before.digest, snapshot.digest);
+    let mut preview = Vec::new();
+    write_preview(data, &snapshot, GhState::Unknown, &mut preview).unwrap();
+    let preview = String::from_utf8(preview).unwrap();
+    assert!(!preview.contains(private));
+    assert_eq!(
+        projected(
+            load_snapshot(data, &snapshot.digest).unwrap().targets[0]
+                .text
+                .as_bytes()
+        ),
+        expected
+    );
+    SAMPLE_REPORT.set(None);
+}
+
+#[test]
 fn the_title_names_the_worst_finding_and_never_an_info_one() {
     let data = ScratchDir::new("ck-issue-title");
     let title = |rows: &[(&str, Severity)]| {
@@ -686,7 +750,10 @@ fn doctor_issue_submit_reports_partial_and_total_filing_failures() {
                 if target.owner == "alpha" && alpha_filed {
                     Ok("https://github.com/example/alpha/issues/1".into())
                 } else {
-                    Err("Could not file the issue.")
+                    Err(FilingFailure {
+                        sentence: "Could not file the issue.",
+                        definition: ISSUE_NOT_CONFIRMED,
+                    })
                 }
             },
         )
@@ -711,7 +778,9 @@ fn doctor_issue_submit_reports_partial_and_total_filing_failures() {
         assert_eq!(failed.len(), 2 - filed.len());
         assert_eq!(
             failed.last().unwrap(),
-            &json!({"owner":"beta","sentence":"Could not file the issue."})
+            &json!({"owner":"beta","sentence":"Could not file the issue.", "causes":[
+                {"code":"issue_not_confirmed","group":"provider","module":"ck"}
+            ]})
         );
     }
 }

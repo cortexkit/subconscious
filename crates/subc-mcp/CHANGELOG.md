@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.63
+
+- Built with cortexkit-doctor 0.7.7.
+
 ## 0.2.61
 
 - A tool call has one minute to get past a restart, starting when the app's shim reads the request. Time spent waiting for the gateway and retrying an attempt that did not reach its module now comes out of the same minute. If time runs out, the caller hears that CortexKit hasn't answered and that the tool call was not sent. Calls already sent are not timed out or repeated by this limit.

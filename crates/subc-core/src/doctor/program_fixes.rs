@@ -240,6 +240,8 @@ mod lifecycle {
             decision: ModuleFixDecision::Skipped,
             skip_reason: None,
             not_asked: None,
+            service_causes: None,
+            stopped_for_fix: false,
             result: None,
             restart: None,
         }
@@ -275,6 +277,8 @@ mod lifecycle {
             &mut Vec::new(),
         );
         row.not_asked = daemon.not_asked.take();
+        row.service_causes = daemon.refusal.take();
+        row.stopped_for_fix = daemon.stopped_for_fix;
         row
     }
 
@@ -319,6 +323,7 @@ mod lifecycle {
                 row.skip_reason = Some(ModuleFixSkip::Interrupted);
             }
             row.not_asked = daemon.not_asked.take();
+            row.service_causes = daemon.refusal.take();
             let outcome = row.result.as_ref().map(|result| result.outcome);
             repairs.recheck |= matches!(
                 outcome,
@@ -459,6 +464,8 @@ mod lifecycle {
         /// Set when the module couldn't be stopped for a fix because the daemon
         /// could ask nobody whether it's them: the sentence that says why.
         not_asked: Option<&'static str>,
+        refusal: Option<cortexkit_causes::Causes>,
+        stopped_for_fix: bool,
     }
 
     impl<'a> Daemon<'a> {
@@ -473,6 +480,8 @@ mod lifecycle {
                 rpc_budget,
                 require_verified_stop: false,
                 not_asked: None,
+                refusal: None,
+                stopped_for_fix: false,
             }
         }
 
@@ -488,7 +497,12 @@ mod lifecycle {
         ) -> Result<Option<SupervisorEntry>, ModuleFixSkip> {
             let entry = self
                 .read_entry(id, Instant::now() + self.rpc_budget, None)
-                .map_err(|_| ModuleFixSkip::StopFailed)?;
+                .map_err(|error| {
+                    if let RpcError::Refused(_, causes) = error {
+                        self.refusal = Some(causes);
+                    }
+                    ModuleFixSkip::StopFailed
+                })?;
             if entry.is_some() {
                 return Ok(entry);
             }
@@ -555,16 +569,23 @@ mod lifecycle {
             let restart = owned.map(|(guard, budget)| {
                 let deadline = Instant::now() + budget;
                 guard.update("a module start or operator approval", deadline);
+                let stop_refusal = self.refusal.take();
                 match self.start(id, deadline, &guard) {
-                    Ok(()) => ModuleRestart::Enabled,
+                    Ok(()) => {
+                        self.refusal = stop_refusal;
+                        ModuleRestart::Enabled
+                    }
                     Err(error) => {
-                        warnings.push(diagnostic(
-                            "restart_failed",
-                            Some(id),
-                            Severity::Warning,
-                            "Could not restore the module's enabled state",
-                            json!({"error": error}),
-                        ));
+                        warnings.push(
+                            diagnostic(
+                                "restart_failed",
+                                Some(id),
+                                Severity::Warning,
+                                "Could not restore the module's enabled state",
+                                json!({"error": error}),
+                            )
+                            .with_origin(self.refusal.as_ref(), "subc"),
+                        );
                         ModuleRestart::Failed
                     }
                 }
@@ -632,23 +653,25 @@ mod lifecycle {
                 .expect("an enabled entry requires a daemon")
                 .set_enabled(id, false, deadline);
             let stopped = |ready: bool| ready.then_some(()).ok_or(ModuleFixSkip::StopFailed);
+            self.stopped_for_fix = matches!(result, Ok(true));
+            self.refusal = result.as_ref().err().and_then(refusal_causes).cloned();
             match result {
                 Ok(false) => (
                     false,
                     stopped(!self.require_verified_stop || self.await_stopped(id, guard, programs)),
                 ),
                 Ok(true) => (true, stopped(self.await_stopped(id, guard, programs))),
-                Err(SetEnabledError::NotAsked(why)) => {
+                Err(SetEnabledError::NotAsked(why, _)) => {
                     self.not_asked = Some(why);
                     (false, Err(ModuleFixSkip::OperatorPresenceUnavailable))
                 }
-                Err(SetEnabledError::Reply(code)) if code == "operator_presence_unavailable" => {
+                Err(SetEnabledError::Reply(code, _)) if code == "operator_presence_unavailable" => {
                     (false, Err(ModuleFixSkip::OperatorPresenceUnavailable))
                 }
-                Err(SetEnabledError::Reply(code)) if code == "operator_declined" => {
+                Err(SetEnabledError::Reply(code, _)) if code == "operator_declined" => {
                     (false, Err(ModuleFixSkip::StopFailed))
                 }
-                Err(SetEnabledError::Reply(_)) => {
+                Err(SetEnabledError::Reply(..)) => {
                     let deadline = Instant::now() + self.rpc_budget;
                     guard.update("a module state read", deadline);
                     let untouched = self
@@ -708,14 +731,28 @@ mod lifecycle {
             }
             match result {
                 Ok(_) => Ok(()),
-                Err(SetEnabledError::Reply(_) | SetEnabledError::NotAsked(_)) => Err("error_reply"),
+                Err(error @ (SetEnabledError::Reply(..) | SetEnabledError::NotAsked(..))) => {
+                    self.refusal = refusal_causes(&error).cloned();
+                    Err("error_reply")
+                }
                 Err(SetEnabledError::Rpc(RpcError::TimedOut)) => Err("timed_out"),
-                Err(SetEnabledError::Rpc(RpcError::Failed(_))) => Err("failed"),
+                Err(SetEnabledError::Rpc(RpcError::Failed(_) | RpcError::Refused(..))) => {
+                    Err("failed")
+                }
                 Err(SetEnabledError::Rpc(RpcError::ConnectionLost)) => {
                     self.current = None;
                     Err("connection_lost")
                 }
             }
+        }
+    }
+
+    fn refusal_causes(error: &SetEnabledError) -> Option<&cortexkit_causes::Causes> {
+        match error {
+            SetEnabledError::Reply(_, causes) | SetEnabledError::NotAsked(_, causes) => {
+                causes.as_ref()
+            }
+            SetEnabledError::Rpc(_) => None,
         }
     }
 

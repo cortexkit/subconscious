@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.37"
+version = "0.5.38"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -954,11 +954,12 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-doctor"
-version = "0.7.5"
+version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82befa46c0c53e03f322d8d4af5f43ec4a16583d92a45db8c63127dc3d7ae947"
+checksum = "2718ac3025b2fce0997ad3eeb1c2f57a6406cfe6e84f5756027680d54640aac7"
 dependencies = [
  "chrono",
+ "cortexkit-causes",
  "cortexkit-lease",
  "cortexkit-log",
  "cortexkit-store-types",
@@ -975,9 +976,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-doctor-conformance"
-version = "0.7.5"
+version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ba9d98c4f47e15711d2e653d359039a44f4679aea8b3614089ba81416661273"
+checksum = "deaab14d8269562ac47673d4a2c45cc5684517d2c7ae86490db63b33e7256840"
 dependencies = [
  "cortexkit-doctor",
  "rustix",
@@ -4344,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.62"
+version = "0.2.63"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

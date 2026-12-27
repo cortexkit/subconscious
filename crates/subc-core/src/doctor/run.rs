@@ -933,7 +933,7 @@ fn online(
         Err(error) => {
             unmeasured = match &error {
                 RpcError::TimedOut => "supervisor.list timed out",
-                RpcError::Failed(_) => "supervisor.list failed",
+                RpcError::Failed(_) | RpcError::Refused(..) => "supervisor.list failed",
                 RpcError::ConnectionLost => {
                     first_loss = Some(LIST);
                     "daemon connection lost"

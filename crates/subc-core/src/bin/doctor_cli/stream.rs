@@ -106,9 +106,32 @@ impl<W: Write> Events<W> {
         message: &str,
     ) -> io::Result<()> {
         self.emit("start", json!({"mode":mode,"from":null}))?;
-        self.emit("error", json!({"code":code,"sentence":sentence(message)}))?;
+        use subc_core::causes::doctor::*;
+        let definition = match code {
+            "from_refused" => DOCTOR_CONTEXT_REFUSED,
+            "nested_fix" => DOCTOR_NESTED_FIX_REFUSED,
+            _ => DOCTOR_USAGE,
+        };
+        let cause = subc_core::causes::new(definition);
+        let cause = if matches!(mode, Some(Mode::Fix | Mode::Issue)) {
+            cause.with_started(cortexkit_causes::Started::NO)
+        } else {
+            cause
+        };
+        self.emit(
+            "error",
+            with_cause(json!({"code":code,"sentence":sentence(message)}), cause),
+        )?;
         self.emit("end", json!({"exit_code":2}))
     }
+}
+
+pub(super) fn with_cause(
+    mut fields: serde_json::Value,
+    cause: cortexkit_causes::Cause,
+) -> serde_json::Value {
+    fields["causes"] = json!([cause]);
+    fields
 }
 
 /// Rebuilds every object with its keys in sorted order. serde_json keeps
@@ -363,6 +386,21 @@ impl<'a, W: Write> Check<'a, W> {
         if let Some(message) = message {
             fields["sentence"] = json!(sentence(message));
         }
+        use subc_core::causes::doctor::*;
+        let definition = match outcome {
+            Outcome::Checked => None,
+            Outcome::TimedOut => Some(CHECK_TIMED_OUT),
+            Outcome::Failed => Some(CHECK_FAILED),
+            Outcome::NoChecks => Some(NO_MODULE_CHECKS),
+            Outcome::Skipped => Some(CHECK_SKIPPED),
+        };
+        if let Some(definition) = definition {
+            let mut cause = subc_core::causes::new(definition);
+            if let Some(module) = group.strip_prefix("module:") {
+                cause = cause.with_value("module", cortexkit_causes::Value::thing(module));
+            }
+            fields = with_cause(fields, cause);
+        }
         self.grouped("group_end", fields)
     }
 
@@ -514,6 +552,9 @@ impl<'a, W: Write> Check<'a, W> {
         });
         if self.evidence {
             finding["evidence"] = row.evidence.clone();
+        }
+        if let Some(causes) = &row.causes {
+            finding["causes"] = json!(causes);
         }
         self.grouped("finding", json!({"group":group,"finding":finding}))
     }

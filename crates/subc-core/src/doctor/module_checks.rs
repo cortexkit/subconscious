@@ -197,10 +197,10 @@ pub(super) fn locked_vault(
     modules
         .iter()
         .find(|module| module.module_id == vault && module.enabled && module.live)?;
-    let report = health
+    let health = health
         .iter()
-        .map(SupervisorHealthReport::entry)
-        .find(|entry| entry.module_id == vault)?;
+        .find(|health| health.entry().module_id == vault)?;
+    let report = health.entry();
     let locked = report.metrics.as_ref()?.get("locked")?.as_str()?;
     let (summary, evidence) = if locked == crate::setup::vault_password::PASSWORD_NEEDED {
         (
@@ -216,13 +216,16 @@ pub(super) fn locked_vault(
             json!({"locked": locked}),
         )
     };
-    Some(Finding::new(
-        VAULT_LOCKED,
-        Layer::Service,
-        Severity::Error,
-        summary,
-        evidence,
-    ))
+    Some(
+        Finding::new(
+            VAULT_LOCKED,
+            Layer::Service,
+            Severity::Error,
+            summary,
+            evidence,
+        )
+        .with_origin(health.causes(), vault),
+    )
 }
 
 pub(super) fn missing_hub(
@@ -358,7 +361,9 @@ impl ModuleReads {
                 Err(error) => {
                     let (status, reason) = match error {
                         RpcError::TimedOut => (TailStatus::RequestTimedOut, None),
-                        RpcError::Failed(message) => (TailStatus::RequestFailed, Some(message)),
+                        RpcError::Failed(message) | RpcError::Refused(message, _) => {
+                            (TailStatus::RequestFailed, Some(message))
+                        }
                         RpcError::ConnectionLost => {
                             result.lost_at.get_or_insert(TAIL);
                             (
@@ -408,6 +413,7 @@ pub(super) fn rpc_finding(check: &'static str, module: Option<&str>, error: RpcE
     } else {
         Severity::Warning
     };
+    let mut origin = None;
     let (timed_out, message) = match error {
         RpcError::TimedOut => {
             if check != HEALTH {
@@ -419,9 +425,14 @@ pub(super) fn rpc_finding(check: &'static str, module: Option<&str>, error: RpcE
             )
         }
         RpcError::Failed(error) => (false, error),
+        RpcError::Refused(message, causes) => {
+            origin = Some(causes);
+            (false, message)
+        }
         RpcError::ConnectionLost => (false, "The pass's daemon connection was lost".into()),
     };
     Finding::check(Layer::Module, severity, timed_out, check, module, message)
+        .with_origin(origin.as_ref(), "subc")
 }
 
 pub(super) fn classify(
@@ -432,6 +443,9 @@ pub(super) fn classify(
     now_ms: u64,
 ) -> Vec<Finding> {
     let id = module.module_id.as_str();
+    let origin = health
+        .filter(|report| report.entry().status != SupervisorHealthStatus::Ok)
+        .and_then(SupervisorHealthReport::causes);
     let finding = |key, severity, summary: String, mut evidence: Value| {
         evidence["tail"] = json!(tail.preview());
         Finding::new(key, Layer::Module, severity, one_line(&summary), evidence).for_module(id)
@@ -462,12 +476,15 @@ pub(super) fn classify(
             .detail
             .as_deref()
             .unwrap_or("the CortexKit service observed calls not working");
-        findings.push(finding(
-            "module.observed_unhealthy",
-            Severity::Error,
-            format!("Module {id}: {detail}"),
-            json!({"state": module.state, "health": module.health, "observed": observed}),
-        ));
+        findings.push(
+            finding(
+                "module.observed_unhealthy",
+                Severity::Error,
+                format!("Module {id}: {detail}"),
+                json!({"state": module.state, "health": module.health, "observed": observed}),
+            )
+            .with_origin(origin, id),
+        );
     }
 
     let recent = history
@@ -573,12 +590,15 @@ pub(super) fn classify(
             if let Some(summary) = health.and_then(|entry| entry.summary.as_ref()) {
                 evidence["summary"] = json!(summary);
             }
-            findings.push(finding(
-                code,
-                severity,
-                format!("Module {id} is {description}"),
-                evidence,
-            ));
+            findings.push(
+                finding(
+                    code,
+                    severity,
+                    format!("Module {id} is {description}"),
+                    evidence,
+                )
+                .with_origin(origin, id),
+            );
         }
     }
 

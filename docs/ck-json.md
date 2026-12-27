@@ -698,6 +698,8 @@ or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
 
+A finding can carry `causes` beside `summary` in either pass.
+
 `account.deletion_pending` (when present) comes first in `findings`, then
 `vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
 `module`, with worst severity first within a layer. The owner is `ck`, except
@@ -858,6 +860,8 @@ an older `ck` that doesn't support the stream. An `error` reports a one-line
 `sentence` and may include a `code` or, for agent errors, a `retry` boolean.
 Display sentences as plain text, not Markdown. Sentences are at most 500
 characters; truncation ends with `…`.
+
+Causes stand inside finding objects and `issue_result.failed` rows, or at the top level of `error`, `fix_skipped`, `fix_result`, `signin_failed`, `signin_needed` with a refusal sentence, `group_end` whose `outcome` isn't `checked`, and `confirm_result` whose `outcome` isn't `approved`.
 
 | Mode | Exit `0` | Exit `1` | Exit `2` |
 | --- | --- | --- | --- |
@@ -1553,6 +1557,8 @@ keys are sorted. Each `text` is the sanitized body that would be filed in that
 target's repository. The preview saves an owner-only snapshot keyed by the
 digest; submission does not rebuild the report from a later clock or log tail.
 Nothing is filed by previewing.
+
+The report in each target's `text` includes only the module and code of each cause.
 
 To add the person's own words, run `ck doctor --issue --json --preview
 --words-stdin`. Write the words as UTF-8 to the child's stdin and close the

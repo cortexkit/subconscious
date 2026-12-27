@@ -145,8 +145,36 @@ pub(crate) type RpcResult<T> = Result<T, RpcError>;
 #[derive(Debug)]
 pub(crate) enum RpcError {
     Failed(String),
+    Refused(String, cortexkit_causes::Causes),
     TimedOut,
     ConnectionLost,
+}
+
+impl From<subc_client_rs::CallError> for RpcError {
+    fn from(error: subc_client_rs::CallError) -> Self {
+        if let subc_client_rs::CallError::Module(body) = &error {
+            if let Some(causes) = body
+                .detail
+                .as_ref()
+                .and_then(cortexkit_causes::Causes::from_detail)
+            {
+                return Self::Refused(error.to_string(), causes);
+            }
+        }
+        Self::Failed(error.to_string())
+    }
+}
+
+impl From<String> for RpcError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<std::convert::Infallible> for RpcError {
+    fn from(error: std::convert::Infallible) -> Self {
+        match error {}
+    }
 }
 
 /// Whether the settings match a safety level, or the person has approved values
@@ -170,18 +198,25 @@ pub(crate) enum SafetyLevelState {
 }
 
 pub(crate) enum SetEnabledError {
-    Reply(String),
+    Reply(String, Option<cortexkit_causes::Causes>),
     /// The daemon could ask nobody whether it's them. The sentence says why.
-    NotAsked(&'static str),
+    NotAsked(&'static str, Option<cortexkit_causes::Causes>),
     Rpc(RpcError),
 }
 
 pub(super) fn set_enabled_refusal(body: subc_protocol::ErrorBody) -> SetEnabledError {
     let presence = subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE;
-    (body.code == presence)
+    let not_asked = (body.code == presence)
         .then(|| subc_control::operator_prompt::refusal_sentence_in(body.detail.as_ref()))
-        .flatten()
-        .map_or(SetEnabledError::Reply(body.code), SetEnabledError::NotAsked)
+        .flatten();
+    let causes = body
+        .detail
+        .as_ref()
+        .and_then(cortexkit_causes::Causes::from_detail);
+    match not_asked {
+        Some(why) => SetEnabledError::NotAsked(why, causes),
+        None => SetEnabledError::Reply(body.code, causes),
+    }
 }
 
 pub(crate) type SettingNotes =
@@ -510,7 +545,7 @@ impl ConnectionFence {
         self.dropped.load(Ordering::Acquire)
     }
 
-    pub(super) async fn read<T, E: std::fmt::Display>(
+    pub(super) async fn read<T, E: Into<RpcError>>(
         &self,
         deadline: Instant,
         read: impl Future<Output = Result<T, E>>,
@@ -534,7 +569,7 @@ impl ConnectionFence {
         }
         match result {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(RpcError::Failed(error.to_string())),
+            Ok(Err(error)) => Err(error.into()),
             Err(_) => Err(RpcError::TimedOut),
         }
     }
@@ -641,7 +676,7 @@ impl SystemDaemon {
     where
         T: Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
-        E: std::fmt::Display,
+        E: Into<RpcError>,
     {
         let (reply, result) = mpsc::sync_channel(1);
         let consumer = Arc::clone(&self.consumer);

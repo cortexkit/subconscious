@@ -3,84 +3,196 @@
   "owner": "ck",
   "causes": [
     {
-      "code": "app_only",
-      "group": "permission",
-      "about": "This safety level does not allow the join from here. Use the app or review the safety level."
-    },
-    {
-      "code": "asked_too_often",
+      "code": "account_deletion_pending",
       "group": "wait",
-      "about": "A recent decline paused the question. Wait for the pause to end.",
+      "about": "Account deletion is scheduled. Cancel it before it takes effect if you want to keep the account.",
       "values": [
         {
-          "name": "wait",
-          "type": "duration",
+          "name": "at",
+          "type": "time",
           "optional": true
         }
       ]
     },
     {
-      "code": "bad_args",
-      "group": "update",
-      "about": "This version does not understand the join request. Check for updates."
-    },
-    {
-      "code": "cancel_hub_unavailable",
-      "group": "connection",
-      "about": "The hub connection was not ready for cancellation. Wait a moment and try again."
-    },
-    {
-      "code": "cancel_unconfirmed",
-      "group": "connection",
-      "about": "The cancellation could not be confirmed. Check the hub status before retrying."
-    },
-    {
-      "code": "cancel_verify_declined",
-      "group": "permission",
-      "about": "Verification did not approve cancelling the join. Try again when you can verify."
-    },
-    {
-      "code": "cancel_verify_unavailable",
-      "group": "permission",
-      "about": "Verification could not be completed to cancel the join. Try again when you are at this computer."
-    },
-    {
-      "code": "cannot_verify",
-      "group": "permission",
-      "about": "Verification did not complete and the join was not approved. Try when you are at this computer."
-    },
-    {
-      "code": "ckni",
+      "code": "agent_bad_command",
       "group": "input",
-      "about": "The program for scripts cannot ask the questions needed to join. Join from the app instead."
+      "about": "The rescue agent cannot use this command now. Check its supported commands."
     },
     {
-      "code": "computer_unavailable",
-      "group": "connection",
-      "about": "The chosen computer cannot be reached. Check that it is on and connected.",
+      "code": "agent_busy",
+      "group": "wait",
+      "about": "The rescue agent is still answering. Wait for the answer or stop it."
+    },
+    {
+      "code": "agent_failed",
+      "group": "defect",
+      "about": "The rescue agent could not continue. Start a new session if help is still needed."
+    },
+    {
+      "code": "agent_provider_failed",
+      "group": "provider",
+      "about": "The provider could not answer the rescue agent's question. Check provider status before trying again."
+    },
+    {
+      "code": "agent_setup_failed",
+      "group": "update",
+      "about": "The rescue tools could not be installed. Check the connection and try setup again."
+    },
+    {
+      "code": "agent_sign_in_failed",
+      "group": "sign_in",
+      "about": "The rescue agent could not use the new sign-in. Check the credentials and try again."
+    },
+    {
+      "code": "agent_sign_in_needed",
+      "group": "sign_in",
+      "about": "The rescue agent needs a working sign-in. Sign in with an available provider."
+    },
+    {
+      "code": "app_changed",
+      "group": "update",
+      "about": "An installed app has changed since setup. Reinstall it.",
       "values": [
         {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
+          "name": "app",
+          "type": "name",
           "optional": true
         }
       ]
     },
     {
-      "code": "contents_unread",
-      "group": "connection",
-      "about": "The records on this computer could not be read before joining. Wait a moment and try again."
+      "code": "app_link_changed",
+      "group": "update",
+      "about": "An app points to a different program than setup installed. Reinstall it.",
+      "values": [
+        {
+          "name": "app",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "declined",
+      "code": "app_missing",
+      "group": "not_found",
+      "about": "An installed app can no longer be found. Reinstall it.",
+      "values": [
+        {
+          "name": "app",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "approved_settings_unreadable",
+      "group": "settings",
+      "about": "The service cannot read its approved settings. Approve the settings again."
+    },
+    {
+      "code": "check_diagnostic",
+      "group": "defect",
+      "about": "The check has diagnostic details that can help support.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "check_failed",
+      "group": "defect",
+      "about": "A diagnostic check could not complete. Try again or ask for help if it keeps failing.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "check_skipped",
+      "group": "other",
+      "about": "A diagnostic check did not run to completion. Run the check again if needed.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "check_timed_out",
+      "group": "wait",
+      "about": "A diagnostic check exceeded its allowed time. Try again shortly.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "daemon_busy",
+      "group": "wait",
+      "about": "The service was running but did not answer in time. Wait a moment and try again."
+    },
+    {
+      "code": "daemon_connection_lost",
+      "group": "connection",
+      "about": "The connection to the service was lost during the check. Check the service and try again."
+    },
+    {
+      "code": "daemon_cpu_high",
+      "group": "wait",
+      "about": "The service used more processor time than expected. Check again if it stays busy."
+    },
+    {
+      "code": "daemon_not_answering",
+      "group": "connection",
+      "about": "The check got no answer from the service. Check whether it is running."
+    },
+    {
+      "code": "daemon_override_not_answering",
+      "group": "connection",
+      "about": "The service selected for the check did not answer. Check the selected connection."
+    },
+    {
+      "code": "disk_low_space",
+      "group": "disk",
+      "about": "The volume used by CortexKit is low on space. Free some space.",
+      "values": [
+        {
+          "name": "free",
+          "type": "size",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "doctor_context_refused",
+      "group": "input",
+      "about": "The doctor could not use the diagnostic context supplied to it. Try again without that context."
+    },
+    {
+      "code": "doctor_nested_fix_refused",
       "group": "permission",
-      "about": "The verification question did not approve joining. Try again when you can verify."
+      "about": "The rescue agent could not start this fix. Run it from a fresh doctor check."
     },
     {
-      "code": "devices_unavailable",
-      "group": "connection",
-      "about": "Connected Devices did not answer or is not ready. Wait a moment and try again."
+      "code": "doctor_usage",
+      "group": "input",
+      "about": "The doctor was started with incompatible or missing options. Check the invocation and try again."
     },
     {
       "code": "download_damaged",
@@ -88,156 +200,79 @@
       "about": "The download is damaged or differs from the release list. Download it again."
     },
     {
-      "code": "fonso_stays_behind",
+      "code": "fix_applied",
       "group": "other",
-      "about": "A Fonso stays behind because it runs on another computer. Review what will come along before joining.",
-      "values": [
-        {
-          "name": "fonso",
-          "type": "thing",
-          "of": "fonso",
-          "optional": true
-        },
-        {
-          "name": "name",
-          "type": "name",
-          "optional": true
-        },
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        },
-        {
-          "name": "computer_name",
-          "type": "name",
-          "optional": true
-        }
-      ]
+      "about": "The module reported that it applied the selected fix."
     },
     {
-      "code": "hub_change_refused",
+      "code": "fix_failed",
+      "group": "defect",
+      "about": "The module could not apply the fix. Check its state and ask for help if needed."
+    },
+    {
+      "code": "fix_finding_gone",
       "group": "other",
-      "about": "Connected Devices refused to select the other main computer. Check for updates on all computers."
+      "about": "The finding that the fix was for is no longer present. Check again if the problem remains."
     },
     {
-      "code": "hub_change_unconfirmed",
-      "group": "connection",
-      "about": "The change of main computer could not be confirmed. Check hub status before trying again."
+      "code": "fix_no_result",
+      "group": "defect",
+      "about": "The module did not return a result for the fix. Check whether it took effect before trying again."
     },
     {
-      "code": "hub_changed",
-      "group": "settings",
-      "about": "The other computer changed its main computer while you were joining. Review the new choice before trying again.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
+      "code": "fix_not_available",
+      "group": "other",
+      "about": "The finding has no selectable fix. Review the finding's advice."
     },
     {
-      "code": "hub_not_named",
-      "group": "connection",
-      "about": "The other computer has not yet said which main computer it uses. Check that it is on and connected.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
+      "code": "fix_not_safe_to_run",
+      "group": "defect",
+      "about": "The repair could not run safely. Check the current state before trying again."
     },
     {
-      "code": "hub_peer_away",
-      "group": "connection",
-      "about": "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
+      "code": "fix_not_verified",
+      "group": "permission",
+      "about": "The module could not be stopped because verification did not complete. Verify again to allow the repair."
     },
     {
-      "code": "hub_signed_out",
-      "group": "sign_in",
-      "about": "This computer is signed out and can only reach computers on the same network. Sign in on this computer.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
-    },
-    {
-      "code": "hub_unavailable",
-      "group": "connection",
-      "about": "The fleet's main computer did not answer. Check that it is on and connected.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
-    },
-    {
-      "code": "hub_unknown",
-      "group": "update",
-      "about": "The other computer did not say clearly which main computer it uses. Check for updates on all computers.",
-      "values": [
-        {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
-          "optional": true
-        }
-      ]
-    },
-    {
-      "code": "hub_verify_busy",
+      "code": "fix_plan_changed",
       "group": "wait",
-      "about": "A verification question is already open. Answer it before trying again."
+      "about": "The available fix has changed. Check again and review the new plan."
     },
     {
-      "code": "hub_verify_needs_password",
-      "group": "sign_in",
-      "about": "The account on this computer has no password. Set a password to allow verification."
+      "code": "fix_program_changed",
+      "group": "update",
+      "about": "The module program changed before the repair could run. Check again before applying a fix."
     },
     {
-      "code": "hub_verify_needs_service",
-      "group": "settings",
-      "about": "Linux is missing the part that asks for a password. Ask the administrator to install it."
+      "code": "fix_refused",
+      "group": "other",
+      "about": "The module refused to apply the selected fix. Check again before retrying."
     },
     {
-      "code": "hub_verify_needs_setup",
-      "group": "settings",
-      "about": "This computer is not set up to ask whether it is you. Finish verification setup."
+      "code": "fix_restart_failed",
+      "group": "defect",
+      "about": "The previous enabled state of the module could not be restored after repair. Check whether it needs to be started."
     },
     {
-      "code": "hub_verify_no_presence",
+      "code": "fix_risky_not_allowed",
       "group": "permission",
-      "about": "The verification question could not be shown. Unlock the screen and try again there."
+      "about": "The requested fix is risky and was not explicitly allowed. Review the risk before trying it."
     },
     {
-      "code": "hub_verify_root_user",
-      "group": "permission",
-      "about": "The service is running as the administrator account and cannot verify you. Let it run under your own account."
+      "code": "fix_stop_failed",
+      "group": "defect",
+      "about": "The module could not be stopped for repair. Check its current state before trying again."
     },
     {
-      "code": "hub_verify_timed_out",
+      "code": "folder_permissions",
       "group": "permission",
-      "about": "Nobody answered the verification question. Try again and answer it at this computer."
+      "about": "A file or folder CortexKit uses does not have private permissions. Restrict its permissions."
+    },
+    {
+      "code": "install_layout_old",
+      "group": "update",
+      "about": "The command is installed in its older location. Run setup to move to the current layout."
     },
     {
       "code": "installer_too_new",
@@ -245,161 +280,256 @@
       "about": "The available release is older than this installer can use. Try again later."
     },
     {
-      "code": "join_agent_archived_in_fleet",
-      "group": "settings",
-      "about": "A Fonso is archived in the other fleet. Restore it there before joining."
-    },
-    {
-      "code": "join_agent_conflict",
+      "code": "issue_no_targets",
       "group": "other",
-      "about": "A Fonso's role or relationships disagree between the computers. Send a problem report."
+      "about": "There are no reports that can be sent as public issues."
     },
     {
-      "code": "join_agent_held_in_fleet",
+      "code": "issue_not_confirmed",
+      "group": "provider",
+      "about": "GitHub CLI did not confirm filing the issue. Check whether it already exists before trying again."
+    },
+    {
+      "code": "issue_preview_changed",
+      "group": "wait",
+      "about": "The report or its destination changed since preview. Open a new preview to review it again."
+    },
+    {
+      "code": "issue_sign_in_unavailable",
+      "group": "sign_in",
+      "about": "The issue could not be sent because GitHub CLI sign-in is unavailable. Sign in and try again."
+    },
+    {
+      "code": "message_hub_missing",
+      "group": "connection",
+      "about": "Shared rooms, locations, and memory sharing are waiting for a message hub. Set up a hub."
+    },
+    {
+      "code": "message_hub_not_chosen",
+      "group": "settings",
+      "about": "Shared rooms, locations, and memory sharing need a hub on the paired computers. Choose which computer to use as the hub."
+    },
+    {
+      "code": "module_admission_refused",
+      "group": "defect",
+      "about": "The service refused to admit the module. Check for an update or ask for help.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "module_checks_local_only",
       "group": "other",
-      "about": "Another computer in the fleet already runs a Fonso that would come along. Send a problem report."
+      "about": "Module program checks are skipped when the service connection is overridden. Run the check locally."
     },
     {
-      "code": "join_agent_name_unavailable",
-      "group": "input",
-      "about": "No free name was found for a Fonso joining the fleet. Rename it on this computer."
+      "code": "module_crash_loop",
+      "group": "defect",
+      "about": "The module crashed repeatedly within ten minutes. Check for an update or ask for help.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "join_agent_retired_in_fleet",
-      "group": "settings",
-      "about": "A Fonso active here is retired in the other fleet. Retire it here before trying again."
+      "code": "module_degraded",
+      "group": "defect",
+      "about": "The module reports that part of its work is not functioning. Review its health details.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "join_archived_agents_present",
-      "group": "settings",
-      "about": "An archived Fonso on this computer cannot come along. Restore it before joining."
+      "code": "module_draining",
+      "group": "wait",
+      "about": "The module is finishing its work before stopping. Wait for it to stop.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "join_hub_replaced",
-      "group": "settings",
-      "about": "This join belongs to the main computer you used before. Select it again before retrying."
+      "code": "module_failed",
+      "group": "defect",
+      "about": "The module failed to start or stay running. Check its status and diagnostic details.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "join_member_removed",
+      "code": "module_needs_approval",
       "group": "permission",
-      "about": "This computer was removed from the other fleet. Let it in again there before retrying."
-    },
-    {
-      "code": "join_not_cancellable",
-      "group": "wait",
-      "about": "The join has begun and can only finish. Check hub status for progress."
-    },
-    {
-      "code": "join_record_refused",
-      "group": "other",
-      "about": "The other fleet would not accept a record from this computer. Send a problem report."
-    },
-    {
-      "code": "join_residence_unknown",
-      "group": "wait",
-      "about": "This computer has not confirmed where its Fonsos run. Wait a moment and try again."
-    },
-    {
-      "code": "join_unconfirmed",
-      "group": "connection",
-      "about": "The join could not be confirmed. Check hub status before trying again."
-    },
-    {
-      "code": "lists_parted",
-      "group": "update",
-      "about": "The shared lists changed separately after a common beginning. Nothing is lost, but this version cannot join them.",
+      "about": "The service will not start the module until its program or settings are approved. Review the change.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "move_wait_expired",
-      "group": "wait",
-      "about": "The hub move is still going on after the wait ended. Check hub status for progress."
+      "code": "module_not_serving",
+      "group": "connection",
+      "about": "The module is not serving requests. Check whether it can be started.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "move_waits_for_join",
+      "code": "module_observed_unhealthy",
+      "group": "connection",
+      "about": "The service observed calls to the module failing. Check the module's status.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "module_refused",
       "group": "settings",
-      "about": "The move cannot finish because the new main computer does not know the computers belong together. You can move back.",
+      "about": "The module cannot start until its settings or program changes. Review why the service refused to start it.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "needs_pairing_again",
-      "group": "connection",
-      "about": "This computer was removed from the account and came back. Pair it again to reconnect.",
+      "code": "module_registration_unsupported",
+      "group": "update",
+      "about": "The module cannot start with settings protection because its program does not declare support. Update the module.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "no_join_pending",
-      "group": "not_found",
-      "about": "No join is waiting for confirmation any more. Start a new join if needed."
+      "code": "module_release_list_missing",
+      "group": "update",
+      "about": "The service does not have the current release list to validate this module. Check for updates.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "not_installed",
-      "group": "not_found",
-      "about": "CortexKit is not set up on this computer. Finish setup before joining."
+      "code": "module_release_refused",
+      "group": "update",
+      "about": "The service will not start an older or withdrawn release of the module. Install a supported release.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "not_paired",
-      "group": "connection",
-      "about": "The chosen computer is not paired with this one. Pair the computers before joining."
-    },
-    {
-      "code": "nothing_to_cancel",
-      "group": "not_found",
-      "about": "No confirmed hub join is waiting to be cancelled."
-    },
-    {
-      "code": "old_hub_unknown",
-      "group": "connection",
-      "about": "This computer could not say which main computer it uses. Wait a moment and try again."
-    },
-    {
-      "code": "other_installer_running",
+      "code": "module_restarting",
       "group": "wait",
-      "about": "Another installer is changing this installation. Wait for it to finish and try again."
-    },
-    {
-      "code": "pair_with_hub",
-      "group": "connection",
-      "about": "This computer is not paired with the fleet's main computer. Pair with it before joining.",
+      "about": "The module is restarting. Wait for it to be ready.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "pending_writes",
-      "group": "wait",
-      "about": "The earlier main computer has not confirmed some changes. Select it again and let the changes reach it before joining.",
+      "code": "module_setting_invalid",
+      "group": "settings",
+      "about": "The module refuses the value of a saved setting. Correct or remove the value.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "project",
+          "type": "thing",
+          "of": "project",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "module_setting_unknown",
+      "group": "settings",
+      "about": "This version of the module does not recognize a saved setting. Remove or rename it.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "project",
+          "type": "thing",
+          "of": "project",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "module_settings_problems_partial",
+      "group": "settings",
+      "about": "Not all settings problems fit in the report. Fix the listed problems and check again.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
           "optional": true
         },
         {
@@ -410,236 +540,570 @@
       ]
     },
     {
-      "code": "report_changed",
-      "group": "wait",
-      "about": "What comes along changed after the report was shown. Review the new list before trying again."
-    },
-    {
-      "code": "report_of_another_hub",
+      "code": "module_settings_refused",
       "group": "settings",
-      "about": "The report of what comes along is for another main computer. Check hub status before retrying."
-    },
-    {
-      "code": "report_timeout",
-      "group": "connection",
-      "about": "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.",
+      "about": "The saved settings do not fit this version of the module. Review the settings.",
       "values": [
         {
-          "name": "computer",
+          "name": "module",
           "type": "thing",
-          "of": "computer",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "project",
+          "type": "thing",
+          "of": "project",
           "optional": true
         }
       ]
     },
     {
-      "code": "report_unreadable",
-      "group": "connection",
-      "about": "The report of what comes along could not be read. Wait a moment and try again."
-    },
-    {
-      "code": "service_not_running",
-      "group": "connection",
-      "about": "The CortexKit service is not running on this computer. Start it before trying again."
-    },
-    {
-      "code": "several_computers",
-      "group": "input",
-      "about": "Several paired computers have that name. Rename one and try again."
-    },
-    {
-      "code": "stack_container_unproven",
-      "group": "other",
-      "about": "A program was not stopped because CortexKit could not verify that it still runs inside this installation.",
+      "code": "module_starting",
+      "group": "wait",
+      "about": "The module is starting. Wait for it to be ready.",
       "values": [
         {
-          "name": "program",
+          "name": "module",
           "type": "thing",
-          "of": "program",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "stack_executable_changed",
+      "code": "module_stopped_by_operator",
       "group": "other",
-      "about": "A program was not stopped because it no longer matches the one CortexKit started.",
+      "about": "Someone stopped the module temporarily. Start it again when needed.",
       "values": [
         {
-          "name": "program",
+          "name": "module",
           "type": "thing",
-          "of": "program",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "stack_identity_unreadable",
-      "group": "other",
-      "about": "A program was not stopped because CortexKit could not read its identity.",
+      "code": "module_unhealthy",
+      "group": "defect",
+      "about": "The module reports that it is not working. Review its health details.",
       "values": [
         {
-          "name": "program",
+          "name": "module",
           "type": "thing",
-          "of": "program",
+          "of": "module",
           "optional": true
         }
       ]
     },
     {
-      "code": "stack_manager_error",
-      "group": "other",
-      "about": "The system service manager did not report or perform what CortexKit asked. Check whether it is available."
+      "code": "module_unknown_state",
+      "group": "defect",
+      "about": "The module has a state this check does not recognize. Check for an update.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "stack_presence_declined",
-      "group": "permission",
-      "about": "Verification did not approve the request to start or stop CortexKit. Try again when you can verify."
-    },
-    {
-      "code": "stack_presence_unavailable",
-      "group": "permission",
-      "about": "The computer could not complete verification for the stack command. Try where you can verify."
-    },
-    {
-      "code": "stack_roster_malformed",
-      "group": "disk",
-      "about": "The record of processes CortexKit started is damaged. Let CortexKit check this installation."
-    },
-    {
-      "code": "stack_roster_unknown_version",
+      "code": "module_unrecognized",
       "group": "update",
-      "about": "This version does not understand the record of processes CortexKit started. Check whether CortexKit is up to date.",
+      "about": "The installed module is not recognized. Reinstall it from a trusted source.",
       "values": [
         {
-          "name": "version",
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "module_unresponsive",
+      "group": "connection",
+      "about": "The module is not answering. Check again, or restart it if the problem persists.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "modules_unavailable",
+      "group": "connection",
+      "about": "The service is unreachable, so its modules cannot be checked. Restore the service connection."
+    },
+    {
+      "code": "network_inspected",
+      "group": "connection",
+      "about": "The network inspects encrypted connections, but CortexKit can still connect using this computer's certificates."
+    },
+    {
+      "code": "network_inspection_blocks",
+      "group": "connection",
+      "about": "CortexKit cannot connect because it does not recognize the certificate from network inspection. Ask the network administrator for help."
+    },
+    {
+      "code": "no_module_checks",
+      "group": "other",
+      "about": "The module has no diagnostic checks that this invocation can run.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "other_installer_running",
+      "group": "wait",
+      "about": "Another installer is changing this installation. Wait for it to finish and try again."
+    },
+    {
+      "code": "permissions_not_checked",
+      "group": "other",
+      "about": "This version of the check does not inspect folder permissions on Windows."
+    },
+    {
+      "code": "program_changed",
+      "group": "update",
+      "about": "An installed program differs from the original installation. Reinstall it.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "program_missing",
+      "group": "not_found",
+      "about": "An installed program can no longer be found. Reinstall it.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "program_signature_invalid",
+      "group": "update",
+      "about": "The signature of an installed program could not be verified. Reinstall it from a trusted source.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "programs_unprotected",
+      "group": "permission",
+      "about": "Other programs can inspect running programs on this computer, so the vault withholds its keys. Turn on program protection."
+    },
+    {
+      "code": "project_limit_unused",
+      "group": "settings",
+      "about": "This computer does not apply a limit from a project's settings. Review the limit.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "project",
+          "type": "thing",
+          "of": "project",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "project_setting_unused",
+      "group": "settings",
+      "about": "This computer does not use a line of project settings. Review those settings.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "project",
+          "type": "thing",
+          "of": "project",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "project_settings_scan_incomplete",
+      "group": "wait",
+      "about": "Some project settings could not be checked. Try again when the project folders are available."
+    },
+    {
+      "code": "project_settings_unused_partial",
+      "group": "settings",
+      "about": "More project settings are unused than fit in the report. Review the project settings.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "count",
           "type": "count",
           "optional": true
         }
       ]
     },
     {
-      "code": "stack_roster_unreadable",
-      "group": "disk",
-      "about": "The record of processes CortexKit started could not be read. Let CortexKit check this installation."
-    },
-    {
-      "code": "status_unread",
+      "code": "proxy_failed",
       "group": "connection",
-      "about": "CortexKit could not check for a waiting join. Wait a moment and try again."
-    },
-    {
-      "code": "still_connecting",
-      "group": "wait",
-      "about": "This computer is still connecting to the main computer. Check that it is on and connected.",
+      "about": "CortexKit cannot connect through the configured proxy. Check its settings.",
       "values": [
         {
-          "name": "computer",
-          "type": "thing",
-          "of": "computer",
+          "name": "setting",
+          "type": "name",
           "optional": true
         }
       ]
     },
     {
-      "code": "unfinished_app_protection",
-      "group": "permission",
-      "about": "System protection is off, so the app does not connect and commands cannot use saved keys. Finish setup to enable protection."
-    },
-    {
-      "code": "unfinished_command_limits",
-      "group": "permission",
-      "about": "A program needed to enforce command limits is missing. Finish setup to get that protection."
-    },
-    {
-      "code": "unfinished_confirm_needs_password",
-      "group": "sign_in",
-      "about": "This system account has no password to verify. Set a password on this computer."
-    },
-    {
-      "code": "unfinished_confirm_needs_service",
-      "group": "settings",
-      "about": "The part of Linux that asks for a password is not available. Ask the administrator to install it."
-    },
-    {
-      "code": "unfinished_confirm_not_set_up",
-      "group": "settings",
-      "about": "This computer cannot ask whether it is you yet. Finish verification setup."
-    },
-    {
-      "code": "unfinished_confirm_outdated",
-      "group": "settings",
-      "about": "You can confirm only at this computer's own screen until verification setup is updated. Finish setting it up."
-    },
-    {
-      "code": "unfinished_powershell",
-      "group": "not_found",
-      "about": "PowerShell 7 is missing, so Fonsos cannot run commands. Finish setup to install it."
-    },
-    {
-      "code": "unfinished_ranking_model",
-      "group": "not_found",
-      "about": "Search finds by meaning but cannot use its second model to sort results. Finish setup to download it."
-    },
-    {
-      "code": "unfinished_recovery_key_change",
-      "group": "wait",
-      "about": "A recovery key change is not finished yet. Review your recovery key."
-    },
-    {
-      "code": "unfinished_recovery_key_conflict",
-      "group": "settings",
-      "about": "Your computers keep different recovery keys. Review which keys are kept."
-    },
-    {
-      "code": "unfinished_recovery_key_elsewhere",
-      "group": "settings",
-      "about": "This computer has no recovery key, but another one does. Use the existing key here."
-    },
-    {
-      "code": "unfinished_recovery_key_missing",
-      "group": "not_found",
-      "about": "None of your computers has a recovery key. Make one to recover the vault if its saved key is lost."
-    },
-    {
-      "code": "unfinished_recovery_key_unheard",
+      "code": "proxy_not_answering",
       "group": "connection",
-      "about": "This computer has no recovery key and another computer has not answered. Check your other computers before making a key."
+      "about": "The configured proxy did not answer. Check that the proxy is reachable.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "unfinished_safety_level",
+      "code": "proxy_refused",
+      "group": "connection",
+      "about": "The configured proxy refused the connection. Ask the network administrator whether it allows this connection.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "proxy_script_unsupported",
       "group": "settings",
-      "about": "No safety level is chosen. Finish setup to choose what your Fonsos can do."
+      "about": "CortexKit cannot use a script to choose a proxy and could not connect directly. Set the proxy explicitly if required."
     },
     {
-      "code": "unfinished_search_models",
-      "group": "not_found",
-      "about": "Search works by exact words only because models for search by meaning are missing. Finish setup to download them."
-    },
-    {
-      "code": "unfinished_setup_cut_off",
+      "code": "proxy_setting_invalid",
       "group": "settings",
-      "about": "Setup ended before it finished and parts may be missing. Finish setup."
+      "about": "CortexKit cannot use the saved proxy setting. Correct the setting."
     },
     {
-      "code": "unfinished_vault_closed",
-      "group": "vault_locked",
-      "about": "The vault is closed for a reason other than needing its password. Check what the vault reports."
+      "code": "proxy_sign_in",
+      "group": "sign_in",
+      "about": "The configured proxy requires sign-in. Check its sign-in settings.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "unfinished_vault_locked",
-      "group": "vault_locked",
-      "about": "The vault has been locked since this computer started. Enter its password on this computer."
+      "code": "proxy_sign_in_unsupported",
+      "group": "sign_in",
+      "about": "The proxy requires a sign-in method CortexKit does not use. Ask for a compatible proxy.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "unfinished_vault_missing",
-      "group": "not_found",
-      "about": "The vault is not set up, so Fonsos cannot use saved keys here. Finish setup."
+      "code": "proxy_terminal_only",
+      "group": "settings",
+      "about": "Only this terminal uses a proxy. Set one for the service so the parts can connect too.",
+      "values": [
+        {
+          "name": "setting",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
-      "code": "unfinished_vault_protection",
+      "code": "safety_level_not_set",
+      "group": "settings",
+      "about": "No safety level is in force. Choose a safety level."
+    },
+    {
+      "code": "safety_level_refused",
       "group": "permission",
-      "about": "System protection is off, so commands cannot use saved keys. Finish setup to enable protection."
+      "about": "The service could not verify the account for a settings change, so no safety level can be set. Ask for help."
+    },
+    {
+      "code": "service_not_loaded",
+      "group": "settings",
+      "about": "The service is not loaded by the system. Run setup to restore it."
+    },
+    {
+      "code": "service_not_running",
+      "group": "connection",
+      "about": "The CortexKit service is not running. Start the service."
+    },
+    {
+      "code": "service_port_in_use",
+      "group": "settings",
+      "about": "Another program is using the configured service port. Free the port or change it in settings."
+    },
+    {
+      "code": "service_start_blocked",
+      "group": "update",
+      "about": "The service is deliberately stopped and an unfinished undo blocks starting it. Resolve the undo first."
+    },
+    {
+      "code": "service_state_unknown",
+      "group": "defect",
+      "about": "The check could not determine the service state. Check the service manager."
+    },
+    {
+      "code": "service_stop_marker_stale",
+      "group": "defect",
+      "about": "The service runs even though its stopped record remains. The diagnostic details can help support."
+    },
+    {
+      "code": "service_stopped",
+      "group": "other",
+      "about": "Someone stopped the service deliberately. Start it when it is needed again."
+    },
+    {
+      "code": "settings_protection_off",
+      "group": "settings",
+      "about": "Settings protection is off. Review whether you want to turn it on."
+    },
+    {
+      "code": "settings_waiting",
+      "group": "permission",
+      "about": "Changes to settings are waiting for approval. Review those changes.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "system_too_old",
+      "group": "update",
+      "about": "The operating system is older than the installed release supports. Update the operating system.",
+      "values": [
+        {
+          "name": "system",
+          "type": "choice",
+          "options": [
+            "macos",
+            "linux"
+          ]
+        },
+        {
+          "name": "has",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "needs",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_cleanup_blocked",
+      "group": "disk",
+      "about": "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_closed_low_space",
+      "group": "disk",
+      "about": "Saved update data was cleaned up early to free disk space.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_interrupted",
+      "group": "update",
+      "about": "An update stopped before it finished. Review the update and undo it if offered.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "step",
+          "type": "count",
+          "optional": true
+        },
+        {
+          "name": "total",
+          "type": "count",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_module_unhealthy",
+      "group": "update",
+      "about": "A part that previously worked started failing after an update. Review whether to undo that update.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_record_unreadable",
+      "group": "defect",
+      "about": "The update record could not be read. Ask for help recovering it."
+    },
+    {
+      "code": "update_running",
+      "group": "wait",
+      "about": "An update is still running. Wait for it to finish.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_undo_interrupted",
+      "group": "update",
+      "about": "Undoing an update stopped before it finished. Review the update and resume the undo if offered.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_undo_running",
+      "group": "wait",
+      "about": "An update is being undone. Wait for it to finish.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "update_undo_unconfirmed",
+      "group": "wait",
+      "about": "An undo may still be in progress. Check again before starting the service.",
+      "values": [
+        {
+          "name": "title",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "vault_key_missing",
+      "group": "vault_locked",
+      "about": "The vault cannot read its saved keys because its key is missing. Check the key store or unlock it on a device with the key."
+    },
+    {
+      "code": "vault_key_store_unavailable",
+      "group": "vault_locked",
+      "about": "The vault cannot reach its key store. Restore access to the key store."
+    },
+    {
+      "code": "vault_locked",
+      "group": "vault_locked",
+      "about": "The vault cannot read its saved keys for a reason this check does not recognize. Review the vault's status."
+    },
+    {
+      "code": "vault_password_needed",
+      "group": "vault_locked",
+      "about": "The vault needs its password before it can read saved keys. Unlock it."
+    },
+    {
+      "code": "verify_cancelled",
+      "group": "other",
+      "about": "Verification was cancelled before it could count. Start the action again if it is still needed."
+    },
+    {
+      "code": "verify_declined",
+      "group": "permission",
+      "about": "The person declined the verification question. Approve the question only if you want to proceed."
+    },
+    {
+      "code": "verify_setup_needed",
+      "group": "settings",
+      "about": "This computer is not set up to ask for verification. Set up verification first."
+    },
+    {
+      "code": "verify_unavailable",
+      "group": "permission",
+      "about": "Verification could not be completed on this computer. Check verification setup or use another paired device."
     }
   ]
 }

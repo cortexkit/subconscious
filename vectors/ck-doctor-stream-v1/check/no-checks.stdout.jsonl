@@ -13,7 +13,7 @@
 {"schema":"ck.doctor.event/v1","seq":13,"type":"group_end","group":"disk","outcome":"checked"}
 {"schema":"ck.doctor.event/v1","seq":14,"type":"group_end","group":"update","outcome":"checked"}
 {"schema":"ck.doctor.event/v1","seq":15,"type":"summary","group":"modules","sentence":"1 module running"}
-{"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","group":"module:example","outcome":"no_checks","sentence":"example: No checks yet."}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"group_end","causes":[{"code":"no_module_checks","group":"other","module":"ck","values":{"module":{"id":"example"}}}],"group":"module:example","outcome":"no_checks","sentence":"example: No checks yet."}
 {"schema":"ck.doctor.event/v1","seq":17,"type":"summary","group":"modules","sentence":"0 notes"}
 {"schema":"ck.doctor.event/v1","seq":18,"type":"group_end","group":"modules","outcome":"checked"}
 {"schema":"ck.doctor.event/v1","seq":19,"type":"end","counts":{"attention":0,"fine":0,"no_checks":1},"exit_code":0,"from":null,"ok":true}

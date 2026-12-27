@@ -3,6 +3,7 @@
 ## 0.13.106
 
 - Integration tests use the current service and daemon release requirements.
+- Built with cortexkit-doctor 0.7.7.
 
 ## 0.13.105
 

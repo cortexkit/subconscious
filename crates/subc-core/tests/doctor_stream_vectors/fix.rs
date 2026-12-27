@@ -99,6 +99,8 @@ fn doctor_stream_vectors_fix() {
                     decision: ModuleFixDecision::Applied,
                     skip_reason: None,
                     not_asked: None,
+                    service_causes: None,
+                    stopped_for_fix: false,
                     result: Some(ModuleFixResult {
                         outcome,
                         code: None,

@@ -44,7 +44,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
 
-**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next step start although that goes over your limit. Everything still counts at its real cost, so the step after that is stopped.
+**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next steps start although they go over your limit. That can be more than one step in a row. The Tracker still records what each step really cost.
 
 **A question at a spending limit for a model that has just lost its price.** If a chat waits for your answer at a limit, and the model's price disappears from the model list before the chat is opened again, the question can count the step as free. The Fonso then goes on, although the step costs money, and also after a "Don't allow". This needs both things at once, and we haven't seen it cost anybody money. A repaired Model Runner is on its way.
 
@@ -53,8 +53,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
 **Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
-
-**A spending limit for one key, when you saved several keys of the same provider.** Such a limit may not stop voice messages, dictation, pictures or video before the money is spent. All of it is counted. With one key per provider it works, and limits for all usage, for a Fonso and for a project always do.
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 
@@ -78,7 +76,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
-**Going back from an update that turned Settings protection on.** `ck upgrade --undo` then says "Nothing was changed", because the earlier version was never approved. Run `ck config protect off` first, and then `ck upgrade --undo`.
+**Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. The next version keeps its downloads on the disk.
 
 ## Networks
 
@@ -111,6 +109,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
+
+**A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
+
+**Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
 
 **Correcting a memory of a Fonso that moved before 27 December 2026.** Each computer numbers its memories itself, and the chat of a Fonso that moved with an older version remembers the numbers of the computer that it came from. If you ask it to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first. Moves between two updated computers don't have this problem.
 
@@ -154,8 +156,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
-**A reminder or watch that you removed can come back without asking you.** That happens if its Fonso sets it up again with other words or another interval. So tell the Fonso, too, that you don't want it any more. Automations that a Fonso wrote itself come back only with your approval.
-
 ## Backup and restore
 
 **Putting chats back from a backup.** This isn't finished yet. Restoring a backup gives you the files. On a new computer it doesn't bring your chats back into the app, so you can't go on with them there yet. Keep the backup: an update brings the rest.
@@ -183,8 +183,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
 
 ## Installing and the terminal
-
-**Setup installs nothing when your shell has `BUN_INSTALL` or a `PYTHON…` variable.** Bun's own installer sets `BUN_INSTALL`. Setup then ends with "This part could not be installed" for CortexKit. Run it once without these variables, on macOS or Linux: `env -u BUN_INSTALL -u PYTHONDONTWRITEBYTECODE ~/.local/share/cortexkit/cmd/ck setup`, with the names that your shell has. `NODE_OPTIONS`, `NODE_PATH` and `BUN_OPTIONS` have the same effect.
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 

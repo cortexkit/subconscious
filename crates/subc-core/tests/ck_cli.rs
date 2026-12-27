@@ -773,9 +773,13 @@ impl DoctorRig {
     async fn report(&self, path: &Path) -> Output {
         let mut command = self.command();
         command.args(["doctor", "--json", "--report"]).arg(path);
-        doctor_output(command, Duration::from_secs(15)).await
+        doctor_output(command, DOCTOR_LIMIT).await
     }
 }
+
+/// Long enough for a runner that is busy with other tests. A doctor that hangs still
+/// fails.
+const DOCTOR_LIMIT: Duration = Duration::from_secs(120);
 
 async fn doctor_output(command: Command, budget: Duration) -> Output {
     let mut child = tokio::process::Command::from(command);
@@ -910,7 +914,7 @@ async fn doctor_offline_json_reports_no_daemon_and_reads_the_module_log() {
     rig.write_offline_module();
     let mut command = rig.command();
     command.args(["doctor", "--json"]);
-    let output = doctor_output(command, Duration::from_secs(15)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     let document = doctor_document(&output, 1);
     assert_doctor_empty_install(&document);
     assert_eq!(document["daemon_answered"], false);
@@ -943,7 +947,7 @@ async fn doctor_unstamped_daemon_answers_without_daemon_or_module_errors() {
     command
         .env("XDG_RUNTIME_DIR", connection.parent().unwrap())
         .args(["doctor", "--json"]);
-    let output = doctor_output(command, Duration::from_secs(20)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     let document = doctor_document(&output, 1);
     assert_doctor_empty_install(&document);
     assert_eq!(document["daemon_answered"], true);
@@ -990,7 +994,7 @@ async fn doctor_warns_about_a_running_module_the_daemon_does_not_recognize() {
         command
             .env("XDG_RUNTIME_DIR", connection.parent().unwrap())
             .args(["doctor", "--json"]);
-        let output = doctor_output(command, Duration::from_secs(20)).await;
+        let output = doctor_output(command, DOCTOR_LIMIT).await;
         let document = doctor_document(&output, 1);
         let row = doctor_findings(&document)
             .iter()
@@ -1075,7 +1079,7 @@ async fn doctor_fix_with_subc_is_refused_before_creating_a_report() {
         .arg(rig.root.join("nonexistent-connection.json"))
         .args(["doctor", "--json", "--fix", "--report"])
         .arg(&requested);
-    let output = doctor_output(command, Duration::from_secs(15)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     assert_exit(&output, 2);
     assert!(output.stdout.is_empty(), "stdout: {}", text(&output.stdout));
     assert!(text(&output.stderr).contains("--fix cannot be used with --subc"));
@@ -1098,7 +1102,7 @@ async fn doctor_windows_offline_missing_program_has_no_checks_or_issue_candidate
     .unwrap();
     let mut command = rig.command();
     command.args(["doctor", "--json"]);
-    let output = doctor_output(command, Duration::from_secs(15)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     let document = doctor_document(&output, 1);
     assert_eq!(
         document["modules"],
@@ -1114,7 +1118,7 @@ async fn doctor_windows_offline_missing_program_has_no_checks_or_issue_candidate
 
     let mut command = rig.command();
     command.args(["doctor", "--issue"]);
-    let output = doctor_output(command, Duration::from_secs(15)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     assert_exit(&output, 1);
     assert!(text(&output.stdout).ends_with("No module findings to file.\n"));
 }
@@ -1128,7 +1132,7 @@ async fn doctor_connection_environment_override_has_no_offer_or_local_log_previe
     command
         .env("SUBC_CONNECTION_FILE", &connection)
         .args(["doctor", "--json"]);
-    let output = doctor_output(command, Duration::from_secs(15)).await;
+    let output = doctor_output(command, DOCTOR_LIMIT).await;
     let document = doctor_document(&output, 1);
     assert_eq!(document["daemon_answered"], false);
     assert_eq!(

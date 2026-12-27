@@ -4,7 +4,7 @@
 
 use super::*;
 
-use machine_copy::{fingerprint, mark_copy, record, HERE, MACHINE};
+use machine_copy::{fingerprint, mark_copy, record, sorted, HERE, MACHINE};
 use subc_client_rs::MachineState;
 
 const MODULE: &str = "plain-exitless";
@@ -421,7 +421,7 @@ impl Samples {
                 line["version"] = json!("0.25.53");
             }
             settle_times(line);
-            text += &format!("{line}\n");
+            text += &format!("{}\n", sorted(line.clone()));
         }
         assert_eq!(lines.last().unwrap()["exit_code"], said.code, "{text}");
         self.0.insert(format!("{name}.jsonl"), text);

@@ -868,7 +868,7 @@ async fn machine_copy_control_samples_from_daemon() {
     let body = Value::Object(samples);
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/machine-copy-v1/control.json");
-    let formatted = serde_json::to_string_pretty(&body).unwrap() + "\n";
+    let formatted = serde_json::to_string_pretty(&sorted(body)).unwrap() + "\n";
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::write(path, formatted).unwrap();
     } else {
@@ -919,5 +919,21 @@ fn normalize_sample_times(value: &mut Value, epoch: u64, later_question: bool) {
                 normalize_sample_times(value, epoch, later_question);
             }
         }
+    }
+}
+
+/// The samples have their keys in order, also in a build where another crate turns on
+/// serde_json's `preserve_order`.
+pub(super) fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let map: std::collections::BTreeMap<_, _> = map
+                .into_iter()
+                .map(|(key, value)| (key, sorted(value)))
+                .collect();
+            Value::Object(map.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
     }
 }

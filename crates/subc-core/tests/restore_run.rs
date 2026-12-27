@@ -118,7 +118,7 @@ impl Rig {
         let base = if cfg!(target_os = "macos") {
             PathBuf::from("/private/tmp")
         } else if cfg!(windows) {
-            std::env::temp_dir()
+            cortexkit_test_support::scratch_root()
         } else {
             PathBuf::from("/tmp")
         };

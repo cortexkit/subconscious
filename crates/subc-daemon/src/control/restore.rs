@@ -176,15 +176,14 @@ impl ControlHandler {
                         let mut command = tokio::process::Command::new(program);
                         #[cfg(windows)]
                         command.creation_flags(CREATE_NO_WINDOW);
-                        worker = command
+                        command
                             .arg("--subc")
                             .arg(&connection_file)
                             .args(["restore", "--worker", &run])
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                            .ok();
+                            .stderr(Stdio::null());
+                        worker = subc_os::child_spawn::tokio_spawn(&mut command).ok();
                     }
                 }
                 Ok(restore::Launch::Stopped(release)) => {

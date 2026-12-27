@@ -412,13 +412,29 @@ fn restore_vectors_match_wire_types() {
         .into_iter()
         .chain(status_samples())
     {
-        let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
+        let mut bytes = serde_json::to_vec_pretty(&sorted(value)).unwrap();
         bytes.push(b'\n');
         use std::fmt::Write as _;
         writeln!(sums, "{:x}  {name}", Sha256::digest(&bytes)).unwrap();
         record_or_compare(&root.join(name), &bytes, update);
     }
     record_or_compare(&root.join("SHA256SUMS"), sums.as_bytes(), update);
+}
+
+/// The samples have their keys in order, also in a build where another crate turns on
+/// serde_json's `preserve_order`.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let map: std::collections::BTreeMap<_, _> = map
+                .into_iter()
+                .map(|(key, value)| (key, sorted(value)))
+                .collect();
+            Value::Object(map.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
 }
 
 fn vector_dir() -> std::path::PathBuf {

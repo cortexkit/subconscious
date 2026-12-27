@@ -1,11 +1,16 @@
 # Changelog
 
+## 0.25.52
+
+- Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
+- When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.
+
 ## 0.25.51
 
 - With Settings protection on, `ck safety set` asks "Verify it's you" in a terminal and then changes the level. It ended with "This computer can't ask you about this change", so without Alfonso and without a paired phone nobody could change the level. The page of Setup that chooses the model for speech had the same fault on a computer with projects.
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
-- When "Verify it's you" hangs on this computer, your phone and other computers can still answer the next question, and this computer asks again as soon as the old window is really gone. The same goes for the check that a review in Alfonso asks for.
+- When "Verify it's you" hangs on this computer, your phone and other computers can still answer the next question, and this computer asks again as soon as the old window is really gone.
 - The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify".
 - Windows: "Verify it's you" takes the keyboard when it opens. It stood in front, but a PIN or an Enter went to the program used before: with a message half written in Alfonso, Enter sent it.
 - `ck upgrade --undo` ends with the number of files that are as they were before the update, no longer with a line for each, and shows Windows paths without `\\?\` in front. `--json` names every file, as before.
@@ -22,7 +27,6 @@
 - `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
 - `ck upgrade --undo`: when a part's data goes back, the text says that permissions you gave since then may be missing, too, and no longer only that removed ones may count again.
 - `ck upgrade --undo` works for Agent Foundational Toolkit and other parts also on a computer whose CortexKit began with version 0.24.99. It said that the previous version can't read the saved data. It counts for each update that brings this version of `ck`, or comes after it.
-- Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
 - For apps and scripts: the reports of `ck setup`, `ck upgrade`, `ck doctor`, `ck hub`, `ck stack` and `ck app` also say what went wrong as facts (`causes`), so that an app can say it in the person's language. Texts, codes and exit codes stay as they were. `ck-subc --causes` and `ck --causes` print the lists; both are also files of the release. A report that you prepare for sharing leaves the values out.
 
 ## 0.25.50

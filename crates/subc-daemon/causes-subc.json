@@ -134,9 +134,14 @@
       "about": "No one is signed in at a screen that can show the verification question. Sign in at such a screen and try again."
     },
     {
+      "code": "verify_not_for_root",
+      "group": "other",
+      "about": "CortexKit runs under the root account, which has nobody to ask. Install and use it with a regular account."
+    },
+    {
       "code": "verify_not_possible",
       "group": "other",
-      "about": "Verification is unavailable on this system or under the root account. Try from a supported computer with a regular account."
+      "about": "Verification does not work on this system. Try from a computer whose system CortexKit can use for it."
     },
     {
       "code": "verify_only_in_app",

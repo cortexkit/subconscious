@@ -1079,8 +1079,9 @@ fn an_undo_in_place_stops_nothing_and_says_that_chats_go_on() {
     assert!(!rig.env.happened("stop/restart"));
     assert!(!rig.env.happened("start"));
     let prompt = rig.env.prompt.borrow().clone().unwrap();
-    assert!(prompt.contains("Your chats go on."), "{prompt}");
-    assert!(!prompt.contains("restart"), "{prompt}");
+    assert!(prompt.contains("Your chats go on if"), "{prompt}");
+    // The hand-over can still fail, and then the undo restarts CortexKit.
+    assert!(prompt.contains("CortexKit restarts"), "{prompt}");
 
     // The same undo where the service can't take the earlier version.
     let rig = Rig::new();

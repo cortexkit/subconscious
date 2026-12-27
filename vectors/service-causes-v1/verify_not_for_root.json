@@ -1,0 +1,14 @@
+{
+  "code": "operator_presence_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "verify_not_for_root",
+        "group": "other",
+        "module": "subc"
+      }
+    ],
+    "reason": "root_user"
+  },
+  "message": "operator confirmation refused"
+}

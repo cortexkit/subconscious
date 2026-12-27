@@ -3,7 +3,7 @@
 ## 0.12.4
 
 - It is called Local MCP Servers in Alfonso and in `ck`, no longer `mcp-stdio-adapter`.
-- **A changed local MCP server shows its new tools.** The adapter forgets the old list when a new copy starts or the server says its tools changed, and never serves a saved list more than 24 hours old. Opening a server's page can ask for its current tools without interrupting a call.
+- **A changed local MCP server shows its new tools.** The adapter forgets the old list when a new copy starts or the server says its tools changed, and never serves a saved list more than 24 hours old. Opening a server's page can ask for its current tools without interrupting a call, and a long list never mixes new and old pages.
 
 ## 0.12.3
 

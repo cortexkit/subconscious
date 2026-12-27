@@ -255,17 +255,24 @@ async fn child_got_another_request(mut child: Child) -> Value {
 #[tokio::test]
 async fn a_running_tool_call_survives_a_fresh_list_request() {
     let stage = Stage::new(&["catalog"]).await;
-    let old = json!({"tools": [tool("old", true)]});
+    let old = json!({"tools": [tool("old", true)], "nextCursor": "next"});
     let mut child = prime(&stage, &old).await;
+    let old_next = json!({"tools": [tool("old-next", true)]});
+    let next = || stage.submit(tools_request(Some("next"), None));
+    serve_list(&mut child, next(), &old_next).await;
     let mut running = stage.call("catalog", "test");
     let (id, _) = child.read_call().await;
     let fresh = stage.submit(tools_request(None, Some(json!(true))));
-    let new = json!({"tools": [tool("new", true)]});
+    let new = json!({"tools": [tool("new", true)], "nextCursor": "next"});
     tokio::select! {
         _ = serve_list(&mut child, fresh, &new) => {},
         outcome = &mut running.outcome => panic!("fresh ended the running call: {:?}", outcome.unwrap()),
         _ = stage.next_process() => panic!("fresh started another child while a call was running"),
     }
+    // The page that follows belongs to the same list as the fresh one.
+    let new_next = json!({"tools": [tool("new-next", true)]});
+    serve_list(&mut child, next(), &new_next).await;
+    cached(&stage, Some("next"), &new_next).await;
     child.answer(id, "finished as usual").await;
     assert_eq!(running.answer().await["text"], "finished as usual");
     cached(&stage, None, &new).await;

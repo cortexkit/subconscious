@@ -80,9 +80,13 @@ pub(crate) const VERIFY_NOBODY_HERE: Definition = Definition::new(
     "verify_nobody_here", Group::PERMISSION,
     "No one is signed in at a screen that can show the verification question. Sign in at such a screen and try again.",
 );
+pub(crate) const VERIFY_NOT_FOR_ROOT: Definition = Definition::new(
+    "verify_not_for_root", Group::OTHER,
+    "CortexKit runs under the root account, which has nobody to ask. Install and use it with a regular account.",
+);
 pub(crate) const VERIFY_NOT_POSSIBLE: Definition = Definition::new(
     "verify_not_possible", Group::OTHER,
-    "Verification is unavailable on this system or under the root account. Try from a supported computer with a regular account.",
+    "Verification does not work on this system. Try from a computer whose system CortexKit can use for it.",
 );
 pub(crate) const VERIFY_ONLY_IN_APP: Definition = Definition::new(
     "verify_only_in_app", Group::PERMISSION,
@@ -201,6 +205,7 @@ pub(crate) mod tests {
                 VERIFY_NEEDS_SETUP,
                 VERIFY_NO_PASSWORD,
                 VERIFY_NOBODY_HERE,
+                VERIFY_NOT_FOR_ROOT,
                 VERIFY_NOT_POSSIBLE,
                 VERIFY_ONLY_IN_APP,
                 VERIFY_TIMED_OUT,

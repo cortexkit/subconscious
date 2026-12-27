@@ -221,7 +221,7 @@ async fn the_second_process_undoes_only_what_the_person_agreed_to() {
     let asked = |update: &str, question: &str| {
         let request = serde_json::json!({
             "asker": {"pid": std::process::id(), "start": null},
-            "note": {"update": update, "question": question},
+            "note": {"update": update, "question": question, "verified": true},
         });
         let file = |state: &str| updated.root.join(format!("upgrade-undo-{token}.{state}"));
         fs::write(file("requested"), request.to_string()).unwrap();
@@ -229,7 +229,7 @@ async fn the_second_process_undoes_only_what_the_person_agreed_to() {
     };
     for (update, question) in [
         ("20230101-000000-0001", "Undo another update?"),
-        (ID, "Undo Added a companion? Your chats go on."),
+        (ID, "Undo Added a companion?"),
     ] {
         let answer = asked(update, question);
         assert_exit(&output(updated.undo(&["detached", token])).await, 0);

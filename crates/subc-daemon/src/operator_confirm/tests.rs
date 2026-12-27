@@ -33,6 +33,10 @@ fn service_causes_verify_samples_and_malformed_requests() {
             Outcome::from_provider(ProviderResult::NoPresence),
         ),
         (
+            "verify_not_for_root",
+            Outcome::unavailable(Reason::RootUser),
+        ),
+        (
             "verify_not_possible",
             Outcome::from_provider(ProviderResult::UnsupportedPlatform),
         ),
@@ -63,6 +67,9 @@ fn service_causes_verify_samples_and_malformed_requests() {
         }
         crate::causes::tests::pin(code, &reply);
     }
+    // Nobody saw a question that waited too long for its turn.
+    let never_shown = Outcome::unavailable(Reason::QueueWait).cause(now).unwrap();
+    assert_eq!(never_shown.code, "verify_another_open");
     for code in [
         error_codes::OPERATOR_SUMMARY_INVALID,
         error_codes::OPERATOR_REVIEW_INVALID,

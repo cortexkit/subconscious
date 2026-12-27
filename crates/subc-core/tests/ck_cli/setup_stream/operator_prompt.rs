@@ -1616,7 +1616,11 @@ echo 'Successfully installed'";
             let status = || {
                 let (code, report, _) = computer.run(&["stack", "status", "--json"]);
                 assert_eq!(code, Some(0), "{report}");
-                serde_json::from_str::<Value>(&report).unwrap()["unfinished"].take()
+                let mut left = serde_json::from_str::<Value>(&report).unwrap()["unfinished"].take();
+                for row in left.as_array_mut().into_iter().flatten() {
+                    row.as_object_mut().unwrap().remove("causes");
+                }
+                left
             };
             let entry = json!({
                 "component": "operator_prompt", "name": "PowerShell 7",

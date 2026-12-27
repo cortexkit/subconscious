@@ -25,10 +25,11 @@ Under ckni, setup refuses where ck would ask, and
 terminal app. `doctor --agent --forget` does not prompt and works under ckni.
 Under either name, `upgrade` can ask about backups when stdin and stderr are
 terminals; `upgrade --undo --forget` requires terminal confirmation.
-Under both names, `stack stop`, `stack start`, `stack restart`, `upgrade --undo` and `doctor --fix`
-(when it attempts an undo) ask the person through the system approval dialog,
-including with `--json`, and exit 2 if approval is declined or cannot be
-obtained. The doctor streams and issue preview have their own contracts below.
+Under both names, `stack stop`, `stack start` and `stack restart` ask the person through
+the system approval dialog, including with `--json`, and exit 2 if approval is declined
+or cannot be obtained. `upgrade --undo` and `doctor --fix` (when it attempts an undo) do the
+same if the service's setting `confirm_update_undo` is on. While it is off, they show what
+the undo does, and ask for a plain yes if stdin and stderr are terminals. The doctor streams and issue preview have their own contracts below.
 
 ## JSON conventions and exceptions
 

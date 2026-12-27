@@ -100,7 +100,7 @@ impl Windows {
         plan: &UndoCandidate,
         in_place: Option<Box<dyn InPlaceService>>,
         restored: &mut Vec<PathBuf>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         self.ask_undo_with(
             plan,
             &System {
@@ -121,7 +121,7 @@ impl Windows {
         &self,
         update: &UndoCandidate,
         env: &impl Environment,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         self.check_before_stop(update, env)?;
         let _stack = env.lock_for(true)?;
         self.how_to_undo(update, env)?.confirm(update, env)
@@ -652,19 +652,25 @@ struct How {
 
 impl How {
     /// Say what the undo does and what gets lost, and ask. Whether the person has
-    /// to prove for this that it's them is a setting. Returns the question.
-    fn confirm(&self, update: &UndoCandidate, env: &impl Environment) -> Result<String, String> {
+    /// to prove for this that it's them is a setting. Returns the question, and
+    /// whether they had to.
+    fn confirm(
+        &self,
+        update: &UndoCandidate,
+        env: &impl Environment,
+    ) -> Result<(String, bool), String> {
         let question = update.prompt(
             env.platform() == RuntimePlatform::Windows,
             self.person_stopped,
             self.takes_back,
         );
-        if env.undo_needs_confirmation() {
+        let verify = env.undo_needs_confirmation();
+        if verify {
             env.confirm_undo(&question)?;
         } else {
             env.ask_plainly(&question)?;
         }
-        Ok(question)
+        Ok((question, verify))
     }
 }
 
@@ -962,7 +968,7 @@ impl Environment for System<'_> {
     }
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
         if let Some(confirmed) = self.confirmed {
-            return confirmed.covers(text);
+            return confirmed.covers(text, true);
         }
         eprintln!("Waiting for you to verify it's you on this computer to undo the update.");
         #[cfg(feature = "test-support")]
@@ -975,7 +981,7 @@ impl Environment for System<'_> {
     fn ask_plainly(&self, text: &str) -> Result<(), String> {
         use std::io::{stderr, stdin, IsTerminal, Write};
         if let Some(confirmed) = self.confirmed {
-            return confirmed.covers(text);
+            return confirmed.covers(text, false);
         }
         eprintln!("{text}");
         if !(stdin().is_terminal() && stderr().is_terminal()) {

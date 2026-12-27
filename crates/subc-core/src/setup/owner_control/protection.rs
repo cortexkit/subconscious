@@ -265,7 +265,11 @@ impl Client {
                 .request(ConfigControlRequest::Stamp {}, PLAN_TIMEOUT)
                 .await
             {
-                Err(error) if not_yet(code(&error)) && started.elapsed() < patience => {
+                // Modules may still be taking in a safety level that was just chosen.
+                Err(error)
+                    if (not_yet(code(&error)) || stale(code(&error)))
+                        && started.elapsed() < patience =>
+                {
                     time::sleep(PAUSE).await;
                     continue;
                 }

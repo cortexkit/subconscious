@@ -548,6 +548,7 @@ fn assert_differs(owner: &Arc<RuntimeOwner>, expected: &[(&str, Option<&str>, Op
     // "Verify it's you": it needs the review.
     let error = begin(owner, &view, &person(true)).err().unwrap();
     assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(owner.plan_needs_a_person(&view.digest).unwrap());
 }
 
 #[test]
@@ -558,6 +559,8 @@ fn a_new_computer_turns_it_on_without_a_question() {
     assert_eq!(reasons(&view), []);
     assert_eq!(view.standard, Some(true));
     assert_eq!(view.safety_level, Some(SafetyLevel::Balanced));
+    // A setup without a terminal can apply it, too.
+    assert!(!owner.plan_needs_a_person(&view.digest).unwrap());
 
     assert_eq!(turn_on(&owner).unwrap(), 1);
     let (history, _) = owner.history().unwrap();

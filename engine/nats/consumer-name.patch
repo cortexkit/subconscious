@@ -3,9 +3,9 @@
 @@ -5139,2 +5139,10 @@
  		consumerName = req.Config.Name
 +		// Permissions see only the subject, so a name in the body would let the
-+		// sender change a reader that isn't theirs. Streams read their sources
-+		// this way, under names of their own.
-+		if consumerName != _EMPTY_ && !strings.HasPrefix(consumerName, "JS_SRC_") && !strings.HasPrefix(consumerName, "JS_MIRROR_") {
++		// sender change a reader that isn't theirs. Streams ask this way for the
++		// readers of their sources: those get a new name of their own below.
++		if consumerName != _EMPTY_ && !(req.Config.Direct && req.Config.Sourcing) {
 +			resp.Error = NewJSConsumerCreateError(errors.New("the name of a consumer must be in the subject"))
 +			s.sendAPIErrResponse(ci, acc, subject, reply, string(msg), s.jsonResponse(&resp))
 +			return

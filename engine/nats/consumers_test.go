@@ -50,7 +50,7 @@ accounts: { FLEET: { jetstream: enabled, users: [
 		return string(body)
 	}
 	const refused = "the name of a consumer must be in the subject"
-	for _, name := range []string{"rooms_other", "rooms_new"} {
+	for _, name := range []string{"rooms_other", "rooms_new", "JS_SRC_abc", "JS_MIRROR_abc"} {
 		// "ack_policy" is the same, so without the rule this lets the other's reader end after a second.
 		body := create(map[string]any{"name": name, "ack_policy": "explicit", "inactive_threshold": 1_000_000_000})
 		if !strings.Contains(body, refused) {
@@ -67,9 +67,17 @@ accounts: { FLEET: { jetstream: enabled, users: [
 	if made.Error != nil || made.Name == "" || made.Name == "rooms_other" {
 		t.Errorf("a reader without a name: %+v", made)
 	}
-	// A stream that takes in another one without a filter asks for its reader like this.
-	if body := create(map[string]any{"name": "JS_SRC_abc", "ack_policy": "explicit"}); strings.Contains(body, refused) {
-		t.Errorf("a stream's own source is refused: %s", body)
+	// A stream that takes in another one without a filter asks for its reader like
+	// this. It never gets the reader that already has the name.
+	made.Name = ""
+	body := create(map[string]any{"name": "rooms_other", "ack_policy": "none", "direct": true, "sourcing": true,
+		"deliver_subject": "_INBOX.source", "flow_control": true, "idle_heartbeat": 5_000_000_000, "max_deliver": 1,
+		"ack_wait": 79_200_000_000_000, "inactive_threshold": 10_000_000_000})
+	if err := json.Unmarshal([]byte(body), &made); err != nil {
+		t.Fatal(err)
+	}
+	if made.Error != nil || !strings.HasPrefix(made.Name, "rooms_other-") {
+		t.Errorf("a stream's reader of its source: %s", body)
 	}
 	owner.api("$JS.API.CONSUMER.INFO.EV.rooms_other", map[string]any{}, &after)
 	if before.Config.InactiveThreshold == 0 || after != before {

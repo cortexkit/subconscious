@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use serde_json::Value;
-use subc_config::{FieldChange, RecordedValue};
+use subc_config::{FieldChange, Layer, RecordedValue};
 use subc_control::config::{ConfigPlanView, WITHOUT_A_QUESTION_HERE};
 
 use super::{left_out_text, status::name, terminal_safe_string};
@@ -107,17 +107,34 @@ fn project_file(apply_plan: &Value, module: &str, project: &str) -> Option<Strin
         .map(|path| path.display().to_string())
 }
 
-/// A file can write down a value that already counts, such as a default. A
-/// hidden value is never compared: it could be another one.
+/// A file can write down a value that already counts, such as a default, or stop
+/// doing so. A hidden value is never compared: it could be another one.
 fn change(field: &FieldChange) -> String {
     let (old, new) = (shown(&field.old), shown(&field.new));
     match (&field.old, &field.new) {
         (RecordedValue::Value { value: old }, RecordedValue::Value { value: new })
             if old == new =>
         {
-            format!("stays {}, and is written down now", shown(&field.new))
+            let (value, from) = (shown(&field.new), written_in(field.new_source));
+            match (from, written_in(field.old_source)) {
+                (None, _) => format!("stays {value}, and isn't written down any more"),
+                (Some(_), None) => format!("stays {value}, and is written down now"),
+                (Some(from), Some(_)) => format!("stays {value}, and comes from {from} now"),
+            }
         }
         _ => format!("{old} becomes {new}"),
+    }
+}
+
+/// `None` for a value that no file has.
+fn written_in(layer: Layer) -> Option<&'static str> {
+    match layer {
+        Layer::Default => None,
+        Layer::Fleet => Some("the settings shared by your computers"),
+        Layer::User => Some("this computer's settings"),
+        Layer::Workspace => Some("the workspace's settings"),
+        Layer::Project => Some("the project's settings"),
+        _ => Some("other settings"),
     }
 }
 
@@ -191,9 +208,26 @@ mod tests {
         let mut reply = recorded("project-plan-capture.json");
         let field = &mut reply["view"]["plan"]["changeset"]["fields"][0];
         field["new"] = field["old"].clone();
-        assert!(text(&reply)
-            .unwrap()
-            .contains("/limit: stays 2, and is written down now\n"));
+        let field = |reply: &mut Value, key: &str, value: Value| {
+            reply["view"]["plan"]["changeset"]["fields"][0][key] = value;
+        };
+        for (before, after, says) in [
+            ("default", "user", "and is written down now"),
+            ("user", "default", "and isn't written down any more"),
+            (
+                "user",
+                "fleet",
+                "and comes from the settings shared by your computers now",
+            ),
+        ] {
+            field(&mut reply, "old_source", json!(before));
+            field(&mut reply, "new_source", json!(after));
+            let said = text(&reply).unwrap();
+            assert!(
+                said.contains(&format!("/limit: stays 2, {says}\n")),
+                "{said}"
+            );
+        }
     }
 
     #[test]

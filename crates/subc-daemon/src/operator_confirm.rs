@@ -684,14 +684,18 @@ impl Outcome {
                     return self.retry_after_ms.map(|delay| backoff_cause(delay, now))
                 }
                 Reason::Withdrawn(_) => VERIFY_WITHDRAWN,
-                Reason::Timeout | Reason::QueueWait => VERIFY_TIMED_OUT,
-                Reason::ProviderStuck | Reason::ModuleLimit | Reason::QueueFull | Reason::Busy => {
-                    VERIFY_ANOTHER_OPEN
-                }
+                Reason::Timeout => VERIFY_TIMED_OUT,
+                // The person never saw a question that waited too long for its turn.
+                Reason::QueueWait
+                | Reason::ProviderStuck
+                | Reason::ModuleLimit
+                | Reason::QueueFull
+                | Reason::Busy => VERIFY_ANOTHER_OPEN,
                 Reason::NoPresence => VERIFY_NOBODY_HERE,
                 Reason::SetupRequired => VERIFY_NEEDS_SETUP,
                 Reason::AccountWithoutPassword => VERIFY_NO_PASSWORD,
-                Reason::UnsupportedPlatform | Reason::RootUser => VERIFY_NOT_POSSIBLE,
+                Reason::RootUser => VERIFY_NOT_FOR_ROOT,
+                Reason::UnsupportedPlatform => VERIFY_NOT_POSSIBLE,
                 Reason::AppOnly => VERIFY_ONLY_IN_APP,
                 Reason::ProviderError
                 | Reason::PhonePathUnavailable
@@ -701,12 +705,12 @@ impl Outcome {
                 Reason::StagedUpgrade(reason) => return reason.cause(),
                 Reason::External(raw) => match raw.as_ref() {
                     NOT_AUTHENTICATED => VERIFY_WRONG_PASSWORD,
-                    "timeout" | "queue_wait" => VERIFY_TIMED_OUT,
+                    "timeout" => VERIFY_TIMED_OUT,
                     "route_closed" | "module_closed" | "caller_cancelled" | "shutdown" => {
                         VERIFY_WITHDRAWN
                     }
                     "no_presence" => VERIFY_NOBODY_HERE,
-                    "provider_stuck" | "module_limit" | "queue_full" | "busy" => {
+                    "queue_wait" | "provider_stuck" | "module_limit" | "queue_full" | "busy" => {
                         VERIFY_ANOTHER_OPEN
                     }
                     "operator_prompt_setup_required" => VERIFY_NEEDS_SETUP,

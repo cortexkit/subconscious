@@ -88,6 +88,29 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
     let prompt = candidate.prompt(false, false, false);
     assert!(prompt.contains(CHANGES_UNDONE));
     assert!(!prompt.contains("recovery key"));
+    assert!(prompt.contains("store.db"));
+    // There was no database, and there is none: nothing goes away.
+    fs::remove_file(root.join("store.db")).unwrap();
+    let prompt = candidate.prompt(false, false, false);
+    assert_eq!(prompt.lines().count(), 1, "{prompt}");
+}
+
+/// The process that does the undo reads the setting anew. It can have been
+/// switched on while the question was open.
+#[test]
+fn a_plain_yes_is_not_enough_once_the_person_has_to_verify() {
+    let answer = |verified| Confirmed {
+        update: OLDER.into(),
+        question: "Undo Update?".into(),
+        verified,
+    };
+    assert!(answer(false).covers("Undo Update?", false).is_ok());
+    let refused = answer(false).covers("Undo Update?", true).unwrap_err();
+    assert_eq!(refused, MUST_VERIFY_NOW);
+    assert!(answer(true).covers("Undo Update?", true).is_ok());
+    assert!(answer(true).covers("Undo Update?", false).is_ok());
+    let changed = answer(true).covers("Undo another one?", true).unwrap_err();
+    assert_eq!(changed, CHANGED);
 }
 
 /// The service is stopped here: only its file says who keeps permissions.

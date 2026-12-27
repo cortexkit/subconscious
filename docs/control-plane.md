@@ -106,7 +106,8 @@ archives as `causes-subc.json`.
 | `verify_needs_setup` | `settings` | The verification prompt needs setup. | — |
 | `verify_no_password` | `sign_in` | The local account has no password. | — |
 | `verify_nobody_here` | `permission` | No one is signed in at a screen that can answer. | — |
-| `verify_not_possible` | `other` | Verification isn't supported on this system or as root. | — |
+| `verify_not_for_root` | `other` | The service runs as root, so nobody can be asked. | — |
+| `verify_not_possible` | `other` | Verification isn't supported on this system. | — |
 | `verify_only_in_app` | `permission` | The action cannot ask from the terminal. | — |
 | `verify_timed_out` | `permission` | The question expired in the queue or before an answer. | — |
 | `verify_wait_a_moment` | `wait` | Too many declines paused new questions. | `until`: Unix milliseconds, using the delay in `retry_after_ms` |
@@ -1916,8 +1917,9 @@ too, which lets only a person's own changes apply without a question.
 **`person_only`** refuses `config.unstamp` and `config.rollback` from such a caller,
 the recovery unstamp included, before anything is shown to a person. An apply of a
 plan that turns settings approval on or off, or goes back to earlier settings, is
-refused in the same way. `config.stamp` itself is answered, because it only makes
-a plan. This holds with settings approval off, too. If the caller is an Alfonso that
+refused in the same way, with one exception: a plan that turns it on for a
+[standard installation](#turning-settings-protection-on-without-a-question) asks nobody, so anybody may apply it.
+`config.stamp` itself is answered, because it only makes a plan. This holds with settings approval off, too. If the caller is an Alfonso that
 isn't a released one, such as a build that the person trusted with `ck app trust`,
 `detail.reason` is `app_not_released`, and the message says what helps. For any
 other caller there is no `detail`.

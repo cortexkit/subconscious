@@ -390,6 +390,11 @@ impl ChildLifecycle {
                         self.begin_start(server, &mut state, Place::Refresh(place), deadline);
                     return Ok(Begun::Starting { start, mine: true });
                 }
+                // The busy process stays, but the pages kept from before belong to
+                // another list than the one that begins with this answer.
+                if replace_idle && server.tools().invalidate() {
+                    self.changes.note();
+                }
                 if let Some(call) = child.begin(&request.payload) {
                     if !child.initialized_at().is_some_and(ended_early) {
                         state.consecutive_failures = 0;

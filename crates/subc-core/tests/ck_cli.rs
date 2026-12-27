@@ -815,12 +815,17 @@ fn doctor_document(output: &Output, exit_code: i32) -> Value {
         !findings.iter().any(|f| f["severity"] == "error")
     );
     for finding in findings {
-        let fix = finding.get("fix");
+        let (fix, causes) = (finding.get("fix"), finding.get("causes"));
         assert_eq!(
             finding.as_object().unwrap().len(),
-            6 + usize::from(fix.is_some()),
+            6 + usize::from(fix.is_some()) + usize::from(causes.is_some()),
             "{finding}"
         );
+        if let Some(causes) = causes {
+            let causes = causes.as_array().unwrap();
+            assert!((1..=8).contains(&causes.len()), "{finding}");
+            assert!(causes.iter().all(|cause| cause["code"].is_string()));
+        }
         if let Some(fix) = fix {
             assert!(fix.is_object(), "{finding}");
             assert!(finding["evidence"].is_array(), "{finding}");

@@ -1009,8 +1009,13 @@ async fn route_open_refusal_keeps_the_daemons_code_and_detail() {
         .route_open_refusal()
         .unwrap_or_else(|| panic!("the last refusal must survive the deadline: {warming}"));
     assert_eq!(refusal.code, "module_warming");
+    let mut detail = refusal.detail.clone();
+    let causes = detail
+        .as_mut()
+        .and_then(|detail| detail.as_object_mut()?.remove("causes"));
+    assert_eq!(causes.unwrap()[0]["code"], "part_needs_update");
     assert_eq!(
-        refusal.detail,
+        detail,
         Some(serde_json::json!({
             "reason": "required_capability_unprovided",
             "capability": "refusal-nobody/v1",

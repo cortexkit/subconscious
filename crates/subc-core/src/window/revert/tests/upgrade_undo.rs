@@ -452,7 +452,7 @@ fn a_complete_undo_deletes_its_copies_and_names_the_newer_data_that_it_keeps() {
             assert!(aside.join("new-3/1/fresh.db").is_file());
             let kept = format!(
                 "What the newer version of Agent Foundational Toolkit saved is still in this folder. Delete it when you don't need it any more: {}",
-                aside.display()
+                crate::setup::path_for_people(&aside)
             );
             assert_eq!(message.lines().last(), Some(kept.as_str()));
         } else {

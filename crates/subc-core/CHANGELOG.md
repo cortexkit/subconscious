@@ -1,11 +1,5 @@
 # Changelog
 
-## 0.25.52
-
-- `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
-- `ck upgrade --undo`: when a part's data goes back, the text says that permissions you gave since then may be missing, too, and no longer only that removed ones may count again.
-- `ck upgrade --undo` works for Agent Foundational Toolkit and other parts also on a computer whose CortexKit began with version 0.24.99. It said that the previous version can't read the saved data. It counts for each update that brings this version of `ck`, or comes after it.
-
 ## 0.25.51
 
 - With Settings protection on, `ck safety set` asks "Verify it's you" in a terminal and then changes the level. It ended with "This computer can't ask you about this change", so without Alfonso and without a paired phone nobody could change the level. The page of Setup that chooses the model for speech had the same fault on a computer with projects.
@@ -14,7 +8,7 @@
 - When "Verify it's you" hangs on this computer, your phone and other computers can still answer the next question, and this computer asks again as soon as the old window is really gone.
 - The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify".
 - Windows: "Verify it's you" takes the keyboard when it opens. It stood in front, but a PIN or an Enter went to the program used before: with a message half written in Alfonso, Enter sent it.
-- `ck upgrade --undo` ends with the number of files that are back, no longer with a line for each, and shows Windows paths without `\\?\` in front. `--json` names every file, as before.
+- `ck upgrade --undo` ends with the number of files that are as they were before the update, no longer with a line for each, and shows Windows paths without `\\?\` in front. `--json` names every file, as before.
 - `ck upgrade --undo`, `ck stack start` and `ck stack restart` end 15 seconds after only parts are left that work and have something to say, for example that something waits for your approval. They waited two minutes for such a part.
 - `ck upgrade --undo` says what goes away before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It says that the replaced files stay in a folder, and that running work is interrupted if the service can't hand over to the earlier version. It also says that removed permissions *may* count again: one that your other computers know stays removed. And it warns that a message or job that was waiting at the update can go out a second time when a part's data goes back.
 - Settings protection goes on by itself at the end of a setup that runs without a terminal, too, for example one that another program starts. The service refused it there, because it couldn't see a person. And a setup that chose the safety level just before no longer gives up because modules still take it in.
@@ -22,6 +16,9 @@
 - cortexkit.io gives out the install script also while GitHub can't be reached. The line ended with "install script temporarily unavailable".
 - `ck config plan` says when a value stays as it is and is only written down now, or no longer written down. It said "15000 becomes 15000". The part that runs local MCP servers has a plain name there, too: Local MCP Servers.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
+- `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
+- `ck upgrade --undo`: when a part's data goes back, the text says that permissions you gave since then may be missing, too, and no longer only that removed ones may count again.
+- `ck upgrade --undo` works for Agent Foundational Toolkit and other parts also on a computer whose CortexKit began with version 0.24.99. It said that the previous version can't read the saved data. It counts for each update that brings this version of `ck`, or comes after it.
 - For apps and scripts: the reports of `ck setup`, `ck upgrade`, `ck doctor`, `ck hub`, `ck stack` and `ck app` also say what went wrong as facts (`causes`), so that an app can say it in the person's language. Texts, codes and exit codes stay as they were. `ck-subc --causes` and `ck --causes` print the lists; both are also files of the release. A report that you prepare for sharing leaves the values out.
 
 ## 0.25.50

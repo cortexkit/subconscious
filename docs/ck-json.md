@@ -1451,8 +1451,7 @@ as updated: the next run goes on with the others, and a repaired release replace
 it.
 
 When the databases of a part that keeps permissions went back, the `sentence` of
-the error also says that permissions removed since then may count again
-and those given since then may be missing. For Approvals
+the error also says that permissions removed since then may count again and new ones may be gone. For Approvals
 it adds that answered questions may be asked again.
 
 | `error` code | Meaning |

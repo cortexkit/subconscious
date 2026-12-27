@@ -449,7 +449,7 @@ fn a_failed_update_in_a_terminal_puts_the_old_version_back_by_itself() {
 /// back, and only once: in a terminal right away, in an app with the result.
 #[test]
 fn an_update_that_goes_back_says_what_happens_to_permissions() {
-    const SAID: &str = "The data of Agent Foundational Toolkit is again as it was before the update. Permissions you removed on this computer since then may count again, and those you gave since then may be missing. Look at Permissions afterwards.";
+    const SAID: &str = "The data of Agent Foundational Toolkit is again as it was before the update. Permissions you removed since then may count again, and new ones may be gone. Look at Permissions.";
     for (keeps, capability, in_app, said) in [
         (Keeps::Backup, "grant-revoke/v1", false, true),
         (Keeps::Backup, "grant-revoke/v1", true, true),

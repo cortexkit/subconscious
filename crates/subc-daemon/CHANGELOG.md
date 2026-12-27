@@ -6,6 +6,7 @@
 - `ck module list` and `ck module status` stop saying "failing: not ready for 50 minutes" as soon as the module is ready. They went on for two minutes.
 - An in-place update that is asked for in the first moment after the service started, or during a planned restart, is refused as busy, so that `ck` tries again. It could be refused as not supported, and the update became a full restart.
 - Windows: the question about an Alfonso test build shows its path with single backslashes.
+- A program that opens its next route at once, as soon as a module answers again after it didn't for a while, is no longer refused with "one test route is already being tried". The service sent the reply before it noted that the module works again.
 
 ## 0.77.2
 

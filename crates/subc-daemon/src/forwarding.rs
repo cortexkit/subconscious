@@ -2557,7 +2557,19 @@ impl ForwardingTable {
                         .recv_timeout(Duration::from_secs(5))
                         .expect("test must release bind publication");
                 }
+                let recovered = inner
+                    .module_id_by_endpoint
+                    .get(&endpoint)
+                    .filter(|module_id| self.route_bind_breakers.record_accepted(module_id))
+                    .cloned();
                 let abandoned = commit_route_locked(&mut inner, pending)?;
+                drop(inner);
+                if let Some(module_id) = recovered {
+                    info!(
+                        module_id = %module_id,
+                        "route.bind breaker closed: the probe was accepted"
+                    );
+                }
                 return Ok(PendingRelayCompletion {
                     settled: true,
                     abandoned,

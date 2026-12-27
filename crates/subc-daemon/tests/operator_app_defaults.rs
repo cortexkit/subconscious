@@ -14,6 +14,8 @@ fn operator_app_production_recognises_released_apps_from_the_first_public_versio
         [true, true, true, false],
         "released apps are recognised on all three systems; phones are not"
     );
+    // Without the cards, nobody hears of a changed settings file.
+    assert_eq!([SETTINGS_CARDS_ENABLED], [true]);
     let app = COMPILED_APP;
     assert_eq!(app.id, Some("alfonso-desktop"));
     assert_eq!(app.macos_bundle_id, "io.cortexkit.alfonso.desktop");

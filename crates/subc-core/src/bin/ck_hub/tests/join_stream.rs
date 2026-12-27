@@ -560,6 +560,29 @@ async fn join_stream_does_not_ask_again_for_a_new_name_alone() {
     );
 }
 
+/// A computer with a Fonso of its own answers like this for as long as it takes
+/// over the records of the other hub.
+#[tokio::test(start_paused = true)]
+async fn join_stream_waits_while_the_report_cannot_be_made_yet() {
+    for code in [
+        "hub_not_ready",
+        "identity_log_contended",
+        "agents_not_imported",
+        "join_keys_pending",
+    ] {
+        let mut calls = Calls::joins_with_something(JOIN_HUB);
+        for _ in 0..20 {
+            calls.join_report(Err(refusal(code, None)));
+        }
+        calls.join_report(Ok(plain_review(FIRST_DIGEST)));
+        calls.join_apply(FIRST_DIGEST, Ok(json!({"id_changes":[]})));
+        calls.join_status("done", Some(JOIN_HUB), json!([]));
+        let run = play(calls, join(false), &[Answer::Choice(JOIN)]).await;
+        assert_eq!(run.exit_code, 0, "{code}: {:?}", run.outcome());
+        assert_eq!(run.all("report").len(), 1, "{code}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn join_stream_not_now_before_the_hub_is_chosen_changes_nothing() {
     for (name, answer) in [

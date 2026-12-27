@@ -1477,6 +1477,11 @@ impl ControlHandler {
             Ok(vec![outcome.frame(frame)])
         };
         if let Some(review) = review {
+            let review = if self.question_details() {
+                review.without_words()
+            } else {
+                review
+            };
             if review.names_answer_at() {
                 return malformed(&frame);
             }
@@ -1778,6 +1783,7 @@ impl ControlHandler {
                     phone,
                     any_device,
                     restrict_undeclared && !trusted_opener,
+                    self.question_details(),
                 )
             })
             .map_err(RouterError::Forwarding)

@@ -291,17 +291,29 @@ impl ControlHandler {
                 return ended;
             }
             let digest = request.plan_digest.clone();
-            let unwanted = automatic.is_some()
-                && config_work(runtime.clone(), ConfigWake::None, move |owner| {
-                    owner.settings_card_unwanted(&digest, attempt)
+            let (unwanted, taken_over) = if automatic.is_some() {
+                config_work(runtime.clone(), ConfigWake::None, move |owner| {
+                    Ok((
+                        owner.settings_card_unwanted(&digest, attempt)?,
+                        owner.settings_card_taken_over(&digest, attempt)?,
+                    ))
                 })
                 .await
-                .unwrap_or(false);
+                .unwrap_or_default()
+            } else {
+                (false, false)
+            };
             if unwanted {
                 card.keep = false;
                 return Err(GateError::new(
                     "settings_card_withdrawn",
                     "the settings card was withdrawn",
+                ));
+            }
+            if taken_over {
+                return Err(GateError::new(
+                    one_card::ASKED_HERE,
+                    "the person is asked about this change at this computer",
                 ));
             }
             Err(unavailable())

@@ -216,7 +216,10 @@ pub(crate) mod tests {
         );
         let compiled = LIST.to_list();
         compiled.check().unwrap();
-        assert_eq!(CauseList::parse(CAUSES_JSON).unwrap(), compiled);
+        let published = CauseList::parse(CAUSES_JSON).unwrap();
+        assert_eq!(published.owner, compiled.owner);
+        assert_eq!(published.schema, compiled.schema);
+        assert_eq!(published.causes, compiled.causes);
         assert!(compiled
             .causes
             .iter()

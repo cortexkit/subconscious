@@ -23,10 +23,12 @@ use super::{
 
 /// `child_argv` builds the installed program's arguments. It gets the digest of
 /// the archive that a first install placed, or none when setup continues on an
-/// existing installation.
+/// existing installation. `on_download` hears how far the download is; after
+/// the installed program has started, it's never called.
 pub fn run(
     allow_test_source: bool,
     child_argv: impl FnOnce(Option<&str>) -> Vec<OsString>,
+    on_download: bootstrap_archive::OnDownload<'_>,
 ) -> Result<i32, Failure> {
     let root =
         data_directory().map_err(|error| Failure::NoChange(BootstrapError::unavailable(error)))?;
@@ -35,7 +37,8 @@ pub fn run(
         Failure::Partial(error) => Failure::Partial(error.with_install_folder(&root)),
     };
     if let Err(refusal) = desktop_bootstrap_preflight(&root) {
-        let sha256 = continue_install(&root, &refusal, allow_test_source).map_err(name_folder)?;
+        let sha256 = continue_install(&root, &refusal, allow_test_source, on_download)
+            .map_err(name_folder)?;
         return launch(
             &destination(&root),
             child_argv(None),
@@ -44,7 +47,8 @@ pub fn run(
         );
     }
     install_for_the_computers_processor();
-    let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
+    let prepared =
+        bootstrap_archive::prepare(allow_test_source, on_download).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
         refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;
     }
@@ -63,6 +67,7 @@ fn continue_install(
     root: &Path,
     refusal: &BootstrapError,
     allow_test_source: bool,
+    on_download: bootstrap_archive::OnDownload<'_>,
 ) -> Result<String, Failure> {
     // An installation keeps its platform. Without a record of one, this is still
     // the first installation.
@@ -81,8 +86,8 @@ fn continue_install(
     match found {
         Installed::HandOver { sha256 } => Ok(sha256),
         Installed::Replace { .. } => {
-            let prepared =
-                bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
+            let prepared = bootstrap_archive::prepare(allow_test_source, on_download)
+                .map_err(Failure::NoChange)?;
             let sha256 = installed::replace(root, &prepared, refusal)?;
             prepared.close().map_err(Failure::Partial)?;
             Ok(sha256)

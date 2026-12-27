@@ -85,7 +85,7 @@ pub(crate) async fn request<H: ModuleHandler>(
     dispatcher: &RequestDispatcher,
     handle: &ModuleHandle,
 ) -> Result<bool, SubcModuleError> {
-    let Ok(body) = serde_json::from_slice::<serde_json::Value>(&frame.body) else {
+    let Some(body) = request_body(&frame.body) else {
         return Ok(false);
     };
     let Some(op) = body
@@ -201,6 +201,57 @@ pub(crate) async fn request<H: ModuleHandler>(
         }
     });
     Ok(true)
+}
+
+fn request_body(bytes: &[u8]) -> Option<serde_json::Value> {
+    use serde_json::{value::RawValue, Value};
+
+    if let Ok(body) = serde_json::from_slice(bytes) {
+        return Some(body);
+    }
+    // A JSON number or nested value inside the optional words can be valid JSON
+    // but too large for Value. Classify presence without that field; its typed
+    // reader will then handle the original bytes and ignore unreadable words.
+    let fields: std::collections::BTreeMap<String, &RawValue> =
+        serde_json::from_slice(bytes).ok()?;
+    let op = fields.get("op").or_else(|| fields.get("protocol"))?;
+    if serde_json::from_str::<&str>(op.get()).ok()? != PRESENCE_REQUEST_OP {
+        return None;
+    }
+    let fields = fields
+        .into_iter()
+        .filter(|(key, _)| key != "words")
+        .map(|(key, value)| serde_json::from_str::<Value>(value.get()).map(|value| (key, value)))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some(Value::Object(fields))
+}
+
+#[test]
+fn prompt_words_presence_samples_ignore_unreadable_words() {
+    let valid = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/operator-confirm-words-v1/presence.json"
+    ));
+    let malformed = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/operator-confirm-words-v1/presence-malformed.json"
+    ));
+    let valid: PresenceRequest = serde_json::from_str(valid).unwrap();
+    assert_eq!(
+        valid.words.unwrap(),
+        serde_json::json!({"code":"ask_reset_cache", "module":"fixture"})
+    );
+    let overflow = malformed.replace("\"code\":1", "\"code\":1e9999");
+    for sample in [malformed, &overflow] {
+        assert_eq!(
+            request_body(sample.as_bytes()).unwrap()["op"],
+            "presence.request"
+        );
+        let request: PresenceRequest = serde_json::from_str(sample).unwrap();
+        assert!(request.words.is_none());
+        assert_eq!(request.summary, "reset the cache");
+    }
 }
 
 fn reply(

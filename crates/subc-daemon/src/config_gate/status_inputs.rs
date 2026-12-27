@@ -221,6 +221,8 @@ mod tests {
             // HOME or USERPROFILE, which a question shows as `~`; display only. The
             // other names the socket of a test's helper program.
             ("privileged_prompt.rs", 2),
+            // LC_ALL, LC_MESSAGES and LANG choose the language of a question; display only.
+            ("prompt_words.rs", 1),
             // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
             ("program_origin/unstamped.rs", 1),
             // Ignored benchmark inputs, not startup overrides.

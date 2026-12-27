@@ -20,7 +20,12 @@ impl Withdraw for Handle {
 }
 
 #[allow(unsafe_code)]
-pub(super) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publish) -> Outcome {
+pub(super) fn prompt(
+    text: &str,
+    exact: bool,
+    before_prompt: BeforePrompt<'_>,
+    publish: Publish,
+) -> Outcome {
     if text.is_empty() || text.contains('\0') {
         return Outcome::ProviderError;
     }
@@ -54,10 +59,15 @@ pub(super) fn prompt(text: &str, before_prompt: BeforePrompt<'_>, publish: Publi
     }
     // SAFETY: the nonempty reason and sendable reply block are retained for the
     // entire evaluation. DeviceOwnerAuthentication includes the password fallback.
+    let reason = if exact {
+        text.to_owned()
+    } else {
+        crate::reason_behind_program_name(text)
+    };
     unsafe {
         context.evaluatePolicy_localizedReason_reply(
             LAPolicy::DeviceOwnerAuthentication,
-            &NSString::from_str(&crate::reason_behind_program_name(text)),
+            &NSString::from_str(&reason),
             &reply,
         );
     }

@@ -17,6 +17,65 @@ mod any_device_tests;
 const DEVICE: &str = "0123456789abcdef0123456789abcdef";
 const SUMMARY: &str = "Apply the workspace changes";
 
+#[tokio::test]
+async fn prompt_words_reach_all_four_presence_forms_only_for_a_capable_relay() {
+    use subc_protocol::session::{
+        PRESENCE_REQUEST_REVIEW_CAPABILITY, PRESENCE_REQUEST_WORDS_CAPABILITY,
+    };
+
+    for targeted in [false, true] {
+        for review in [false, true] {
+            for capable in [false, true] {
+                let f = Fixture::new(
+                    Arc::new(Immediate(ProviderResult::NoPresence)),
+                    OperatorLimits::default(),
+                );
+                f.forwarding.operator_confirms().lock().words =
+                    Some(Arc::new(crate::prompt_words::tests::Catalog));
+                let base = if targeted {
+                    PRESENCE_REQUEST_CAPABILITY
+                } else {
+                    ANY_DEVICE_PRESENCE_CAPABILITY
+                };
+                let mut caps = vec![base];
+                if review {
+                    caps.push(PRESENCE_REQUEST_REVIEW_CAPABILITY);
+                }
+                if capable {
+                    caps.push(PRESENCE_REQUEST_WORDS_CAPABILITY);
+                }
+                let mut relay = FakePhone::register_with(&f, caps, true).await;
+                let asker = f.module("fixture", 1, "nonce").await;
+                if targeted {
+                    stamp_phone(&f, &asker);
+                }
+                let summary = "reset the cache";
+                let mut request = json!({"op":"operator.confirm", "summary":summary,
+                    "route_channel":asker.key.channel, "route_epoch":asker.epoch,
+                    "words":{"code":"ask_reset_cache"}});
+                if review {
+                    request["review"] = json!({"format":"operator-review/v1", "title":summary,
+                        "sections":[{"heading":"Changes", "entries":[{"label":"Clear entries"}]}]});
+                }
+                assert!(f
+                    .handler
+                    .handle_control_frame(&asker.ctx, frame(FrameType::Request, 7, request))
+                    .await
+                    .unwrap()
+                    .is_empty());
+                let outbound = body(&relay.request().await);
+                assert_eq!(outbound["summary"], summary);
+                assert_eq!(outbound.get("device").is_some(), targeted);
+                assert_eq!(outbound.get("review").is_some(), review);
+                assert_eq!(
+                    outbound.get("words").cloned(),
+                    capable.then(|| json!({"code":"ask_reset_cache", "module":"fixture"}))
+                );
+            }
+        }
+    }
+}
+
 struct CountPrompts(Arc<AtomicUsize>);
 
 impl OperatorProvider for CountPrompts {

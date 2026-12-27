@@ -23,6 +23,7 @@ as the small downloader.
 | `continued-failed-part.jsonl` | A part fails in a continued first install. `start` and `summary` name the log with the exact cause. |
 | `bootstrap-setup-running.jsonl` | Another installer holds the install lock; trying again may succeed. |
 | `bootstrap-setup-unavailable.jsonl` | The install folder has files that setup doesn't know, so it changes nothing. |
+| `bootstrap-download-progress.jsonl` | The small downloader says how far it is. The download breaks off once and starts at zero again. Then the downloaded `ck` begins its own stream with `start`. |
 | `bootstrap-download-failed.jsonl` | The small first-install downloader cannot fetch CortexKit; trying again may succeed. |
 | `bootstrap-list-unusable.jsonl` | The signed download list cannot be used. |
 | `bootstrap-setup-too-new.jsonl` | Alfonso Setup is newer than the listed CortexKit. |

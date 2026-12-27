@@ -23,7 +23,9 @@ pub use screen::{
     ScreenRenderer, ScreenSession, SearchModelChoice, SetupSession,
 };
 pub(super) use stream::OPERATOR_PROMPT;
-pub use stream::{plain, RecoveryStop, SecretWords, SetupStream, StreamQuestion};
+pub use stream::{
+    plain, write_first_download, RecoveryStop, SecretWords, SetupStream, StreamQuestion,
+};
 pub(in crate::setup) use stream::{sorted, technical_detail};
 pub(crate) use waiting::{waiting, Wait};
 

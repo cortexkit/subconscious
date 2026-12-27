@@ -33,7 +33,11 @@ pub const MACOS_OPERATOR_APP_ENABLED: bool = true;
 /// On Windows and Linux only an app that the daemon opened itself is recognised.
 pub const WINDOWS_OPERATOR_APP_ENABLED: bool = true;
 pub const LINUX_OPERATOR_APP_ENABLED: bool = true;
+/// Lets a request from a phone skip "Verify it's you" on this computer.
 pub const PHONE_OPERATOR_ENABLED: bool = false;
+/// Sends changes of settings that wait to the person as a card, through
+/// Connected Devices. Saying yes to it needs the check of the device in use.
+pub const SETTINGS_CARDS_ENABLED: bool = true;
 pub(crate) const EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 pub(crate) const BIND_EVIDENCE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -781,6 +785,7 @@ pub(crate) struct OperatorAppPolicy {
     pub windows_enabled: bool,
     pub linux_enabled: bool,
     pub phone_enabled: bool,
+    pub settings_cards: bool,
     app: CompiledApp,
     #[cfg(target_os = "macos")]
     requirement: &'static str,
@@ -847,6 +852,7 @@ impl Default for OperatorAppPolicy {
             windows_enabled: WINDOWS_OPERATOR_APP_ENABLED,
             linux_enabled: LINUX_OPERATOR_APP_ENABLED,
             phone_enabled: PHONE_OPERATOR_ENABLED,
+            settings_cards: SETTINGS_CARDS_ENABLED,
             app: COMPILED_APP,
             #[cfg(target_os = "macos")]
             requirement: MACOS_REQUIREMENT,
@@ -1176,6 +1182,7 @@ impl From<TestOperatorAppPolicy> for OperatorAppPolicy {
             windows_enabled: test.windows_enabled,
             linux_enabled: test.linux_enabled,
             phone_enabled: PHONE_OPERATOR_ENABLED,
+            settings_cards: SETTINGS_CARDS_ENABLED,
             app: CompiledApp {
                 id: Some(test.app),
                 ..COMPILED_APP

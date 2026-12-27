@@ -3008,6 +3008,18 @@ impl RuntimeOwner {
         self.begin_approval_for_request(digest, facts, None)
     }
 
+    pub(crate) fn approval_words(
+        &self,
+        attempt: u64,
+        caller: u64,
+        question: &crate::privileged_prompt::Question,
+    ) -> Option<crate::prompt_words::NativeWords> {
+        self.lock()
+            .ok()?
+            .gate
+            .approval_words(attempt, caller, question)
+    }
+
     pub(crate) fn begin_approval_for_request(
         &self,
         digest: &Digest,
@@ -3074,7 +3086,7 @@ impl RuntimeOwner {
                     "a newer settings approval took precedence",
                 ));
             }
-            state.check_settings_approval(digest, daemon)?;
+            state.check_settings_approval(digest, daemon, facts.os_prompt_available)?;
         }
         if state.expired_plans.contains(digest) {
             return Err(GateError::new(

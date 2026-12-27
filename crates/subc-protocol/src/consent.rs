@@ -19,6 +19,13 @@ pub const CONSENT_V1: &str = "consent/v1";
 /// request first and never takes that answer for a person's.
 pub const CONSENT_WAITS_V1: &str = "consent.waits/v1";
 
+/// The control op name by which a surface says that a yes counts only for what
+/// the person could see: it refuses an approval of a card with content that it
+/// can't describe, shows characters that hide or reorder text, and doesn't take
+/// an old answer for a new one. The service sends settings cards to no other
+/// surface.
+pub const CONSENT_STRICT_V1: &str = "consent.strict/v1";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum ConsentProtocol {
     #[serde(rename = "consent/v1")]

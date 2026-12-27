@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.39
+
+- A paired-device relay can read optional confirmation words beside the English summary. Invalid words are ignored.
+
 ## 0.52.38
 
 - `SubcConsumer::find_provider` answers `CapabilityProvider::OlderService` when an older service can't list modules that

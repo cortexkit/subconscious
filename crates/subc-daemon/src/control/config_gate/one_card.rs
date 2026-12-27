@@ -21,7 +21,17 @@ use subc_protocol::error_codes::{
 const SETTINGS_QUIET_PERIOD: Duration = Duration::from_secs(30);
 /// Longer while somebody may be reading a card that a new one would replace.
 const QUIET_PERIOD_WITH_A_CARD: Duration = Duration::from_secs(120);
+/// A file that changes under its card takes the card back, and the next one makes
+/// the phone ring again. After this many within an hour the service waits longer,
+/// so that a program that keeps writing can't go on with that.
+const CARDS_TAKEN_BACK: usize = 3;
+const TAKEN_BACK_WITHIN: Duration = Duration::from_secs(60 * 60);
+const QUIET_PERIOD_AFTER_MANY: Duration = Duration::from_secs(10 * 60);
 const SURFACE_RETRY: Duration = Duration::from_secs(300);
+/// The card's request ended because the person is asked here. The card stands, and
+/// this is how soon the service listens to it again if the change still waits.
+pub(super) const ASKED_HERE: &str = "settings_card_asked_here";
+const ASKED_HERE_RETRY: Duration = Duration::from_secs(30);
 /// Modules start together with the service. A card without the settings of one
 /// that isn't ready yet would differ from the card a surface still keeps.
 pub(super) const STARTUP_GRACE: Duration = Duration::from_secs(90);
@@ -203,6 +213,8 @@ pub(super) struct OneCard {
     pub(super) history: SettingsHistory,
     pub(super) open: Option<OpenCard>,
     pub(super) standing: Option<StandingCard>,
+    /// When cards were taken back lately because their files changed.
+    taken_back: Vec<Instant>,
 }
 
 /// How the open card's request ended. Never returns without an open card.
@@ -226,6 +238,7 @@ impl OneCard {
             history: SettingsHistory::default(),
             open: None,
             standing: None,
+            taken_back: Vec::new(),
         }
     }
 
@@ -239,7 +252,11 @@ impl OneCard {
 
     /// End the quiet times that are over.
     pub(super) fn elapse(&mut self, now: Instant) {
-        let quiet = if self.open.is_some() {
+        self.taken_back
+            .retain(|at| now.saturating_duration_since(*at) < TAKEN_BACK_WITHIN);
+        let quiet = if self.taken_back.len() >= CARDS_TAKEN_BACK {
+            QUIET_PERIOD_AFTER_MANY
+        } else if self.open.is_some() {
             QUIET_PERIOD_WITH_A_CARD
         } else {
             SETTINGS_QUIET_PERIOD
@@ -298,6 +315,7 @@ impl OneCard {
         self.discard_plan(card.digest.clone(), card.token).await;
         if card.sent.is_some() {
             self.runtime.free_settings_place();
+            self.taken_back.push(Instant::now());
         }
         if !declined {
             // The request notices that its plan is gone and withdraws the card.
@@ -367,9 +385,10 @@ impl OneCard {
             self.end_covered(&card, Decision::Kept);
         }
         let now = Instant::now();
-        let ask_again = Decision::WaitForDevice {
-            order: card.token,
-            retry_at: now + SURFACE_RETRY,
+        let order = card.token;
+        let ask_again = |after| Decision::WaitForDevice {
+            order,
+            retry_at: now + after,
         };
         match result {
             Err(error) if kept && error.code != "settings_card_declined" => {
@@ -381,7 +400,8 @@ impl OneCard {
                 // files as they are, and the change goes on waiting.
                 self.standing = if card.refused {
                     card.replaced.take()
-                } else if error.code == APPROVAL_SURFACE_UNAVAILABLE {
+                } else if [APPROVAL_SURFACE_UNAVAILABLE, ASKED_HERE].contains(&error.code.as_str())
+                {
                     // Only the request ended. The surface keeps the card.
                     card.leave_standing()
                 } else {
@@ -393,10 +413,15 @@ impl OneCard {
                         self.end_covered(&card, Decision::Unanswered)
                     }
                     "settings_card_expired" | APPROVAL_SURFACE_UNAVAILABLE | APPROVAL_DECLINED => {
-                        self.end_covered(&card, ask_again)
+                        self.end_covered(&card, ask_again(SURFACE_RETRY))
                     }
+                    ASKED_HERE => self.end_covered(&card, ask_again(ASKED_HERE_RETRY)),
                     APPROVAL_PLAN_TOO_LARGE => self.split(&card),
                     code => {
+                        // The request noticed first that its plan is gone.
+                        if card.sent.is_some() {
+                            self.taken_back.push(now);
+                        }
                         tracing::debug!(code, "settings file approval ended without applying");
                         self.end_covered(&card, Decision::Retry(now))
                     }
@@ -515,6 +540,9 @@ impl OneCard {
                 },
             );
             return false;
+        }
+        if card.sent.is_some() {
+            self.taken_back.push(Instant::now());
         }
         self.end_covered(&card, Decision::Withdrawn);
         self.history

@@ -8,7 +8,8 @@ The file has two sources:
 - Rust dependencies and the Rust standard library come from Cargo. The shared notices
   step in the `cortexkit/commons` repository reads them. It also adds C libraries built
   into those dependencies, LLVM's runtime in programs linked by Zig, and Microsoft's C
-  runtime on Windows. Don't list any of those here.
+  runtime on Windows. This includes the phrase catalog and sentence libraries pinned
+  from the public `cortexkit/alfonso-rules` repository. Don't list any of those here.
 - Everything else is listed in this folder: Go modules, the Bun runtime and CPython.
 
 ## Files

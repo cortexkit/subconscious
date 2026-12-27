@@ -160,6 +160,11 @@ impl ControlHandler {
                     .frame(frame),
             ));
         };
+        let question = question.with_gate_words(
+            crate::prompt_words::service_phrase("ask_prepare_update"),
+            &caller,
+            details,
+        );
         let mut review = self
             .service_review(
                 ctx.connection_id,

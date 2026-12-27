@@ -38,6 +38,8 @@ pub const APP_LAUNCH_SETTLED_OP: &str = "app.launch_settled";
 /// send the member. A service without it may ignore the member and ask
 /// everywhere.
 pub const OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY: &str = "operator-confirm-answer-at/v1";
+/// HELLO_ACK capability for display-only facts beside an operator confirmation summary.
+pub const OPERATOR_CONFIRM_WORDS_CAPABILITY: &str = "operator-confirm-words/v1";
 /// HELLO_ACK capability for daemon-mediated suspended app launches.
 pub const APP_LAUNCH_SUSPENDED_CAPABILITY: &str = "app-launch-suspended/v1";
 
@@ -47,6 +49,10 @@ pub const PRESENCE_REQUEST_CAPABILITY: &str = "presence-request/v1";
 pub const ANY_DEVICE_PRESENCE_CAPABILITY: &str = "presence-request-any/v1";
 /// Catalog capability required in addition to the applicable presence capability for a review.
 pub const PRESENCE_REQUEST_REVIEW_CAPABILITY: &str = "presence-request-review/v1";
+/// Capability for a relay that can forward optional confirmation facts.
+pub const PRESENCE_REQUEST_WORDS_CAPABILITY: &str = "presence-request-words/v1";
+/// Maximum size in bytes of the JSON value of `presence.request.words`.
+pub const MAX_PRESENCE_WORDS_BYTES: usize = 4096;
 /// Daemon-to-module channel-0 operation for checking presence on paired devices.
 pub const PRESENCE_REQUEST_OP: &str = "presence.request";
 /// Reply operation for a review-bearing presence request.
@@ -235,6 +241,13 @@ pub struct PresenceRequest {
     pub device: String,
     /// The module's confirmation summary, unchanged.
     pub summary: String,
+    /// Optional checked phrase for the summary. The service supplies the `module` whose catalog defines it.
+    #[serde(
+        default,
+        deserialize_with = "presence_words",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub words: Option<Value>,
     /// The asking module's display name, or its ID if it has no display name.
     pub asked_by: String,
     /// The confirmation delivery deadline in Unix wall-clock milliseconds.
@@ -263,6 +276,7 @@ impl PresenceRequest {
             request_id,
             device,
             summary,
+            words: None,
             asked_by,
             expires_at_ms,
             review: None,
@@ -304,6 +318,13 @@ pub struct AnyDevicePresenceRequest {
     pub computer_name: String,
     /// The module's confirmation summary, unchanged.
     pub summary: String,
+    /// Optional checked phrase for the summary. The service supplies the `module` whose catalog defines it.
+    #[serde(
+        default,
+        deserialize_with = "presence_words",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub words: Option<Value>,
     /// The asking module's display name, or its ID if it has no display name.
     pub asked_by: String,
     /// The confirmation delivery deadline in Unix wall-clock milliseconds.
@@ -333,6 +354,7 @@ impl AnyDevicePresenceRequest {
             request_id,
             computer_name,
             summary,
+            words: None,
             asked_by,
             expires_at_ms,
             review: None,
@@ -349,6 +371,22 @@ impl AnyDevicePresenceRequest {
         self.opened_by = Some(opened_by);
         self
     }
+}
+
+fn presence_words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    if raw.get().len() > MAX_PRESENCE_WORDS_BYTES {
+        return Ok(None);
+    }
+    let Ok(value) = serde_json::from_str::<Value>(raw.get()) else {
+        return Ok(None);
+    };
+    if let Ok(cortexkit_causes::Text::Phrase(phrase)) = cortexkit_causes::Text::from_json(&value) {
+        if phrase.module.is_some() {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
 }
 
 fn require_any_device<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -1054,6 +1092,13 @@ pub enum ModuleControlResponseToModule {
 pub struct OperatorConfirmRequest {
     op: OperatorConfirmOp,
     pub summary: String,
+    /// Display-only facts. Unexpected or unrecognised values never refuse the request.
+    #[serde(
+        default,
+        deserialize_with = "operator_words",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub words: Option<Value>,
     /// The caller's route channel as seen on the asking module's connection.
     pub route_channel: u16,
     /// The epoch of that route on the asking module's connection.
@@ -1105,6 +1150,7 @@ impl OperatorConfirmRequest {
         Self {
             op: OperatorConfirmOp::Confirm,
             summary: summary.into(),
+            words: None,
             route_channel,
             route_epoch,
             kind: None,
@@ -1144,6 +1190,37 @@ impl OperatorConfirmRequest {
         self.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
         self
     }
+}
+
+fn operator_words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    // Keep an unreadable value distinct from an absent field for the daemon's log.
+    Ok(Some(serde_json::from_str(raw.get()).unwrap_or(Value::Null)))
+}
+
+#[test]
+fn prompt_words_are_additive_and_do_not_change_summary_validation() {
+    let sample = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/operator-confirm-words-v1/confirm.json"
+    ));
+    let request: OperatorConfirmRequest = serde_json::from_str(sample).unwrap();
+    assert_eq!(request.summary, "reset the cache");
+    assert_eq!(
+        request.words,
+        Some(serde_json::json!({"code":"ask_reset_cache"}))
+    );
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::from_str::<Value>(sample).unwrap()
+    );
+    let mut invalid = serde_json::to_value(request).unwrap();
+    invalid.as_object_mut().unwrap().remove("summary");
+    assert!(serde_json::from_value::<OperatorConfirmRequest>(invalid).is_err());
+    let overflow = sample.replace("\"ask_reset_cache\"", "1e9999");
+    let request: OperatorConfirmRequest = serde_json::from_str(&overflow).unwrap();
+    assert_eq!(request.summary, "reset the cache");
+    assert_eq!(request.words, Some(Value::Null));
 }
 
 fn present_review<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {

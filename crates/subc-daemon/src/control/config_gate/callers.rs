@@ -162,9 +162,8 @@ impl ControlHandler {
             owner.check_fits_a_card(&checked)
         })
         .await?;
-        let cards_come = self.rescan.is_some()
-            && self.operator_app_policy.phone_enabled
-            && self.supervisor.is_configured("callosum");
+        let cards_come =
+            self.rescan.is_some() && self.config_phone_surface_snapshot().await.is_some();
         if !cards_come {
             return Ok(None);
         }

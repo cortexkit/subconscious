@@ -11,7 +11,7 @@ use crate::config_gate::project_registry::{
 use crate::config_gate::root_io::RootIoPool;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use subc_protocol::consent::{CONSENT_V1, CONSENT_WAITS_V1};
+use subc_protocol::consent::{CONSENT_STRICT_V1, CONSENT_V1, CONSENT_WAITS_V1};
 use subc_protocol::session::{ConfigEditBy, ConfigEditNote};
 
 const FONSO: &str = "agent_a";
@@ -124,7 +124,7 @@ impl Rig {
             .registry
             .deregister_connection(PHONE)
             .unwrap();
-        register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+        register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1]);
         for id in ["P", "Q"] {
             let folder = fixture.scratch.0.join("projects").join(id);
             std::fs::create_dir_all(folder.join(".cortexkit")).unwrap();
@@ -578,7 +578,10 @@ async fn config_project_card_comes_once_a_surface_connects() {
     rig.fonso_writes(&rig.file("P", "a"), TWO).await;
     rig.nothing_comes("there is no device to ask").await;
     assert_eq!(rig.waiting().await, [("a".to_owned(), "P".to_owned())]);
-    register_surface(&rig.fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+    register_surface(
+        &rig.fixture,
+        &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1],
+    );
     let (_, card) = rig.card(30).await;
     assert_eq!(changes(&card), [("P", "a")]);
     rig.stop().await;

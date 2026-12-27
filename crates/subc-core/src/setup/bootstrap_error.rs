@@ -258,7 +258,10 @@ fn is_disk_full(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::{presentation::SetupStream, DesktopBootstrapError};
+    use crate::setup::{
+        presentation::{write_first_download, SetupStream},
+        DesktopBootstrapError,
+    };
     use serde_json::Value;
     use std::{
         fs,
@@ -309,6 +312,10 @@ mod tests {
         assert_eq!(events[1]["detail"], detail);
 
         let filename = format!("bootstrap-{}.jsonl", error.code().replace('_', "-"));
+        compare_or_record(&filename, &recorded);
+    }
+
+    fn compare_or_record(filename: &str, recorded: &str) {
         let vectors =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-setup-stream-v1");
         if let Some(directory) = std::env::var_os("CK_RECORD_SETUP_STREAM") {
@@ -394,6 +401,30 @@ mod tests {
         ] {
             sample(class, detail);
         }
+    }
+
+    /// The app that carries this `ck` shows the download, then follows the
+    /// stream of the downloaded one, which starts with `start`.
+    #[test]
+    fn bootstrap_download_sample_goes_back_to_zero_and_ends_with_the_other_programs_start() {
+        const TOTAL: u64 = 17_461_376;
+        let output = Capture::default();
+        for done in [0, 4_194_304, 0, 9_437_184, TOTAL] {
+            write_first_download(&mut output.clone(), done, TOTAL);
+        }
+        SetupStream::new(output.clone(), None, false, false).start(Some("1.0"));
+        let recorded = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        let events = recorded
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 6);
+        assert!(events[..5]
+            .iter()
+            .all(|event| event["type"] == "download" && event["seq"] == 0));
+        assert_eq!(events[5]["type"], "start");
+        assert_eq!(events[5]["seq"], 1);
+        compare_or_record("bootstrap-download-progress.jsonl", &recorded);
     }
 
     #[test]

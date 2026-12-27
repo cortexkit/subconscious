@@ -153,6 +153,17 @@ pub trait OperatorProvider: Send + Sync + 'static {
     ) -> ProviderAnswer {
         self.prompt_for(text, program, gate, publish).into()
     }
+
+    /// Ask with words already written in the form the native window expects.
+    fn ask_catalog(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.ask(text, program, gate, publish)
+    }
 }
 
 /// A provider's result, with what it knows about how a yes came about.
@@ -254,6 +265,7 @@ impl OsProvider {
         &self,
         text: &str,
         program: Option<&LocalProgram>,
+        exact: bool,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderAnswer {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -269,13 +281,21 @@ impl OsProvider {
             }
             #[cfg(not(target_os = "linux"))]
             let _ = program;
+            #[cfg(target_os = "macos")]
+            if exact {
+                return os_answer(subc_presence::prompt_with_system_reason(
+                    text, deadline, publish,
+                ));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = exact;
             os_answer(subc_presence::prompt_with_deadline(
                 text, None, deadline, publish,
             ))
         }
         #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
         {
-            let _ = (text, program, publish, self.prompt_timeout);
+            let _ = (text, program, exact, publish, self.prompt_timeout);
             ProviderResult::Unavailable.into()
         }
     }
@@ -297,7 +317,7 @@ impl OperatorProvider for OsProvider {
         text: &str,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
-        self.ask_os(text, None, publish).result
+        self.ask_os(text, None, false, publish).result
     }
 
     // The system's prompt is the same for a settings change and for a module's
@@ -309,7 +329,7 @@ impl OperatorProvider for OsProvider {
         _gate: bool,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
-        self.ask_os(text, program, publish).result
+        self.ask_os(text, program, false, publish).result
     }
 
     fn ask(
@@ -319,7 +339,17 @@ impl OperatorProvider for OsProvider {
         _gate: bool,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderAnswer {
-        self.ask_os(text, program, publish)
+        self.ask_os(text, program, false, publish)
+    }
+
+    fn ask_catalog(
+        &self,
+        text: &str,
+        program: Option<&LocalProgram>,
+        _gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.ask_os(text, program, true, publish)
     }
 }
 
@@ -1136,8 +1166,10 @@ struct Request {
     /// A module's own words, or what the audit keeps of the service's question.
     summary: String,
     principal: String,
-    /// What the system's prompt shows.
+    /// The legacy text, also kept for paired devices.
     text: String,
+    native: crate::prompt_words::NativeWords,
+    presence_words: Option<serde_json::Value>,
     kind: RequestKind,
     ctx: RouteCtx,
     frame: Frame,
@@ -1253,6 +1285,7 @@ impl StuckPrompt {
 
 struct State {
     provider: Arc<dyn OperatorProvider>,
+    words: Option<Arc<dyn crate::prompt_words::PromptWords>>,
     /// Whether this computer could ask, as `server.describe` tells it.
     readiness: Arc<crate::operator_prompt::Reader>,
     limits: OperatorLimits,
@@ -1322,6 +1355,7 @@ impl Default for OperatorConfirms {
                 provider: Arc::new(OsProvider {
                     prompt_timeout: OperatorLimits::default().prompt_timeout,
                 }),
+                words: None,
                 readiness: Arc::default(),
                 limits: OperatorLimits::default(),
                 queue: VecDeque::new(),
@@ -1421,6 +1455,20 @@ impl OperatorConfirms {
                 stuck_grace: config.operator_stuck_grace,
             },
         );
+        self.lock().words.clone_from(&config.prompt_words);
+    }
+
+    fn window_text<'a>(
+        &self,
+        owner: &str,
+        phrase: Option<&cortexkit_causes::Phrase>,
+        fallback: &'a str,
+    ) -> crate::prompt_words::WindowText<'a> {
+        let catalog = self.lock().words.clone();
+        match catalog {
+            Some(catalog) => crate::prompt_words::window_text(&*catalog, owner, phrase, fallback),
+            None => crate::prompt_words::WindowText::Legacy(fallback),
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -1466,6 +1514,7 @@ impl OperatorConfirms {
             None,
             None,
             false,
+            false,
         )
     }
 
@@ -1483,6 +1532,7 @@ impl OperatorConfirms {
         phone: Option<PhoneContext>,
         any_device: Option<AnyDeviceContext>,
         app_only_refusal: bool,
+        show_details: bool,
     ) -> Vec<Frame> {
         let principal = binding
             .map(|b| principal_label(&b.principal))
@@ -1562,6 +1612,17 @@ impl OperatorConfirms {
             }
             Principal::Unverified => unreachable!(),
         };
+        let phrase = state
+            .words
+            .as_ref()
+            .zip(request.words.as_ref())
+            .and_then(|(catalog, raw)| {
+                if show_details {
+                    return None;
+                }
+                crate::prompt_words::module_phrase(&**catalog, module_id, &request.summary, raw)
+            });
+        let presence_words = crate::prompt_words::presence_words(phrase.as_ref(), module_id);
         state.next_id += 1;
         let pending = Arc::new(Request {
             id: state.next_id,
@@ -1571,6 +1632,11 @@ impl OperatorConfirms {
             ),
             module_id: module_id.to_owned(),
             summary: request.summary,
+            native: crate::prompt_words::NativeWords {
+                phrase,
+                fallback: None,
+            },
+            presence_words,
             principal,
             gate_presence: false,
             // A module that opened the route is no program with a terminal.
@@ -1823,12 +1889,23 @@ impl OperatorConfirms {
             state.next_id += 1;
             let id = state.next_id;
             let now = Instant::now();
+            let native = if state.words.is_some() {
+                question.native
+            } else {
+                Default::default()
+            };
+            let presence_words = native
+                .phrase
+                .as_ref()
+                .and_then(|phrase| crate::prompt_words::presence_words(Some(phrase), "subc"));
             let pending = Arc::new(Request {
                 id,
                 module_id: operation.into(),
                 summary: question.record,
                 principal: caller,
                 text: question.shown,
+                native,
+                presence_words,
                 gate_presence: matches!(prompt, ClientPrompt::Presence),
                 program_of: Some(ctx.connection_id),
                 kind: RequestKind::Privileged {
@@ -2447,15 +2524,41 @@ impl OperatorConfirms {
                                 return ProviderResult::Unavailable.into();
                             }
                             let program = publish_to.program(request.program_of);
-                            let publish = Box::new(move |handle| publish_to.publish(id, handle));
+                            let fallback =
+                                request.native.fallback.as_deref().unwrap_or(&request.text);
                             let reason = if request.gate_presence {
                                 // macOS adds its own period to the presence reason.
                                 // Keep the full review text for audit and other surfaces.
-                                request.text.strip_suffix('.').unwrap_or(&request.text)
+                                fallback.strip_suffix('.').unwrap_or(fallback)
                             } else {
-                                &request.text
+                                fallback
                             };
-                            provider.ask(reason, program.as_ref(), request.gate_presence, publish)
+                            let owner = if matches!(request.kind, RequestKind::Module(_)) {
+                                &request.module_id
+                            } else {
+                                "subc"
+                            };
+                            let window = publish_to.window_text(
+                                owner,
+                                request.native.phrase.as_ref(),
+                                reason,
+                            );
+                            let publish = Box::new(move |handle| publish_to.publish(id, handle));
+                            match window {
+                                crate::prompt_words::WindowText::Legacy(text) => provider.ask(
+                                    text,
+                                    program.as_ref(),
+                                    request.gate_presence,
+                                    publish,
+                                ),
+                                crate::prompt_words::WindowText::Catalog(text) => provider
+                                    .ask_catalog(
+                                        &text,
+                                        program.as_ref(),
+                                        request.gate_presence,
+                                        publish,
+                                    ),
+                            }
                         })
                         .await
                         .unwrap_or(ProviderResult::Unavailable.into());

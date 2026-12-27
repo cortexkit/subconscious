@@ -12,7 +12,7 @@ use std::{
 };
 use subc_protocol::session::{
     PresenceOutcome, PresenceReply, PresenceRequest, PRESENCE_REQUEST_CAPABILITY,
-    PRESENCE_REQUEST_OP,
+    PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
 };
 
 const PHONE_MODULE: &str = "callosum";
@@ -75,13 +75,16 @@ impl PhoneContext {
 
     async fn exchange(&self, forwarding: &ForwardingTable, request: &Request) -> Option<Outcome> {
         let connection = ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)?;
-        let body = PresenceRequest::new(
+        let mut body = PresenceRequest::new(
             presence_request_id()?,
             self.device.clone(),
             request.summary.clone(),
             self.asked_by.clone(),
             expires_at_ms(request.question_deadline)?,
         );
+        if supports_words(&self.registry, connection, PRESENCE_REQUEST_CAPABILITY) {
+            body.words.clone_from(&request.presence_words);
+        }
         let reply = exchange(forwarding, connection, request.question_deadline, &body).await?;
         Some(match reply {
             ModuleControlRpcOutcome::RawResponse(bytes) => {
@@ -124,6 +127,15 @@ pub(super) fn ready_presence_connection(
     capability: &str,
 ) -> Option<ConnectionId> {
     ready_presence_connection_with(registry, &[capability])
+}
+
+pub(super) fn supports_words(
+    registry: &Registry,
+    connection: ConnectionId,
+    capability: &str,
+) -> bool {
+    ready_presence_connection_with(registry, &[capability, PRESENCE_REQUEST_WORDS_CAPABILITY])
+        == Some(connection)
 }
 
 pub(super) fn ready_presence_connection_with(

@@ -68,6 +68,7 @@ mod privileged_prompt;
 mod program_digests;
 pub(crate) mod program_origin;
 mod program_place;
+pub mod prompt_words;
 #[allow(dead_code)]
 mod provenance;
 pub mod proxy_setting;

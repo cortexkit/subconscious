@@ -16,7 +16,7 @@ use super::{
     daemon_settings::DAEMON_SETTINGS_MODULE, program::approved_base,
     runtime::placement::last_approved_generation, GateError, GateSnapshot, Result,
 };
-use crate::config_store::{CommitKind, StoreBody};
+use crate::config_store::StoreBody;
 
 /// Key in a generation's `apply_plan`: module id to the program identity (see
 /// [`approved_base`]) of the build that reviewed that module's configuration.
@@ -108,20 +108,17 @@ pub(super) fn shown<'a>(
 ) -> Result<BTreeMap<String, Rereview>> {
     let mut pending = pending(body, modules)?;
     pending.remove(DAEMON_SETTINGS_MODULE);
-    pending.retain(|module, _| {
-        !body
-            .generations
-            .values()
-            .rev()
-            .filter(|entry| entry.kind != CommitKind::DeclarationApproval)
-            .find(|entry| {
-                entry
-                    .generation
-                    .changeset
-                    .launch_manifests
-                    .contains_key(module)
-            })
-            .is_some_and(|entry| entry.is_release())
-    });
+    // The records of the releases name the program itself. The history can't
+    // answer this: it drops old generations.
+    let approved = GateSnapshot::from_store(&body.approved)?;
+    for (module, releases) in &body.releases.modules {
+        let Some(admitted) = &releases.admitted else {
+            continue;
+        };
+        let admitted = GateSnapshot::from_store(&admitted.programs)?;
+        if identity(&admitted, module) == identity(&approved, module) {
+            pending.remove(module);
+        }
+    }
     Ok(pending)
 }

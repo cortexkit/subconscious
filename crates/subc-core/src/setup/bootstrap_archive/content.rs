@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{ArchiveMetadata, VerifiedArchive};
+use super::{ArchiveMetadata, OnDownload, VerifiedArchive};
 use crate::setup::{
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     file_modes,
@@ -42,9 +42,12 @@ impl PreparedBootstrap {
 }
 
 /// Fetch and verify the signed core archive, then stage its one verified executable.
-pub fn prepare(allow_test_source: bool) -> Result<PreparedBootstrap, BootstrapError> {
+pub fn prepare(
+    allow_test_source: bool,
+    on_download: OnDownload<'_>,
+) -> Result<PreparedBootstrap, BootstrapError> {
     prepare_in(Stage::create(&std::env::temp_dir())?, |archive| {
-        super::fetch(archive, allow_test_source)
+        super::fetch(archive, allow_test_source, on_download)
     })
 }
 

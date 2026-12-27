@@ -595,6 +595,22 @@ come from another device. See
 [control-plane.md](control-plane.md#asking-only-at-this-computer) for the request
 and the reply.
 
+### Words beside a confirmation summary
+
+When `HELLO_ACK.subc_capabilities` lists `operator-confirm-words/v1`, a module
+can send an optional `words` phrase with `operator.confirm`. Always send the
+English `summary`, exactly as the phrase's English system reason reads. If the
+service cannot use the phrase, confirmation proceeds with the summary. See the
+[wire contract](control-plane.md#words-for-the-system-window).
+
+A paired-device relay that declares `presence-request-words/v1` can receive
+`words` beside `summary` in any `presence.request`, including one with a full
+review. Pass `words` only to a device that can read them; otherwise omit them.
+Never refuse a request because of its words. Keep `summary` and any full review
+unchanged. The Rust `PresenceRequest` and `AnyDevicePresenceRequest` readers
+ignore malformed words, and the [relay samples](../vectors/operator-confirm-words-v1/README.md)
+show the optional member on the wire.
+
 ### Verify it's you in a command's terminal
 
 On a Linux computer without a screen, the person confirms a module's

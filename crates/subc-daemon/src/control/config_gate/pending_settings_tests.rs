@@ -47,6 +47,73 @@ pub(super) fn install_presence_counter(fixture: &Fixture) -> Arc<CountPresence> 
     provider
 }
 
+/// A person at this computer who takes time to answer.
+struct HeldPresence(std::sync::Mutex<Option<PresenceBarrier>>);
+
+struct PresenceBarrier {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: std::sync::mpsc::Receiver<ProviderResult>,
+}
+
+impl OperatorProvider for HeldPresence {
+    fn config_gate_ready(&self) -> bool {
+        true
+    }
+
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        ProviderResult::Unavailable
+    }
+
+    fn prompt_gate(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        let PresenceBarrier { entered, release } = self.0.lock().unwrap().take().unwrap();
+        entered.send(()).unwrap();
+        release.recv().unwrap_or(ProviderResult::Unavailable)
+    }
+}
+
+/// Hold the next question at this computer: when it shows, and how to answer it.
+fn hold_presence(
+    fixture: &Fixture,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<ProviderResult>,
+) {
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (answer, release) = std::sync::mpsc::channel();
+    fixture.owner.set_os_prompt_policy_for_tests();
+    fixture.handler.forwarding.operator_confirms().configure(
+        Arc::new(HeldPresence(std::sync::Mutex::new(Some(PresenceBarrier {
+            entered,
+            release,
+        })))),
+        OperatorLimits::default(),
+    );
+    (started, answer)
+}
+
+/// A plan of every changed file that can be asked about at this computer.
+fn explicit_plan(fixture: &Fixture) -> subc_control::config::ConfigPlanView {
+    fixture
+        .owner
+        .finish_plan(
+            fixture.owner.prepare(PlanKind::Change).unwrap(),
+            |old, new| {
+                let mut changeset = daemon_review(old, new)?;
+                changeset.fields.push(limit_change());
+                Ok(changeset)
+            },
+        )
+        .unwrap()
+}
+
 async fn file_plan(fixture: &mut Fixture) {
     let prepared = fixture
         .owner
@@ -569,7 +636,10 @@ fn restore_phone_surface(fixture: &Fixture) {
             manifest,
             subc_protocol::PROTOCOL_VERSION,
             PHONE,
-            vec![subc_protocol::consent::CONSENT_V1.into()],
+            vec![
+                subc_protocol::consent::CONSENT_V1.into(),
+                subc_protocol::consent::CONSENT_STRICT_V1.into(),
+            ],
             true,
         )
         .unwrap();
@@ -754,7 +824,7 @@ async fn config_pending_settings_phone_approve_applies_only_the_user_file() {
         .unwrap();
     assert!(!explicit.plan.changeset.launch_manifests.is_empty());
     fixture.plan = explicit;
-    let explicit_apply = fixture.apply();
+    let explicit_apply = fixture.card();
     let (_, _, explicit_wire) = fixture.request_with_wire().await;
     explicit_apply.abort();
     assert!(explicit_apply.await.unwrap_err().is_cancelled());
@@ -1090,13 +1160,7 @@ async fn config_pending_settings_apply_joins_the_open_digest_without_local_prese
 #[tokio::test]
 async fn config_pending_settings_cleanup_preserves_an_explicit_takeover() {
     let mut fixture = Fixture::new().await;
-    let prepared = fixture
-        .owner
-        .prepare_pending_settings()
-        .await
-        .unwrap()
-        .unwrap();
-    fixture.plan = fixture.owner.finish_plan(prepared, daemon_review).unwrap();
+    file_plan(&mut fixture).await;
     let token = fixture.owner.next_settings_request_order();
     let automatic = request_with_token(&fixture, token);
     let (corr, _) = fixture.request().await;
@@ -1110,8 +1174,9 @@ async fn config_pending_settings_cleanup_preserves_an_explicit_takeover() {
         .unwrap()
         .unwrap();
     assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
+    let (asked, answer) = hold_presence(&fixture);
     let explicit = fixture.apply();
-    let (corr, card) = fixture.request().await;
+    asked.await.unwrap();
     fixture
         .owner
         .withdraw_settings_card(&fixture.plan.digest, token, false)
@@ -1120,7 +1185,7 @@ async fn config_pending_settings_cleanup_preserves_an_explicit_takeover() {
         fixture.owner.plan_get(&fixture.plan.digest).unwrap().digest,
         fixture.plan.digest
     );
-    fixture.answer(PHONE, corr, &card);
+    answer.send(ProviderResult::Approved).unwrap();
     assert!(matches!(
         explicit.await.unwrap().unwrap(),
         ConfigControlResponse::Applied { .. }
@@ -1129,16 +1194,9 @@ async fn config_pending_settings_cleanup_preserves_an_explicit_takeover() {
 }
 
 #[tokio::test]
-async fn config_pending_settings_unreserved_cleanup_cannot_discard_a_replaced_explicit_plan() {
+async fn config_pending_settings_unreserved_cleanup_cannot_discard_an_explicit_plan() {
     let mut fixture = Fixture::new().await;
-    let newer = fixture.plan.clone();
-    let prepared = fixture
-        .owner
-        .prepare_pending_settings()
-        .await
-        .unwrap()
-        .unwrap();
-    fixture.plan = fixture.owner.finish_plan(prepared, daemon_review).unwrap();
+    file_plan(&mut fixture).await;
     let target = fixture.plan.digest.clone();
     let token = fixture.owner.next_settings_request_order();
     // The automatic worker claimed its plan but never opened a card, so
@@ -1147,58 +1205,42 @@ async fn config_pending_settings_unreserved_cleanup_cannot_discard_a_replaced_ex
         .owner
         .claim_automatic_settings_plan(&target, token, None)
         .unwrap();
-    let explicit = fixture.apply();
-    let (old_corr, _) = fixture.request().await;
-    fixture.plan = newer;
-    let next = fixture.apply_with_corr(882);
-    let cancel = tokio::time::timeout(Duration::from_secs(5), fixture.frames.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
-    assert_eq!(cancel.frame.header.corr, old_corr);
-    let (corr, card) = fixture.request().await;
-    assert!(explicit.await.unwrap().is_err());
+    let presence = install_presence_counter(&fixture);
+    let declined = fixture.apply().await.unwrap().unwrap_err();
+    assert_eq!(declined.code, "approval_declined");
+    assert_eq!(presence.count(), 1);
     fixture
         .owner
         .withdraw_settings_card(&target, token, false)
         .unwrap();
     assert_eq!(fixture.owner.plan_get(&target).unwrap().digest, target);
-    fixture.answer(PHONE, corr, &card);
-    assert!(matches!(
-        next.await.unwrap().unwrap(),
-        ConfigControlResponse::Applied { .. }
-    ));
     fixture.stop().await;
 }
 
 #[tokio::test]
-async fn config_pending_settings_explicit_phone_card_preempts_and_rejects_late_approval() {
+async fn config_pending_settings_question_here_preempts_and_rejects_late_approval() {
     let mut fixture = Fixture::new().await;
-    let explicit = fixture.plan.clone();
+    let explicit = explicit_plan(&fixture);
     file_plan(&mut fixture).await;
     let automatic = request(&fixture);
     let (old_corr, old_card) = fixture.request().await;
+    let (asked, answer) = hold_presence(&fixture);
     fixture.plan = explicit;
     let manual = fixture.apply();
     let cancel = tokio::time::timeout(Duration::from_secs(5), fixture.frames.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        cancel.frame.header.ty,
-        FrameType::Cancel,
-        "withdraw before sending another card"
-    );
+    assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
     assert_eq!(cancel.frame.header.corr, old_corr);
-    let (new_corr, new_card) = fixture.request().await;
+    asked.await.unwrap();
     fixture.answer(PHONE, old_corr, &old_card);
     assert!(automatic.await.unwrap().is_err());
     assert!(
         !manual.is_finished(),
-        "old reply cannot approve the new card"
+        "a late answer to the card can't approve the other plan"
     );
-    fixture.answer(PHONE, new_corr, &new_card);
+    answer.send(ProviderResult::Approved).unwrap();
     assert!(matches!(
         manual.await.unwrap().unwrap(),
         ConfigControlResponse::Applied { .. }
@@ -1209,17 +1251,7 @@ async fn config_pending_settings_explicit_phone_card_preempts_and_rejects_late_a
 #[tokio::test]
 async fn config_pending_settings_local_apply_withdraws_automatic_card() {
     let mut fixture = Fixture::new().await;
-    let explicit = fixture
-        .owner
-        .finish_plan(
-            fixture.owner.prepare(PlanKind::Change).unwrap(),
-            |old, new| {
-                let mut changeset = daemon_review(old, new)?;
-                changeset.fields.push(limit_change());
-                Ok(changeset)
-            },
-        )
-        .unwrap();
+    let explicit = explicit_plan(&fixture);
     file_plan(&mut fixture).await;
     let automatic = request(&fixture);
     let (corr, _) = fixture.request().await;
@@ -1239,58 +1271,12 @@ async fn config_pending_settings_local_apply_withdraws_automatic_card() {
 }
 
 #[tokio::test]
-async fn config_pending_settings_automatic_attempt_never_replaces_an_explicit_card() {
-    struct PresenceBarrier {
-        entered: tokio::sync::oneshot::Sender<()>,
-        release: std::sync::mpsc::Receiver<()>,
-    }
-    struct HeldPresence(std::sync::Mutex<Option<PresenceBarrier>>);
-    impl OperatorProvider for HeldPresence {
-        fn config_gate_ready(&self) -> bool {
-            true
-        }
-        fn prompt(
-            &self,
-            _: &str,
-            _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
-        ) -> ProviderResult {
-            ProviderResult::Unavailable
-        }
-        fn prompt_gate(
-            &self,
-            _: &str,
-            _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
-        ) -> ProviderResult {
-            let PresenceBarrier { entered, release } = self.0.lock().unwrap().take().unwrap();
-            entered.send(()).unwrap();
-            let _ = release.recv();
-            ProviderResult::Approved
-        }
-    }
+async fn config_pending_settings_automatic_attempt_never_replaces_an_explicit_question() {
     let mut fixture = Fixture::new().await;
-    fixture.plan = fixture
-        .owner
-        .finish_plan(
-            fixture.owner.prepare(PlanKind::Change).unwrap(),
-            |old, new| {
-                let mut changeset = daemon_review(old, new)?;
-                changeset.fields.push(limit_change());
-                Ok(changeset)
-            },
-        )
-        .unwrap();
-    let (entered, started) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel();
-    fixture.owner.set_os_prompt_policy_for_tests();
-    fixture.handler.forwarding.operator_confirms().configure(
-        Arc::new(HeldPresence(std::sync::Mutex::new(Some(PresenceBarrier {
-            entered,
-            release: wait,
-        })))),
-        OperatorLimits::default(),
-    );
+    fixture.plan = explicit_plan(&fixture);
+    let (asked, answer) = hold_presence(&fixture);
     let manual = fixture.apply();
-    started.await.unwrap();
+    asked.await.unwrap();
     file_plan(&mut fixture).await;
     let automatic = request(&fixture);
     let response = tokio::select! {
@@ -1298,7 +1284,7 @@ async fn config_pending_settings_automatic_attempt_never_replaces_an_explicit_ca
         frame = fixture.frames.recv() => panic!("an automatic phone card overtook local approval: {:?}", frame.map(|entry| entry.frame.header.ty)),
     };
     assert_eq!(response.unwrap_err().code, "config_busy");
-    release.send(()).unwrap();
+    answer.send(ProviderResult::Approved).unwrap();
     assert!(matches!(
         manual.await.unwrap().unwrap(),
         ConfigControlResponse::Applied { .. }
@@ -1309,35 +1295,29 @@ async fn config_pending_settings_automatic_attempt_never_replaces_an_explicit_ca
 #[tokio::test]
 async fn config_pending_settings_delayed_explicit_request_cannot_overtake_newer_action() {
     let mut fixture = Fixture::new().await;
-    let prepared = fixture
-        .owner
-        .prepare_pending_settings()
-        .await
-        .unwrap()
-        .unwrap();
-    let later_plan = fixture.owner.finish_plan(prepared, daemon_review).unwrap();
+    let earlier_plan = explicit_plan(&fixture);
+    file_plan(&mut fixture).await;
+    let later_plan = std::mem::replace(&mut fixture.plan, earlier_plan);
     let (entered, started) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     fixture.owner.set_begin_approval_hook(move || {
         entered.send(()).unwrap();
         let _ = wait.recv();
     });
+    let (asked, answer) = hold_presence(&fixture);
     let older = fixture.apply();
     started.await.unwrap();
     fixture.plan = later_plan;
     let newer = fixture.apply_with_corr(882);
-    let (corr, card) = fixture.request().await;
+    asked.await.unwrap();
     release.send(()).unwrap();
-    let rejection = tokio::select! {
-        result = older => result.unwrap().unwrap_err(),
-        event = fixture.frames.recv() => panic!("older request replaced newer card: {:?}", event.map(|event| event.frame.header.ty)),
-    };
+    let rejection = older.await.unwrap().unwrap_err();
     assert_eq!(
         rejection.detail,
         "a newer settings approval took precedence"
     );
-    assert!(fixture.frames.try_recv().is_err());
-    fixture.answer(PHONE, corr, &card);
+    assert!(!newer.is_finished());
+    answer.send(ProviderResult::Approved).unwrap();
     assert!(matches!(
         newer.await.unwrap().unwrap(),
         ConfigControlResponse::Applied { .. }
@@ -1895,7 +1875,10 @@ async fn config_pending_settings_phone_only_waits_for_a_device_without_prompting
             manifest,
             subc_protocol::PROTOCOL_VERSION,
             PHONE,
-            vec![subc_protocol::consent::CONSENT_V1.into()],
+            vec![
+                subc_protocol::consent::CONSENT_V1.into(),
+                subc_protocol::consent::CONSENT_STRICT_V1.into(),
+            ],
             true,
         )
         .unwrap();
@@ -2208,9 +2191,8 @@ async fn an_upgrade_in_the_first_moments_of_the_service_is_asked_for_again() {
 #[tokio::test]
 async fn an_open_settings_approval_refuses_a_staged_prepare_like_a_commit() {
     let mut fixture = Fixture::new().await;
-    let explicit = fixture.plan.clone();
+    let explicit = explicit_plan(&fixture);
     file_plan(&mut fixture).await;
-    let presence = install_presence_counter(&fixture);
     let supervisor = &fixture.handler.rescan.as_ref().unwrap().supervisor;
     let executable = cortexkit_test_support::cargo_profile_bin("ck-subc-under-test");
     let runtime =
@@ -2224,15 +2206,14 @@ async fn an_open_settings_approval_refuses_a_staged_prepare_like_a_commit() {
     assert!(runtime.blocker(&fixture.handler).is_none());
 
     fixture.plan = explicit;
+    let (asked, _answer) = hold_presence(&fixture);
     let apply = fixture.apply();
     let cancel = fixture.frames.recv().await.unwrap();
     assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
-    let _card = fixture.request().await;
+    asked.await.unwrap();
     assert!(automatic.await.unwrap().is_err());
-    let before = presence.0.load(Ordering::Relaxed);
     let refusal = runtime.blocker(&fixture.handler).unwrap();
     assert_eq!(refusal.code, "upgrade_busy");
     assert_eq!(refusal.detail.unwrap()["reason"], "settings");
-    assert_eq!(presence.0.load(Ordering::Relaxed), before);
     apply.abort();
 }

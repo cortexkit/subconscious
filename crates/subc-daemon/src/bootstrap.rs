@@ -141,6 +141,7 @@ pub enum KeyListReadError {
 
 #[derive(Debug, Clone)]
 pub struct BootstrapConfig {
+    pub(crate) prompt_words: Option<Arc<dyn crate::prompt_words::PromptWords>>,
     #[cfg(feature = "key-list")]
     key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(feature = "test-support")]
@@ -253,6 +254,11 @@ struct UpgradeBinary {
 }
 
 impl BootstrapConfig {
+    /// Supply the catalog for native operator questions. Without one, the daemon keeps its English prompts.
+    pub fn with_prompt_words(mut self, words: Arc<dyn crate::prompt_words::PromptWords>) -> Self {
+        self.prompt_words = Some(words);
+        self
+    }
     /// Enable `trust.keys_get` for registered modules.
     #[cfg(feature = "key-list")]
     pub fn with_key_list_source(mut self, source: Arc<dyn KeyListSource>) -> Self {
@@ -319,6 +325,7 @@ impl BootstrapConfig {
         Self {
             #[cfg(feature = "key-list")]
             key_list_source: None,
+            prompt_words: None,
             #[cfg(feature = "test-support")]
             shutdown_intent_window: Duration::from_secs(120),
             connection_file_path: connection_file_path.into(),
@@ -1259,6 +1266,7 @@ fn load_bootstrap_authority(
         local_listener: config.local_listener,
         live_children_path: config.live_children_path,
         privacy_trampoline: config.privacy_trampoline,
+        prompt_words: config.prompt_words,
         #[cfg(feature = "key-list")]
         key_list_source: config.key_list_source,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3473,9 +3481,13 @@ mod tests {
         .unwrap();
         let mut config = BootstrapConfig::new(scratch.join("connection.json"), 0)
             .with_daemon_config_source(file.clone(), None);
+        let words: Arc<dyn crate::prompt_words::PromptWords> =
+            Arc::new(crate::prompt_words::tests::Catalog);
+        config = config.with_prompt_words(words.clone());
         config.defer_file_load = true;
         config.operator_timeout = Duration::from_secs(7);
         let selected = load_bootstrap_authority(config, None).unwrap();
+        assert!(Arc::ptr_eq(selected.prompt_words.as_ref().unwrap(), &words));
         assert_eq!(
             selected.file_derived_test_probe,
             Some(vec!["file-owner".into()])

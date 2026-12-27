@@ -9,7 +9,10 @@ use crate::{
         review::ReviewPromptRefused, DeclineKey, OperatorOsErrorKind, Outcome, ProviderResult,
         Reason,
     },
+    privileged_prompt::Question,
+    prompt_words::service_phrase,
 };
+use cortexkit_causes::Value;
 use subc_config::safety_line_forbidden;
 use subc_control::{
     operator_prompt::{ACCOUNT_WITHOUT_PASSWORD, NOT_AUTHENTICATED},
@@ -45,7 +48,8 @@ impl ControlHandler {
         let Ok(request) = serde_json::from_slice::<AppConfirmRequest>(&frame.body) else {
             return Ok(vec![invalid_action(&frame)?]);
         };
-        let (mut text, screen_reader_reuse) = match request.action {
+        let details = self.question_details();
+        let (mut text, screen_reader_reuse, words) = match request.action {
             AppConfirmAction::ApproveReview {
                 computer,
                 check_code,
@@ -53,8 +57,17 @@ impl ControlHandler {
                 // The person compares the check code with the one on the other
                 // computer, so no setting hides it.
                 let text = format!("Approve the review from {computer}. Check code {check_code}.\nRequested by: Alfonso");
+                let words = if details {
+                    None
+                } else {
+                    service_phrase("ask_approve_review").map(|phrase| {
+                        phrase
+                            .with_value("computer", Value::thing_named(&computer, &computer))
+                            .with_value("code", Value::name(check_code))
+                    })
+                };
                 // This path neither enters the confirmation queue nor audits the prompt.
-                if let Err(reason) = self.approve_paired_review(ctx, text).await {
+                if let Err(reason) = self.approve_paired_review(ctx, text, words).await {
                     return Ok(vec![Outcome::unavailable(reason).frame(&frame)]);
                 }
                 if !self.has_app_confirm_mark(ctx).await {
@@ -66,7 +79,15 @@ impl ControlHandler {
                     ops::APP_CONFIRM,
                 )?]);
             }
-            AppConfirmAction::DeleteAccount => ("Delete your CortexKit account.".to_owned(), None),
+            AppConfirmAction::DeleteAccount => (
+                "Delete your CortexKit account.".to_owned(),
+                None,
+                if details {
+                    None
+                } else {
+                    service_phrase("ask_delete_account")
+                },
+            ),
             AppConfirmAction::ApproveForComputer { computer, summary }
                 if valid_prompt_value(&computer, 64)
                     && valid_prompt_value(&summary, MAX_SUMMARY_CHARS) =>
@@ -74,11 +95,12 @@ impl ControlHandler {
                 (
                     format!("Approve a request from {computer}: {summary}"),
                     None,
+                    None,
                 )
             }
             AppConfirmAction::ApproveGrant { targets, summary } => {
                 match grant_prompt(&targets, &summary) {
-                    Ok(text) => (text, None),
+                    Ok(text) => (text, None, None),
                     Err(refusal) => return Ok(vec![refusal.frame(&frame)?]),
                 }
             }
@@ -89,7 +111,7 @@ impl ControlHandler {
                 if let Err(refusal) = check_summary_length(&summary) {
                     return Ok(vec![refusal.frame(&frame)?]);
                 }
-                (summary, Some(reuse))
+                (summary, Some(reuse), None)
             }
             _ => return Ok(vec![invalid_action(&frame)?]),
         };
@@ -108,7 +130,7 @@ impl ControlHandler {
             .approve_app_confirm(
                 ctx,
                 &frame,
-                format!("{text}\nRequested by: Alfonso").into(),
+                Question::from(format!("{text}\nRequested by: Alfonso")).with_words(words),
                 caller.description(),
                 DeclineKey::for_caller(&caller, ctx.connection_id),
             )
@@ -140,7 +162,12 @@ impl ControlHandler {
         )?])
     }
 
-    async fn approve_paired_review(&self, ctx: &RouteCtx, text: String) -> Result<(), Reason> {
+    async fn approve_paired_review(
+        &self,
+        ctx: &RouteCtx,
+        text: String,
+        words: Option<cortexkit_causes::Phrase>,
+    ) -> Result<(), Reason> {
         let prompt = self
             .forwarding
             .operator_confirms()
@@ -151,7 +178,7 @@ impl ControlHandler {
             })?;
         // When Alfonso closes or takes the question back, the window goes, too.
         let _asking = prompt.cancel_on_drop();
-        match prompt.run(text).await {
+        match prompt.run_with_words(text, words).await {
             Ok(ProviderResult::Approved) => Ok(()),
             Ok(
                 ProviderResult::Declined

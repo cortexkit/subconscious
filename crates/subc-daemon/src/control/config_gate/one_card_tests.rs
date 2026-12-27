@@ -1,8 +1,9 @@
 //! One card for everything that waits, and how long it stays.
 
 use super::*;
+use crate::operator_confirm::{OperatorLimits, OperatorProvider, OperatorWithdraw, ProviderResult};
 use subc_config::RecordedValue;
-use subc_protocol::consent::{CONSENT_V1, CONSENT_WAITS_V1};
+use subc_protocol::consent::{CONSENT_STRICT_V1, CONSENT_V1, CONSENT_WAITS_V1};
 use subc_protocol::error_codes;
 
 const A: &str = "a.jsonc";
@@ -63,7 +64,7 @@ async fn rig(keeps_cards: bool) -> Fixture {
             .registry
             .deregister_connection(PHONE)
             .unwrap();
-        register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+        register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1]);
     }
     fixture
 }
@@ -238,6 +239,117 @@ async fn config_one_card_a_change_in_another_file_replaces_it_after_two_quiet_mi
 }
 
 #[tokio::test]
+async fn config_one_card_a_file_that_keeps_changing_gets_fewer_cards() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    let mut limit = 1;
+    let mut change = |fixture: &Fixture| {
+        limit += 1;
+        write(fixture, A, &format!("{{\"limit\":{limit}}}"));
+    };
+    change(&fixture);
+    for _ in 0..3 {
+        next_card(&mut fixture, Duration::from_secs(60)).await;
+        change(&fixture);
+        let taken_back = next_frame(&mut fixture, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(taken_back.header.ty, FrameType::Cancel);
+    }
+    let early = next_frame(&mut fixture, Duration::from_secs(9 * 60)).await;
+    assert!(
+        early.is_none(),
+        "the fourth card within an hour waits: {:?}",
+        early.map(|frame| (frame.header.ty, String::from_utf8(frame.body)))
+    );
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(2 * 60)).await;
+    assert_eq!(modules(&card), ["a"]);
+    stop(fixture, worker).await;
+}
+
+/// Everybody who is asked at this computer gives this answer.
+struct AnswersHere(ProviderResult);
+
+impl OperatorProvider for AnswersHere {
+    fn config_gate_ready(&self) -> bool {
+        true
+    }
+
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        self.0.clone()
+    }
+
+    fn prompt_gate(
+        &self,
+        text: &str,
+        withdraw: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        self.prompt(text, withdraw)
+    }
+}
+
+/// `ck config apply` at this computer for the change that is on the card.
+async fn apply_here(
+    fixture: &mut Fixture,
+    card: &ConsentRequest,
+    answer: ProviderResult,
+) -> std::result::Result<ConfigControlResponse, GateError> {
+    fixture.owner.set_os_prompt_policy_for_tests();
+    fixture
+        .handler
+        .forwarding
+        .operator_confirms()
+        .configure(Arc::new(AnswersHere(answer)), OperatorLimits::default());
+    fixture.plan = fixture.owner.plan_get(&card.plan_digest).unwrap();
+    fixture.apply().await.unwrap()
+}
+
+/// A person at this computer needn't look for the phone when the card is out. A
+/// no here leaves the card standing, and it can still be answered.
+#[tokio::test]
+async fn config_one_card_can_be_answered_at_this_computer_meanwhile() {
+    let mut fixture = rig(true).await;
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    let refused = apply_here(&mut fixture, &card, ProviderResult::Declined)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_declined");
+    assert_eq!(
+        read(&fixture, A),
+        "{\"limit\":2}",
+        "only a no on the card puts the file back"
+    );
+    // The surface isn't told to take the card away. It gets the request again.
+    let (corr, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(again.plan_digest, card.plan_digest);
+    assert_eq!(again.replaces, None);
+
+    apply_here(&mut fixture, &again, ProviderResult::Approved)
+        .await
+        .unwrap();
+    let taken_down = next_frame(&mut fixture, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(taken_down.header.ty, FrameType::Cancel);
+    assert_eq!(taken_down.header.corr, corr);
+    let approved = fixture.owner.approved_snapshot().unwrap().modules;
+    assert_eq!(approved["a"].effective["limit"], 2);
+    assert!(
+        next_frame(&mut fixture, Duration::from_secs(600))
+            .await
+            .is_none(),
+        "nothing is asked twice"
+    );
+    stop(fixture, worker).await;
+}
+
+#[tokio::test]
 async fn config_one_card_replacement_applies_with_one_yes() {
     let mut fixture = rig(true).await;
     let worker = start(&fixture).await;
@@ -393,7 +505,7 @@ async fn config_one_card_stays_when_the_surface_is_drained() {
         reason(&fixture).as_deref(),
         Some("no approving device to send the card to")
     );
-    register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+    register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1]);
     let (_, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
     assert_eq!(again.plan_digest, card.plan_digest);
     assert!(again.replaces.is_none());
@@ -454,7 +566,7 @@ async fn config_one_card_on_an_older_surface_ends_once_and_is_not_filed_again() 
         .deregister_connection(PHONE)
         .unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
-    register_surface(&fixture, &[CONSENT_V1]);
+    register_surface(&fixture, &[CONSENT_V1, CONSENT_STRICT_V1]);
     let (_, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
     assert_eq!(again.plan_digest, card.plan_digest);
     stop(fixture, worker).await;

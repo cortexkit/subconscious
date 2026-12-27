@@ -359,7 +359,7 @@ impl OperatorConfirms {
         // and the phones log as well, so one question can be followed through all of them.
         tracing::info!(target: "subc_daemon::operator_confirm", module_id = %request.module_id,
             request_id = %request_id, expires_at_ms, "operator_confirm_sent_to_devices");
-        let body = AnyDevicePresenceRequest::new(
+        let mut body = AnyDevicePresenceRequest::new(
             request_id,
             computer_name,
             match context.origin {
@@ -369,6 +369,13 @@ impl OperatorConfirms {
             context.asked_by.clone(),
             expires_at_ms,
         );
+        if phone::supports_words(
+            &context.registry,
+            connection,
+            ANY_DEVICE_PRESENCE_CAPABILITY,
+        ) {
+            body.words.clone_from(&request.presence_words);
+        }
         let origin = context.origin;
         let request = Arc::clone(request);
         let this = Arc::clone(self);

@@ -226,6 +226,41 @@ pub fn prompt_with_deadline(
     )
 }
 
+/// Show an already-worded macOS reason without adapting it as a standalone sentence.
+#[cfg(target_os = "macos")]
+pub fn prompt_with_system_reason(
+    reason: &str,
+    deadline: Option<Instant>,
+    publish: Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>,
+) -> Outcome {
+    if !may_ask() {
+        return Outcome::NoPresence;
+    }
+    quick_decline::prompt_again_after_quick_decline(
+        reason,
+        deadline,
+        &Instant::now,
+        publish,
+        |text, before_prompt, publish| macos::prompt(text, true, before_prompt, publish),
+    )
+}
+
+/// Languages preferred by the account whose operating system shows the prompt.
+#[cfg(target_os = "macos")]
+pub fn system_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .to_vec()
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect()
+}
+
+/// The current account's Windows display language (not its number/date locale).
+#[cfg(windows)]
+pub fn system_languages() -> Vec<String> {
+    windows::display_language().into_iter().collect()
+}
+
 /// Like [`prompt_with_deadline`], for a question that `program` asked for. It
 /// appears where that program runs: in the desktop's window, or in the terminal
 /// for which `pkttyagent` was started. If the program's session can't ask at
@@ -259,7 +294,7 @@ fn show_once(
     #[cfg(not(windows))]
     let _ = owner;
     #[cfg(target_os = "macos")]
-    return macos::prompt(text, before_prompt, publish);
+    return macos::prompt(text, false, before_prompt, publish);
     #[cfg(windows)]
     return windows::prompt(text, owner, before_prompt, publish);
     #[cfg(target_os = "linux")]

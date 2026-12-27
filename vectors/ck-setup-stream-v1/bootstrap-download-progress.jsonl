@@ -1,0 +1,6 @@
+{"done_bytes":0,"schema":"ck.setup.event/v1","seq":0,"total_bytes":17461376,"type":"download"}
+{"done_bytes":4194304,"schema":"ck.setup.event/v1","seq":0,"total_bytes":17461376,"type":"download"}
+{"done_bytes":0,"schema":"ck.setup.event/v1","seq":0,"total_bytes":17461376,"type":"download"}
+{"done_bytes":9437184,"schema":"ck.setup.event/v1","seq":0,"total_bytes":17461376,"type":"download"}
+{"done_bytes":17461376,"schema":"ck.setup.event/v1","seq":0,"total_bytes":17461376,"type":"download"}
+{"dry_run":false,"log_path":null,"mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"1.0"}

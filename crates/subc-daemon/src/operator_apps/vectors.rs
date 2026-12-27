@@ -386,9 +386,15 @@ fn pin_hello_ack_samples(samples: &mut Samples) {
         .cloned()
         .collect();
     let mut macos = without_expected.clone();
-    // HELLO_ACK ends with the capability that only modules are told about.
+    // Platform capabilities come before the flags advertised only to modules.
+    let first_module_only = macos
+        .iter()
+        .position(|capability| {
+            capability == subc_protocol::session::OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY
+        })
+        .unwrap();
     macos.insert(
-        macos.len() - 1,
+        first_module_only,
         subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.into(),
     );
     if cfg!(target_os = "macos") {

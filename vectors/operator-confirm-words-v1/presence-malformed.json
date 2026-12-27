@@ -1,0 +1,1 @@
+{"op":"presence.request","request_id":"0123456789abcdef0123456789abcdef","device":"abcdef0123456789abcdef0123456789","summary":"reset the cache","words":{"code":1,"module":"fixture"},"asked_by":"Fixture","expires_at_ms":1800000000000}

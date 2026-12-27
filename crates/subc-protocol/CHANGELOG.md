@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.22
+
+- `consent::CONSENT_STRICT_V1` (`consent.strict/v1`): the control op name by which an approval surface says that a yes counts only for what the person could see. The service sends settings cards to no other surface.
+
+## 0.40.21
+
+- Operator confirmations and paired-device presence requests can carry a phrase beside the required English summary.
+
 ## 0.40.20
 
 - A `ConsentRequest` can say what its `note` means as a code, too (`note_code`), so that an app can say it in the person's language. The first one is `leaves_the_file`.

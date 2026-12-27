@@ -35,6 +35,25 @@ fn time(text: &str) -> DateTime<Utc> {
 }
 
 #[test]
+fn a_download_that_does_not_fit_says_so() {
+    for detail in [
+        "curl: (23) Failure writing output to destination, passed 5792 returned 2966",
+        "could not write the archive: No space left on device (os error 28)",
+        "There is not enough space on the disk.",
+    ] {
+        let (cause, sentence) = recorder::why_no_download(detail);
+        assert_eq!(cause.code, "disk_too_full", "{detail}");
+        assert!(
+            sentence.contains("isn't enough room on the disk"),
+            "{sentence}"
+        );
+    }
+    let (cause, sentence) = recorder::why_no_download("curl: (56) Recv failure");
+    assert_eq!(cause.code, "download_failed");
+    assert!(sentence.contains("network connection"), "{sentence}");
+}
+
+#[test]
 fn a_run_id_is_greater_than_the_last_one_after_the_clock_was_set_back() {
     let now = time("20261222T160000Z");
     let id = next_id(None, now).unwrap();

@@ -174,5 +174,546 @@
       "group": "sign_in",
       "about": "The password did not verify or the password question was closed. Try again with the computer account's password."
     }
+  ],
+  "phrases": [
+    {
+      "code": "ask_add_parts",
+      "as": "system_reason",
+      "about": "Parts are added to CortexKit.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "choices",
+          "options": [
+            "aft",
+            "astrocyte",
+            "basal",
+            "broca",
+            "callosum",
+            "cerebellum",
+            "cingulate",
+            "ckbus",
+            "claustrum",
+            "colliculus",
+            "engram",
+            "entorhinal",
+            "fusiform",
+            "inspect",
+            "insula",
+            "magic-context",
+            "motor",
+            "nats-hub",
+            "nats-server",
+            "occipital",
+            "plexus",
+            "prefrontal",
+            "prefrontal-core",
+            "striatum",
+            "subc-mcp",
+            "synapse",
+            "thalamus",
+            "thalamus-harness",
+            "wernicke"
+          ]
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_approve_review",
+      "as": "system_reason",
+      "about": "The person has read a request from another of their computers in Alfonso and approves it. `code` must be the one that the other computer shows. Alfonso always asks.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer"
+        },
+        {
+          "name": "code",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "ask_change_level",
+      "as": "system_reason",
+      "about": "The safety level changes. `from` is missing if the settings fit no level today.",
+      "values": [
+        {
+          "name": "to",
+          "type": "choice",
+          "options": [
+            "open",
+            "balanced",
+            "careful",
+            "locked"
+          ]
+        },
+        {
+          "name": "from",
+          "type": "choice",
+          "options": [
+            "open",
+            "balanced",
+            "careful",
+            "locked"
+          ],
+          "optional": true
+        },
+        {
+          "name": "count",
+          "type": "count"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_control_parts",
+      "as": "system_reason",
+      "about": "A program wants to restart, stop, start, exchange and reload parts of CortexKit for up to 30 minutes, until it ends.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_delete_account",
+      "as": "system_reason",
+      "about": "The person starts the deletion of their CortexKit account in Alfonso. It begins 48 hours after the yes and can be cancelled until then. Alfonso always asks.",
+      "values": []
+    },
+    {
+      "code": "ask_keep_level",
+      "as": "system_reason",
+      "about": "The safety level stays, and its values are written down, so that an update can't change them. No setting changes now.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_prepare_update",
+      "as": "system_reason",
+      "about": "`ck upgrade` wants to prepare the update of the CortexKit service. The new program is checked before it starts.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_protection_off",
+      "as": "system_reason",
+      "about": "Settings protection goes off: any program that the person runs can then change CortexKit's settings.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_protection_on",
+      "as": "system_reason",
+      "about": "Settings protection goes on: a changed setting counts only after the person's yes.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_release_name",
+      "as": "system_reason",
+      "about": "A program wants a reserved name of a part to be given free, so that another program can use it. Only a developer sees it.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_reload",
+      "as": "system_reason",
+      "about": "A program wants one part of CortexKit to be restarted with its settings read again.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_remove_parts",
+      "as": "system_reason",
+      "about": "Parts are removed from CortexKit.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "choices",
+          "options": [
+            "aft",
+            "astrocyte",
+            "basal",
+            "broca",
+            "callosum",
+            "cerebellum",
+            "cingulate",
+            "ckbus",
+            "claustrum",
+            "colliculus",
+            "engram",
+            "entorhinal",
+            "fusiform",
+            "inspect",
+            "insula",
+            "magic-context",
+            "motor",
+            "nats-hub",
+            "nats-server",
+            "occipital",
+            "plexus",
+            "prefrontal",
+            "prefrontal-core",
+            "striatum",
+            "subc-mcp",
+            "synapse",
+            "thalamus",
+            "thalamus-harness",
+            "wernicke"
+          ]
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_repair_parts",
+      "as": "system_reason",
+      "about": "The entries of parts in CortexKit's settings are put right.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "choices",
+          "options": [
+            "aft",
+            "astrocyte",
+            "basal",
+            "broca",
+            "callosum",
+            "cerebellum",
+            "cingulate",
+            "ckbus",
+            "claustrum",
+            "colliculus",
+            "engram",
+            "entorhinal",
+            "fusiform",
+            "inspect",
+            "insula",
+            "magic-context",
+            "motor",
+            "nats-hub",
+            "nats-server",
+            "occipital",
+            "plexus",
+            "prefrontal",
+            "prefrontal-core",
+            "striatum",
+            "subc-mcp",
+            "synapse",
+            "thalamus",
+            "thalamus-harness",
+            "wernicke"
+          ]
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_rescan",
+      "as": "system_reason",
+      "about": "A program wants the service's own settings file to be read again and put into force, as it stands at the moment of the yes.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_restart",
+      "as": "system_reason",
+      "about": "A program wants one part of CortexKit to be restarted.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_start",
+      "as": "system_reason",
+      "about": "A program wants one part of CortexKit to be started that was stopped.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_stop",
+      "as": "system_reason",
+      "about": "A program wants one part of CortexKit to be stopped. It stays stopped until somebody starts it.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_swap",
+      "as": "system_reason",
+      "about": "A program wants the running copy of one part to be exchanged for a new one without a pause.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "ask_update_service",
+      "as": "system_reason",
+      "about": "A program wants the CortexKit service to be updated without a restart.",
+      "values": [
+        {
+          "name": "who",
+          "type": "choice",
+          "options": [
+            "alfonso",
+            "program",
+            "unknown"
+          ]
+        },
+        {
+          "name": "program",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    }
   ]
 }

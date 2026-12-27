@@ -1,6 +1,9 @@
 use std::{ffi::OsString, io};
 
-use subc_core::setup::{presentation::SetupStream, run_desktop_bootstrap};
+use subc_core::setup::{
+    presentation::{write_first_download, SetupStream},
+    run_desktop_bootstrap,
+};
 
 use super::{parent_window_value, CONTINUE_DESKTOP_SETUP, EXPECT_BOOTSTRAP_ARCHIVE, PARENT_WINDOW};
 
@@ -45,9 +48,11 @@ impl DesktopBootstrap {
     }
 
     pub(super) fn run(self) -> i32 {
-        match run_desktop_bootstrap(env!("CARGO_BIN_NAME") == "ck-under-test", |archive| {
-            self.child_argv(archive)
-        }) {
+        match run_desktop_bootstrap(
+            env!("CARGO_BIN_NAME") == "ck-under-test",
+            |archive| self.child_argv(archive),
+            &mut |done, total| write_first_download(&mut io::stdout(), done, total),
+        ) {
             Ok(code) => code,
             Err(error) => {
                 let stream = SetupStream::new(io::stdout(), None, false, false);

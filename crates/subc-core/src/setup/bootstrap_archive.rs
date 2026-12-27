@@ -6,9 +6,9 @@ pub use content::{prepare, PreparedBootstrap, MAX_BOOTSTRAP_EXECUTABLE_BYTES};
 
 use std::{
     fs::File,
-    io::{Read, Seek, Write},
+    io::{self, Read, Seek, Write},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use semver::Version;
@@ -24,6 +24,12 @@ use super::{
 };
 
 pub const MAX_BOOTSTRAP_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+/// The shortest time between two reports of how far the download is.
+const REPORT_EVERY: Duration = Duration::from_millis(500);
+
+/// Hears how many bytes of how many have arrived. A download that starts again
+/// starts at zero again.
+pub type OnDownload<'a> = &'a mut dyn FnMut(u64, u64);
 
 #[derive(Debug)]
 pub struct VerifiedArchive {
@@ -55,18 +61,23 @@ impl VerifiedArchive {
 /// Uses the running build's version and target. The CLI target selects whether the
 /// loopback fixture source is permitted. The caller supplies a fresh, empty, read/write
 /// regular file in its private staging area and discards staging on any error.
-pub fn fetch(file: File, allow_test_source: bool) -> Result<VerifiedArchive, BootstrapError> {
+pub fn fetch(
+    file: File,
+    allow_test_source: bool,
+    on_download: OnDownload<'_>,
+) -> Result<VerifiedArchive, BootstrapError> {
     let target = match PlatformObservation::current() {
         PlatformObservation::Supported(target) => Some(target),
         PlatformObservation::Unsupported(_) => None,
     };
-    fetch_for_platform(file, allow_test_source, target)
+    fetch_for_platform(file, allow_test_source, target, on_download)
 }
 
 fn fetch_for_platform(
     file: File,
     allow_test_source: bool,
     target: Option<AlphaTarget>,
+    on_download: OnDownload<'_>,
 ) -> Result<VerifiedArchive, BootstrapError> {
     let Some(target) = target else {
         return Err(BootstrapError::new(
@@ -75,7 +86,13 @@ fn fetch_for_platform(
         ));
     };
     let source = Source::current(allow_test_source)?;
-    fetch_for_target(file, &source, target, env!("CARGO_PKG_VERSION"))
+    fetch_for_target(
+        file,
+        &source,
+        target,
+        env!("CARGO_PKG_VERSION"),
+        on_download,
+    )
 }
 
 fn fetch_for_target(
@@ -83,6 +100,7 @@ fn fetch_for_target(
     source: &Source,
     target: AlphaTarget,
     bootstrap_version: &str,
+    on_download: OnDownload<'_>,
 ) -> Result<VerifiedArchive, BootstrapError> {
     let staged = file
         .metadata()
@@ -109,7 +127,7 @@ fn fetch_for_target(
             .map_err(|reason| BootstrapError::new(BootstrapErrorClass::ListUnusable, reason))?;
     }
     let mut retries = 0;
-    while let Err(error) = download(source, &selected, &mut file) {
+    while let Err(error) = download(source, &selected, &mut file, on_download) {
         if error.class() != BootstrapErrorClass::DownloadFailed || retries == source.retries {
             return Err(error);
         }
@@ -136,7 +154,9 @@ fn download(
     source: &Source,
     selected: &SelectedArchive,
     file: &mut File,
+    on_download: OnDownload<'_>,
 ) -> Result<(), BootstrapError> {
+    on_download(0, selected.bytes);
     file.set_len(0)
         .and_then(|()| file.rewind())
         .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
@@ -144,7 +164,33 @@ fn download(
         error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}"))
     })?;
     let length = content_length(response.headers())?;
-    read_archive(response.body_mut().as_reader(), file, length, selected)
+    let body = Counted {
+        body: response.body_mut().as_reader(),
+        done: 0,
+        reported: Instant::now(),
+        report: &mut |done| on_download(done, selected.bytes),
+    };
+    read_archive(body, file, length, selected)
+}
+
+/// Reports how much of `body` has been read, at the end in any case.
+struct Counted<'a, R> {
+    body: R,
+    done: u64,
+    reported: Instant,
+    report: &'a mut dyn FnMut(u64),
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let received = self.body.read(buffer)?;
+        self.done += received as u64;
+        if received == 0 || self.reported.elapsed() >= REPORT_EVERY {
+            self.reported = Instant::now();
+            (self.report)(self.done);
+        }
+        Ok(received)
+    }
 }
 
 #[derive(Debug)]

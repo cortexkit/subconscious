@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
-use cortexkit_causes::{Cause, Causes, Value as CauseValue, MAX_NAMES};
+use cortexkit_causes::{Cause, Causes, StaticCauseDefinition, Value as CauseValue, MAX_NAMES};
 use serde::Serialize;
 use subc_control::UpdateRunResult;
 
@@ -577,14 +577,13 @@ impl Recorder {
             _ => StoppedAt::Other,
         });
         if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
-            let advice = proxy::explained(detail)
-                .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
+            let (cause, sentence) = why_no_download(detail);
             self.run.error(
                 "download_failed",
-                &format!("The download failed, so nothing was changed. {advice}"),
+                &sentence,
                 true,
                 Some(detail),
-                &causes::one(causes::new(words::DOWNLOAD_FAILED).with_started("no")),
+                &causes::one(causes::new(cause).with_started("no")),
             );
             return UpdateRunResult::Failed;
         }
@@ -693,6 +692,30 @@ impl Recorder {
             .error("partly_updated", &sentence, true, detail, &entries(cause));
         UpdateRunResult::Partly
     }
+}
+
+/// The cause of a failed download, and what the person reads.
+pub(super) fn why_no_download(detail: &str) -> (StaticCauseDefinition, String) {
+    if ran_out_of_room(detail) {
+        let sentence = "There isn't enough room on the disk for the download, so nothing was changed. Free some space, then try again.";
+        return (words::DISK_TOO_FULL, sentence.to_owned());
+    }
+    let advice = proxy::explained(detail)
+        .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
+    let sentence = format!("The download failed, so nothing was changed. {advice}");
+    (words::DOWNLOAD_FAILED, sentence)
+}
+
+/// `curl` ends with 23 when it can't write what it receives. The others are the
+/// words of the systems, and PowerShell's download passes on those of Windows.
+fn ran_out_of_room(detail: &str) -> bool {
+    [
+        "curl: (23)",
+        "No space left on device",
+        "not enough space on the disk",
+    ]
+    .iter()
+    .any(|words| detail.contains(words))
 }
 
 /// What became of the part at which the engine stopped.

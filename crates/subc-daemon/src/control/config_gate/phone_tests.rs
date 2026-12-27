@@ -63,6 +63,19 @@ impl crate::config_gate::ReviewAdmission for Admitted {
     }
 }
 
+/// No question can be asked at this computer.
+struct NobodyHere;
+
+impl crate::operator_confirm::OperatorProvider for NobodyHere {
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn crate::operator_confirm::OperatorWithdraw>) + Send>,
+    ) -> crate::operator_confirm::ProviderResult {
+        crate::operator_confirm::ProviderResult::Unavailable
+    }
+}
+
 // How long a test waits for the phone card to arrive. It only stops a hung test:
 // the card normally arrives within milliseconds, but a scheduled CI run with the
 // whole workspace's tests in parallel once took longer than 5 s.
@@ -448,6 +461,11 @@ impl Fixture {
         }
         let registry = Arc::new(Registry::default());
         let forwarding = Arc::new(crate::ForwardingTable::default());
+        // A Mac always has a prompt of its own, a Linux build server none. A test
+        // that wants somebody at the computer says so.
+        forwarding
+            .operator_confirms()
+            .configure(Arc::new(NobodyHere), Default::default());
         let handle = SupervisorHandle::new();
         handle.capture_registration_channels_for_test();
         let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
@@ -481,8 +499,7 @@ impl Fixture {
                 .with_supervisor(handle)
                 .with_supervisor_rescan(supervisor, path.join("subc.jsonc"), None)
                 .with_config_runtime(owner.clone())
-                .with_config_review_admission(Arc::new(Admitted))
-                .with_test_phone_shortcut(true),
+                .with_config_review_admission(Arc::new(Admitted)),
         );
         handler.observed_peers.lock().unwrap().insert(
             CALLER,
@@ -508,7 +525,10 @@ impl Fixture {
                 manifest,
                 subc_protocol::PROTOCOL_VERSION,
                 PHONE,
-                vec![subc_protocol::consent::CONSENT_V1.into()],
+                vec![
+                    subc_protocol::consent::CONSENT_V1.into(),
+                    subc_protocol::consent::CONSENT_STRICT_V1.into(),
+                ],
                 true,
             )
             .unwrap();
@@ -577,6 +597,29 @@ impl Fixture {
         connection: ConnectionId,
         correlation: u64,
     ) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
+        self.send_apply(connection, correlation, None)
+    }
+
+    /// Send the card for this plan, as the service does for a changed file. The
+    /// request has a number of its own, so that a test can cancel it.
+    fn card(
+        &self,
+    ) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
+        let automatic = super::one_card::AutomaticSettingsAttempt {
+            token: self.owner.next_settings_request_order(),
+            feedback: None,
+            replaces: None,
+            of_a_project: false,
+        };
+        self.send_apply(CALLER, 881, Some(automatic))
+    }
+
+    fn send_apply(
+        &self,
+        connection: ConnectionId,
+        correlation: u64,
+        automatic: Option<super::one_card::AutomaticSettingsAttempt>,
+    ) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
         let handler = self.handler.clone();
         let owner = self.owner.clone();
         let digest = self.plan.digest.clone();
@@ -595,7 +638,7 @@ impl Fixture {
             )
             .unwrap();
             handler
-                .execute_config_request(
+                .execute_config_request_from(
                     &RouteCtx {
                         connection_id: connection,
                         egress: crate::FrameSink::new(sender),
@@ -603,6 +646,7 @@ impl Fixture {
                     &frame,
                     owner,
                     ConfigControlRequest::Apply { digest },
+                    automatic,
                 )
                 .await
         })
@@ -772,7 +816,7 @@ async fn config_phone_channel_surface_requires_current_live_binding() {
 #[tokio::test]
 async fn config_phone_relay_approves_the_exact_plan_with_wire_correlation_and_records_channel() {
     let mut fixture = Fixture::new().await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, request) = fixture.request().await;
     assert_eq!(
         correlation, 1,
@@ -809,7 +853,7 @@ async fn config_phone_relay_approves_the_exact_plan_with_wire_correlation_and_re
 
 async fn assert_phone_error_preserves_plan(reply_code: &str, expected_code: &str) {
     let mut fixture = Fixture::new().await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, _) = fixture.request().await;
     fixture.reject(correlation, reply_code);
     assert_eq!(apply.await.unwrap().unwrap_err().code, expected_code);
@@ -846,7 +890,7 @@ async fn config_phone_relay_other_error_still_declines_and_preserves_the_pending
 #[tokio::test(start_paused = true)]
 async fn config_phone_relay_deadline_withdraws_once_and_a_late_answer_changes_nothing() {
     let mut fixture = Fixture::new().await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let mut outbound = fixture.frames.recv().await.unwrap();
     let correlation = outbound.frame.header.corr;
     let request: ConsentRequest = serde_json::from_slice(&outbound.frame.body).unwrap();
@@ -857,7 +901,11 @@ async fn config_phone_relay_deadline_withdraws_once_and_a_late_answer_changes_no
     assert!(!apply.is_finished());
     assert!(fixture.frames.try_recv().is_err());
     tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    assert_eq!(apply.await.unwrap().unwrap_err().code, "approval_declined");
+    // Nobody answered, which is no person's "no".
+    assert_eq!(
+        apply.await.unwrap().unwrap_err().code,
+        "settings_card_expired"
+    );
     let cancel = fixture.frames.recv().await.unwrap();
     assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
     assert_eq!(cancel.frame.header.corr, correlation);
@@ -893,7 +941,7 @@ async fn config_phone_relay_deadline_withdraws_once_and_a_late_answer_changes_no
 async fn config_phone_relay_cancel_disconnect_and_target_change_withdraw_without_waiting() {
     for event in 0..4 {
         let mut fixture = Fixture::new().await;
-        let apply = fixture.apply();
+        let apply = fixture.card();
         let (correlation, request) = fixture.request().await;
         match event {
             0 => {
@@ -948,7 +996,7 @@ async fn config_phone_surface_requires_compiled_policy_and_current_program_bindi
     Arc::get_mut(&mut fixture.handler)
         .unwrap()
         .operator_app_policy
-        .phone_enabled = false;
+        .settings_cards = false;
     assert!(fixture.handler.config_phone_surface().await.is_none());
     let facts = fixture
         .handler
@@ -968,7 +1016,7 @@ async fn config_phone_surface_requires_compiled_policy_and_current_program_bindi
     Arc::get_mut(&mut fixture.handler)
         .unwrap()
         .operator_app_policy
-        .phone_enabled = true;
+        .settings_cards = true;
     let binding = fixture
         .handler
         .supervisor
@@ -990,7 +1038,7 @@ async fn config_phone_surface_requires_compiled_policy_and_current_program_bindi
 async fn config_phone_relay_full_writer_queue_preserves_owned_withdrawal_and_blocks_new_cards() {
     let mut fixture = Fixture::new().await;
     let worker = fixture.handler.spawn_config_delivery_worker().unwrap();
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, request) = fixture.request().await;
     for corr in 0..8 {
         fixture
@@ -1047,12 +1095,10 @@ async fn config_phone_answer_commit_timeout_records_nothing_and_preserves_the_pl
     tokio::time::pause();
     let operation = fixture.handler.supervisor.operation_lock();
     let held = operation.lock().await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, request) = fixture.request().await;
     fixture.answer(PHONE, correlation, &request);
-    tokio::task::yield_now().await;
-    tokio::time::advance(std::time::Duration::from_secs(30)).await;
-    let error = tokio::time::timeout(std::time::Duration::from_millis(100), apply)
+    let error = tokio::time::timeout(std::time::Duration::from_secs(31), apply)
         .await
         .expect("an answered card must not wait indefinitely for the commit locks")
         .unwrap()
@@ -1092,7 +1138,7 @@ async fn config_phone_answer_expiring_just_before_publication_records_nothing() 
         wait.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
     });
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, request) = fixture.request().await;
     fixture.answer(PHONE, correlation, &request);
     at_commit_point.await.unwrap();
@@ -1121,7 +1167,7 @@ async fn config_phone_answer_publication_started_before_deadline_returns_its_com
         wait.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
     });
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, request) = fixture.request().await;
     fixture.answer(PHONE, correlation, &request);
     publication.await.unwrap();
@@ -1190,7 +1236,7 @@ impl crate::operator_confirm::OperatorProvider for PendingPresence {
     }
 }
 
-async fn connection_approval_withdrawal(phone: bool, disconnect: bool, early_cancel: bool) {
+async fn connection_approval_withdrawal(disconnect: bool, early_cancel: bool) {
     use crate::operator_confirm::OperatorWithdraw;
     let mut fixture = Fixture::new().await;
     let (events, mut presence_events) = mpsc::unbounded_channel();
@@ -1199,59 +1245,55 @@ async fn connection_approval_withdrawal(phone: bool, disconnect: bool, early_can
         wake: std::sync::Condvar::new(),
         events,
     }));
-    if !phone {
-        fixture.plan = fixture
-            .owner
-            .finish_plan(
-                fixture.owner.prepare(PlanKind::Change).unwrap(),
-                |old, new| {
-                    let mut changes = daemon_review(old, new)?;
-                    let mut field = subc_config::FieldChange::new(
-                        "a",
-                        "/limit",
-                        subc_config::RecordedValue::Value { value: json!(1) },
-                        subc_config::RecordedValue::Value { value: json!(2) },
-                        subc_config::ApplyKind::Live,
-                    );
-                    field.old_source = subc_config::Layer::User;
-                    field.new_source = subc_config::Layer::User;
-                    changes.fields = vec![field];
-                    Ok(changes)
-                },
-            )
-            .unwrap();
-        fixture.owner.set_os_prompt_policy_for_tests();
-        fixture
-            .handler
-            .forwarding
-            .operator_confirms()
-            .configure(Arc::new(presence.clone()), Default::default());
-    }
+    fixture.plan = fixture
+        .owner
+        .finish_plan(
+            fixture.owner.prepare(PlanKind::Change).unwrap(),
+            |old, new| {
+                let mut changes = daemon_review(old, new)?;
+                let mut field = subc_config::FieldChange::new(
+                    "a",
+                    "/limit",
+                    subc_config::RecordedValue::Value { value: json!(1) },
+                    subc_config::RecordedValue::Value { value: json!(2) },
+                    subc_config::ApplyKind::Live,
+                );
+                field.old_source = subc_config::Layer::User;
+                field.new_source = subc_config::Layer::User;
+                changes.fields = vec![field];
+                Ok(changes)
+            },
+        )
+        .unwrap();
+    fixture.owner.set_os_prompt_policy_for_tests();
+    fixture
+        .handler
+        .forwarding
+        .operator_confirms()
+        .configure(Arc::new(presence.clone()), Default::default());
     let router = Arc::new(crate::Router::with_control_handler(fixture.handler.clone()));
     let (connection, socket, server) = crate::server::config_test_connection_loop(router);
     fixture.handler.observed_peers.lock().unwrap().insert(
         connection,
         subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid()),
     );
-    if !phone {
-        let facts = fixture
-            .handler
-            .config_approval_facts(&RouteCtx {
-                connection_id: connection,
-                egress: crate::FrameSink::new(mpsc::channel(1).0),
-            })
-            .await;
-        assert!(facts.os_prompt_available);
-        let challenge = fixture
-            .owner
-            .begin_approval(&fixture.plan.digest, &facts)
-            .unwrap();
-        assert!(
-            matches!(challenge, ApprovalChallenge::OsPrompt { .. }),
-            "OS fixture must select the compact prompt"
-        );
-        fixture.owner.cancel_approval(challenge.attempt());
-    }
+    let facts = fixture
+        .handler
+        .config_approval_facts(&RouteCtx {
+            connection_id: connection,
+            egress: crate::FrameSink::new(mpsc::channel(1).0),
+        })
+        .await;
+    assert!(facts.os_prompt_available);
+    let challenge = fixture
+        .owner
+        .begin_approval(&fixture.plan.digest, &facts)
+        .unwrap();
+    assert!(
+        matches!(challenge, ApprovalChallenge::OsPrompt { .. }),
+        "OS fixture must select the compact prompt"
+    );
+    fixture.owner.cancel_approval(challenge.attempt());
     let mut socket = Some(socket);
     let apply = Frame::build(
         FrameType::Request,
@@ -1307,17 +1349,12 @@ async fn connection_approval_withdrawal(phone: bool, disconnect: bool, early_can
         );
         return;
     }
-    let card = if phone {
-        Some(fixture.request().await)
-    } else {
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), presence_events.recv())
-                .await
-                .unwrap(),
-            Some("shown")
-        );
-        None
-    };
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), presence_events.recv())
+            .await
+            .unwrap(),
+        Some("shown")
+    );
     if disconnect {
         drop(socket.take());
     } else {
@@ -1326,27 +1363,12 @@ async fn connection_approval_withdrawal(phone: bool, disconnect: bool, early_can
             .await
             .unwrap();
     }
-    let withdrawn = if let Some((correlation, _)) = &card {
-        tokio::time::timeout(std::time::Duration::from_secs(5), fixture.frames.recv())
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|frame| {
-                frame.frame.header.ty == FrameType::Cancel
-                    && frame.frame.header.corr == *correlation
-            })
-    } else {
-        matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), presence_events.recv()).await,
-            Ok(Some("withdrawn"))
-        )
-    };
-    // Observe withdrawal before cleanup: disconnect the phone if withdrawal
-    // was absent, and always release the blocked OS provider. Neither cleanup
-    // action can change the earlier wire observation into a passing result.
-    if !withdrawn && phone {
-        fixture.owner.disconnected(PHONE);
-    }
+    let withdrawn = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), presence_events.recv()).await,
+        Ok(Some("withdrawn"))
+    );
+    // The withdrawal is observed before the cleanup, which always releases the
+    // blocked prompt and so can't turn a missing withdrawal into a passing test.
     presence.withdraw("test cleanup");
     drop(socket);
     tokio::time::timeout(std::time::Duration::from_secs(5), server)
@@ -1358,33 +1380,72 @@ async fn connection_approval_withdrawal(phone: bool, disconnect: bool, early_can
     fixture.stop().await;
     assert!(
         withdrawn,
-        "connection_loop must withdraw a pending approval: phone={phone}, disconnect={disconnect}"
+        "connection_loop must withdraw a pending approval: disconnect={disconnect}"
     );
 }
 
 #[tokio::test]
 async fn config_connection_loop_os_cancel_withdraws_without_recording() {
-    connection_approval_withdrawal(false, false, false).await;
+    connection_approval_withdrawal(false, false).await;
 }
 
 #[tokio::test]
 async fn config_connection_loop_os_disconnect_withdraws_without_recording() {
-    connection_approval_withdrawal(false, true, false).await;
+    connection_approval_withdrawal(true, false).await;
 }
 
+/// Only the service sends cards. A program could send them without end, each in
+/// the place of the last one.
 #[tokio::test]
-async fn config_connection_loop_phone_cancel_withdraws_without_recording() {
-    connection_approval_withdrawal(true, false, false).await;
-}
-
-#[tokio::test]
-async fn config_connection_loop_phone_disconnect_withdraws_without_recording() {
-    connection_approval_withdrawal(true, true, false).await;
+async fn a_program_that_applies_a_plan_sends_no_card() {
+    let mut fixture = Fixture::new().await;
+    assert!(
+        fixture.handler.config_phone_surface().await.is_some(),
+        "a paired device is there"
+    );
+    let router = Arc::new(crate::Router::with_control_handler(fixture.handler.clone()));
+    let (connection, mut socket, server) = crate::server::config_test_connection_loop(router);
+    fixture.handler.observed_peers.lock().unwrap().insert(
+        connection,
+        subc_protocol::peer::ObservedPeer::observed_uid(subc_os::effective_uid()),
+    );
+    let apply = Frame::build(
+        FrameType::Request,
+        control_flags(),
+        0,
+        0,
+        881,
+        serde_json::to_vec(&ConfigControlRequest::Apply {
+            digest: fixture.plan.digest.clone(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    crate::write_frame(&mut socket, &apply).await.unwrap();
+    let response = tokio::time::timeout(PHONE_CARD_BOUND, crate::read_frame(&mut socket))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let error: subc_protocol::ErrorBody = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(
+        fixture.frames.try_recv().is_err(),
+        "nothing went to the paired device"
+    );
+    drop(socket);
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fixture.owner.history().unwrap().0.len(), 1);
+    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn config_connection_loop_cancel_before_tracking_never_prompts() {
-    connection_approval_withdrawal(false, false, true).await;
+    connection_approval_withdrawal(false, true).await;
 }
 
 #[tokio::test]
@@ -1422,7 +1483,10 @@ async fn registration_declaration_phone_surface_belongs_only_to_current_channel(
             subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0").build(),
             subc_protocol::PROTOCOL_VERSION,
             foreign,
-            vec![subc_protocol::consent::CONSENT_V1.into()],
+            vec![
+                subc_protocol::consent::CONSENT_V1.into(),
+                subc_protocol::consent::CONSENT_STRICT_V1.into(),
+            ],
             true,
         )
         .unwrap();

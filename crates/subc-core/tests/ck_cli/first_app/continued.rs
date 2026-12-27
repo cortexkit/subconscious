@@ -28,6 +28,12 @@ fn stream(mut command: Command) -> (i32, Vec<Value>) {
         events.push(event);
     }
     let code = child.0.wait().unwrap().code().unwrap();
+    // Lines about the download come first, when `ck` itself had to be fetched again.
+    let first = events
+        .iter()
+        .position(|event| event["type"] != "download")
+        .unwrap();
+    events.drain(..first);
     let count = |kind| events.iter().filter(|event| event["type"] == kind).count();
     assert_eq!((count("start"), count("end")), (1, 1), "{events:?}");
     assert_eq!(events[0]["type"], "start", "{events:?}");

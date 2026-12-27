@@ -51,6 +51,7 @@ Findings you are likely to see:
 | A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
 | CortexKit couldn't tell whether its background service is running. | Follow the sentence. On a Linux server, this happens after `su` or `sudo -u`, or in a scheduled job, when that user isn't logged in. Log in as that user, or type `loginctl enable-linger` once as that user. |
 | An update left something unhealthy. | First look whether a login needs signing in again or the vault waits for its password: then the update is fine. Otherwise run `ck doctor --fix`. See [Updates](../how-it-works/updates.md). |
+| The database of a part lies in another folder, so it wasn't checked. | The part's folder holds a link, and the part works with it. But `ck doctor` can't check the database, and an update can stop because it can't save a copy of it. [Move it back](#move-a-database-back-into-its-parts-folder). |
 | Only a little space is free on the disk holding the stack's data. | Free some space before you update. |
 | The stack's data, settings or connection files are accessible to other users. | Restrict access to the location named. |
 | This computer has no shared hub yet. | Run the command shown: `ck upgrade` on a lone computer, or `ck callosum hub set <computer>` when another computer is paired. See [The message bus and connected computers](../how-it-works/message-bus.md). |
@@ -113,3 +114,16 @@ At the end, `ck doctor` prints one line per repair: whether you applied, decline
 If the problem was found by a deep check, the finding suggests `ck doctor --full --fix`; run that to repair it.
 
 `--fix` checks only this computer's own CortexKit service. It can't be combined with `--subc`.
+
+## Move a database back into its part's folder
+
+Each part of CortexKit keeps its databases in its own folder: `~/.local/share/cortexkit/<id>` on macOS and Linux, and `%LOCALAPPDATA%\cortexkit\<id>` on Windows. If a file there is only a link to another place, `ck doctor` leaves that database out, and an update that has to save a copy of it stops before it changes anything. The part itself works.
+
+To move it back:
+
+1. Run `ck stack stop`. A database may be moved only while nothing writes to it.
+2. In the part's folder, look where the link leads. On macOS and Linux, `ls -l` shows it.
+3. Delete the link. Then move the database from the other place into the part's folder, under the link's name. If files with the same name and the endings `-wal` and `-shm` lie beside it, move them, too. They belong to it.
+4. Run `ck stack start`, and then `ck doctor --full`.
+
+If the disk has no room for the database, make room first. A backup or an update needs the same room again for its copy.

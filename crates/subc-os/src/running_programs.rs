@@ -67,15 +67,10 @@ mod platform {
         // The owner of these files is root for a process that protects its
         // memory, so the account comes from the status text.
         let status = fs::read_to_string(process.join("status")).ok()?;
-        let field = |name: &str| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix(name))
-                .map(str::trim)
-        };
-        if field("State:")?.starts_with(['Z', 'X']) {
+        if ended(&status) {
             return None;
         }
+        let field = |name| field(&status, name);
         let mut accounts = field("Uid:")?.split_whitespace();
         if !accounts.any(|account| account.parse() == Ok(user)) {
             return None;
@@ -88,7 +83,21 @@ mod platform {
             .next()
             .unwrap_or_default();
         names.extend(file_name(Path::new(std::ffi::OsStr::from_bytes(program))));
-        let path = fs::read_link(process.join("exe")).ok().and_then(|path| {
+        let path = match fs::read_link(process.join("exe")) {
+            Ok(path) => Some(path),
+            // An ending process loses its program a moment before its state says so.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            // Linux refuses for a protected process, and also for one that ended
+            // and was collected since its status was read.
+            Err(_) => {
+                let status = fs::read_to_string(process.join("status")).ok()?;
+                if ended(&status) {
+                    return None;
+                }
+                None
+            }
+        };
+        let path = path.and_then(|path| {
             let text = path.as_os_str().as_bytes();
             let text = text.strip_suffix(b" (deleted)").unwrap_or(text);
             // A sealed copy in memory shows up under a path that isn't a file.
@@ -99,6 +108,18 @@ mod platform {
             Some(PathBuf::from(std::ffi::OsStr::from_bytes(text)))
         });
         Some(RunningProgram { pid, path, names })
+    }
+
+    fn field<'a>(status: &'a str, name: &str) -> Option<&'a str> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+    }
+
+    /// Its parent hasn't collected it yet, or the status has no state at all.
+    fn ended(status: &str) -> bool {
+        field(status, "State:").is_none_or(|state| state.starts_with(['Z', 'X']))
     }
 
     fn file_name(path: &Path) -> Option<String> {
@@ -225,6 +246,46 @@ mod tests {
             std::thread::yield_now();
         }
         child.wait().unwrap();
+    }
+
+    /// Under load, a program that ends is seen in the middle of it. It must not
+    /// pass for one that hides its path: Setup would ask the person to close it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_is_ending_is_not_taken_for_a_hidden_one() {
+        const NAME: &str = "subc-os-ending";
+        let folder = cortexkit_test_support::ScratchDir::new("subc-os-ending");
+        let program = folder.path().join(NAME);
+        // Not a tool such as `true`: Ubuntu 26.04 has one program for all of them.
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        let ended = std::process::Command::new(&program)
+                            .args(["-c", "exit 0"])
+                            .status()
+                            .unwrap();
+                        assert!(ended.success());
+                    }
+                });
+            }
+            let mut seen = 0;
+            let mut hidden = 0;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                for program in running_programs().unwrap() {
+                    if program.is_named(NAME) {
+                        seen += 1;
+                        hidden += usize::from(program.path.is_none());
+                    }
+                }
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(seen > 0, "none of the programs was seen while it ran");
+            assert_eq!(hidden, 0, "of {seen} seen");
+        });
     }
 
     /// The app protects its memory, which hides its path from other programs of

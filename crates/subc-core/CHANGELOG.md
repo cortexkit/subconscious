@@ -2,6 +2,7 @@
 
 ## 0.25.51
 
+- Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
 
 ## 0.25.50

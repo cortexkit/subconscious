@@ -74,6 +74,9 @@ pub mod proxy_setting;
 pub mod registry;
 mod resource_history;
 mod resource_totals;
+mod restore;
+#[cfg(feature = "test-support")]
+pub mod restore_cut;
 mod resume_tombstone;
 mod route_outage;
 pub mod router;

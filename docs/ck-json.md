@@ -2070,6 +2070,22 @@ reported before a failure. Neither JSON mode nor a flag bypasses
 confirmation. Prompts and diagnostics stay off stdout. Usage errors are
 reported to stderr before the command runs.
 
+### `ck.restore.event/v1`
+
+`ck restore --plan --backup <id> --stream` prints a `plan` event with the
+canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
+`planned` and `changed: false`. A refusal has an `ended` event with causes
+instead of a plan. The preview does not open or confirm a restore. If the lost
+computer is still in the account, the plan has its entry in `lost`, and only
+starting the restore is refused.
+
+A running restore has no stream of its own. Whoever shows one reads
+[`restore.watch`](control-plane.md#restore-runs). `ck` keeps a private journal of
+its file moves in `restores/<run>.jsonl` under the installation root. It is no
+interface, and no line in it authorizes a step.
+
+See [example streams](../vectors/ck-restore-v1/README.md).
+
 ### `ck.window.result/v1`
 
 Only appears inside `ck.doctor.report/v1` as `fix.result`, not as a top-level

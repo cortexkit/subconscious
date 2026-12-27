@@ -30,8 +30,10 @@ impl ControlHandler {
 
     /// The operations that this service lists to its clients.
     pub(super) fn client_ops(&self) -> Vec<String> {
-        #[cfg_attr(not(feature = "key-list"), allow(unused_mut))]
         let mut ops = subc_ops();
+        if self.config_runtime.is_some() {
+            ops.extend(super::restore::CLIENT_OPS.iter().map(|op| (*op).to_owned()));
+        }
         #[cfg(feature = "key-list")]
         if self.key_list_source.is_some() {
             ops.push(subc_protocol::session::TRUST_KEYS_GET_OP.to_owned());

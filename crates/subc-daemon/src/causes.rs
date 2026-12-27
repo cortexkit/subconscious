@@ -16,9 +16,24 @@ pub(crate) const UPDATE_CUT_OFF: Definition = Definition::new(
     "The updater stopped without reporting an outcome. Start the update again to finish or undo what was left.",
 );
 
+pub(crate) const CONTINUE_NO_PROGRESS: Definition = Definition::new(
+    "continue_no_progress",
+    Group::DEFECT,
+    "A restore was started again three times and finished no step. Continue it, or take it back.",
+);
+pub(crate) const MODULE_NOT_STOPPED: Definition = Definition::new(
+    "module_not_stopped",
+    Group::DEFECT,
+    "A part of CortexKit didn't stop, so its data could not be exchanged. Continue the restore to try again.",
+);
+
 pub(crate) const PART_BUSY: Definition = Definition::new(
     "part_busy", Group::WAIT,
     "The part cannot take this request while other work or recovery is in progress. Try again shortly.",
+).with_values(MODULE);
+pub(crate) const PART_COMING_BACK: Definition = Definition::new(
+    "part_coming_back", Group::WAIT,
+    "A backup is being brought back on this computer, and the part starts again when its data is back. Requests to it are refused until then.",
 ).with_values(MODULE);
 pub(crate) const PART_NEEDS_UPDATE: Definition = Definition::new(
     "part_needs_update", Group::UPDATE,
@@ -190,7 +205,10 @@ pub(crate) mod tests {
         const LIST: StaticCauseList = StaticCauseList::new(
             OWNER,
             &[
+                CONTINUE_NO_PROGRESS,
+                MODULE_NOT_STOPPED,
                 PART_BUSY,
+                PART_COMING_BACK,
                 PART_NEEDS_UPDATE,
                 PART_NOT_INSTALLED,
                 PART_SETTINGS_UNREADABLE,

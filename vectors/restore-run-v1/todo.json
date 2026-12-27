@@ -1,0 +1,33 @@
+[
+  {
+    "request": {
+      "op": "restore.todo_add",
+      "rows": [
+        {
+          "code": "switch_on",
+          "done": false,
+          "group": "settings",
+          "id": "todo_1",
+          "module": "example",
+          "values": {
+            "count": 3
+          }
+        }
+      ],
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.todo_add"
+    }
+  },
+  {
+    "request": {
+      "done": true,
+      "id": "todo_1",
+      "op": "restore.todo"
+    },
+    "response": {
+      "op": "restore.todo"
+    }
+  }
+]

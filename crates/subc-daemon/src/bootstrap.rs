@@ -2137,7 +2137,7 @@ async fn serve_bound_daemon(
     }
     #[cfg(test)]
     startup_publication_hook::run(&bound.connection_file_path).await;
-    let running_checks = updates.start_after_publication(bound.connection_file_path.clone());
+    let (running_checks, _restore_task) = control.start_checks(bound.connection_file_path.clone());
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     drop(publication_lock);
     let _clock_step_task = AbortOnDrop::new(crate::watchdog::spawn_clock_step_monitor());

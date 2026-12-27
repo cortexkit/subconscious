@@ -38,6 +38,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "setup",
     "stack",
     "upgrade",
+    "restore",
     // Never dispatch the removed built-in domain to a binary on PATH.
     "window",
 ];

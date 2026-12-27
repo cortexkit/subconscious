@@ -1,0 +1,12 @@
+{
+  "idle_response": {
+    "op": "restore.active"
+  },
+  "request": {
+    "op": "restore.active"
+  },
+  "response": {
+    "op": "restore.active",
+    "run": "rr_9da95001c17845e88500869270afb3aa"
+  }
+}

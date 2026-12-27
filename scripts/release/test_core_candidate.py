@@ -231,7 +231,7 @@ class FileTests(CandidateCase):
     def check(self):
         return "check-files", self.folder, self.sums
 
-    def test_the_inventory_includes_the_service_causes_and_its_sidecar(self):
+    def test_the_inventory_includes_both_cause_lists_and_their_sidecars(self):
         names = {name for files in rules.expected_files().values() for name in files}
         # Eleven programs, one of them not for Windows, for five platforms, two pages and two cause lists.
         self.assertEqual(len(names), 2 * (11 * 5 - 2 + 2 + 2))

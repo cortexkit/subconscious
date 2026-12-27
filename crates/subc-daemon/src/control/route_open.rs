@@ -1,7 +1,7 @@
 use super::*;
 use crate::causes::{
-    self, PART_BUSY, PART_NEEDS_UPDATE, PART_NOT_INSTALLED, PART_STARTING, PART_STOPPED,
-    PART_SWITCHED_OFF, PART_WAITS_FOR_SETTINGS,
+    self, PART_BUSY, PART_COMING_BACK, PART_NEEDS_UPDATE, PART_NOT_INSTALLED, PART_STARTING,
+    PART_STOPPED, PART_SWITCHED_OFF, PART_WAITS_FOR_SETTINGS,
 };
 use crate::forwarding::RouteBindReservationError;
 use cortexkit_causes::{Group, StaticCauseDefinition};
@@ -1433,6 +1433,26 @@ impl ControlHandler {
         // IF THE HANDSHAKE EVER ADMITS A PRINCIPAL THAT IS NOT THIS USER -- a
         // remote transport, a sandboxed caller, a shared-host mode -- THAT
         // PREMISE DIES AND THESE THREE REPLIES MUST COLLAPSE INTO ONE.
+        if self.supervisor.restore_held(&target_module_id) {
+            // A restore can take hours, so a program must not keep retrying. The
+            // person still has only to wait, which is what the cause says.
+            let detail = causes::with_cause(
+                Some(
+                    serde_json::json!({"reason": subc_protocol::restore::RESTORING, "expected_back": false}),
+                ),
+                causes::module(
+                    PART_COMING_BACK,
+                    &target_module_id,
+                    crate::cortexkit_modules::display_name(&target_module_id),
+                ),
+            );
+            let mut error = ErrorBody::new(
+                error_codes::TARGET_UNAVAILABLE,
+                "The module is stopped while its data is being restored.",
+            );
+            error.detail = detail;
+            return Ok(vec![control_error_body_frame(&frame, error)?]);
+        }
         let admission_registry = self
             .registry
             .route_admission_snapshot()

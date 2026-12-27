@@ -4,6 +4,8 @@
 
 - `SubcConsumer::restore_status`, `restore_watch`, `restore_todo`, `restore_resume` and `restore_dismiss` let an app on the same computer show a restore and act on it. A service that has them lists `restore-run/v1` in `server.describe`.
 - `ModuleHandle::restore_status`, `restore_watch` and `restore_todo` let the registered Connected Devices module show the restore of a lost computer on paired devices and tick off what is left to do. A service before core 0.25.52 answers `unknown_control_op`.
+- `ModuleHandle::restore_run`, `restore_active`, `restore_formats`, `restore_prepared` and `restore_backup_ready` are what the modules themselves need during a restore, the last three for Backup and Restore.
+- `SubcConsumer::restore_begin`, `restore_undo`, `restore_stop`, `restore_drive`, `restore_next`, `restore_progress`, `restore_done`, `restore_formats` and `restore_todo_add` are the typed calls of `ck restore`.
 
 ## 0.52.36
 

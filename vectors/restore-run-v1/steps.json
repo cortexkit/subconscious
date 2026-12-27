@@ -1,0 +1,310 @@
+[
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 1,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "how": "copy",
+        "module": "example",
+        "opening": 1,
+        "phase": "here",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        }
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 2,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "module": "remove_lost",
+        "opening": 2,
+        "phase": "place"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 3,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "how": "copy",
+        "module": "example",
+        "opening": 3,
+        "phase": "prepare",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 4,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "module": "settings",
+        "opening": 4,
+        "phase": "place"
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 5,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "document_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "how": "copy",
+        "module": "example",
+        "opening": 5,
+        "phase": "check",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example",
+        "undo_exists": true
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 6,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "document_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+        "how": "copy",
+        "module": "example",
+        "opening": 6,
+        "phase": "place",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example",
+        "undo_exists": true
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 7,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "how": "copy",
+        "module": "example",
+        "opening": 7,
+        "phase": "start",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        }
+      }
+    }
+  },
+  {
+    "done": {
+      "request": {
+        "op": "restore.done",
+        "opening": 8,
+        "result": {
+          "status": "done"
+        },
+        "run": "rr_9da95001c17845e88500869270afb3aa"
+      },
+      "response": {
+        "op": "restore.done"
+      }
+    },
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "step",
+      "step": {
+        "attempt": 1,
+        "how": "copy",
+        "module": "example",
+        "opening": 8,
+        "phase": "undo",
+        "storage": {
+          "backend": {
+            "backend": "sqlite",
+            "path": "/example/data/cortexkit/example/store.db"
+          },
+          "isolation": {
+            "kind": "module"
+          },
+          "module_id": "example",
+          "storage_namespace": "default"
+        },
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example",
+        "undo_exists": true
+      }
+    }
+  }
+]

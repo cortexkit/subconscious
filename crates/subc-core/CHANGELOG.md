@@ -2,6 +2,7 @@
 
 ## 0.25.52
 
+- **`ck restore` brings a lost computer's CortexKit back from your cloud backup.** `--list` shows the computers that have one. `--plan` shows what comes back, what stays, and what would be deleted here, and changes nothing. The restore asks you once, and what it replaces is kept for 30 days: `--undo` takes everything back, with a question of its own. After a power cut or a stop, `--continue` goes on where it was. The modules come with their own versions, one after the other; a module whose version can't do it yet is named and left out.
 - Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
 - `ck upgrade --undo` asks in plain words: "Undo the update of Automations at 10:24 and restart CortexKit?"
 - When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.

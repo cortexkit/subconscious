@@ -1,0 +1,20 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_coming_back",
+        "group": "wait",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "sample-reader"
+          }
+        }
+      }
+    ],
+    "expected_back": false,
+    "reason": "restoring"
+  },
+  "message": "The module is stopped while its data is being restored."
+}

@@ -23,6 +23,10 @@ const NEW: OptionSpec = value("--new", "path", "record the replacement path");
 const MODULE: OptionSpec = value("--module", "id", "associate the step with a module ID");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
+    command!("restore", "", "bring back a computer's backup", true, [
+        flag("--list", "list computers with backups"),
+        flag("--plan", "show what would come back without changing anything"),
+    ]),
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),
         flag("--choose", "choose which modules to add or remove"),

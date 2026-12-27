@@ -1056,6 +1056,16 @@ pub struct SupervisorHandle {
 }
 
 impl SupervisorHandle {
+    pub(crate) fn restore_held(&self, module: &str) -> bool {
+        self.gate_runtime
+            .lock()
+            .ok()
+            .and_then(|owner| owner.as_ref().and_then(std::sync::Weak::upgrade))
+            .is_some_and(|owner| owner.restore.held(module))
+    }
+}
+
+impl SupervisorHandle {
     pub(crate) fn module_is_gated(&self, module: &str) -> bool {
         let runtime = {
             let Ok(runtime) = self.gate_runtime.lock() else {

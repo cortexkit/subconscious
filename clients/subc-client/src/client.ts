@@ -34,6 +34,7 @@ import type { CatalogHook } from "./hooks.js";
 import { launchNonceOrUndefinedAsync } from "./launch-nonce.js";
 import { bindConsumer, boundIdentityOverride, hasClaimBinding } from "./registration-channel.js";
 import { RequestGate, type RequestSlot } from "./request-gate.js";
+import { readRestoreStatusEvent, type RestoreReply, type RestoreRequest, type RestoreStatus } from "./restore.js";
 import type { ManifestProvenance, OperationGroup, Principal } from "./provider.js";
 import {
   belongsToConnection,
@@ -1072,6 +1073,20 @@ export class SubcClient {
   private async readCatalog(only: { module_id?: string; provides?: string }): Promise<CatalogReply> {
     const body = this.encode({ op: "catalog.list", ...only });
     return this.parseJson(await this.controlRpc(body)) as CatalogReply;
+  }
+
+  /** Send a typed restore request on channel zero. Mutations aren't replayed after a lost reply. */
+  async restore<const Request extends RestoreRequest>(request: Request): Promise<RestoreReply<Request["op"]>> {
+    const timeout = request.op === "restore.begin" || request.op === "restore.undo" ? DEFAULT_REQUEST_TIMEOUT_MS + 290_000 : undefined;
+    return this.parseJson(await this.controlRpc(this.encode(request), undefined, undefined, timeout)) as RestoreReply<Request["op"]>;
+  }
+
+  /** Watch whole restore snapshots. Reopen after a reconnect. */
+  restoreWatch(onStatus: (status: RestoreStatus) => void): Subscription {
+    return this.subscribeOnRoute(null, { op: "restore.watch" }, (bytes) => {
+      const event = readRestoreStatusEvent(bytes);
+      if (event) onStatus(event.status);
+    });
   }
 
   /**

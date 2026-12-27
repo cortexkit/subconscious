@@ -2,6 +2,9 @@
 
 ## 0.77.3
 
+- Bring a computer's backup back: the service keeps a confirmed restore in the settings authority's sealed store, decides each step, holds and starts the modules, and starts the worker of `ck`. A restore goes on after a restart of the service or a lost worker.
+- A finished restore can be taken back for 30 days. The clean-up of what it set aside deletes only the folders that the restore used, recognised by volume and file id.
+- Ask the person before a restore and before taking one back. The question says which computer and which backup it is, and a review on another device lists everything that is deleted. Idle restore watches wait for a committed change, and the Credential Vault can read the confirmed backup of a running restore.
 - When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.
 
 ## 0.77.2

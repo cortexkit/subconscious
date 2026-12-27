@@ -1,0 +1,69 @@
+{
+  "error": {
+    "code": "operator_declined",
+    "message": "The restore wasn't confirmed."
+  },
+  "request": {
+    "op": "restore.begin",
+    "plan": {
+      "backup": {
+        "account_id": "01JTESTACCT00000000000000Q",
+        "commit_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+        "made_at_ms": 1798289940000,
+        "manifest_id": "acacacacacacacacacacacacacacacac"
+      },
+      "here": {
+        "machine_id": "01JTESTACCT00000000000000N"
+      },
+      "joined": false,
+      "lost": {
+        "account_device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "machine_id": "01JTESTACCT00000000000000M",
+        "name": "Fern Study"
+      },
+      "modules": [
+        {
+          "bytes": 1048576,
+          "comes_back": [
+            {
+              "count": 2,
+              "what": "chats"
+            }
+          ],
+          "entries": [
+            "example/store"
+          ],
+          "how": "copy",
+          "lost_here": [
+            {
+              "ids": [
+                "profile_example"
+              ],
+              "names": [
+                "Juniper"
+              ],
+              "what": "profiles"
+            }
+          ],
+          "module": "example",
+          "replaces": "folder",
+          "version": "0.2.0"
+        },
+        {
+          "bytes": 0,
+          "how": "running",
+          "module": "astrocyte",
+          "version": "1.0.0"
+        }
+      ],
+      "schema": "cortexkit.restore-plan/v1",
+      "secrets": {},
+      "settings": {
+        "changes": 2,
+        "plan_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "this_computer": false
+    }
+  }
+}

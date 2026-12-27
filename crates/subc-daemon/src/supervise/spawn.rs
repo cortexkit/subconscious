@@ -1735,6 +1735,14 @@ impl SpawnProgramBinding {
     }
 }
 
+fn restore_held(spec: &ModuleSpec) -> SuperviseError {
+    SuperviseError::ConfigHeld {
+        module_id: spec.module_id.clone(),
+        code: subc_protocol::restore::RESTORING.into(),
+        detail: "The module is stopped while its data is being restored.".into(),
+    }
+}
+
 pub(super) fn spawn_plan_stale(spec: &ModuleSpec) -> SuperviseError {
     SuperviseError::ConfigDeliveryDeferred {
         module_id: spec.module_id.clone(),
@@ -1996,6 +2004,9 @@ pub(super) fn prepare_child_in_slot(
     alternate_slot: bool,
     asynchronous: bool,
 ) -> Result<PreparedChild, SuperviseError> {
+    if handle.is_some_and(|handle| handle.restore_held(&spec.module_id)) {
+        return Err(restore_held(spec));
+    }
     #[cfg(windows)]
     update_nonce_pipe_refusal(handle, spec, role, None);
     require_program_search_path(spec)?;
@@ -2711,6 +2722,12 @@ pub(super) fn launch_child_in_slot(
         .config_context
         .as_ref()
         .map(|context| context.0.clone());
+    if config_owner
+        .as_ref()
+        .is_some_and(|owner| owner.restore.held(&spec.module_id))
+    {
+        return Err(restore_held(spec));
+    }
     let binding_publication = prepared.binding_publication;
     #[cfg(test)]
     if let Some(context) = &prepared.config_context {

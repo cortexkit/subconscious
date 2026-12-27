@@ -90,6 +90,13 @@ impl SupervisedModule {
     pub(crate) async fn release_config_hold(&self) -> Result<bool, SuperviseError> {
         self.set_enabled_with_budget_policy(true, None, false).await
     }
+
+    pub(crate) async fn stop_for_restore(&self) -> Result<(), SuperviseError> {
+        // A restore stops the main process as a restart, leaving carried hosts
+        // in place, but the sealed hold (not an update timer) decides when to start it.
+        let answer = self.send_set_enabled(false, None, true, true).await?;
+        self.set_enabled_answer(answer).await.map(|_| ())
+    }
 }
 
 impl SupervisedModule {

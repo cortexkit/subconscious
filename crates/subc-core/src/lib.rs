@@ -10,6 +10,7 @@ pub mod cli_output;
 
 pub mod doctor;
 mod refusal_text;
+pub mod restore;
 pub mod setup;
 #[doc(hidden)]
 pub use refusal_text::refusal_text;

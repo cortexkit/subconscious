@@ -482,15 +482,27 @@ impl ControlHandler {
                 .as_mut()
                 .map_or(reported, |entry| entry.effective_status(reported));
             let update_hold_until_ms = module.update_hold_until_ms();
-            let stopped = stopped_reason::stopped_reason(
-                &status,
-                publication.as_deref(),
-                update_hold_until_ms.is_some(),
-                |module| self.config_runtime.as_ref()?.long_put_off(module),
-            );
+            let restoring = self.supervisor.restore_held(&status.module_id);
+            let stopped = if restoring {
+                Some(subc_control::StoppedReason::new(
+                    subc_protocol::restore::RESTORING,
+                    "It is stopped while its data is being restored.",
+                ))
+            } else {
+                stopped_reason::stopped_reason(
+                    &status,
+                    publication.as_deref(),
+                    update_hold_until_ms.is_some(),
+                    |module| self.config_runtime.as_ref()?.long_put_off(module),
+                )
+            };
             let mut entry = SupervisorEntry::new(
                 status.module_id.clone(),
-                stopped_reason::reported_state(&status, stopped.as_ref()),
+                if restoring {
+                    subc_protocol::restore::RESTORING.into()
+                } else {
+                    stopped_reason::reported_state(&status, stopped.as_ref())
+                },
                 status.enabled,
                 status.live,
                 health,
@@ -1166,6 +1178,11 @@ impl ControlHandler {
             use crate::supervise::SuperviseError;
             let message = err.to_string();
             let error = match err {
+                SuperviseError::ConfigHeld { code, .. }
+                    if code == subc_protocol::restore::RESTORING =>
+                {
+                    ErrorBody::new(subc_protocol::restore::RESTORING, message)
+                }
                 SuperviseError::ConfigHeld { .. } => ErrorBody::new("config_gated", message),
                 SuperviseError::Disabled { .. } => ErrorBody::new("module_disabled", message),
                 SuperviseError::SwapRefused { reason, .. } => ErrorBody {
@@ -1367,6 +1384,13 @@ impl ControlHandler {
         enabled: bool,
         requester: Principal,
     ) -> Result<Vec<Frame>, RouterError> {
+        if enabled && self.supervisor.restore_held(&module_id) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                subc_protocol::restore::RESTORING,
+                "The module is stopped while its data is being restored.",
+            )?]);
+        }
         let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
             Ok(guard) => guard,
             Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),

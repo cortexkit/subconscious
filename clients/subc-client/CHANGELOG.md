@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.2
+
+- Add typed restore operations and whole restore status snapshots on channel zero.
+
 ## 0.31.1
 
 - Provider health callbacks can return `causes` alongside `summary` so readers can translate what went wrong.

@@ -69,6 +69,11 @@ path = "tests/fixtures/updates-module.rs"
 required-features = ["test-support"]
 
 [[bin]]
+name = "restore-part-fixture"
+path = "tests/fixtures/restore-part.rs"
+required-features = ["test-support"]
+
+[[bin]]
 name = "part-module-fixture"
 path = "tests/fixtures/part-module.rs"
 required-features = ["test-support"]
@@ -110,6 +115,7 @@ cortexkit-doctor = { version = "0.7.7", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.5" }
+cortexkit-restore = "0.1"
 cortexkit-tls = "0.1.1"
 cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
 base64 = "0.22"
@@ -130,14 +136,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.52.28" }
+subc-control = { path = "../subc-control", version = "0.52.29" }
 subc-config = { path = "../subc-config", version = "0.2.19" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.37" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.97" }
 subc-presence = { path = "../subc-presence", version = "0.2.16" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.19" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.20" }
 subc-transport = { path = "../subc-transport", version = "0.20.4" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
@@ -175,7 +181,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.77.3", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.25.51", features = ["test-support"] }
+subc-core = { path = ".", version = "0.25.52", features = ["test-support"] }
 vt100 = "0.15"
 
 [target.'cfg(windows)'.dev-dependencies]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.29
+
+- Add restore-run control requests, status and watch snapshots, and to-do rows. `RestoreNext` is what the driver of a run does now, and every opened step has a number that `RestoreDoneRequest` names.
+
 ## 0.52.28
 
 - Expose a module's optional causes in cached and fresh supervisor health replies without changing the existing response variants.

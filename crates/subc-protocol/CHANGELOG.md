@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.20
+
+- Add the module-facing `restore-run/v1` control bodies and re-export the shared restore plan and run shapes.
+
 ## 0.40.19
 
 - Add `HealthAnswer` for health replies with optional causes, without changing `HealthReport` or the legacy control response.

@@ -1,5 +1,6 @@
-//! What the registered Connected Devices module asks about the restore of a lost
-//! computer (`ck restore`), to show it on paired devices.
+//! What a module asks the service about the restore of a lost computer
+//! (`ck restore`), on its registered connection. The service decides by the
+//! module's identity which of them it answers.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -8,6 +9,9 @@ use tokio::time::timeout;
 use crate::{
     module_subscription::ModuleControlSubscription, ModuleHandle, ScopeCallError,
     CATALOG_UPDATE_TIMEOUT,
+};
+use subc_control::restore::{
+    RestoreBackupReadyRequest, RestoreFormatsReply, RestorePreparedRequest,
 };
 use subc_protocol::FrameType;
 
@@ -37,6 +41,44 @@ impl ModuleHandle {
         self.restore_request(&json!({"op": "restore.watch"}), Some(UNREAD_EVENTS))
             .await
             .map(RestoreSubscription)
+    }
+
+    /// The confirmed run with its plan and its open step (`restore.run`), as JSON.
+    /// `cortexkit_restore::run` has the types for it.
+    pub async fn restore_run(&self, run: &str) -> Result<Value, ScopeCallError> {
+        self.restore_call(&json!({"op": "restore.run", "run": run}))
+            .await
+    }
+
+    /// The id of the restore run that is under way on this computer
+    /// (`restore.active`), or `None`.
+    pub async fn restore_active(&self) -> Result<Option<String>, ScopeCallError> {
+        let reply = self.restore_call(&json!({"op": "restore.active"})).await?;
+        Ok(reply["run"].as_str().map(str::to_owned))
+    }
+
+    /// Which data formats the installed modules read (`restore.formats`), for
+    /// Backup and Restore.
+    pub async fn restore_formats(&self) -> Result<RestoreFormatsReply, ScopeCallError> {
+        let reply = self.restore_call(&json!({"op": "restore.formats"})).await?;
+        serde_json::from_value(reply)
+            .map_err(|err| ScopeCallError::Protocol(format!("invalid restore.formats: {err}")))
+    }
+
+    /// Backup and Restore has the confirmed backup ready (`restore.backup_ready`).
+    pub async fn restore_backup_ready(
+        &self,
+        request: &RestoreBackupReadyRequest,
+    ) -> Result<(), ScopeCallError> {
+        self.restore_call(request).await.map(drop)
+    }
+
+    /// Backup and Restore has made the folder of one module (`restore.prepared`).
+    pub async fn restore_prepared(
+        &self,
+        request: &RestorePreparedRequest,
+    ) -> Result<(), ScopeCallError> {
+        self.restore_call(request).await.map(drop)
     }
 
     async fn restore_call(&self, request: &impl Serialize) -> Result<Value, ScopeCallError> {

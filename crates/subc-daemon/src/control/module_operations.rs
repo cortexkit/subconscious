@@ -2315,6 +2315,12 @@ impl ControlHandler {
             .iter()
             .chain(advertised_ops::setup_advertisement())
             .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
+            .chain(
+                self.config_runtime
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|_| super::restore::MODULE_OPS),
+            )
             .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter());
         #[cfg(feature = "key-list")]
         let ops = ops.filter(|&&op| {

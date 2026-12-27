@@ -1,0 +1,370 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use subc_control::restore::{
+    plan::Plan, Cause, Phase, RestoreBeginReply, RestoreDoneResult, RestoreFinishedResult,
+    RestoreFinishedStep, RestoreRecentRun, RestoreRunReply, RestoreStatusState, RestoreTodoList,
+    RunState, Step, RESTORE_RUN, STEP_REMOVE_LOST,
+};
+
+use super::{Refusal, Result, UNAVAILABLE, UNKNOWN};
+
+const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub(super) const RECENT_LIMIT: usize = 10;
+
+/// Each participant in removal needs to read the confirmed account entry
+/// before it can remove its part without a second question.
+const REMOVAL_MODULES: &[&str] = &["callosum", "entorhinal", "account", "engram"];
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Records {
+    #[serde(default)]
+    pub(super) runs: BTreeMap<String, Run>,
+    #[serde(default)]
+    pub(super) recent: Vec<RestoreRecentRun>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) recent_finished: BTreeMap<String, Vec<ClosedStep>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) recent_dismissed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) undo_folders: BTreeMap<String, super::retention::UndoFolders>,
+    #[serde(default)]
+    pub(super) todo: Option<RestoreTodoList>,
+}
+
+impl fmt::Debug for Records {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The store's debug output may be logged; names and exact plans may not.
+        out.debug_struct("RestoreRecords")
+            .field("runs", &self.runs.len())
+            .field("history", &self.recent.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Run {
+    pub(super) id: String,
+    pub(super) state: RestoreStatusState,
+    plan_bytes: String,
+    pub(super) plan_sha256: String,
+    pub(super) started_at_ms: u64,
+    pub(super) confirmed_at_ms: u64,
+    pub(super) last_finished_at_ms: u64,
+    pub(super) ended_at_ms: Option<u64>,
+    /// How many openings there have been. The next one gets the next number.
+    pub(super) openings: u64,
+    pub(super) open: Option<Opening>,
+    /// The last closed opening, for a driver that repeats its result.
+    pub(super) closed: Option<(u64, RestoreDoneResult)>,
+    pub(super) finished: Vec<ClosedStep>,
+    pub(super) parts: BTreeMap<String, Part>,
+    /// Modules whose files are, or may be, the restored ones; the first placed first.
+    pub(super) placed: Vec<String>,
+    /// A module whose placement or start failed. It's taken back before anything else.
+    pub(super) rollback: Option<String>,
+    /// Whether Backup and Restore has the backup ready for the driver of now.
+    pub(super) backup_ready: bool,
+    pub(super) lost_removed: bool,
+    pub(super) settings_done: bool,
+    pub(super) settings_applied: bool,
+    pub(super) hold: Hold,
+    pub(super) holds: BTreeSet<String>,
+    /// Which modules the person had switched on when the restore stopped them.
+    pub(super) enabled: BTreeSet<String>,
+    pub(super) undoing: bool,
+    pub(super) stop_requested: bool,
+    /// Something went wrong that ends the run, not only one module's part.
+    pub(super) broken: bool,
+    pub(super) failed: BTreeMap<String, Vec<Cause>>,
+    pub(super) causes: Vec<Cause>,
+    pub(super) launches_without_progress: u8,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Opening {
+    pub(super) number: u64,
+    /// None while Backup and Restore gets the backup ready.
+    pub(super) step: Option<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Hold {
+    /// Which modules have to stop isn't settled yet.
+    Wanted,
+    /// They can't start any more, but some may still be running.
+    Stopping,
+    Stopped,
+}
+
+/// How far one module of the plan is.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Part {
+    pub(super) here: bool,
+    /// The digest of the prepared document, from Backup and Restore itself.
+    pub(super) document: Option<String>,
+    pub(super) prepared: bool,
+    pub(super) checked: bool,
+    /// A stopped module's placement is complete.
+    pub(super) placed: bool,
+    /// A running module may have taken data over, which nobody can take back.
+    pub(super) added: bool,
+    pub(super) back: bool,
+    pub(super) undone: bool,
+    /// Openings of `place` since the person last said that the run goes on.
+    pub(super) placements: u8,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ClosedStep {
+    pub(super) module: String,
+    pub(super) phase: Phase,
+    pub(super) counts: bool,
+    pub(super) code: Option<String>,
+}
+
+impl ClosedStep {
+    fn public(&self) -> RestoreFinishedStep {
+        RestoreFinishedStep {
+            module: self.module.clone(),
+            phase: self.phase,
+            counts: self.counts,
+            result: self
+                .code
+                .clone()
+                .map_or(RestoreFinishedResult::Done, |code| {
+                    RestoreFinishedResult::Refused { code }
+                }),
+        }
+    }
+}
+
+impl Records {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+            && self.recent.is_empty()
+            && self.todo.is_none()
+            && self.undo_folders.is_empty()
+    }
+
+    pub(crate) fn active_id(&self) -> Option<&str> {
+        self.runs
+            .values()
+            .find(|run| run.running())
+            .map(|run| run.id.as_str())
+    }
+
+    pub(crate) fn holds(&self, module: &str) -> bool {
+        self.runs.values().any(|run| run.holds.contains(module))
+    }
+
+    /// The one rule for "only one run": no other run is running, and no other run
+    /// holds a module. `own` is the run that wants to go on, if it exists already.
+    pub(crate) fn require_alone(&self, own: Option<&str>) -> Result<()> {
+        let blocking = self
+            .runs
+            .values()
+            .find(|run| Some(run.id.as_str()) != own && (run.running() || !run.holds.is_empty()));
+        if let Some(run) = blocking {
+            return Err(Refusal::new("restore_open", "A restore is already open.")
+                .with_detail(json!({"run": run.id})));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn protects_modules(&self) -> bool {
+        self.runs
+            .values()
+            .any(|run| run.running() || !run.holds.is_empty())
+    }
+
+    pub(crate) fn confirm(
+        &mut self,
+        plan: &Plan,
+        id: String,
+        started_at_ms: u64,
+        confirmed_at_ms: u64,
+    ) -> Result<RestoreBeginReply> {
+        self.require_alone(None)?;
+        let plan_bytes = plan
+            .canonical_bytes()
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or(UNAVAILABLE)?;
+        let plan_sha256 = plan.canonical_digest().map_err(|_| UNAVAILABLE)?;
+        let run = Run {
+            id,
+            state: RestoreStatusState::Running,
+            plan_bytes,
+            plan_sha256,
+            started_at_ms,
+            confirmed_at_ms,
+            last_finished_at_ms: confirmed_at_ms,
+            ended_at_ms: None,
+            openings: 0,
+            open: None,
+            closed: None,
+            finished: Vec::new(),
+            parts: plan
+                .modules
+                .iter()
+                .map(|row| (row.module.clone(), Part::default()))
+                .collect(),
+            placed: Vec::new(),
+            rollback: None,
+            backup_ready: false,
+            lost_removed: false,
+            settings_done: false,
+            settings_applied: false,
+            hold: Hold::Wanted,
+            holds: BTreeSet::new(),
+            enabled: BTreeSet::new(),
+            undoing: false,
+            stop_requested: false,
+            broken: false,
+            failed: BTreeMap::new(),
+            causes: Vec::new(),
+            launches_without_progress: 0,
+        };
+        let reply = RestoreBeginReply {
+            run: run.id.clone(),
+            plan_sha256: run.plan_sha256.clone(),
+        };
+        self.runs.insert(run.id.clone(), run);
+        // The list has room for one run, and this one needs it from now on.
+        if let Some(old) = self.todo.take() {
+            if self.recent.iter().any(|row| row.run == old.run) {
+                self.recent_dismissed.insert(old.run);
+            }
+        }
+        Ok(reply)
+    }
+
+    pub(super) fn run_mut(&mut self, id: &str) -> Result<&mut Run> {
+        self.runs.get_mut(id).ok_or(UNKNOWN)
+    }
+
+    pub(crate) fn lookup(&self, id: &str, module: Option<&str>) -> Result<RestoreRunReply> {
+        self.lookup_scoped(id, module, false)
+    }
+
+    pub(crate) fn lookup_for_vault(&self, id: &str, module: &str) -> Result<RestoreRunReply> {
+        self.lookup_scoped(id, Some(module), true)
+    }
+
+    fn lookup_scoped(
+        &self,
+        id: &str,
+        module: Option<&str>,
+        vault: bool,
+    ) -> Result<RestoreRunReply> {
+        let (state, confirmed_at_ms, plan_sha256, plan, step, finished) =
+            if let Some(run) = self.runs.get(id) {
+                let plan = run.plan()?;
+                let removal = run.running()
+                    && run
+                        .step()
+                        .is_some_and(|step| step.module == STEP_REMOVE_LOST)
+                    && module.is_some_and(|id| REMOVAL_MODULES.contains(&id));
+                // The vault needs the confirmed backup identity before the first step,
+                // but does not carry out steps on behalf of any other module.
+                if !removal
+                    && !(vault && run.running())
+                    && module.is_some_and(|id| plan.module(id).is_none())
+                {
+                    return Err(Refusal::new(
+                        "not_in_plan",
+                        "The restore plan doesn't name this module.",
+                    ));
+                }
+                let state = module_state(&run.state);
+                (
+                    state,
+                    Some(run.confirmed_at_ms),
+                    Some(run.plan_sha256.clone()),
+                    run.running().then_some(plan),
+                    run.step()
+                        .filter(|step| {
+                            run.running() && (removal || module.is_none_or(|id| id == step.module))
+                        })
+                        .cloned(),
+                    run.finished.as_slice(),
+                )
+            } else if let Some(run) = self.recent.iter().find(|run| run.run == id) {
+                if module.is_some() {
+                    return Err(UNKNOWN);
+                }
+                (
+                    module_state(&run.state),
+                    None,
+                    None,
+                    None,
+                    None,
+                    self.recent_finished
+                        .get(id)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                )
+            } else {
+                return Err(UNKNOWN);
+            };
+        Ok(RestoreRunReply {
+            op: RESTORE_RUN.into(),
+            run: id.into(),
+            state,
+            confirmed_at_ms,
+            plan_sha256,
+            plan,
+            step,
+            extra: BTreeMap::from([(
+                "finished".into(),
+                json!(finished
+                    .iter()
+                    .filter(|step| !vault || module == Some(step.module.as_str()))
+                    .map(ClosedStep::public)
+                    .collect::<Vec<_>>()),
+            )]),
+        })
+    }
+}
+
+impl Run {
+    pub(super) fn step(&self) -> Option<&Step> {
+        self.open.as_ref().and_then(|open| open.step.as_ref())
+    }
+
+    /// Whether something on this computer or in the account is no longer as it was.
+    pub(super) fn changed(&self) -> bool {
+        self.lost_removed || self.undoable() || self.parts.values().any(|part| part.added)
+    }
+
+    pub(super) fn undoable(&self) -> bool {
+        !self.placed.is_empty() || self.settings_applied
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.state == RestoreStatusState::Running
+    }
+
+    pub(super) fn plan(&self) -> Result<Plan> {
+        Plan::from_slice(self.plan_bytes.as_bytes()).map_err(|_| UNAVAILABLE)
+    }
+
+    pub(super) fn expires_at_ms(&self) -> u64 {
+        self.last_finished_at_ms.saturating_add(WEEK_MS)
+    }
+}
+
+fn module_state(state: &RestoreStatusState) -> RunState {
+    match state {
+        RestoreStatusState::Running => RunState::Running,
+        RestoreStatusState::Expired => RunState::Expired,
+        RestoreStatusState::Done | RestoreStatusState::Undone => RunState::Finished,
+        _ => RunState::Stopped,
+    }
+}

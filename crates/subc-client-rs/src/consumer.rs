@@ -128,6 +128,7 @@ use {app_ops::ControlRequestKind, catalog::decode_route_open_response};
 mod config_ops;
 mod connection_facts;
 pub use connection_facts::ConnectionFacts;
+mod restore;
 mod restore_ops;
 mod supervisor_ops;
 mod updates;

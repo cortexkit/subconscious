@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `SubcError.detail` is new. It holds the service's complete JSON error detail, including causes that an app can translate for the person.
-- `JSONKeyNormalizer.camelize` leaves everything below a member named `causes` as it came. A cause says why something went wrong, and its values have names such as `other_count` that the sentence for it looks up. Before, they were respelled, and the sentence couldn't find them.
+- `JSONKeyNormalizer.camelize` leaves everything below a member named `causes` as it came. A cause says why something went wrong, and its values have names such as `other_count` that the sentence for it looks up. Before, they were respelled, and the sentence couldn't find them. The same goes for a member named `words`, which a notice or an approval card brings along so that an app can say its text in another language.
 - `FedHostRefusalHint.HostReason.restoring` says that a call was refused because the computer is being brought back from a backup, beside `HostRefusal.targetUnavailable`. Before, the reason was dropped, and it looked as if the module had gone. `HostReason` has a new case, so a `switch` without `default` needs it.
 - When a connection ended while a request was being written, the client could take the write's own cancelling for the reason. Its state was then `disconnected(reason: .cancelled)`, and it didn't connect again by itself. It now counts as a lost connection.
 - An app hears at once that a computer has taken its access away while they were connected: the client's state is `disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned"))`, and it doesn't try again by itself. Before, the state said only `disconnected`, as after any lost connection, although the computer says it just this once.

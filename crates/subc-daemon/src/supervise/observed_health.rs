@@ -688,7 +688,11 @@ impl ModuleHealth {
                 }
             } else if let Some(failure) = slot {
                 let absent_since = *failure.absent_since.get_or_insert(now);
-                if now.duration_since(absent_since) >= RECOVERY {
+                // The other conditions come and go with the calls. That a module
+                // is ready is a fact, and "not ready" would be wrong from then on.
+                if failure.reason == Reason::NotReady
+                    || now.duration_since(absent_since) >= RECOVERY
+                {
                     let Failure { reason, detail, .. } = slot.take().expect("active failure");
                     transitions.push(Transition {
                         entering: false,

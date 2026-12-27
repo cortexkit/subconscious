@@ -272,8 +272,9 @@ The daemon evaluates these conditions every ten seconds:
 
 `observed.counts` reports `window_replies`, `window_errors`, `distinct_callers`,
 `usual_error_share` (a fraction from 0 to 1), `exceeds_threshold`, and `enforced`
-(false in measuring mode). A reported failure clears after its condition has
-been absent for two minutes. Each condition's entry and recovery are logged and
+(false in measuring mode). `not_ready` ends as soon as the module is ready. Any
+other reported failure clears after its condition has been absent for two
+minutes. Each condition's entry and recovery are logged and
 recorded as `subc.module_observed_unhealthy` and `subc.module_observed_recovered`
 in the activity ledger.
 

@@ -233,10 +233,12 @@ class FileTests(CandidateCase):
 
     def test_the_inventory_includes_the_service_causes_and_its_sidecar(self):
         names = {name for files in rules.expected_files().values() for name in files}
-        # Eleven programs, one of them not for Windows, for five platforms, two pages and one cause list.
-        self.assertEqual(len(names), 2 * (11 * 5 - 2 + 2 + 1))
-        self.assertIn("causes-subc.json", rules.expected_files()["subc-core-candidate-linux-x64"])
-        self.assertIn("causes-subc.json.sha256", names)
+        # Eleven programs, one of them not for Windows, for five platforms, two pages and two cause lists.
+        self.assertEqual(len(names), 2 * (11 * 5 - 2 + 2 + 2))
+        # The candidate run is the first to compare the two, an hour after the merge.
+        packed = set(re.findall(r"causes-[a-z]+\.json", WORKFLOW.read_text()))
+        self.assertEqual(packed, {name for name in names if name.startswith("causes-") and name.endswith(".json")})
+        self.assertIn("causes-ck.json.sha256", rules.expected_files()["subc-core-candidate-linux-x64"])
         for name in ("ck-darwin-arm64.zip", "ck-sandbox-launch-linux-arm64.zip.sha256", "module-ckbus.md"):
             self.assertIn(name, names)
         self.assertNotIn("ck-sandbox-launch-windows-x64.zip", names)
@@ -249,7 +251,7 @@ class FileTests(CandidateCase):
         self.assertEqual(set(lines), {f"{sha(path.read_bytes())}  {path.name}" for path in paths})
 
     def test_a_complete_candidate_passes(self):
-        self.assertIn("112 files", self.assert_passes(*self.check()))
+        self.assertIn("114 files", self.assert_passes(*self.check()))
 
     def test_the_line_ending_of_a_windows_sidecar_is_accepted(self):
         self.write("subc-core-candidate-windows-x64", "ck-windows-x64.zip", b"x", "\r\n")
@@ -320,7 +322,7 @@ class DraftTests(CandidateCase):
         return "check-draft", self.json("assets.json", pages), self.sums
 
     def test_a_draft_with_every_file_passes(self):
-        self.assertIn("112 files of SHA256SUMS, 112 compared by digest.", self.assert_passes(*self.draft()))
+        self.assertIn("114 files of SHA256SUMS, 114 compared by digest.", self.assert_passes(*self.draft()))
 
     def test_a_draft_that_lacks_a_file_is_refused(self):
         # The last one is on the second page of GitHub's answer.
@@ -342,7 +344,7 @@ class DraftTests(CandidateCase):
     def test_a_file_without_a_digest_is_compared_by_name_and_counted(self):
         self.assets[0]["digest"] = None
         del self.assets[1]["digest"]
-        self.assertIn("110 compared by digest. GitHub gave no digest for 2.", self.assert_passes(*self.draft()))
+        self.assertIn("112 compared by digest. GitHub gave no digest for 2.", self.assert_passes(*self.draft()))
 
 
 class WorkflowTests(unittest.TestCase):

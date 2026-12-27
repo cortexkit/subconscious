@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.64
+
+- Tests use the service library 0.78.0. Nothing else changed.
+
 ## 0.2.63
 
 - Built with cortexkit-doctor 0.7.7.

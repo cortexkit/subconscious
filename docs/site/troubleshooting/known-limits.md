@@ -78,6 +78,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
+**Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. The next version keeps its downloads on the disk.
+
 ## Networks
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).

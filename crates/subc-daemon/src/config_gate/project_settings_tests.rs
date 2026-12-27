@@ -144,7 +144,9 @@ async fn config_personal_question_covers_a_safety_level_with_an_inheriting_proje
         ),
         (
             "careful",
-            "Change the safety level from Balanced to Careful. 1 setting changes.",
+            // `limit`, once although the project inherits it, and two of the
+            // service's own settings.
+            "Change the safety level from Balanced to Careful. 3 settings change.",
         ),
     ] {
         let frames = request(

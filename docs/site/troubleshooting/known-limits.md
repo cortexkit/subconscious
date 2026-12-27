@@ -17,9 +17,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 ## Privacy and safety
 
-**Claude Code or Antigravity that your company manages.** If your company manages Claude Code or Antigravity on your computer, through a Windows policy, a macOS profile or a settings file, don't use that program in CortexKit yet. Your chats could go to the company's own address or proxy instead of the account that you chose.
-
-**A mistake in a project's settings file, with Settings protection off.** If a project's `magic-context.jsonc` can't be read, Context and Memory Manager uses your general settings for that project after its next start. If you had switched memory off for this project, it's on again until the file is right. After you edit such a file, run `ck config status`: it names a file with a mistake. With Settings protection on, the last version that you approved goes on counting.
+**Claude Code or Antigravity that your company manages.** If your company's rules would send your chats to another address or account, the chat doesn't start in CortexKit and names the rule. Your own Claude Code or Antigravity goes on working outside CortexKit.
 
 **Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
 
@@ -42,11 +40,7 @@ To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's nam
 
 If the Fonso lived on that computer before and was moved away, it can't start there in this version, although `ck agents take` succeeds. Take another computer.
 
-**Deleting chats of a harness that is switched off.** Before you delete chats of OpenCode, Pi, Claude Code or Antigravity, leave that program switched on in Alfonso's settings. A chat that you delete while it's off stays on this computer and in the backup until you switch it on again.
-
 ## Money
-
-**A first spending limit while a Fonso is working.** If you set your first limit while a Fonso in OpenCode, Pi or Claude Code works on a paid key, that work isn't stopped at the limit. The limit applies from the next time the Fonso starts to work. To stop it now, press Stop. The same can happen to work that began in the seconds of an update of the Spending Tracker.
 
 **A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
 
@@ -56,7 +50,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
-**When your own spending limit stops the history summary.** If the model for summaries costs money and your limit is reached, a chat says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
+**When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
 **Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
 
@@ -77,6 +71,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
+
+**Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
@@ -110,7 +106,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
-**Correcting a memory after a move to another computer.** Each computer numbers its memories itself, and a chat remembers the numbers of the computer that it came from. If you ask a moved Fonso to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first.
+**Correcting a memory of a Fonso that moved before 27 December 2026.** Each computer numbers its memories itself, and the chat of a Fonso that moved with an older version remembers the numbers of the computer that it came from. If you ask it to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first. Moves between two updated computers don't have this problem.
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
@@ -122,10 +118,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Watching GitHub from several computers.** Another computer takes over only while the one that holds the message hub is on; `ck callosum hub show` names it. If that one is off, nothing is lost: the notices come when it's back.
 
-**Fonsos that run on Pi, and Windows.** You can't bring such a Fonso to a Windows computer yet. CortexKit refuses the move, and nothing is lost.
-
-**A Fonso in Claude Code or Pi whose program is newer than CortexKit knows.** It can't move to another computer, even if both have the same version. This version knows Claude Code up to 2.1.358 and Pi up to 1.11.0, and Claude Code updates itself. Update CortexKit first.
-
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
@@ -136,10 +128,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 
-**A Fonso that stays on "Moving to …".** If the computer or CortexKit restarts while a Fonso changes to another harness, the change can stop there. Nothing is lost. Run `ck module restart magic-context`, and it goes on within a minute.
-
-**A message sent while AI Model Routing restarts.** During an update, for example, a message that starts in those seconds in OpenCode, Pi or Claude Code can go out on another of your sign-ins than the one you chose. Your account rules and a spending limit don't count for that one answer. The same can happen to a side question in a chat that hasn't run since Third-Party Harnesses was updated.
-
 **A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.
 
 **A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command.
@@ -148,19 +136,11 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A chat from OpenCode that wasn't started in the project's own folder.** CortexKit can only bring in a chat that was started in the main folder of its project. If you started it in a subfolder or in a separate Git worktree, leave it out for now: it can't start yet, and the import says "Couldn't start it." The same goes for a chat whose folder was renamed or moved since. That one works if you put the folder back under its old name first.
 
-**Chats that you began in OpenCode 1 after you had opened OpenCode 2 once.** They can't be brought in yet.
-
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
-
-**The nightly review of memories.** Nightly tasks that read your code end with an error every night. Your memories stay as they are, and you don't have to do anything: an update brings the tasks back.
 
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
-**Updating Claude Code, Antigravity and OpenCode that CortexKit installed for you.** They don't update by themselves yet. Run `ck harness install claude-code` again, or the same with `antigravity` or `opencode`.
-
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
-
-**A Pi chat doesn't start on a very busy computer.** It has ten seconds to do so. Try again when the computer has less to do.
 
 ## Archiving and retiring a Fonso
 
@@ -172,15 +152,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Removing a plugin.** That doesn't sign you out at the service. If you want that, too, delete the plugin's sign-in under *Sign-ins & keys* in Alfonso. A tool server that you added by its address can't be removed in Alfonso yet: turn it off on the page of each Fonso, and delete its key under *Sign-ins & keys* if it has one.
 
-**New tools of a program that you added.** If you change a program that you added as a tool server so that it has another tool, Alfonso shows the tool only after CortexKit was restarted: `ck stack restart`.
-
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
 **A reminder or watch that you removed can come back without asking you.** That happens if its Fonso sets it up again with other words or another interval. So tell the Fonso, too, that you don't want it any more. Automations that a Fonso wrote itself come back only with your approval.
 
 ## Backup and restore
 
-**Putting chats back from a backup.** This isn't finished yet. On the same computer it works if none of your Fonsos has moved to another computer or come back since the backup. If one has, its chat may open on neither computer until an update. On a new computer the chats come back as files, but you can't go on with them yet. Keep the backup: an update brings the rest.
+**Putting chats back from a backup.** This isn't finished yet. Restoring a backup gives you the files. On a new computer it doesn't bring your chats back into the app, so you can't go on with them there yet. Keep the backup: an update brings the rest.
 
 **A chat that two computers bring back from the cloud backup.** If you start bringing back a chat and another computer takes it over before you finish, go on with it on that other computer. New messages on the first computer may not be backed up while the other one holds the chat, and nothing says so. Keep CortexKit's data on the first computer: Backup and Restore can try again there once the other computer releases the chat. Moving a Fonso between your computers isn't affected.
 

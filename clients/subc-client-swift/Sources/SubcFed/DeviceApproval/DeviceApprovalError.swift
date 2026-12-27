@@ -19,6 +19,10 @@ public struct DeviceApprovalError: Error, Equatable, Sendable {
         public static let secureEnclaveUnavailable = Self(rawValue: "secure_enclave_unavailable")
         public static let keyMismatch = Self(rawValue: "key_mismatch")
         public static let accountKeyMismatch = Self(rawValue: "account_key_mismatch")
+        /// Nothing shows that the account's key comes from CortexKit. See ``FedAccountKeyCheck``.
+        public static let accountKeyUnproven = Self(rawValue: "account_key_unproven")
+        /// The list of CortexKit's keys doesn't have the one that signed for the account's key.
+        public static let accountKeyIssuerUnknown = Self(rawValue: "account_key_issuer_unknown")
         public static let accountDeleted = Self(rawValue: FedPushServiceRefusal.accountDeleted.rawValue)
         public static let signingFailed = Self(rawValue: "signing_failed")
         public static let keyRestorationFailed = Self(rawValue: "key_restoration_failed")

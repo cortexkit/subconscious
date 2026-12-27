@@ -176,10 +176,12 @@ public struct DeviceApprovalHTTPSnapshot: Sendable {
 
 /// Selects collect trust: `.pinned` requires the same key id and Ed25519 bytes;
 /// `.firstEnrollment` accepts the delivered key; the app must use it only when no pin is stored
-/// and only for a reply fetched over authenticated HTTPS.
+/// and only for a reply fetched over authenticated HTTPS. `.proven` is for the same case, but it accepts the
+/// delivered key only with CortexKit's certificate; send the header of ``FedAccountKeyCheck`` with the request.
 public enum DeviceApprovalCollectTrust: Sendable {
     case pinned(RdvAccountSigningKeyPin)
     case firstEnrollment
+    case proven(FedAccountKeyCheck)
 }
 
 public struct DeviceApprovalCollection: Sendable {
@@ -260,7 +262,11 @@ public enum DeviceApprovalSuccess: Sendable {
                 try object.exact(["enrollment_token", "expires_at_ms"])
                 return .refresh(try DeviceApprovalRefresh(enrollmentToken: object.string("enrollment_token"), expiresAtMS: object.decimal("expires_at_ms")))
             case .collect:
-                try object.exact(["status", "enrollment_id", "device_token", "token_expires_at_ms", "account_signing_key", "registry_snapshot"])
+                let certificate = "account_key_certificate"
+                var members = ["status", "enrollment_id", "device_token", "token_expires_at_ms", "account_signing_key", "registry_snapshot"]
+                // Only a request that asked for the certificate gets it. The check itself says when it's missing.
+                if case .proven? = collectTrust, object.values[certificate] != nil { members.append(certificate) }
+                try object.exact(members)
                 _ = try object.literal("status", ["active"])
                 let id = try object.ulid("enrollment_id")
                 try approvalRequire(id == challenge.enrollmentID, "enrollment_id")
@@ -275,6 +281,7 @@ public enum DeviceApprovalSuccess: Sendable {
                 case .pinned(let pin):
                     try approvalRequire(delivered == pin, "account_signing_key", .accountKeyMismatch)
                     trusted = pin
+                case .proven(let check): trusted = try check.provenKey(key, in: object)
                 }
                 return .collection(try DeviceApprovalCollection(enrollmentID: id, deviceToken: object.string("device_token"),
                     tokenExpiresAtMS: object.decimal("token_expires_at_ms"), accountSigningKey: trusted,

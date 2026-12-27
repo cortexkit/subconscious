@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A phone that joins an account can check that the account's signing key really comes from CortexKit. `FedAccountKeyCheck` reads the certificate that the account service adds when the request has the header `CK-Account-Key: 1`; the app gives it the active `account-key` keys of its verified list. Use `DeviceApprovalCollectTrust.proven(_:)` for an approved enrollment, and `provenKey(inReply:)` for a joining without approval. New codes: `accountKeyUnproven`, and `accountKeyIssuerUnknown`, after which the app fetches the newest list once and tries again.
 - `SubcError.detail` is new. It holds the service's complete JSON error detail, including causes that an app can translate for the person.
 - `JSONKeyNormalizer.camelize` leaves everything below a member named `causes` as it came. A cause says why something went wrong, and its values have names such as `other_count` that the sentence for it looks up. Before, they were respelled, and the sentence couldn't find them. The same goes for a member named `words`, which a notice or an approval card brings along so that an app can say its text in another language.
 - `FedHostRefusalHint.HostReason.restoring` says that a call was refused because the computer is being brought back from a backup, beside `HostRefusal.targetUnavailable`. Before, the reason was dropped, and it looked as if the module had gone. `HostReason` has a new case, so a `switch` without `default` needs it.

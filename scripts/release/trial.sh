@@ -2,8 +2,8 @@
 # trial.sh update|fresh <core version>
 #
 # On an empty computer of GitHub's: `update` installs what the public release
-# list names today and updates it to <core version>; `fresh` installs
-# <core version> at once. The new version comes from the next list, which the
+# list names today, updates it to <core version> and takes the update back;
+# `fresh` installs <core version> at once. The new version comes from the next list, which the
 # list service fills while the public one is held. When no list is held, the
 # public one has to name the version already.
 set -euo pipefail
@@ -88,7 +88,8 @@ P
 if [ "$kind" = update ]; then
   install_from "$lists/index.json"
   healthy
-  "$ck" --version
+  before=$("$ck" --version | tr -d '\r')
+  echo "installed: $before"
   export CK_RELEASE_INDEX_URL=$list
   "$ck" upgrade --backup
   "$ck" upgrade --last
@@ -101,4 +102,10 @@ healthy
 "$ck" config status | tee "$logs/protection.txt"
 # On an empty computer nothing stands in the way of it.
 grep -q '^Settings protection is on' "$logs/protection.txt" || { echo "Settings protection stayed off"; exit 1; }
+if [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
+  "$ck" upgrade --undo
+  healthy
+  [ "$("$ck" --version | tr -d '\r')" = "$before" ] || { "$ck" --version; echo "the undo didn't bring $before back"; exit 1; }
+  "$ck" config status
+fi
 echo "TRIAL OK: $kind to $version"

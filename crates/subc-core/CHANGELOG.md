@@ -7,6 +7,8 @@
 - `ck upgrade --undo` asks in plain words: "Undo the update of Automations at 10:24 and restart CortexKit?"
 - When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.
 - `ck module list` and `ck module status` no longer call a part failing for two minutes after it has become ready, for example after you unlock the vault.
+- An update that starts right after the CortexKit service itself waits a moment and then keeps your chats running. It could end in a full restart.
+- When a part answers again after it was stuck, a second program that opens it at the same moment is no longer refused.
 - `ck upgrade` asks you to run `ck setup` for the Chrome extension only after an update that brought a new Browser and Computer Use.
 - If you build your own modules, `ck config approve-program <module>` shows what changed, asks for approval at this computer, and tells you whether the module starts.
 - `ck config status`, `ck doctor`, and updates now point to ways you can act on waiting settings instead of sending you to a page that doesn't show them.

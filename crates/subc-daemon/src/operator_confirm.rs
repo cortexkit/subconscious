@@ -1269,7 +1269,8 @@ struct State {
     /// What was seen of each client connection when it was accepted.
     programs: HashMap<ConnectionId, program::ProgramEvidence>,
     prompt: Option<Active>,
-    review_prompt_busy: bool,
+    /// The question that a review in Alfonso asks in the system's window.
+    review_prompt: Option<u64>,
     reviews: review::Reviews,
     stuck: Option<StuckPrompt>,
     running: bool,
@@ -1333,7 +1334,7 @@ impl Default for OperatorConfirms {
                 module_control_grants: HashMap::new(),
                 programs: HashMap::new(),
                 prompt: None,
-                review_prompt_busy: false,
+                review_prompt: None,
                 reviews: review::Reviews::default(),
                 stuck: None,
                 running: false,
@@ -1863,7 +1864,7 @@ impl OperatorConfirms {
     }
 
     fn enqueue(self: &Arc<Self>, state: &mut State, pending: Arc<Request>) {
-        if !state.review_prompt_busy && state.prompt.is_none() && state.queue.is_empty() {
+        if state.review_prompt.is_none() && state.prompt.is_none() && state.queue.is_empty() {
             state.prompt = Some(Active::new(pending));
         } else {
             state.queue.push_back(pending);
@@ -2163,6 +2164,28 @@ impl OperatorConfirms {
         )
     }
 
+    /// The system's window was withdrawn and hangs. Until its call returns, only
+    /// paired devices can answer, so a question that none of them gets ends now.
+    fn became_stuck(self: &Arc<Self>, state: &mut State, stuck: StuckPrompt) {
+        state.stuck = Some(stuck);
+        tracing::error!(target: "subc_daemon::operator_confirm", "operator provider stuck after withdraw");
+        let mut index = 0;
+        while index < state.queue.len() {
+            if AnyDeviceContext::had_ready_relay(state.queue[index].any_device.as_ref()) {
+                index += 1;
+                continue;
+            }
+            let request = state.queue.remove(index).expect("queue index");
+            self.commit(
+                state,
+                request,
+                Outcome::unavailable(Reason::ProviderStuck),
+                None,
+                false,
+            );
+        }
+    }
+
     fn publish(self: &Arc<Self>, id: u64, handle: Arc<dyn OperatorWithdraw>) {
         let mut state = self.lock();
         if let Some(active) = state.prompt.as_mut().filter(|a| a.request.id == id) {
@@ -2365,24 +2388,7 @@ impl OperatorConfirms {
                         // The current question stays open for devices, but only they can decide.
                         race.local_finished = true;
                     }
-                    state.stuck = Some(stuck);
-                    tracing::error!(target: "subc_daemon::operator_confirm", "operator provider stuck after withdraw");
-                    let mut index = 0;
-                    while index < state.queue.len() {
-                        if AnyDeviceContext::had_ready_relay(state.queue[index].any_device.as_ref())
-                        {
-                            index += 1;
-                            continue;
-                        }
-                        let request = state.queue.remove(index).expect("queue index");
-                        self.commit(
-                            &mut state,
-                            request,
-                            Outcome::unavailable(Reason::ProviderStuck),
-                            None,
-                            false,
-                        );
-                    }
+                    self.became_stuck(&mut state, stuck);
                 }
                 // A reserved prompt cancelled before setup needs no provider call.
                 if state
@@ -2392,7 +2398,7 @@ impl OperatorConfirms {
                 {
                     state.prompt = None;
                 }
-                if !state.review_prompt_busy && state.prompt.is_none() {
+                if state.review_prompt.is_none() && state.prompt.is_none() {
                     if let Some(request) = state.queue.pop_front() {
                         state.prompt = Some(Active::new(request));
                     }

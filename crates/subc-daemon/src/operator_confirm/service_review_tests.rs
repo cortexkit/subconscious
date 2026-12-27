@@ -260,7 +260,7 @@ async fn service_review_expiry_releases_queued_devices_during_stuck_desktop_hand
         .is_empty());
     {
         let state = confirms.lock();
-        assert!(state.review_prompt_busy);
+        assert!(state.review_prompt.is_some());
         assert!(state.prompt.is_none());
         assert_eq!(state.queue.len(), 1);
     }
@@ -291,6 +291,99 @@ async fn service_review_expiry_releases_queued_devices_during_stuck_desktop_hand
         .await;
     assert_eq!(body(&receive(&mut next.rx).await)["outcome"], "confirmed");
     provider.release();
+}
+
+/// The person answers a review in Alfonso, the system's window stays open after
+/// the review has ended, and the next question comes.
+#[tokio::test]
+async fn a_desktop_check_that_hangs_leaves_the_next_question_to_paired_devices() {
+    let (plain, mut plain_events) =
+        Controlled::new(ProviderResult::Declined, false, false, Duration::ZERO);
+    let (check, mut check_events) =
+        Controlled::new(ProviderResult::Approved, false, true, Duration::ZERO);
+    let (later, mut later_events) =
+        Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+    let mut service = ServiceFixture::with_limits(
+        Arc::new(PromptSequence(Mutex::new(
+            [plain, check.clone(), later.clone()].into(),
+        ))),
+        OperatorLimits {
+            stuck_grace: Duration::from_millis(50),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut next = service.f.module("next", 61, "nonce").await;
+    let confirms = service.f.forwarding.operator_confirms();
+    let task = service.request(restart(9));
+    let (carrier, offer) = service.opening().await;
+    assert!(matches!(event(&mut plain_events).await, Event::Shown(_)));
+    send(
+        &service.f,
+        &service.desktop.ctx,
+        service.desktop.answer(&offer, "approve"),
+    )
+    .await;
+    assert!(matches!(event(&mut check_events).await, Event::Shown(_)));
+
+    // While the check is open and may still be answered, nobody jumps the queue.
+    assert!(service
+        .f
+        .request(&next, 7, "queued question")
+        .await
+        .is_empty());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(confirms.lock().queue.len(), 1);
+    assert!(confirms.lock().stuck.is_none());
+
+    service.paired_answer(&carrier, &offer, "verified").await;
+    assert_eq!(body(&decision(task).await)["code"], "unknown_module");
+    assert_eq!(
+        event(&mut check_events).await,
+        Event::Withdraw("review_closed".into())
+    );
+    let question = loop {
+        let outbound = receive(&mut service.relay.rx).await;
+        if outbound.header.ty == FrameType::Request {
+            break outbound;
+        }
+    };
+    assert_eq!(body(&question)["summary"], "queued question");
+    assert!(confirms.lock().stuck.is_some());
+    assert!(confirms.lock().review_prompt.is_none());
+    assert_eq!(
+        confirms.reserve_review_prompt(ConnectionId::new(71)).err(),
+        Some(review::ReviewPromptRefused::ProviderStuck)
+    );
+    service
+        .relay
+        .reply(
+            &service.f,
+            question.header.corr,
+            json!({"op":"presence.request","outcome":"verified","device":DEVICE}),
+        )
+        .await;
+    assert_eq!(body(&receive(&mut next.rx).await)["outcome"], "confirmed");
+    assert!(
+        later_events.try_recv().is_err(),
+        "only the device was asked"
+    );
+
+    // Its late yes counts for nothing, and this computer asks again after it.
+    check.release();
+    assert_eq!(event(&mut check_events).await, Event::Returned);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while confirms.lock().stuck.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(service.f.request(&next, 8, "a later one").await.is_empty());
+    assert!(
+        matches!(event(&mut later_events).await, Event::Shown(text) if text.contains("a later one"))
+    );
+    later.release();
 }
 
 #[tokio::test]

@@ -419,14 +419,14 @@ impl Daemon {
             "unexpected presence prompt"
         );
         assert!(
-            !self.confirms.lock().review_prompt_busy,
+            self.confirms.lock().review_prompt.is_none(),
             "unexpected reserved prompt slot"
         );
     }
 
     async fn slot_released(&self) {
         timeout(WAIT, async {
-            while self.confirms.lock().review_prompt_busy {
+            while self.confirms.lock().review_prompt.is_some() {
                 tokio::task::yield_now().await;
             }
         })
@@ -721,7 +721,7 @@ async fn run_sample(sample: u64) {
                         .await;
                         let reply = desktop.rpc(932, approve_review(), FrameType::Error).await;
                         assert_refusal(&reply, "operator_presence_unavailable", Some("busy"));
-                        assert!(daemon.confirms.lock().review_prompt_busy);
+                        assert!(daemon.confirms.lock().review_prompt.is_some());
                         assert!(matches!(
                             daemon.prompts.try_recv(),
                             Err(mpsc::error::TryRecvError::Empty)
@@ -1170,6 +1170,13 @@ async fn paired_desktop_approval() {
         }
         daemon.no_prompt();
     }
+
+    // When Alfonso closes, the window that it asked for goes, too.
+    desktop.request(204, approve_review()).await;
+    let mut prompt = daemon.prompt(APPROVAL_TEXT).await;
+    desktop.close().await;
+    assert_withdrawn(&mut prompt).await;
+    prompt.finish.send(ProviderResult::Unavailable).unwrap();
 }
 
 const CASE_ENV: &str = "SUBC_TEST_OPERATOR_REVIEW_DESKTOP_CASE";

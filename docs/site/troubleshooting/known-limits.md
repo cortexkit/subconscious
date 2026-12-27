@@ -52,6 +52,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next step start although that goes over your limit. Everything still counts at its real cost, so the step after that is stopped.
 
+**A question at a spending limit for a model that has just lost its price.** If a chat waits for your answer at a limit, and the model's price disappears from the model list before the chat is opened again, the question can count the step as free. The Fonso then goes on, although the step costs money, and also after a "Don't allow". This needs both things at once, and we haven't seen it cost anybody money. A repaired Model Runner is on its way.
+
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
 **When your own spending limit stops the history summary.** If the model for summaries costs money and your limit is reached, a chat says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
@@ -106,17 +108,15 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
 
-**Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again.
+**Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
 **Correcting a memory after a move to another computer.** Each computer numbers its memories itself, and a chat remembers the numbers of the computer that it came from. If you ask a moved Fonso to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first.
 
-**A move to another computer that was stopped halfway.** If the Fonso had been on that computer before, every later move there can end with "Model Runner has newer data", although that isn't so. Your Fonso goes on where it is, and moves to other computers still work. An update repairs it, also where it has already happened.
-
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**Rooms are shared between your computers.** The page of Agent Coordination says that sharing is off by default. That's out of date: once your computers are in one account, each new room and its posts are copied to all of them, encrypted, over your own message hub. Boards aren't shared. A computer without a message hub can't make rooms yet.
+**Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
-**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login, and work that waits for an account's limit ends there. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
+**A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
@@ -134,23 +134,17 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
-**A Fonso that stays on "Moving to …".** If the computer or CortexKit restarts while a Fonso changes to another harness, the change can stop there. Nothing is lost. Run `ck module restart magic-context`, and it goes on within a minute.
+**A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 
-**Changing a Fonso to a model with a larger context window.** On Model Runner, its chat goes on with the smaller window of the two models, so it summarizes earlier than it has to. The next version puts that right by itself with the chat's next message. Until then, hire a new Fonso to get the full window.
+**A Fonso that stays on "Moving to …".** If the computer or CortexKit restarts while a Fonso changes to another harness, the change can stop there. Nothing is lost. Run `ck module restart magic-context`, and it goes on within a minute.
 
 **A message sent while AI Model Routing restarts.** During an update, for example, a message that starts in those seconds in OpenCode, Pi or Claude Code can go out on another of your sign-ins than the one you chose. Your account rules and a spending limit don't count for that one answer. The same can happen to a side question in a chat that hasn't run since Third-Party Harnesses was updated.
 
-**When your only sign-in for a provider has ended.** A Fonso on one of its models, on Model Runner, then gets no new messages. The notice speaks of `open_failed` and an API key, but what's missing is the sign-in. Sign in again under *Sign-ins & keys* in Alfonso. A message that you typed yourself you then send again. Everything else that waits arrives by itself within half an hour.
-
-**A chat that waits for a sign-in can stay that way after you signed in again.** This happens only when a provider refuses your sign-in in the middle of a reply. The chat goes on saying "Waiting for you to sign in" and takes no new messages. Nothing is lost. If you have a second account or key for the same model, restarting CortexKit lets the chat go on with that one. Otherwise it goes on after an update.
-
 **A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.
 
-**A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends, or you say something on a call, while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command, or say it once more.
+**A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
-
-**An import from the Magic Context plugin that stops before the history came.** This happens to chats that began in OpenCode 1 and got new summaries in OpenCode 2. The import then says "Couldn't bring its Magic Context history." Your old chat stays as it was, and the memories and notes are here already. Leave the new Fonso as it is: after the next update of Agent Coordination, *Try again* goes on where the import stopped.
 
 **A chat from OpenCode that wasn't started in the project's own folder.** CortexKit can only bring in a chat that was started in the main folder of its project. If you started it in a subfolder or in a separate Git worktree, leave it out for now: it can't start yet, and the import says "Couldn't start it." The same goes for a chat whose folder was renamed or moved since. That one works if you put the folder back under its old name first.
 
@@ -171,8 +165,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 ## Archiving and retiring a Fonso
 
 **Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
-
-**When a Fonso proposes to retire another one.** If you approve it, that Fonso's chat is deleted as well, and the card doesn't say so yet. First save what you still need from the chat.
 
 ## Automations, plugins and GitHub
 

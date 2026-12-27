@@ -36,10 +36,11 @@ class_name = "RebuildCoordinator"
 tag = "v1"
 new_sqlite_classes = ["RebuildCoordinator"]
 
-# The legal pages and the support page are plain files, imported as text.
+# The legal pages, the support page and the copies of the install scripts are
+# plain files, imported as text.
 [[rules]]
 type = "Text"
-globs = ["**/*.html"]
+globs = ["**/*.html", "**/*.sh", "**/*.ps1"]
 fallthrough = true
 
 # The signed key list is served byte for byte.

@@ -8,6 +8,8 @@ import { isListHeld, KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, loadIndexBundle } f
 import privacy from "./pages/privacy.html";
 import support from "./pages/support.html";
 import terms from "./pages/terms.html";
+import installSh from "../../../scripts/install/install.sh";
+import installPs1 from "../../../scripts/install/install.ps1";
 
 export { RebuildCoordinator } from "./coordinator";
 
@@ -16,10 +18,13 @@ export { RebuildCoordinator } from "./coordinator";
 // proxies raw GitHub content so a script change needs no redeploy here.
 const REPO_RAW = "https://raw.githubusercontent.com/cortexkit/subconscious/master/scripts/install";
 
-const PATHS: Record<string, { file: string; type: string }> = {
-  "/install": { file: "install.sh", type: "text/x-shellscript; charset=utf-8" },
-  "/install/win": { file: "install.ps1", type: "text/plain; charset=utf-8" },
-  "/install.ps1": { file: "install.ps1", type: "text/plain; charset=utf-8" },
+// `copy` is the script as it was when this worker was deployed. An install must
+// not fail because GitHub has a bad minute.
+const WINDOWS = { file: "install.ps1", type: "text/plain; charset=utf-8", copy: installPs1 };
+const PATHS: Record<string, { file: string; type: string; copy: string }> = {
+  "/install": { file: "install.sh", type: "text/x-shellscript; charset=utf-8", copy: installSh },
+  "/install/win": WINDOWS,
+  "/install.ps1": WINDOWS,
 };
 
 // Apple, Google and our own apps link to these addresses, so they stay as they are.
@@ -123,17 +128,28 @@ async function handleInstall(path: string): Promise<Response> {
   if (!entry) {
     return new Response("not found; use /install (sh) or /install/win (PowerShell)\n", { status: 404 });
   }
-  const upstream = await fetch(`${REPO_RAW}/${entry.file}`, {
-    cf: { cacheTtl: 300, cacheEverything: true },
+  const current = await currentScript(entry.file);
+  return new Response(current ?? entry.copy, {
+    headers: {
+      "content-type": entry.type,
+      // The copy may be older, so it isn't kept once GitHub answers again.
+      "cache-control": current === null ? "no-store" : "public, max-age=300",
+    },
   });
-  if (!upstream.ok) {
-    // Fail loud rather than serving an empty script into a pipe-to-shell.
-    return new Response(`install script temporarily unavailable (upstream ${upstream.status})\n`, { status: 503 });
+}
+
+/** The script on master, or null if GitHub doesn't give it out in time. */
+async function currentScript(file: string): Promise<string | null> {
+  try {
+    const upstream = await fetch(`${REPO_RAW}/${file}`, {
+      cf: { cacheTtlByStatus: { "200-299": 300, "300-599": 0 }, cacheEverything: true },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const script = upstream.ok ? await upstream.text() : "";
+    return script.trim() === "" ? null : script;
+  } catch {
+    return null;
   }
-  return new Response(upstream.body, {
-    status: 200,
-    headers: { "content-type": entry.type, "cache-control": "public, max-age=300" },
-  });
 }
 
 async function serveIndex(

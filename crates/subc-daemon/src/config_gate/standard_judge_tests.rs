@@ -573,18 +573,37 @@ fn a_new_computer_turns_it_on_without_a_question() {
         Some("standard_installation")
     );
     let status = owner.status().unwrap();
-    let approval = status.approval.unwrap();
+    let approval = status.approval.clone().unwrap();
     assert!(approval.on);
     assert_eq!(
         approval.channel,
         Some(ApprovalChannel::StandardInstallation)
     );
-    // Nothing waits.
-    assert_eq!(status.pending_proposals, 0);
+    // Nothing waits, and nothing is held back.
+    for status in [status, owner.polled_status().unwrap()] {
+        assert_eq!(status.pending_proposals, 0);
+        assert_eq!(status.gated_modules, Vec::<String>::new());
+    }
 }
 
 /// Without this, a program could change a setting while protection is on and
 /// have it approved by turning on what is on already.
+/// Setup writes the chosen safety level into the settings files, the service's own
+/// among them, before it turns protection on.
+#[test]
+fn the_services_own_settings_wait_for_nothing_once_they_are_approved() {
+    let computer = computer!(the_services_own_settings_wait_for_nothing_once_they_are_approved);
+    let owner = computer.owner();
+    computer.write_settings("daemon", r#"{"settings_changes": "prompt_loosening"}"#);
+    assert_eq!(turn_on(&owner).unwrap(), 1);
+    let status = owner.polled_status().unwrap();
+    assert_eq!(status.pending_proposals, 0);
+    assert_eq!(status.gated_modules, Vec::<String>::new());
+
+    computer.write_settings("daemon", r#"{"settings_changes": "no_prompt"}"#);
+    assert_eq!(owner.polled_status().unwrap().pending_proposals, 1);
+}
+
 #[test]
 fn it_never_approves_a_change_while_it_is_on() {
     let computer = computer!(it_never_approves_a_change_while_it_is_on);

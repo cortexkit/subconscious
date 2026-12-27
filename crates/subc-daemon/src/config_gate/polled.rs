@@ -212,7 +212,7 @@ impl RuntimeOwner {
         let mut settings = false;
         let mut project_files = BTreeMap::new();
         if matches!(status.state.as_str(), "stamped" | "unstamped") && !status.anchor_pending {
-            let captured = self.capture_polled_settings(view.config_declarations.clone())?;
+            let captured = self.capture_polled_settings(view.all_declarations.clone())?;
             let candidate = captured.proposal_snapshot(&view.approved);
             if status.state == "stamped" {
                 self.log_user_file_observations(&captured);

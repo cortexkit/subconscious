@@ -16,6 +16,7 @@
 - cortexkit.io gives out the install script also while GitHub can't be reached. The line ended with "install script temporarily unavailable".
 - `ck config plan` says when a value stays as it is and is only written down now, or no longer written down. It said "15000 becomes 15000". The part that runs local MCP servers has a plain name there, too: Local MCP Servers.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
+- `ck doctor` and `ck config status` no longer say that one change waits for approval when nothing does. It stood there on every computer where a safety level was chosen in Setup and Settings protection was on.
 - The Alfonso Setup app can install CortexKit again. It said that the download arrived damaged, because its `ck` accepted only an archive without license texts. The install line and updates weren't affected.
 - While Setup downloads a part, the Alfonso app shows how much of it has arrived. It stood at 0 until the part was complete.
 - `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.

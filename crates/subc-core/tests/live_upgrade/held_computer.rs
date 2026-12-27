@@ -399,7 +399,7 @@ impl Samples {
             assert_eq!(said.code, 0);
             settle_times(&mut status);
             self.0
-                .insert(format!("{name}.json"), format!("{status:#}\n"));
+                .insert(format!("{name}.json"), format!("{:#}\n", sorted(status)));
             return;
         }
         let mut lines: Vec<Value> = said

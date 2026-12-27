@@ -95,6 +95,8 @@ if [ "$kind" = update ]; then
   healthy
   before=$("$ck" --version | tr -d '\r')
   echo "installed: $before"
+  protected_before=
+  ! "$ck" config status | grep -q '^Settings protection is on' || protected_before=yes
   export CK_RELEASE_INDEX_URL=$list
   "$ck" upgrade --backup
   "$ck" upgrade --last
@@ -107,7 +109,18 @@ healthy
 "$ck" config status | tee "$logs/protection.txt"
 # On an empty computer nothing stands in the way of it.
 grep -q '^Settings protection is on' "$logs/protection.txt" || { echo "Settings protection stayed off"; wrong="$wrong settings-protection-off"; }
-if [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
+if [ "$kind" = update ] && [ "$before" != "ck $version" ] && [ -z "$protected_before" ]; then
+  # This update turned protection on. The way back then begins with turning it
+  # off, which asks a person, and there is none here.
+  if "$ck" upgrade --undo > "$logs/undo.txt" 2>&1; then
+    echo "an update that turned protection on was taken back without a question"
+    wrong="$wrong undo-unasked"
+  elif ! grep -q 'Nothing was changed' "$logs/undo.txt"; then
+    wrong="$wrong undo-refusal"
+  fi
+  cat "$logs/undo.txt"
+  healthy
+elif [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
   "$ck" upgrade --undo
   healthy
   [ "$("$ck" --version | tr -d '\r')" = "$before" ] || { "$ck" --version; echo "the undo didn't bring $before back"; exit 1; }
